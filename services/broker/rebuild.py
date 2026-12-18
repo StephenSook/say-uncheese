@@ -87,6 +87,7 @@ def _failed(ledger, version):
 def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=cards.render):
     """Process just this receipt, including work left by an interrupted worker."""
     report = ledger.accounting(asset_id, withdrawal_revision)
+    # A restore still allows this withdrawal's clean replacement because it has no picture.
     expected_revision = ledger.revision
     jobs = {job.version: job for job in ledger.pending()}
     errors = {}

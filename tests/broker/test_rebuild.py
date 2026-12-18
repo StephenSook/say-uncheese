@@ -52,6 +52,16 @@ def test_rebuild_uses_public_ledger_and_checked_host_digest(ledger):
     api.record_release_check.assert_not_called()
 
 
+def test_restore_still_allows_the_clean_replacement_for_the_old_withdrawal(ledger):
+    _, new, rev = withdraw(ledger)
+    restored = ledger.restore(A, rev)
+    receipt(ledger, rev, rebuild_after(ledger, A, rev), 1, 0)
+    assert ledger.manifest(new) == ()
+    clean = cards.render(cards.approved_recipe("globe-v1"))
+    assert ledger.version_digest(new) == cards.digest(clean)
+    assert [(v, r) for v, r, _ in ledger.releases()] == [(new, restored)]
+
+
 def test_revision_changes_between_authorize_and_send(ledger, tmp_path, monkeypatch):
     old, new, rev = withdraw(ledger)
     authorize = ledger.authorize
@@ -84,7 +94,7 @@ def test_late_renderer_failure_cannot_undo_another_worker(ledger, tmp_path):
     assert rows(ledger, "SELECT version FROM events WHERE kind='send'") == [(new,)]
 
 
-def test_recover_after_commit_before_check(ledger, tmp_path, monkeypatch):
+def test_retry_skips_a_committed_checked_send(ledger, tmp_path, monkeypatch):
     _, new, rev = withdraw(ledger)
     send = ledger.send
 
@@ -97,7 +107,10 @@ def test_recover_after_commit_before_check(ledger, tmp_path, monkeypatch):
         rebuild_after(ledger, A, rev)
     assert rows(ledger, "SELECT version FROM events WHERE kind='send'") == [(new,)]
     with closing(Ledger(tmp_path / "work.sqlite")) as restarted:
+        assert restarted.accounting(A, rev)["rows"][0]["status"] == "passed"
+        changes = restarted.db.total_changes
         receipt(restarted, rev, rebuild_after(restarted, A, rev), 1, 0)
+        assert restarted.db.total_changes == changes
         assert rows(restarted, "SELECT version FROM events WHERE kind='send'") == [(new,)]
 
 

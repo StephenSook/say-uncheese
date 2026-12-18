@@ -76,29 +76,16 @@ def test_commit_order(ledger, tmp_path, monkeypatch, first):
         assert report["S"] == (first == "send")
 
 
-def test_late_commit_tripwire_with_fault_injected_ledger(ledger, tmp_path, monkeypatch):
+def test_send_denied_after_take_back_between_authorize_and_send(ledger, tmp_path):
     old = ready(ledger)
-    revision = ledger.revision
-    authorize = ledger.authorize
+    fence = ledger.authorize(old, ledger.revision)
     with closing(Ledger(tmp_path / "work.sqlite")) as owner:
-
-        def faulty_authorize(version, expected_revision):
-            fence = authorize(version, expected_revision)
-            # Simulate a broken send that trusts its pre-withdrawal snapshot.
-            saved = ledger._check(version, "deliver")
-            assert owner.take_back(A).superseded == [old]
-            assert owner.accounting(A, owner.revision)["D"] == 0
-            monkeypatch.setattr(ledger, "_expect", lambda rev: None)
-            monkeypatch.setattr(ledger, "_check", lambda version, stage: saved)
-            return fence
-
-        monkeypatch.setattr(ledger, "authorize", faulty_authorize)
-        assert deliver(ledger, old, revision, {"label": "fictional"}) == draw([A])
-        assert owner.accounting(A, owner.revision)["D"] == 1
-        assert [r.version_id for r in releases(owner)] == [old]
-        assert rows(
-            owner, "SELECT kind FROM events WHERE kind IN ('withdraw','send') ORDER BY seq"
-        ) == [("withdraw",), ("send",)]
+        batch = owner.take_back(A)
+        assert batch.superseded == [old]
+        with pytest.raises(Denied, match="Stale revision"):
+            ledger.send(old, fence)
+        assert owner.accounting(A, batch.revision)["D"] == 0
+        assert releases(owner) == []
 
 
 @pytest.mark.parametrize("recipient", [None, "mock", {}, {"label": "real"}, {"label": ["mock"]}])
