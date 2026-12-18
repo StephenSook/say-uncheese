@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from .images import MAX_BYTES, validate_png
 from .routes import ROUTES
-from .service import Busy, UnknownCard, WorkshopService, WrongState
+from .service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
 from .session import NO_STORE_HEADERS, Sessions
 
 _JSON_LIMIT = 16 * 1024
@@ -182,6 +183,8 @@ class ApiApp:
             result = exc.response
         except UnknownCard:
             result = _error(404, "card", "Choose a released card in this workshop.")
+        except UnknownRequest:
+            result = _error(404, "request", "Choose a pending request in this workshop.")
         except WrongState:
             result = _error(409, "wrong_state", "Complete the previous workshop step first.")
         except Busy:
@@ -272,6 +275,12 @@ class ApiApp:
     def _grant(self, env, workshop_id):
         _fields(env)
         return _json(self.service.grant(workshop_id))
+
+    def _approve(self, env, workshop_id):
+        request = _fields(env, ("request",)).get("request")
+        if not isinstance(request, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request):
+            raise _BadRequest("request", "Use the request ID from access.requested.")
+        return _json(self.service.approve(workshop_id, request))
 
     def _take_back(self, env, workshop_id):
         _fields(env)

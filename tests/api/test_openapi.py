@@ -158,3 +158,17 @@ def test_response_headers():
     assert responses["Error405"]["headers"]["Allow"]["schema"]["type"] == "string"
     assert responses["Error401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
     assert responses["Error503"]["headers"]["Retry-After"]["schema"]["minimum"] == 1
+
+
+def test_approval_schema():
+    spec = contract()
+    operation = spec["paths"]["/v1/workshops/{id}/approve"]["post"]
+    assert {"200", "404", "409"} <= operation["responses"].keys()
+    body = operation["requestBody"]
+    assert body["required"]
+    ref = body["content"]["application/json"]["schema"]["$ref"]
+    schema = spec["components"]["schemas"][ref.split("/")[-1]]
+    assert schema["required"] == ["request"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["request"]["pattern"] == "^[A-Za-z0-9_-]{8,64}$"
+    assert "access.requested" in EVENT_NAMES

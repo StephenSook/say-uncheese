@@ -315,6 +315,129 @@
         }
       }
     },
+    "/v1/workshops/{id}/approve": {
+      "post": {
+        "operationId": "approve",
+        "summary": "Approve one pending access request",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approval"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The visitor approved this request.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Private"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/NoSniff"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "approved"
+                  ],
+                  "properties": {
+                    "approved": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "411": {
+            "$ref": "#/components/responses/Error411"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "approvePreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
+      }
+    },
     "/v1/workshops/{id}/takeback": {
       "post": {
         "operationId": "take_back",
@@ -1014,6 +1137,7 @@
           "name": {
             "type": "string",
             "enum": [
+              "access.requested",
               "card.fetching",
               "card.made",
               "card.none_unsent",
@@ -1062,6 +1186,19 @@
         "required": [
           "error",
           "fix"
+        ],
+        "additionalProperties": false
+      },
+      "Approval": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$"
+          }
+        },
+        "required": [
+          "request"
         ],
         "additionalProperties": false
       }
@@ -1128,7 +1265,7 @@
         }
       },
       "Error404": {
-        "description": "Card not released or path unknown.",
+        "description": "Card not released, request unknown or decided, or path unknown.",
         "headers": {
           "Cache-Control": {
             "$ref": "#/components/headers/Private"

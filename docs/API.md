@@ -16,3 +16,14 @@ The API returns a JSON 400 if it cannot read the body within 20 seconds.
 When all 64 request threads are busy, it returns 503 with `Retry-After`.
 
 The service must keep the event log and sequence numbers to support resume after a restart.
+
+## Approve a helper
+
+Show the visitor each `access.requested` draft. When they approve it, send
+`POST /v1/workshops/{id}/approve` with the workshop bearer token and
+`Content-Type: application/json`. Send only `{"request":"<id>"}`. Copy the
+request ID from the event. It must match `^[A-Za-z0-9_-]{8,64}$`.
+
+Success returns 200 and `{"approved":true}`. An unknown or decided request
+returns 404 with `error` set to `request`. A wrong workshop state returns 409.
+A token for a different workshop returns 403. The page can preflight with OPTIONS.

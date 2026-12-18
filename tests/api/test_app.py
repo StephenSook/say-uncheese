@@ -25,6 +25,7 @@ ORIGIN = "https://page.invalid:8443"
 PRIVATE = [
     ("POST", "/picture"),
     ("POST", "/grant"),
+    ("POST", "/approve"),
     ("POST", "/takeback"),
     ("GET", "/events"),
     ("GET", "/receipt"),
@@ -317,13 +318,14 @@ def test_third_decode_busy(app):
         ORIGIN + ".invalid",
     ],
 )
-def test_cors(app, origin):
+@pytest.mark.parametrize("suffix", ["/grant", "/approve"])
+def test_cors(app, origin, suffix):
     base = ROOT + "/" + "x" * 16
     allowed = origin == ORIGIN
     headers, _ = call(
         app,
         "OPTIONS",
-        base + "/grant",
+        base + suffix,
         204 if allowed else 403,
         HTTP_ORIGIN=origin,
         HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
@@ -647,3 +649,27 @@ def test_large_picture_loopback(app):
         finally:
             server.shutdown()
             worker.result(timeout=5)
+
+
+def test_approve(app):
+    base, auth = workshop(app)
+    path = base + "/approve"
+    app.service.approve = Mock(return_value={"approved": True})
+    for value in [None, 12345678, "x" * 7, "a" * 65, "abcdefgh\n", "abc/defg"]:
+        call(app, "POST", path, 400, auth=auth, body=json.dumps({"request": value}).encode())
+    for invalid in [b"", b"{}", b'{"request":"abcd1234","extra":0}']:
+        call(app, "POST", path, 400, auth=auth, body=invalid)
+    app.service.approve.assert_not_called()
+    for value in ["aA0-_abc", "x" * 64]:
+        body = json.dumps({"request": value}).encode()
+        headers, data = call(app, "POST", path, auth=auth, body=body, HTTP_ORIGIN=ORIGIN)
+        assert headers["Access-Control-Allow-Origin"] == ORIGIN
+        assert data == {"approved": True}
+        app.service.approve.assert_called_with(base.split("/")[-1], value)
+
+    from services.api.service import UnknownRequest, WrongState
+
+    app.service.approve.side_effect = UnknownRequest
+    assert call(app, "POST", path, 404, auth=auth, body=body)[1]["error"] == "request"
+    app.service.approve.side_effect = WrongState
+    call(app, "POST", path, 409, auth=auth, body=body)

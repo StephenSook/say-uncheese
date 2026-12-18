@@ -9,6 +9,7 @@ from threading import Condition
 EVENT_NAMES = frozenset(
     {
         "workshop.ready",
+        "access.requested",
         "grant.loaded",
         "card.queued",
         "card.fetching",
