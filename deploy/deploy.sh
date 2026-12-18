@@ -28,7 +28,40 @@ check_release() {
 
 swap() {
   ln -sfn "$1" "$prefix/.$2.new" || return 1
-  mv -T "$prefix/.$2.new" "$prefix/$2"
+  mv -T "$prefix/.$2.new" "$prefix/$2" && return 0
+  rm -f "$prefix/.$2.new"
+  return 1
+}
+
+restore_link() {
+  if [ -z "$1" ]; then
+    rm -f "$prefix/$2"
+  elif [ "$(readlink "$prefix/$2")" != "$1" ]; then
+    swap "$1" "$2"
+  fi
+}
+
+promote() {
+  if [ "$1" = rollback ]; then
+    swap "$release" good || return 1
+    rm -f "$previous"
+    return
+  fi
+  # A new good link needs a hostname. Keep an existing one until both swaps succeed.
+  if [ ! -f "$release.host" ]; then
+    mv -T "$stage.host" "$release.host" || return 1
+  fi
+  if [ "$old" != "$release" ]; then
+    if [ -z "$old" ]; then
+      rm -f "$previous" || return 1
+    else
+      swap "$old" previous || return 1
+    fi
+    swap "$release" good || return 1
+  fi
+  if [ -f "$stage.host" ]; then
+    mv -T "$stage.host" "$release.host"
+  fi
 }
 
 activate() {
@@ -54,6 +87,11 @@ activate() {
 }
 
 old=
+old_previous=
+legacy=
+if [ -L "$previous" ]; then
+  old_previous=$(readlink "$previous")
+fi
 if [ -L "$good" ]; then
   old=$(readlink "$good")
   check_release "$old"
@@ -89,8 +127,9 @@ if [ "$1" = deploy ]; then
     check_release "$(readlink "$app")"
   elif [ -e "$app" ]; then
     # The original copy has no SHA. Preserve it on the first migration.
-    [ ! -e "$prefix/app.before-releases" ] || fail "legacy backup already exists"
-    mv -T "$app" "$prefix/app.before-releases"
+    legacy=$prefix/app.before-releases
+    [ ! -e "$legacy" ] && [ ! -L "$legacy" ] || fail "legacy backup already exists"
+    mv -T "$app" "$legacy"
   fi
 else
   [ -L "$previous" ] || fail "no previous release"
@@ -100,27 +139,36 @@ else
   host=$(cat "$release.host")
 fi
 
-if ! activate "$release" "$host"; then
-  [ -n "$old" ] || fail "$1 $sha failed, no good release to restore"
-  if activate "$old" "$old_host"; then
-    fail "$1 $sha failed, reverted to ${old##*/}"
+error="$1 $sha failed"
+history_ok=yes
+if activate "$release" "$host"; then
+  if promote "$1"; then
+    exit 0
   fi
-  fail "$1 $sha failed, REVERT FAILED for ${old##*/}"
+  error="$1 $sha promotion failed"
+  restore_link "$old" good || history_ok=no
+  restore_link "$old_previous" previous || history_ok=no
 fi
 
-if [ "$1" = deploy ]; then
-  mv -T "$stage.host" "$release.host"
-  if [ -z "$old" ]; then
-    # Discard any unverified rollback link left by an older deploy script.
-    rm -f "$previous"
-  elif [ "$old" != "$release" ]; then
-    swap "$old" previous
+if [ -n "$old" ]; then
+  if activate "$old" "$old_host" && [ "$history_ok" = yes ]; then
+    fail "$error, reverted to ${old##*/}"
   fi
-  swap "$release" good
-else
-  swap "$release" good
-  rm -f "$previous"
+  fail "$error, REVERT FAILED for ${old##*/}"
 fi
+
+# There is no verified release yet. Only restore a directory moved by this run.
+rm -f "$app" || fail "$error, REVERT FAILED removing app"
+if [ -n "$legacy" ]; then
+  mv -T "$legacy" "$app" || fail "$error, REVERT FAILED restoring legacy app"
+  systemctl restart say-uncheese-picture.service say-uncheese-background.service ||
+    fail "$error, REVERT FAILED restarting legacy services"
+  error="$error, restored legacy app"
+else
+  error="$error, removed failed app link"
+fi
+[ "$history_ok" = yes ] || fail "$error, REVERT FAILED restoring history"
+fail "$error"
 REMOTE
   if [ "$status" -eq 75 ]; then
     echo "worker: another deploy holds the lock" >&2

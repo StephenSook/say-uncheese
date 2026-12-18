@@ -277,6 +277,26 @@ def test_failed_provision(worker):
     assert (w.prefix / "good").readlink().name == w.fourth
 
 
+@pytest.mark.parametrize("script", ["deploy.sh", "rollback.sh"])
+def test_failed_promotion(worker, script):
+    w = worker
+    for sha in (w.first, w.second):
+        assert w.run(sha).returncode == 0
+    args = [w.third] if script == "deploy.sh" else []
+    before = len(w.events())
+    result = w.run(*args, script=script, FAIL_SWAP="good", VM_HOST="other.invalid")
+    assert result.returncode != 0
+    actions = w.events()[before:]
+    assert f"mv -T {w.prefix}/.good.new {w.prefix}/good" in actions
+    if args:
+        assert f"mv -T {w.prefix}/.previous.new {w.prefix}/previous" in actions
+    assert (w.prefix / "app").readlink().name == w.second
+    assert (w.prefix / "good").readlink().name == w.second
+    assert (w.prefix / "previous").readlink().name == w.first
+    assert (w.vm / "served").read_text().strip() == w.second
+    assert "promotion failed" in result.stderr and f"reverted to {w.second}" in result.stderr
+
+
 def test_previous_ignores_interrupted_switch(worker):
     for sha in (worker.first, worker.second):
         assert worker.run(sha).returncode == 0
@@ -288,10 +308,26 @@ def test_previous_ignores_interrupted_switch(worker):
     assert (worker.prefix / "previous").readlink().name == worker.second
 
 
-def test_first_deploy_fails(worker):
-    result = worker.run(worker.first, FAIL_PROVISION="first")
+@pytest.mark.parametrize("problem", [{"FAIL_PROVISION": "first"}, {"FAIL_SWAP": "good"}])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_first_deploy_fails(worker, legacy, problem):
+    app = worker.prefix / "app"
+    if legacy:
+        app.mkdir(parents=True)
+        (app / "legacy").write_text("original")
+    result = worker.run(worker.first, **problem)
     assert result.returncode != 0 and worker.first in result.stderr
     assert not (worker.prefix / "good").is_symlink()
+    assert not app.is_symlink()
+    assert not (worker.prefix / "app.before-releases").exists()
+    if legacy:
+        assert (app / "legacy").read_text() == "original"
+        assert worker.events()[-1] == (
+            "systemctl restart say-uncheese-picture.service say-uncheese-background.service"
+        )
+        assert (worker.vm / "served").read_text() == "original"
+    else:
+        assert not app.exists()
     assert worker.run(worker.second).returncode == 0
     assert not (worker.prefix / "previous").is_symlink()
 
@@ -302,6 +338,7 @@ def test_revert_failed(worker, problem):
     result = worker.run(worker.second, NO_RESTART="second", **problem)
     assert result.returncode != 0 and "REVERT FAILED" in result.stderr
     assert worker.first in result.stderr and worker.second in result.stderr
+    assert (worker.prefix / "app").readlink().name == worker.first
     assert (worker.prefix / "good").readlink().name == worker.first
     assert not (worker.prefix / "previous").is_symlink()
 
@@ -376,15 +413,37 @@ def test_no_previous(worker):
     assert result.returncode != 0 and "previous" in result.stderr
 
 
+def test_rollback_keeps_hostname_after_failed_redeploy(worker):
+    assert worker.run(worker.first, VM_HOST="prior.invalid").returncode == 0
+    assert worker.run(worker.second).returncode == 0
+    result = worker.run(worker.first, VM_HOST="changed.invalid", FAIL_SWAP="good")
+    assert result.returncode != 0 and "promotion failed" in result.stderr
+    before = len(worker.events())
+    assert worker.run(script="rollback.sh").returncode == 0
+    assert "provision first prior.invalid" in worker.events()[before:]
+
+
 @pytest.mark.parametrize("problem", [{"STALE": "8090"}, {"DOWN": "8092"}])
 def test_rollback_requires_both_versions(worker, problem):
-    for sha in (worker.first, worker.second):
-        result = worker.run(sha)
-        assert result.returncode == 0, result.stderr
-    result = worker.run(script="rollback.sh", **problem)
-    assert result.returncode != 0 and "/version" in result.stderr
+    assert worker.run(worker.first, VM_HOST="prior.invalid").returncode == 0
+    assert worker.run(worker.second, VM_HOST="saved.invalid").returncode == 0
+    before = len(worker.events())
+    result = worker.run(script="rollback.sh", FAULT_SHA=worker.first, **problem)
+    [port] = problem.values()
+    assert result.returncode != 0
+    assert f":{port}/version did not serve {worker.first}" in result.stderr
+    assert f"reverted to {worker.second}" in result.stderr
+    assert (worker.prefix / "app").readlink().name == worker.second
+    assert (worker.vm / "served").read_text().strip() == worker.second
     assert (worker.prefix / "good").readlink().name == worker.second
     assert (worker.prefix / "previous").readlink().name == worker.first
+    actions = worker.events()[before:]
+    assert "provision first prior.invalid" in actions
+    assert actions[-3:] == [
+        "provision second saved.invalid",
+        "probe http://127.0.0.1:8090/version",
+        "probe http://127.0.0.1:8092/version",
+    ]
 
 
 @pytest.mark.parametrize("linked", [True, False])

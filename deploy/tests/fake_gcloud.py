@@ -56,17 +56,22 @@ ln() { echo "ln $*" >> events; command ln "$@"; }
 mv() {
     echo "mv $*" >> events
     [ "$1" = -T ] || exit 2
+    if [ "$3" = "$prefix/${FAIL_SWAP:-none}" ]; then return 1; fi
     python3 -B -c 'import os,sys; os.replace(*sys.argv[1:])' "$2" "$3"
 }
 chown() { echo "chown $*" >> events; }
 sha256sum() { shasum -a 256 "$@"; }
 systemctl() {
     echo "systemctl $*" >> events
-    if [ "$1" = restart ]; then cat prefix/app/RELEASE > served; fi
+    if [ "$1" = restart ]; then cat prefix/app/legacy > served; fi
 }
 sleep() { :; }
 curl() {
     echo "probe ${!#}" >> events
+    if [ -n "${FAULT_SHA:-}" ] && [ "$(<prefix/app/RELEASE)" != "$FAULT_SHA" ]; then
+        cat served
+        return
+    fi
     case "${!#}" in
         *:"${DOWN:-none}"/*) return 7 ;;
         *:"${STALE:-none}"/*) echo unknown ;;
