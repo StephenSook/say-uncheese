@@ -188,8 +188,9 @@ def test_live_ledger_and_log(client, state):
     ):
         assert datetime.fromisoformat(row.pop("time")).tzinfo
         assert DECISION_ID.fullmatch(row.pop("decision_id"))
-        kind = "observe" if decision == "observe" else "validate"
-        assert row.pop("binding_id") == f"{kind}-UpdateConfig"
+        # Only binding ids from our own manifest reach the log.
+        expected = None if decision == "observe" else "validate-UpdateConfig"
+        assert row.pop("binding_id") == expected
         assert row == {
             "method": "UpdateConfig",
             "decision": decision,
@@ -712,8 +713,22 @@ def test_decision_id_joins_gateway_log(client, state):
     assert [row["binding_id"] for row in rows] == [
         "validate-UpdateConfig",
         "validate-UpdateConfig",
-        "observe-UpdateConfig",
+        None,
     ]
+
+
+def test_unknown_binding_id_is_not_logged(client, state):
+    req = pb.InterceptorEvaluation(
+        service=SERVICE,
+        method="UpdateConfig",
+        interceptor_name="withdrawal-guard",
+        binding_id="validate-UpdateConfig token=s3cret",
+    )
+    req.validate.proposed_operation.update(MessageToDict(update(network())))
+    assert client.Evaluate(req).allowed
+    log = (state.parent / "decisions.jsonl").read_text()
+    assert "s3cret" not in log
+    assert json.loads(log)["binding_id"] is None
 
 
 def test_decision_id_failure_aborts_rpc(client, monkeypatch):

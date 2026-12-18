@@ -28,6 +28,13 @@ def service_for(method):
     return "openshell.v1.SandboxUpdates" if method == "UpdateSandbox" else "openshell.v1.OpenShell"
 
 
+def binding_id(method):
+    return f"validate-{method}"
+
+
+KNOWN_BINDINGS = frozenset(binding_id(method) for method in matching.REQUESTS)
+
+
 class Guard(rpc.GatewayInterceptorServicer):
     def __init__(self, state, reader=None, policy_probe=None):
         self.state = state
@@ -54,7 +61,7 @@ class Guard(rpc.GatewayInterceptorServicer):
         meta.required_capabilities.append(CAPABILITY)
         for method in matching.REQUESTS:
             manifest.bindings.add(
-                id=f"validate-{method}",
+                id=binding_id(method),
                 selector=pb.InterceptorSelector(rpc=f"{service_for(method)}/{method}"),
                 phases=[pb.GATEWAY_INTERCEPTOR_PHASE_VALIDATE],
                 failure_policy="fail_closed",
@@ -95,7 +102,10 @@ class Guard(rpc.GatewayInterceptorServicer):
                 record = {
                     "time": datetime.now(UTC).isoformat(),
                     "decision_id": decision_id,
-                    "binding_id": request.binding_id or None,
+                    # Log only ids from our own manifest, never other request text.
+                    "binding_id": (
+                        request.binding_id if request.binding_id in KNOWN_BINDINGS else None
+                    ),
                     "method": method,
                     "phase": phase,
                     "decision": decision,
