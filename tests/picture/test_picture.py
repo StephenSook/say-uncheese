@@ -2,7 +2,7 @@ import secrets
 
 import pytest
 
-from services.picture.server import PictureApp
+from services.picture.server import PictureApp, _Download
 from tests.picture.wsgi import ASSET, SECOND, counters, paused_download, request
 
 
@@ -69,6 +69,17 @@ def test_admin_required_and_private(tmp_path, admin, action, method, monkeypatch
     assert not leaked
 
 
+def completed(requests, size):
+    return {
+        "requests": requests,
+        "bytes_sent": size,
+        "completed": requests,
+        "closed_client": 0,
+        "closed_server": 0,
+        "closed_first": "none",
+    }
+
+
 def test_counts_by_asset_and_helper(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"abc")
@@ -77,12 +88,10 @@ def test_counts_by_asset_and_helper(tmp_path, admin):
         assert b"".join(request(app, f"/p/{ASSET}", helper=helper)) == b"abc"
     assert b"".join(request(app, f"/p/{SECOND}", helper="a")) == b"de"
     assert counters(app, admin)["helpers"] == {
-        "a": {"requests": 2, "bytes_sent": 6, "completed": 2, "closed_first": "none"},
-        "b": {"requests": 1, "bytes_sent": 3, "completed": 1, "closed_first": "none"},
+        "a": completed(2, 6),
+        "b": completed(1, 3),
     }
-    assert counters(app, admin, SECOND)["helpers"] == {
-        "a": {"requests": 1, "bytes_sent": 2, "completed": 1, "closed_first": "none"}
-    }
+    assert counters(app, admin, SECOND)["helpers"] == {"a": completed(1, 2)}
 
 
 def test_fold_helpers_per_asset(tmp_path, admin):
@@ -95,12 +104,7 @@ def test_fold_helpers_per_asset(tmp_path, admin):
     report = counters(app, admin)
     assert set(report["helpers"]) == {*first, "other"}
     assert report["helpers"]["h0"]["requests"] == 2
-    assert report["helpers"]["other"] == {
-        "requests": 3,
-        "bytes_sent": 9,
-        "completed": 3,
-        "closed_first": "none",
-    }
+    assert report["helpers"]["other"] == completed(3, 9)
     assert report["folded_ids"] == 2
     request(app, f"/p/{SECOND}", helper="extra")
     second = counters(app, admin, SECOND)
@@ -156,7 +160,7 @@ def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
     stream.close()
     row = counters(app, admin)["helpers"]["elf"]
     assert row["closed_first"] != "server"
-    assert row == {"requests": 1, "bytes_sent": 5, "completed": 1, "closed_first": "none"}
+    assert row == completed(1, 5)
 
 
 @pytest.mark.parametrize("chunks", [0, 1, 2])
@@ -180,6 +184,8 @@ def test_close_at_chunk_boundary(tmp_path, admin, chunks):
         "requests": 1,
         "bytes_sent": chunks * 2,
         "completed": int(chunks == 2),
+        "closed_client": int(chunks < 2),
+        "closed_server": 0,
         "closed_first": "client" if chunks < 2 else "none",
     }
 
@@ -226,6 +232,8 @@ def test_failed_final_write_does_not_count(tmp_path, admin):
         "requests": 1,
         "bytes_sent": 2,
         "completed": 0,
+        "closed_client": 1,
+        "closed_server": 0,
         "closed_first": "client",
     }
 
@@ -240,12 +248,7 @@ def test_empty_body_completes_once(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"")
     assert request(app, f"/p/{ASSET}", helper="elf") == []
-    assert counters(app, admin)["helpers"]["elf"] == {
-        "requests": 1,
-        "bytes_sent": 0,
-        "completed": 1,
-        "closed_first": "none",
-    }
+    assert counters(app, admin)["helpers"]["elf"] == completed(1, 0)
 
 
 def test_admin_credential_cannot_be_recorded_as_helper(tmp_path, admin):
@@ -265,7 +268,10 @@ def test_local_write_error_is_not_a_client_cut(tmp_path, admin):
     env = {"REQUEST_METHOD": "GET", "PATH_INFO": f"/p/{ASSET}", "HTTP_X_HELPER_ID": "elf"}
     with pytest.raises(RuntimeError, match="local writer failed"):
         app(env, lambda status, headers: fail)
-    assert counters(app, admin)["helpers"]["elf"]["closed_first"] == "server"
+    row = counters(app, admin)["helpers"]["elf"]
+    assert row["closed_first"] == "server"
+    assert row["closed_server"] == 1
+    assert row["closed_client"] == 0
 
 
 def test_only_count_returned_writes(tmp_path, admin):
@@ -315,5 +321,46 @@ def test_first_close_survives_retry(tmp_path, admin, first, later, reason):
         "requests": 2,
         "bytes_sent": 5 if later is None else 4,
         "completed": int(later is None),
+        "closed_client": 1,
+        "closed_server": int(later is not None),
         "closed_first": reason,
     }
+
+
+def test_two_open_downloads_close_once_each(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"abc")
+    with app.lock:
+        counts = app.counts[ASSET].row("elf")
+        first = _Download(app, b"abc", counts)
+        second = _Download(app, b"abc", counts)
+
+    def still_open():
+        row = counters(app, admin)["helpers"]["elf"]
+        return row["requests"] - row["completed"] - row["closed_client"] - row["closed_server"]
+
+    assert still_open() == 2
+    first.close()
+    first.close("server")
+    assert still_open() == 1
+    second.close()
+    assert still_open() == 0
+    row = counters(app, admin)["helpers"]["elf"]
+    assert row["closed_client"] == 2
+    assert row["closed_server"] == 0
+    assert row["closed_first"] == "client"
+
+
+def test_start_response_failure_closes_admitted_download(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"abc")
+
+    def fail(status, headers):
+        raise RuntimeError("cannot start response")
+
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": f"/p/{ASSET}", "HTTP_X_HELPER_ID": "elf"}
+    with pytest.raises(RuntimeError, match="cannot start"):
+        app(env, fail)
+    row = counters(app, admin)["helpers"]["elf"]
+    assert row["closed_first"] == "server"
+    assert row["closed_server"] == row["requests"] == 1

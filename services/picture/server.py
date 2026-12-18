@@ -44,6 +44,8 @@ class _Counts:
     requests: int = 0
     bytes_sent: int = 0
     completed: int = 0
+    closed_client: int = 0
+    closed_server: int = 0
     closed_first: str = "none"
 
 
@@ -104,15 +106,16 @@ class _Download:
             time.sleep(self.origin.delay)
         chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
         write(chunk)
-        self.offset += len(chunk)
         with self.origin.lock:
+            self.offset += len(chunk)
             self.counts.bytes_sent += len(chunk)
             if self.offset == len(self.data):
                 self.counts.completed += 1
 
-    def write_to(self, write):
+    def send(self, start_response):
         # wsgiref can fail on the last write. Count only writes that returned.
         try:
+            write = start_response("200 OK", _headers(len(self.data), "application/octet-stream"))
             while self.offset < len(self.data):
                 self._deliver(write)
         except ConnectionError:
@@ -123,12 +126,16 @@ class _Download:
             raise
 
     def close(self, reason="client"):
-        if self.offset < len(self.data):
-            with self.origin.lock:
+        with self.origin.lock:
+            if self.offset < len(self.data):
+                if reason == "client":
+                    self.counts.closed_client += 1
+                else:
+                    self.counts.closed_server += 1
                 if self.counts.closed_first == "none":
                     self.counts.closed_first = reason
-        self.data = b""
-        self.offset = 0
+            self.data = b""
+            self.offset = 0
 
 
 class Origin:
@@ -248,8 +255,7 @@ class Origin:
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
             stream = _Download(self, data, self.counts[asset_id].row(helper))
-        write = start_response("200 OK", _headers(len(data), "application/octet-stream"))
-        stream.write_to(write)
+        stream.send(start_response)
         return []
 
     def serve(self, host, port):
