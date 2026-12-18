@@ -32,5 +32,6 @@ If the command names a bad field, apply its fix and try again.
 | INTAKE_REFUSED | The host rejected the card request. Check the allowed recipe and job with the host. |
 | INTAKE_FAILED | The host did not confirm the card. Check the job before retrying to avoid a duplicate. |
 | WORKER_MISSING | The worker is absent. Ask the operator to install it in the sandbox. |
+| WORKER_FAILED | The worker did not finish normally. Check the job before retrying to avoid a duplicate. |
 
 A rebuild needs no picture. Never try to recover a withdrawn photo.

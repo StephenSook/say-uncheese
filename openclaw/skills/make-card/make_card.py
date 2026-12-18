@@ -37,10 +37,17 @@ def main(args):
         return refuse("--recipe", "Choose one of " + ", ".join(RECIPES) + ".")
 
     try:
-        result = subprocess.run([WORKER, job, recipe], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [WORKER, job, recipe], capture_output=True, text=True, check=False, timeout=120
+        )
     except FileNotFoundError:
         print("WORKER_MISSING")
         return 127
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is None or result.returncode < 0 or not result.stdout.strip():
+        print("WORKER_FAILED")
+        return 1
     print(result.stdout.strip())
     return result.returncode
 

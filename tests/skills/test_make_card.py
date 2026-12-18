@@ -105,5 +105,37 @@ def test_missing_worker(main, monkeypatch, tmp_path, capsys, job, recipe):
 
 def test_skill_explains_results():
     guide = (SKILL / "SKILL.md").read_text()
-    for word in [*WORDS, "WORKER_MISSING", "openshell-request-access", *TEMPLATES]:
+    for word in [*WORDS, "WORKER_MISSING", "WORKER_FAILED", "openshell-request-access", *TEMPLATES]:
         assert word in guide
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        PermissionError(),
+        OSError(),
+        subprocess.TimeoutExpired("worker", 120),
+        subprocess.CompletedProcess([], 0, ""),
+        subprocess.CompletedProcess([], 0, "  \n"),
+        subprocess.CompletedProcess([], -9, "CARD_READY\n"),
+    ],
+    ids=["permission", "os-error", "timeout", "empty", "blank", "signal"],
+)
+def test_worker_failed(main, monkeypatch, capsys, outcome):
+    def run(*args, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) != 0
+    assert capsys.readouterr() == ("WORKER_FAILED\n", "")
+
+
+def test_worker_timeout(main, monkeypatch):
+    def run(*args, **kwargs):
+        assert kwargs.get("timeout") == 120
+        return subprocess.CompletedProcess([], 0, "CARD_READY\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) == 0
