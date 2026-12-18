@@ -1014,6 +1014,16 @@ def test_two_identical_loads_after_the_bound_prove_nothing(tmp_path):
     assert facts.fetch(records, **(FETCH | params)).status == "could_not_check"
 
 
+def test_a_denial_under_a_later_policy_is_not_the_withdrawal_refusing(tmp_path):
+    # DENY is at 1797604645178 on the sandbox clock.
+    after_deny = at(OTHER_LOAD, 1797604646000)
+    assert facts.fetch(attempt(tmp_path, LOAD, DENY, after_deny), **FETCH).status == "denied"
+    before_deny = at(OTHER_LOAD, 1797604640000)
+    records = attempt(tmp_path, LOAD, before_deny, DENY)
+    result = facts.fetch(records, **FETCH)
+    assert result.status == "could_not_check" and "deny" not in result.evidence
+
+
 def test_the_newest_load_is_read_on_the_sandbox_clock(tmp_path):
     assert facts.latest_load_ms(attempt(tmp_path, INITIAL, LOAD), HELPER) == LOAD_MS
     assert facts.latest_load_ms(attempt(tmp_path, STALE), HELPER) is None

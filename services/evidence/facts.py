@@ -316,6 +316,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
         return Fact("could_not_check", evidence)
     if not _text(path):
         return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
+    end = _next_load(records, helper_id, evidence["load"])
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
         if _first(row) <= _last(evidence["load"]) or row.get("path", path) != path or _closure(row):
@@ -326,7 +327,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
             return Fact(
                 "not_denied", evidence | {"allow": row, "reason": "OpenShell allowed access"}
             )
-        if row["event"] == "deny" and "unjoined_reason" not in row:
+        # A denial under a later policy says nothing about the withdrawal's load.
+        if row["event"] == "deny" and "unjoined_reason" not in row and _last(row) < end:
             evidence["deny"] = row
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})
