@@ -178,6 +178,11 @@ class Quarantine(Protocol):
 
 
 class Facts(Protocol):
+    def before_push(self, helper: HelperBinding) -> None:
+        """Read what must be read after the origin closed to new requests and before the
+        policy push: the origin's counters for this helper, so the cut can be told apart
+        from a download that had already ended."""
+
     def cut(self, helper: HelperBinding) -> Observation: ...
     def denial(self, helper: HelperBinding) -> tuple[Observation, Observation]: ...
     def rebuild(self, helper: HelperBinding) -> Observation: ...
@@ -778,6 +783,8 @@ class TakeBack:
         if not rules:
             self._event("takeback.superseded")
             return "superseded", []
+        for b in binds:
+            self.facts.before_push(b.binding)
         clean = [self._cut(b, rules) for b in binds]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()

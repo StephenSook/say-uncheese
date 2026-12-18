@@ -84,6 +84,9 @@ class FakeFacts:
         self.log = log
         self.cut_ok, self.fetch, self.regrant, self.rebuilt = cut, fetch, regrant, rebuilt
 
+    def before_push(self, helper):
+        self.log.append(("fact.before_push", helper.helper_id))
+
     def cut(self, helper):
         self.log.append(("fact.cut", helper.helper_id))
         if self.cut_ok:
@@ -1928,3 +1931,23 @@ def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkey
     assert report.status == "incomplete"
     assert ("origin.purge", ORIGIN) not in log
     assert any(e.get("reason") == "out of time" for e in report.events)
+
+
+def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path, ledger):
+    hs = helpers(tmp_path, 2)
+    log = []
+    policies = FakePolicies([h.sandbox for h in hs])
+
+    class Ordered(FakeFacts):
+        def before_push(self, helper):
+            self.log.append(("fact.before_push", helper.helper_id, len(policies.pushes)))
+
+    run, _, _ = make(tmp_path, ledger, hs, facts=Ordered(log), policies=policies)
+    run.picture.log = log  # one shared log for the origin and the facts
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    closed = log.index(("origin.takeback", ORIGIN))
+    reads = [i for i, row in enumerate(log) if row[0] == "fact.before_push"]
+    assert [log[i][1] for i in reads] == [h.helper_id for h in hs]
+    assert all(i > closed for i in reads)
+    assert all(log[i][2] == 0 for i in reads)  # no helper had been pushed yet
