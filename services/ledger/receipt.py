@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+RELEASE_PROTOCOL = "host-render-v2"
+
 
 def _replacements(db, rev):
     # Count retired jobs separately. A missing replacement must fail the receipt.
@@ -9,8 +11,8 @@ def _replacements(db, rev):
         "SELECT COUNT(*) FROM events WHERE kind='supersede' AND revision=?", (rev,)
     ).fetchone()[0]
     rows = []
-    for old, new, stage, sent, check, broken in db.execute(
-        """SELECT v.replaces,v.id,v.state,e.revision,v.release_check,f.version_id
+    for old, new, stage, sent, check, protocol, broken in db.execute(
+        """SELECT v.replaces,v.id,v.state,e.revision,v.release_check,v.release_protocol,f.version_id
            FROM versions v
            LEFT JOIN events e ON e.version=v.id AND e.kind='send'
            LEFT JOIN failed_builds f ON f.version_id=v.id
@@ -19,10 +21,10 @@ def _replacements(db, rev):
     ):
         if (stage == "sent") != (sent is not None):
             raise RuntimeError("Withdrawal accounting found an inconsistent send")
-        if stage == "superseded" or broken is not None or check == 0:
+        if sent is not None and check == 1:
+            status = "passed" if protocol == RELEASE_PROTOCOL else "unverified"
+        elif stage == "superseded" or broken is not None or check == 0:
             status = "failed"
-        elif sent is not None and check == 1:
-            status = "passed"
         else:
             status = "pending"
         rows.append(
@@ -37,9 +39,18 @@ def _replacements(db, rev):
         )
     counts = Counter(row["status"] for row in rows)
     passed, failed, pending = counts["passed"], counts["failed"], counts["pending"]
-    if passed + failed + pending != total:
+    unverified = counts["unverified"]
+    if passed + failed + pending + unverified != total:
         raise RuntimeError("Withdrawal accounting does not cover every superseded version")
-    return dict(N=total, K=passed, failed=failed, F=failed, pending=pending, rows=rows)
+    return dict(
+        N=total,
+        K=passed,
+        failed=failed,
+        F=failed,
+        pending=pending,
+        unverified=unverified,
+        rows=rows,
+    )
 
 
 def _snapshots(db, asset_id, rev, withdrawal_seq):

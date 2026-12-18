@@ -4,9 +4,10 @@ After=network.target
 
 [Service]
 User=uncheese-background
+Environment="BACKGROUND_DELAY=0.5" "BACKGROUND_CHUNK_SIZE=2048" "BACKGROUND_MAX_TRANSFER_SECONDS=20"
 EnvironmentFile=/etc/say-uncheese/background.env
 WorkingDirectory=/opt/say-uncheese/app
-ExecStart=/usr/bin/python3 -B -m services.background serve --root /opt/say-uncheese/state/background --host 127.0.0.1 --port 8092
+ExecStart=/usr/bin/python3 -B -m services.background serve --root /opt/say-uncheese/state/background --host 127.0.0.1 --port 8092 --delay ${BACKGROUND_DELAY} --chunk-size ${BACKGROUND_CHUNK_SIZE} --max-transfer-seconds ${BACKGROUND_MAX_TRANSFER_SECONDS}
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

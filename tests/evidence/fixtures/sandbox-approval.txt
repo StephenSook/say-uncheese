@@ -1,0 +1,1 @@
+[1797604649.502] [sandbox] [OCSF ] [ocsf] CONFIG:APPROVED [INFO] chunk:bc305f93-c509-4876-8cec-178ed5051ebf approved on pictures.example.test:443 [GET /p/fixture_000000000000000000000000] by /usr/local/libexec/say-uncheese/card-worker [chunk_id:bc305f93-c509-4876-8cec-178ed5051ebf]

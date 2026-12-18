@@ -4,10 +4,13 @@ send() provides at-most-once delivery. The release transaction clears the bytes.
 A crash between commit and return loses that delivery. A retry cannot send it twice.
 """
 
+import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
@@ -53,8 +56,20 @@ def _version_id(value):
         raise ValueError("version_id must be a plain int")
 
 
+def _host_render(recipe, staged, asset):
+    from services.renderer_py import render, verify
+
+    verdict = verify.verify(staged, render.manifest(recipe, staged), [asset])
+    if not verdict.ok:
+        raise Denied(verdict.check)
+    if verdict.release_png != render.render(recipe):
+        raise Denied("Clean reference changed")
+    return verdict.release_png
+
+
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, verify_release: Callable[[dict, bytes], bytes] | None = None):
+        self._verify_release = verify_release
         if not path or str(path) == ":memory:":
             raise ValueError("Expected a private workshop file")
         try:
@@ -69,9 +84,26 @@ class Ledger:
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript(SCHEMA)
+            self._migrate_release_protocol()
         except BaseException:
             self.close()
             raise
+
+    def _migrate_release_protocol(self):
+        # CREATE TABLE IF NOT EXISTS leaves older tables untouched.
+        def missing():
+            return not self.db.execute(
+                "SELECT 1 FROM pragma_table_info('versions') WHERE name='release_protocol'"
+            ).fetchone()
+
+        if missing():
+            with self._write():
+                if missing():  # Another opener may have upgraded the file.
+                    self.db.execute(
+                        """ALTER TABLE versions ADD COLUMN release_protocol TEXT CHECK (
+                               release_protocol IS NULL OR (release_check IS 1 AND state='sent')
+                           )"""
+                    )
 
     def close(self):
         self.db.close()
@@ -135,10 +167,31 @@ class Ledger:
         return withdrawn_rules.list_withdrawn(self.db)
 
     def _record(self, version, kind, rev):
-        self.db.execute(
+        return self.db.execute(
             "INSERT INTO events(version,kind,revision) VALUES(?,?,?)",
             (version, kind, rev),
-        )
+        ).lastrowid
+
+    def pinned_recipe(self, card, asset_id) -> str | None:
+        row = self.db.execute(
+            "SELECT recipe FROM clean_recipes WHERE card=? AND asset=?", (card, _asset(asset_id))
+        ).fetchone()
+        return row[0] if row else None
+
+    def pin_recipe(self, card, asset_id, recipe_json: str) -> None:
+        """Save one immutable recipe before the first consent event for this asset."""
+        if type(recipe_json) is not str:
+            raise ValueError("Expected recipe text")
+        with self._write():
+            saved = self.pinned_recipe(card, asset_id)
+            if saved == recipe_json:
+                return
+            if saved is not None or self._consent(asset_id) is not None:
+                raise Denied("Save the clean recipe before granting access")
+            self.db.execute(
+                "INSERT INTO clean_recipes(card,asset,recipe) VALUES(?,?,?)",
+                (card, asset_id, recipe_json),
+            )
 
     def manifest(self, version):
         _version_id(version)
@@ -249,7 +302,7 @@ class Ledger:
     def _check(self, version, stage):
         # Fail closed if a grant is absent, withdrawn or replaced.
         row = self.db.execute(
-            """SELECT candidate,digest FROM versions WHERE id=? AND state=?
+            """SELECT candidate,digest,replaces FROM versions WHERE id=? AND state=?
                AND NOT EXISTS (
                    SELECT 1 FROM dependencies d
                    LEFT JOIN current_consent c ON c.asset=d.asset
@@ -292,6 +345,21 @@ class Ledger:
             )
             self._record(version, "render", self.revision)
 
+    def mark_failed(self, version_id):
+        """Count a rejected replacement only while its job is still pending."""
+        if type(version_id) is not int or not 0 < version_id < 2**63:
+            raise Denied("Expected a pending replacement")
+        with self._write():
+            job = self.db.execute(
+                "SELECT 1 FROM jobs WHERE version=? AND replaces IS NOT NULL", (version_id,)
+            ).fetchone()
+            if job is None:
+                raise Denied("Expected a pending replacement")
+            self.db.execute(
+                "INSERT INTO failed_builds(version_id) VALUES(?) ON CONFLICT DO NOTHING",
+                (version_id,),
+            )
+
     def version_digest(self, version):
         """The rendered card's stored SHA-256, or None before render or for an unknown id."""
         if type(version) is not int or not 0 < version < 2**63:
@@ -301,10 +369,23 @@ class Ledger:
 
     @staticmethod
     def _verified(row):
-        data, digest = row
-        if not data or sha256(data).hexdigest() != digest:
+        data, digest, _ = row
+        if not isinstance(data, bytes) or not data or sha256(data).hexdigest() != digest:
             raise Denied("Card digest mismatch")
         return data
+
+    def check_staged(self, version_id, stage, verify) -> str:
+        """Run the trusted verifier again after a restart. Return only the checked digest."""
+        _version_id(version_id)
+        if stage not in ("collect", "deliver"):
+            raise Denied("Expected a staged replacement")
+        row = self._check(version_id, stage)
+        if row[2] is None:
+            raise Denied("Expected a staged replacement")
+        data = self._verified(row)
+        if verify(data) != data:
+            raise Denied("Expected the host encoding")
+        return row[1]
 
     def collect(self, version):
         _version_id(version)
@@ -334,43 +415,108 @@ class Ledger:
             is not None
         )
 
+    def _replacement_digest(self, version_id) -> str | None:
+        """Verify outside the writer lock. Only originals need no recipe."""
+        row = self.db.execute(
+            """SELECT e.asset,r.recipe FROM versions v
+               LEFT JOIN events e ON e.revision=v.withdrawal_revision AND e.kind='withdraw'
+               LEFT JOIN clean_recipes r ON r.card=v.card AND r.asset=e.asset
+               WHERE v.id=? AND v.replaces IS NOT NULL""",
+            (version_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        asset, saved = row
+        if saved is None:
+            raise Denied("Missing clean recipe")
+
+        def verify(staged):
+            try:
+                recipe = json.loads(saved)
+                if not isinstance(recipe, dict):
+                    raise Denied("Invalid clean recipe")
+                if self._verify_release is None:
+                    return _host_render(recipe, staged, asset)
+                return self._verify_release(recipe, staged)
+            except Denied:
+                raise
+            except Exception as exc:
+                raise Denied("Release verification failed") from exc
+
+        return self.check_staged(version_id, "deliver", verify)
+
     def send(self, version_id, fence: Fence) -> bytes:
         """Commit local release once. Return bytes only after the commit."""
         _version_id(version_id)
         _version_id(fence.version_id)
         if fence.version_id != version_id:
             raise Denied("Fence belongs to another version")
+        checked_digest = self._replacement_digest(version_id)
         with self._write():
             self._expect(fence.revision)
             if not self._authorized(fence):
                 raise Denied("No authorization for this version and revision")
-            data = self._verified(self._check(version_id, "deliver"))
+            row = self._check(version_id, "deliver")
+            _, digest, replaces = row
+            data = self._verified(row)
+            if replaces is not None and checked_digest != digest:
+                raise Denied("Replacement digest changed")
+            checked = replaces is not None
             self.db.execute(
-                "UPDATE versions SET state='sent',candidate=NULL WHERE id=?",
-                (version_id,),
+                """UPDATE versions SET state='sent',candidate=NULL,
+                   release_check=?,release_protocol=? WHERE id=?""",
+                (1 if checked else None, receipt.RELEASE_PROTOCOL if checked else None, version_id),
             )
-            self._record(version_id, "send", fence.revision)
+            if checked:
+                self.db.execute("DELETE FROM failed_builds WHERE version_id=?", (version_id,))
+            seq = self._record(version_id, "send", fence.revision)
+            self.db.execute(
+                "INSERT INTO releases(seq,released_at) VALUES(?,?)",
+                (seq, datetime.now(UTC).isoformat()),
+            )
         return data
 
-    def card_state(self, version_id):
-        """Follow replacements for a retired id. Only a direct release is already sent."""
+    def releases(self) -> list[tuple[int, int, str | None]]:
+        """List sends in commit order. Older sends have no recorded UTC time."""
+        return self.db.execute(
+            """SELECT e.version,e.revision,r.released_at
+               FROM events e LEFT JOIN releases r ON r.seq=e.seq
+               WHERE e.kind='send' ORDER BY e.seq"""
+        ).fetchall()
+
+    def _current_card(self, version_id):
         if type(version_id) is not int or not 0 < version_id < 2**63:
-            return "unknown"
-        row = self.db.execute(
+            return None
+        return self.db.execute(
             """WITH RECURSIVE chain(id) AS (
                    SELECT id FROM versions WHERE id=?
                    UNION ALL
                    SELECT v.id FROM versions v JOIN chain ON v.replaces=chain.id
                )
-               SELECT v.id, v.state, v.replaces,
+               SELECT v.id, v.state, v.replaces, v.release_check=1 AND v.release_protocol=?,
                       EXISTS(SELECT 1 FROM dependencies WHERE version=v.id)
                FROM chain JOIN versions v ON v.id=chain.id
                WHERE v.state != 'superseded'""",
-            (version_id,),
+            (version_id, receipt.RELEASE_PROTOCOL),
         ).fetchone()
+
+    def release_state(self, version_id) -> str:
+        """Follow the chain. A rendered replacement still needs a checked send."""
+        row = self._current_card(version_id)
+        if row is not None:
+            _, stage, replaces, checked, _ = row
+            if replaces is not None:
+                return "rebuilt" if stage == "sent" and checked == 1 else "not rebuilt"
+            if stage == "sent":
+                return "already sent"
+        raise Denied("Expected a withdrawn or sent card")
+
+    def card_state(self, version_id):
+        """Follow replacements for a retired id. Only a direct release is already sent."""
+        row = self._current_card(version_id)
         if row is None:
             return "unknown"
-        current, stage, replaces, has_picture = row
+        current, stage, replaces, _, has_picture = row
         if current == version_id and stage == "sent":
             return "already_sent"
         if replaces is not None:
@@ -378,15 +524,17 @@ class Ledger:
         return "has_picture" if has_picture else "untouched"
 
     def record_release_check(self, version_id, passed: bool):
-        """Save the caller's verdict once. A matching retry is harmless."""
+        """Record a failed check on an unchecked legacy send. A retry is harmless."""
         _version_id(version_id)
         if type(passed) is not bool:
             raise ValueError("Expected a boolean release check")
+        if passed:
+            raise Denied("Only send can record a passed check")
         with self._write():
             updated = self.db.execute(
-                """UPDATE versions SET release_check=? WHERE id=? AND state='sent'
-                   AND (release_check IS NULL OR release_check=?)""",
-                (passed, version_id, passed),
+                """UPDATE versions SET release_check=0 WHERE id=? AND state='sent'
+                   AND (release_check IS NULL OR release_check=0)""",
+                (version_id,),
             )
             if not updated.rowcount:
                 raise Denied("Expected a sent version without a conflicting check")
@@ -395,7 +543,7 @@ class Ledger:
         """Read one receipt. F aliases failed, excluding pending work.
 
         S counts prior sends that cannot be recalled. Only replacements enter N.
-        K counts checked successes, so K + failed + pending must equal N.
+        K counts checked successes. K + failed + pending + unverified must equal N.
         """
         rev = withdrawal_revision
         if type(rev) is not int:
