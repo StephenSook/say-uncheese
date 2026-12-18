@@ -306,7 +306,8 @@ class LiveEnvironment:
             def states(helper):
                 nonlocal rebuilt
                 if not rebuilt:
-                    rebuild_after(ledger, asset_id, ledger.revision)
+                    # TakeBack keeps the revision returned by this withdrawal.
+                    rebuild_after(ledger, asset_id, broker.revision)
                     rebuilt = True
                 return {v: ledger.release_state(v) for v in self.versions[helper]}
 

@@ -29,6 +29,7 @@ from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
 from services.workshop.environment import CardRequest, PartialBoot
 from services.workshop.live import LiveEnvironment, LiveSettings
+from services.workshop.live_facts import LiveFacts
 from services.workshop.service import Workshops
 from tests.api.test_images import PNG
 from tests.card_intake.test_server import request
@@ -349,6 +350,36 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
             )
     else:
         assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
+
+
+def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch):
+    env = stack.env
+    helpers = env.boot()
+    job = queue(stack)
+    assert env.make_card(job, lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    rebuild = LiveFacts.rebuild
+    accounting = Ledger.accounting
+    receipts = []
+
+    def grant_then_rebuild(facts, helper):
+        with closing(Ledger(stack.path)) as ledger:
+            ledger.grant(sha256(b"another picture").hexdigest())
+        return rebuild(facts, helper)
+
+    def read(ledger, asset, revision):
+        receipts.append(revision)
+        return accounting(ledger, asset, revision)
+
+    monkeypatch.setattr(LiveFacts, "rebuild", grant_then_rebuild)
+    monkeypatch.setattr(Ledger, "accounting", read)
+    out = env.take_back(DIGEST, ASSET, helpers)
+    with closing(Ledger(stack.path)) as ledger:
+        assert ledger.revision > out.revision
+    assert receipts and set(receipts) == {out.revision}
+    assert out.status == "complete"
+    (replacement,) = env.rebuild(DIGEST, out.revision)
+    assert replacement.replaces == job.version and replacement.card_bytes
     env.teardown()
 
 
