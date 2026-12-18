@@ -3,6 +3,9 @@
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 lint="$root/scripts/policy_lint.sh"
+work="$(mktemp -d)" || exit 1
+trap 'rm -rf "$work"' EXIT
+fixture=0
 fails=0
 
 expect() {  # expect <want-exit> <label> <dir> [<text the output must contain>]
@@ -20,9 +23,10 @@ expect() {  # expect <want-exit> <label> <dir> [<text the output must contain>]
 expect 0 "real policies pass" "$root/policy"
 
 plant() {  # plant <label> <old text> <new text> <expected message>; empty <old> appends
-  d="$(mktemp -d)"
-  cp -R "$root/policy/." "$d/"
-  python3 -I - "$d/reference.yaml" "$2" "$3" <<'PY'
+  fixture=$((fixture + 1))
+  local d="$work/policy-$fixture"
+  cp -R "$root/policy" "$d" || exit 1
+  python3 -I -B - "$d/reference.yaml" "$2" "$3" <<'PY' || exit 1
 import sys
 from pathlib import Path
 p, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -46,7 +50,8 @@ plant "non-GET method" "method: GET" "method: POST" "method must be GET"
 plant "root process" 'run_as_user: "1000"' 'run_as_user: "0"' "run as a non-root id"
 plant "L4 rule" "protocol: rest" "protocol: tcp" "protocol must be rest"
 
-empty="$(mktemp -d)"
+empty="$work/empty"
+mkdir "$empty" || exit 1
 expect 1 "empty directory is not a pass" "$empty" "want at least 3"
 
 echo "test_policy_lint: $fails failure(s)"
