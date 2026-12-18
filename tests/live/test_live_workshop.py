@@ -26,6 +26,11 @@ def run_workshop(app, *, timeout=1500):
     def post(step, **fields):
         return call(app, "POST", base + step, auth=auth, body=json.dumps(fields).encode())[1]
 
+    def keep():
+        # Teardown deletes a failed run's evidence; keep a copy for diagnosis.
+        if diag := os.environ.get("SAY_UNCHEESE_LIVE_DIAG"):
+            shutil.copytree(app.service.config.evidence_root, diag, dirs_exist_ok=True)
+
     call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
     post("/grant")
     deadline = time.monotonic() + timeout
@@ -51,15 +56,16 @@ def run_workshop(app, *, timeout=1500):
     assert helpers and approved == helpers
     events = [json.loads(line) for line in get("/events?wait=0")]
     made = Counter(row["data"]["helper"] for row in events if row["name"] == "card.made")
-    assert made == dict.fromkeys(helpers, 2)
+    if made != dict.fromkeys(helpers, 2):
+        keep()
+        rows = [[e["seq"], e["name"], e["data"]] for e in events]
+        pytest.fail(json.dumps({"made": made, "events": rows}))
     before = len(events)
     result = post("/takeback")
     receipt = get("/receipt")
     if result.get("status") != "complete":
         tail = [json.loads(line) for line in get("/events?wait=0")][before:]
-        # Teardown deletes the evidence of an incomplete take-back; keep a copy for diagnosis.
-        if diag := os.environ.get("SAY_UNCHEESE_LIVE_DIAG"):
-            shutil.copytree(app.service.config.evidence_root, diag, dirs_exist_ok=True)
+        keep()
         pytest.fail(json.dumps({"takeback": result, "receipt": receipt, "events": tail}, indent=1))
     assert receipt["state"] == "done" and receipt["takeback"] == "complete"
     assert receipt["K"] + receipt["F"] + receipt["pending"] + receipt["unverified"] == receipt["N"]
