@@ -1,0 +1,98 @@
+package app.sayuncheese.android.api
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import java.time.OffsetDateTime
+
+@Serializable class Workshop(@SerialName("workshop_id") val workshopId: String, val token: String)
+@Serializable data class Health(val ok: Boolean)
+@Serializable data class Status(@SerialName("workshops_open") val workshopsOpen: Int)
+@Serializable data class Numbers(
+    @SerialName("cards_made") val cardsMade: Int,
+    @SerialName("takebacks_completed") val takebacksCompleted: Int,
+    @SerialName("workshops_open") val workshopsOpen: Int,
+)
+@Serializable data class Picture(@SerialName("asset_id") val assetId: String)
+@Serializable data class Approval(val approved: Boolean)
+@Serializable data class Takeback(val revision: Long? = null, val status: String)
+@Serializable data class Problem(val error: String, val fix: String = "Try again")
+@Serializable data class Card(val card: String, val state: String)
+
+// Preserve invalid counters so the receipt can reject the whole equation.
+@Serializable data class Receipt(
+    val state: String,
+    @SerialName("sender_name") val senderName: String? = null,
+    val takeback: String? = null,
+    val N: JsonElement? = null,
+    val K: JsonElement? = null,
+    val F: JsonElement? = null,
+    val pending: JsonElement? = null,
+    val unverified: JsonElement? = null,
+    val S: JsonElement? = null,
+    val U: JsonElement? = null,
+    val U_changed: JsonElement? = null,
+    val U_unknown: JsonElement? = null,
+    val D: JsonElement? = null,
+    val failed: JsonElement? = null,
+    val cards: List<Card> = emptyList(),
+    val rows: List<JsonObject> = emptyList(),
+    val S_rows: List<JsonObject> = emptyList(),
+    val U_candidates: List<JsonElement> = emptyList(),
+    val U_rows: List<JsonObject> = emptyList(),
+)
+
+@Serializable private data class WireEvent(
+    val seq: Long, val name: String, val time: String, val data: JsonObject,
+)
+
+data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
+
+sealed interface Event {
+    @Serializable data class Ready(val helpers: List<String>) : Event
+    @Serializable data class Access(
+        val request: String, val helper: String, val method: String,
+        val host: String, val path: String, val binary: String,
+    ) : Event
+    @Serializable data class Grant(val request: String, val helper: String) : Event
+    @Serializable data class Queued(
+        val card: String, val helper: String, val template: String, val picture: Boolean,
+    ) : Event
+    @Serializable data class Fetching(val card: String, val helper: String) : Event
+    @Serializable data class Made(val card: String, val helper: String) : Event
+    @Serializable data class Released(val card: String, val recipient: String) : Event
+    @Serializable data class Committed(val revision: Long) : Event
+    @Serializable data class Helper(val helper: String, val fact: String) : Event
+    @Serializable data class Rebuilt(val card: String, val replaces: String) : Event
+    @Serializable data class NotRebuilt(val card: String, val replaces: String, val reason: String) : Event
+    @Serializable data class ReceiptReady(val status: String) : Event
+    @Serializable data class Unknown(val name: String) : Event
+}
+
+internal val json = Json { ignoreUnknownKeys = true }
+
+fun decodeEvent(line: String): Entry {
+    val row = json.decodeFromString<WireEvent>(line)
+    require(row.seq > 0)
+    OffsetDateTime.parse(row.time)
+    val data = row.data
+    val event = when (row.name) {
+        "workshop.ready" -> json.decodeFromJsonElement<Event.Ready>(data)
+        "access.requested" -> json.decodeFromJsonElement<Event.Access>(data)
+        "grant.loaded" -> json.decodeFromJsonElement<Event.Grant>(data)
+        "card.queued" -> json.decodeFromJsonElement<Event.Queued>(data)
+        "card.fetching" -> json.decodeFromJsonElement<Event.Fetching>(data)
+        "card.made" -> json.decodeFromJsonElement<Event.Made>(data)
+        "card.released" -> json.decodeFromJsonElement<Event.Released>(data)
+        "takeback.committed" -> json.decodeFromJsonElement<Event.Committed>(data)
+        "policy.loaded", "download.cut", "download.none_open", "download.not_cut",
+        "fetch.not_denied", "fetch.could_not_check", "fetch.denied", "regrant.allowed",
+        "regrant.could_not_check", "regrant.refused", "card.none_unsent" ->
+            Event.Helper(json.decodeFromJsonElement(data.getValue("helper")), row.name)
+        "card.rebuilt" -> json.decodeFromJsonElement<Event.Rebuilt>(data)
+        "card.not_rebuilt" -> json.decodeFromJsonElement<Event.NotRebuilt>(data)
+        "receipt.ready" -> json.decodeFromJsonElement<Event.ReceiptReady>(data)
+        else -> Event.Unknown(row.name)
+    }
+    return Entry(row.seq, row.name, row.time, event)
+}
