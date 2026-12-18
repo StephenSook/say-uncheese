@@ -23,7 +23,6 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -45,31 +44,6 @@ _EVALUATED = re.compile(
     r'log_annotations=\{[^}]*"decision_id": "(?P<did>[0-9a-f]+)"'
 )
 _RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
-# The gateway prints this once each time its process starts, after its UTC time, e.g.
-# `2026-12-18T16:32:57.868512Z  INFO openshell_server::cli: Starting OpenShell server bind=...`
-_STARTED = re.compile(
-    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+INFO "
-    r"openshell_server::cli: Starting OpenShell server\b"
-)
-# Clock allowance between the guard's decision times and the gateway's log times.
-CLOCK_MARGIN = timedelta(seconds=10)
-
-
-def _time(value) -> datetime | None:
-    try:
-        got = datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    return got if got is not None and got.tzinfo is not None else None
-
-
-def _process_start(text: str) -> datetime | None:
-    """When the current gateway process started, less the clock margin: the time of the
-    last startup line in its log. None (skip nothing) when the log has no startup line,
-    for example after a rotation."""
-    starts = [m[1] for m in map(_STARTED.match, text.splitlines()) if m]
-    got = _time(starts[-1]) if starts else None
-    return got - CLOCK_MARGIN if got is not None else None
 
 
 class Readbacks(Protocol):
@@ -82,7 +56,7 @@ class Drafts(Protocol):
     def reject(self, sandbox: str, chunk_id: str, reason: str) -> None: ...
 
 
-def writes_in_flight(decisions: Path, gateway_log: Path) -> list[str]:
+def writes_in_flight(decisions: Path, gateway_log: Path, offset: int = 0) -> list[str]:
     """Allowed writes without a matching gateway response. A withdrawal can gain a rule
     without advancing the revision, so even newer decisions count.
 
@@ -96,18 +70,16 @@ def writes_in_flight(decisions: Path, gateway_log: Path) -> list[str]:
     request id seen on more than one evaluation or response, and a row that cannot be
     read all count as in flight: the quarantine waits rather than guess.
 
-    One exception keeps a restarted gateway from stalling every take-back: a decision
-    made more than CLOCK_MARGIN before the current gateway process printed its startup
-    line was made for an earlier process, and its request ended with that process. The
-    anchor is the gateway's own startup line, never just the first line of the log; a
-    log with no startup line skips nothing, and a decision with no readable, zone-aware
-    time always counts.
+    Only the gateway lock proves that decisions before the byte offset belong to
+    a process that has exited. Log timestamps cannot prove this.
     """
-    log = Path(gateway_log)
-    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    start = _process_start(text)
+    with Path(decisions).open("rb") as source:
+        if source.seek(0, 2) < offset:
+            return ["(decisions file shorter than its epoch)"]
+        source.seek(offset)
+        rows = source.read().splitlines()
     allowed: list[str] = []
-    for line in Path(decisions).read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in rows:
         if not line.strip():
             continue
         try:
@@ -119,12 +91,11 @@ def writes_in_flight(decisions: Path, gateway_log: Path) -> list[str]:
             allowed.append("(unreadable decision row)")
             continue
         if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
-            made = _time(row.get("time"))
-            if start is not None and made is not None and made < start:
-                continue  # decided for an earlier gateway process
             allowed.append(str(row.get("decision_id")))
     if not allowed:
         return []
+    log = Path(gateway_log)
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     evaluations: dict[str, list[tuple[int, str, str]]] = {}  # rid -> (line, path, did)
     responses: dict[str, list[tuple[int, str]]] = {}  # rid -> (line, path)
     for number, line in enumerate(text.splitlines()):
@@ -273,17 +244,20 @@ def for_gateway(
     gateway,
     policies: Readbacks,
     grants,
-    decisions: Path,
     gateway_log: Path,
     workspace: str = "default",
     **options,
 ) -> Settle:
     """The quarantine the take-back uses in production: drafts through the gateway, writes
     in flight from the guard's decision log joined to the gateway's log."""
+    epoch = gateway.decisions_since
+    if epoch is None:
+        raise ValueError("quarantine requires a guarded gateway")
+    decisions, offset = epoch
     return Settle(
         policies=policies,
         drafts=GatewayDrafts(gateway, workspace),
-        in_flight=lambda: writes_in_flight(decisions, gateway_log),
+        in_flight=lambda: writes_in_flight(decisions, gateway_log, offset),
         grants=grants,
         **options,
     )

@@ -1572,3 +1572,22 @@ def test_draft_arriving_as_the_last_write_answers_blocks_purge(tmp_path, ledger)
     assert drafts == ["late"]
     assert report.status == "incomplete"
     assert ("origin.purge", ORIGIN) not in log
+
+
+def test_later_startup_line_cannot_allow_a_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    decisions = tmp_path / "decisions.jsonl"
+    gateway_log = tmp_path / "gateway.log"
+    decisions.write_text(
+        json.dumps(
+            dict(phase="validate", decision="allow", decision_id="ab", time="2026-12-18T16:29:49Z")
+        )
+        + "\n"
+    )
+    gateway_log.write_text(
+        "2026-12-18T16:30:00Z  INFO openshell_server::cli: Starting OpenShell server\n"
+    )
+    with_quarantine(run, lambda: st.writes_in_flight(decisions, gateway_log))
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log

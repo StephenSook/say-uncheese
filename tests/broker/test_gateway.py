@@ -1,5 +1,6 @@
 """Gateway lifecycle and evidence checks without a running gateway or Docker."""
 
+import fcntl
 import json
 import os
 import signal
@@ -296,10 +297,27 @@ def guarded(gateway, tmp_path, monkeypatch):
             return result(stdout="private generator output")
         return result()
 
-    def launch(cmd, *, stdout, **kwargs):
+    guard.drop_lock = False
+    held = []
+    proc = subprocess.Popen.return_value
+
+    def exit_gateway(timeout):
+        proc.returncode = -signal.SIGTERM
+        if held:
+            os.close(held.pop())
+
+    proc.wait.side_effect = exit_gateway
+
+    def launch(cmd, *, stdout, pass_fds=(), **kwargs):
         if "services.guard.guard" in cmd:
+            assert not pass_fds
             stdout.write("guard started\n")
             return guard
+        if pass_fds:
+            (fd,) = pass_fds
+            held.append(os.dup(fd))
+            if guard.drop_lock:
+                os.close(held.pop())
         stdout.write(guard.banner)
         stdout.flush()
         return DEFAULT
@@ -309,7 +327,9 @@ def guarded(gateway, tmp_path, monkeypatch):
     monkeypatch.setattr(
         Path, "is_socket", lambda path: guard.listening and path.name == "guard.sock"
     )
-    return guard
+    yield guard
+    for fd in held:
+        os.close(fd)
 
 
 def test_guard_starts_before_gateway_with_manifest_and_client_identity(gateway, guarded):
@@ -750,3 +770,45 @@ def test_guard_join_requires_the_same_denial_in_both_logs(tmp_path):
         decisions.write_text(json.dumps({**row, field: "different"}) + "\n")
         with pytest.raises(AssertionError):
             assert_denial(tmp_path, "w-1")
+
+
+def test_gateway_lock_excludes_a_second_harness_until_exit(gateway, guarded):
+    from services.broker.settle import writes_in_flight
+
+    other = Gateway(prefix=gateway.prefix, guard_ledger=gateway.guard_ledger)
+    with gateway:
+        with pytest.raises(GatewayError, match="gateway.lock"), other:
+            pytest.fail("two gateways started")
+        assert subprocess.Popen.call_count == 2
+        path, offset = gateway.decisions_since
+        assert offset == 0
+        assert stat.S_IMODE(path.with_name("gateway.lock").stat().st_mode) == 0o600
+        path.write_text('{"decision":"allow","decision_id":"ab"}\n')
+        assert writes_in_flight(path, gateway.state / "gateway.log", offset) == ["ab"]
+        with pytest.raises(AttributeError):
+            gateway.decisions_since = None
+    assert gateway.decisions_since is None
+    guarded.returncode = subprocess.Popen.return_value.returncode = None
+    with other:
+        assert other.decisions_since == (path, path.stat().st_size)
+        assert writes_in_flight(path, other.state / "gateway.log", other.decisions_since[1]) == []
+
+
+def test_gateway_lock_dropped_by_child_fails_startup(gateway, guarded):
+    guarded.drop_lock = True
+    with pytest.raises(GatewayError, match="gateway.lock"), gateway:
+        pytest.fail("gateway dropped the lock")
+    assert gateway.state is None and guarded.wait.called
+    assert subprocess.Popen.return_value.wait.called
+
+
+@pytest.mark.live
+def test_real_gateway_keeps_the_lock(tmp_path):
+    ledger = tmp_path / "ledger.db"
+    lock = tmp_path / "gateway.lock"
+    with Gateway(guard_ledger=ledger) as gw:
+        assert gw.guarded
+        with lock.open("rb") as probe, pytest.raises(BlockingIOError):
+            fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with lock.open("rb") as probe:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -294,7 +294,11 @@ def test_a_gateway_error_on_drafts_is_not_read_as_no_drafts():
 
 def test_the_production_quarantine_reads_both_logs(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1")])
-    q = st.for_gateway(object(), Gateway([Got(5, "clean")]), grants, d, g)
+
+    class Harness:
+        decisions_since = (d, 0)
+
+    q = st.for_gateway(Harness(), Gateway([Got(5, "clean")]), grants, g)
     assert q.in_flight() == ["a1"]
     g.write_text(g.read_text() + answered("r1") + "\n")
     assert q.in_flight() == []
@@ -507,15 +511,18 @@ def timed(did, rev, when):
     return json.dumps(row)
 
 
-def test_a_decision_from_before_the_gateway_started_is_not_in_flight(tmp_path):
-    rows = [
-        timed("old", 1, "2026-12-18T16:00:00+00:00"),  # an earlier gateway process
-        timed("edge", 1, "2026-12-18T16:29:55+00:00"),  # inside the clock margin
-        timed("new", 1, "2026-12-18T16:40:00+00:00"),
-        decision("untimed", 1),
-    ]
-    d, g = logs(tmp_path, rows, [started("2026-12-18T16:30:00.000000Z")])
-    assert st.writes_in_flight(d, g) == ["edge", "new", "untimed"]
+@pytest.mark.parametrize(
+    "stamp",
+    [
+        "2026-12-18T16:29:49+00:00",
+        "2026-12-18T16:29:50+00:00",
+        "2026-12-18T16:30:00+00:60",
+        "invalid",
+    ],
+)
+def test_startup_time_cannot_retire_an_unanswered_write(tmp_path, stamp):
+    d, g = logs(tmp_path, [timed("ab", 1, stamp)], [started("2026-12-18T16:30:00.000000Z")])
+    assert st.writes_in_flight(d, g) == ["ab"]
 
 
 def test_a_log_with_no_startup_line_skips_nothing(tmp_path):
@@ -524,11 +531,11 @@ def test_a_log_with_no_startup_line_skips_nothing(tmp_path):
     assert st.writes_in_flight(d, g) == ["old"]
 
 
-def test_the_latest_startup_line_counts(tmp_path):
+def test_multiple_startup_lines_retire_nothing(tmp_path):
     rows = [timed("between", 1, "2026-12-18T16:20:00+00:00")]
     lines = [started("2026-12-18T16:10:00.000000Z"), started("2026-12-18T16:30:00.000000Z")]
     d, g = logs(tmp_path, rows, lines)
-    assert st.writes_in_flight(d, g) == []
+    assert st.writes_in_flight(d, g) == ["between"]
 
 
 def test_an_empty_gateway_log_keeps_every_decision(tmp_path):
@@ -543,3 +550,20 @@ def test_a_decision_time_without_a_zone_still_counts(tmp_path):
         [started("2026-12-18T16:30:00.000000Z")],
     )
     assert st.writes_in_flight(d, g) == ["naive"]
+
+
+def test_epoch_offset_is_in_bytes_and_truncation_holds_deletion(tmp_path):
+    d, g = logs(tmp_path, ['{"old":"é"}'], [])
+    offset = d.stat().st_size
+    with d.open("a") as out:
+        out.write(decision("ab", 4) + "\n")
+    assert st.writes_in_flight(d, g, offset) == ["ab"]
+    d.write_bytes(b"")
+    assert st.writes_in_flight(d, g, offset) == ["(decisions file shorter than its epoch)"]
+
+
+def test_unguarded_gateway_has_no_epoch(tmp_path):
+    from services.broker.gateway import Gateway as Harness
+
+    with pytest.raises(ValueError, match="guarded"):
+        st.for_gateway(Harness(), Gateway([]), grants, tmp_path / "gateway.log")
