@@ -94,7 +94,11 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
 
 
 def _effective_ports(endpoint: sb.NetworkEndpoint) -> list[int]:
-    """Every port the endpoint names, in either field (the gateway fills both)."""
+    """Every port the endpoint names, in either field (the gateway fills both).
+
+    `port` is a proto3 scalar with no presence, so 0 means unset to the gateway as well.
+    An endpoint left with no port, or with 0 in `ports`, never matches the picture port.
+    """
     return sorted({*endpoint.ports, *([endpoint.port] if endpoint.port else [])})
 
 

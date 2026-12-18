@@ -375,6 +375,9 @@ def test_text_alone_is_not_proof(approver, chunk, prover):
         ("tls", lambda r: setattr(r.endpoints[0], "tls", sb.NETWORK_TLS_MODE_SKIP)),
         ("access", lambda r: setattr(r.endpoints[0], "access", sb.NETWORK_ACCESS_PRESET_FULL)),
         ("port", lambda r: (setattr(r.endpoints[0], "port", 80), r.endpoints[0].ports.append(443))),
+        # proto3 `uint32 port` has no presence: 0 reads as unset, so no port is named at all.
+        ("port", lambda r: setattr(r.endpoints[0], "port", 0)),
+        ("port", lambda r: r.endpoints[0].ports.extend([0, 443])),
     ],
 )
 def test_narrow_rule(approver, chunk, gateway, field, change):
@@ -615,6 +618,20 @@ def test_config_cannot_grant_a_binary_pattern(approver, chunk, gateway):
     chunk.proposed_rule.binaries[0].path = approver.worker_binary
     chunk.candidate_effective_policy.network_policies["picture"].CopyFrom(chunk.proposed_rule)
     check_blocked(approver, gateway, "binaries")
+
+
+def test_zero_scalar_port_beside_ports_is_unset(approver, chunk, gateway):
+    # The gateway cannot tell port 0 from no port (proto3 scalar), and `ports` wins when
+    # both are set, so a zero scalar beside ports [443] grants only 443.
+    for rule in (chunk.proposed_rule, chunk.candidate_effective_policy.network_policies["picture"]):
+        rule.endpoints[0].port = 0
+        rule.endpoints[0].ports.append(443)
+    assert grants._effective_ports(chunk.proposed_rule.endpoints[0]) == [443]
+    (shown,) = approver.pending("helper")
+    assert shown.refusal is None
+    assert approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE) == (
+        grants.Approved(7)
+    )
 
 
 @pytest.mark.parametrize("extra_live", [False, True], ids=["single", "extra-live"])
