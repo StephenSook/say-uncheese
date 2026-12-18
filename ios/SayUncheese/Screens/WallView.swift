@@ -182,9 +182,9 @@ private struct CardTile: View {
             case .queued: Stamp(Words.wall.queued, "clock", Ink.paperEggnog)
             case .fetching: Stamp(Words.wall.fetching, "arrow.down", Ink.goldTinsel)
             case .made: Stamp(Words.wall.made, "paintbrush", Ink.cardSnow)
-            case .sent: Stamp(Words.stamp.sent, "paperplane.fill", Ink.blueFrost)
-            case .rebuilt: Stamp(Words.stamp.rebuilt, "checkmark.seal.fill", Ink.greenPine)
-            case .notRebuilt: Stamp(Words.stamp.not_rebuilt, "exclamationmark.triangle", Ink.redHolly)
+            case .sent: VerdictStamp(.sent)
+            case .rebuilt: VerdictStamp(.rebuilt)
+            case .notRebuilt: VerdictStamp(.notRebuilt)
             }
         }
         .padding(10)
@@ -202,17 +202,17 @@ private struct CardTile: View {
 }
 
 private extension HelperFact {
-    @MainActor var stamp: Stamp {
+    @MainActor @ViewBuilder var stamp: some View {
         switch self {
         case .policy: Stamp("Policy loaded", "doc", Ink.cardSnow)
-        case .cut: Stamp(Words.stamp.cut, "scissors", Ink.greenPine)
-        case .noneOpen: Stamp(Words.stamp.none_open, "minus.circle", Ink.blueFrost)
-        case .notCut: Stamp(Words.stamp.not_cut, "exclamationmark.triangle", Ink.redHolly)
-        case .denied: Stamp(Words.stamp.denied, "lock.fill", Ink.greenPine)
-        case .notDenied: Stamp(Words.stamp.not_denied, "lock.open", Ink.redHolly)
-        case .fetchUnchecked, .regrantUnchecked: Stamp(Words.stamp.unchecked, "questionmark.circle", Ink.goldTinsel)
-        case .refused: Stamp(Words.stamp.refused, "hand.raised.fill", Ink.greenPine)
-        case .allowed: Stamp(Words.stamp.allowed, "door.left.hand.open", Ink.redHolly)
+        case .cut: VerdictStamp(.cut)
+        case .noneOpen: VerdictStamp(.noneOpen)
+        case .notCut: VerdictStamp(.notCut)
+        case .denied: VerdictStamp(.denied)
+        case .notDenied: VerdictStamp(.notDenied)
+        case .fetchUnchecked, .regrantUnchecked: VerdictStamp(.unchecked)
+        case .refused: VerdictStamp(.refused)
+        case .allowed: VerdictStamp(.allowed)
         case .noneUnsent: Stamp(Words.wall.none_unsent, "tray", Ink.blueFrost)
         }
     }
