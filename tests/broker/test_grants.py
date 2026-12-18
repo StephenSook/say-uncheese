@@ -739,3 +739,17 @@ def test_picture_host_must_match_what_the_access_tool_sends(prover, host):
             prover=prover,
             boundary_base=BASE,
         )
+
+
+def test_repeat_counter_bump_during_approval_is_not_a_change(approver, gateway, chunk):
+    (shown,) = approver.pending("helper")
+    bumped = api.PolicyChunk()
+    bumped.CopyFrom(chunk)
+    bumped.hit_count += 1
+    bumped.denial_summary_ids.append("d-9")
+    reads = iter([chunk, bumped])
+    gateway.GetDraftPolicy.side_effect = lambda *a, **k: api.GetDraftPolicyResponse(
+        chunks=[next(reads)]
+    )
+    result = approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE)
+    assert result == grants.Approved(7)

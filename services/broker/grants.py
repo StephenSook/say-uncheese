@@ -40,12 +40,17 @@ REPEAT_COUNTERS = ("hit_count", "last_seen_time", "denial_summary_ids")
 SHOWN_HASH_DOMAIN = b"say-uncheese/shown-draft/v2"
 
 
-def shown_hash(chunk: api.PolicyChunk) -> str:
-    """Digest of the whole draft as shown, unknown fields included, minus repeat counters."""
+def _without_counters(chunk: api.PolicyChunk) -> api.PolicyChunk:
     shown = api.PolicyChunk()
     shown.CopyFrom(chunk)
     for name in REPEAT_COUNTERS:
         shown.ClearField(name)
+    return shown
+
+
+def shown_hash(chunk: api.PolicyChunk) -> str:
+    """Digest of the whole draft as shown, unknown fields included, minus repeat counters."""
+    shown = _without_counters(chunk)
     digest = sha256()
     for part in (SHOWN_HASH_DOMAIN, shown.SerializeToString(deterministic=True)):
         digest.update(len(part).to_bytes(8, "big"))
@@ -416,7 +421,9 @@ class Approver:
                 latest = self._find_pending(stub, sandbox, chunk_id)
                 if latest is None:
                     return Refused("chunk_id", "Expected one pending draft.", REFRESH)
-                if shown_hash(latest) != shown_sha256 or latest != chunk:
+                if shown_hash(latest) != shown_sha256 or _without_counters(
+                    latest
+                ) != _without_counters(chunk):
                     return Refused("shown_sha256", "The draft changed.", REFRESH)
                 response = stub.ApproveDraftChunk(request, timeout=10)
                 return Approved(response.policy_version)
