@@ -30,6 +30,20 @@ def test_delivery_includes_direct_ledger_sends(ledger):
     assert card_state(api, direct) == "already sent"
 
 
+def test_legacy_send_without_a_timestamp_stays_in_release_order(ledger):
+    recent, legacy = ready(ledger), ready(ledger)
+    rev = ledger.revision
+    ledger.send(legacy, ledger.authorize(legacy, rev))
+    ledger.db.execute("DELETE FROM releases")
+    ledger.send(recent, ledger.authorize(recent, rev))
+
+    assert ledger.releases()[0] == (legacy, rev, None)
+    first, second = releases(ledger)
+    assert (first.version_id, first.fence_revision, first.released_at) == (legacy, rev, None)
+    assert second.version_id == recent
+    assert second.released_at.tzinfo == UTC
+
+
 @pytest.mark.parametrize("first", ["withdraw", "send"])
 def test_commit_order(ledger, tmp_path, monkeypatch, first):
     old = ready(ledger)

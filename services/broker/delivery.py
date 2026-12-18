@@ -11,11 +11,14 @@ from services.ledger import Denied, Ledger
 class Release:
     version_id: int
     fence_revision: int
-    released_at: datetime
+    released_at: datetime | None
 
 
 def deliver(ledger: Ledger, version_id: int, expected_revision: int, recipient: Mapping) -> bytes:
-    """Release an original once. Replacements go through rebuild_after."""
+    """Require a mock or fictional label only for original sends.
+
+    rebuild_after releases replacements. Neither module sends to a real address.
+    """
     label = recipient.get("label") if isinstance(recipient, Mapping) else None
     if type(label) is not str or label not in ("mock", "fictional"):
         raise ValueError("Expected a mock or fictional recipient label")
@@ -26,9 +29,9 @@ def deliver(ledger: Ledger, version_id: int, expected_revision: int, recipient: 
 
 
 def releases(ledger: Ledger) -> list[Release]:
-    """Return all timed sends in commit order, including verified replacements."""
+    """Return all sends in commit order, with None for missing legacy times."""
     return [
-        Release(version, revision, datetime.fromisoformat(stamp))
+        Release(version, revision, datetime.fromisoformat(stamp) if stamp is not None else None)
         for version, revision, stamp in ledger.releases()
     ]
 

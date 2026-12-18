@@ -415,11 +415,11 @@ class Ledger:
             )
         return data
 
-    def releases(self) -> list[tuple[int, int, str]]:
-        """Return the version, fence revision and UTC time in commit order."""
+    def releases(self) -> list[tuple[int, int, str | None]]:
+        """List sends in commit order. Older sends have no recorded UTC time."""
         return self.db.execute(
             """SELECT e.version,e.revision,r.released_at
-               FROM releases r JOIN events e ON e.seq=r.seq
+               FROM events e LEFT JOIN releases r ON r.seq=e.seq
                WHERE e.kind='send' ORDER BY e.seq"""
         ).fetchall()
 
