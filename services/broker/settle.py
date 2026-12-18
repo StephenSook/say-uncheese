@@ -1,0 +1,245 @@
+"""Quarantine after a take-back, before anything is deleted (plan task LP14b).
+
+The withdrawal guard binds only the validate phase. A policy write it allowed just
+before the withdrawal can still commit just after it and put the picture grant back.
+So each affected helper stays quarantined (alive, no grant, nothing released) until all
+three hold at the same time:
+
+1. No guarded write is in flight: every UpdateConfig the guard allowed at a ledger
+   revision older than the withdrawal has its response in the gateway log.
+2. No draft is pending for the helper's sandbox. Pending drafts are rejected first
+   (RejectDraftChunk changes no policy, so the guard does not bind it).
+3. Two readbacks taken `interval` seconds apart agree: the same version, admitted by
+   the gateway, and no withdrawn rule granted.
+
+A readback that grants a withdrawn rule again is a late commit. The replacement policy
+is pushed again and the wait starts over. Past `max_pushes` repushes, or past the
+deadline, the helper is `could_not_settle`, and the take-back deletes nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import grpc
+
+# A failed read of the logs or the gateway is never read as "nothing in flight" or "no
+# draft": the helper stays held, and the deadline turns it into could_not_settle.
+UNAVAILABLE = (OSError, ValueError, grpc.RpcError)
+
+SETTLED = "settled"
+NOT_SETTLED = "could_not_settle"
+REJECT_REASON = "The picture was taken back."
+
+# One gateway log line belongs to one request span: `request{... request_id="..." ...}`.
+_REQUEST = re.compile(r'request\{[^}]*\brequest_id="(?P<rid>[^"]+)"')
+_EVALUATED = re.compile(
+    r"gateway interceptor evaluated .*binding_id=validate-UpdateConfig .*"
+    r'log_annotations=\{[^}]*"decision_id": "(?P<did>[0-9a-f]+)"'
+)
+_RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
+
+
+class Readbacks(Protocol):
+    def push(self, sandbox: str, policy_path: Path) -> int: ...
+    def effective(self, sandbox: str) -> Any: ...
+
+
+class Drafts(Protocol):
+    def pending(self, sandbox: str) -> list[str]: ...
+    def reject(self, sandbox: str, chunk_id: str, reason: str) -> None: ...
+
+
+def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[str]:
+    """Decision ids of UpdateConfig writes the guard allowed before `revision` whose
+    request has not answered yet, as far as the two logs show.
+
+    A decision the gateway has not logged yet counts as in flight. A row that cannot be
+    read counts as in flight too: the quarantine waits rather than guess.
+    """
+    allowed: list[str] = []
+    for line in Path(decisions).read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            allowed.append("(unreadable decision row)")
+            continue
+        if not isinstance(row, dict):
+            allowed.append("(unreadable decision row)")
+            continue
+        if (
+            row.get("method") == "UpdateConfig"
+            and row.get("phase", "validate") == "validate"
+            and row.get("decision") == "allow"
+        ):
+            rev = row.get("ledger_revision")
+            if not isinstance(rev, int) or rev < revision:
+                allowed.append(str(row.get("decision_id")))
+    if not allowed:
+        return []
+    request_of: dict[str, str] = {}
+    answered: set[str] = set()
+    path = Path(gateway_log)
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    for line in text.splitlines():
+        span = _REQUEST.search(line)
+        if not span:
+            continue
+        evaluated = _EVALUATED.search(line)
+        if evaluated:
+            request_of[evaluated["did"]] = span["rid"]
+        elif _RESPONSE.search(line):
+            answered.add(span["rid"])
+    return [d for d in allowed if request_of.get(d) not in answered]
+
+
+@dataclass
+class Settle:
+    policies: Readbacks
+    drafts: Drafts
+    in_flight: Callable[[int], list[str]]
+    grants: Callable[[Any, list[dict]], list[str]]
+    interval: float = 2.0
+    deadline: float = 60.0
+    max_pushes: int = 3
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+
+    def _reject_pending(self, sandbox: str, record: Callable[..., Any]) -> None:
+        for chunk_id in self.drafts.pending(sandbox):
+            self.drafts.reject(sandbox, chunk_id, REJECT_REASON)
+            record("quarantine.draft_rejected", chunk_id=chunk_id)
+
+    def _quiet(self, sandbox: str, revision: int) -> bool:
+        return not self.drafts.pending(sandbox) and not self.in_flight(revision)
+
+    def settle(
+        self,
+        sandbox: str,
+        policy_path: Path,
+        rules: list[dict],
+        revision: int,
+        record: Callable[..., Any],
+    ) -> str:
+        """Hold one helper until it is settled, repushing on a late grant. Returns
+        `settled` or `could_not_settle`; every step is written through `record`."""
+        end = self.clock() + self.deadline
+        pushes = 0
+        floor = 0  # no readback older than the newest version seen counts
+        agreed: int | None = None  # the version the previous clean readback showed
+        while self.clock() < end:
+            try:
+                self._reject_pending(sandbox, record)
+                busy = self.in_flight(revision)
+                got = None if busy else self.policies.effective(sandbox)
+            except UNAVAILABLE as error:
+                record("quarantine.readback_unusable", reason=type(error).__name__)
+                agreed = None
+                self.sleep(self.interval)
+                continue
+            if busy:
+                record("quarantine.write_in_flight", decisions=sorted(busy))
+                agreed = None
+                self.sleep(self.interval)
+                continue
+            left = self.grants(got.policy, rules)
+            if left:
+                record("quarantine.late_grant_found", rules=left, version=got.version)
+                if pushes >= self.max_pushes:
+                    record("quarantine.could_not_settle", reason="the grant keeps coming back")
+                    return NOT_SETTLED
+                version = self.policies.push(sandbox, policy_path)
+                pushes += 1
+                floor = max(floor, version)
+                record("quarantine.repushed", version=version)
+                agreed = None
+                continue
+            problem = got.problem or (
+                "older than the newest version seen" if got.version < floor else None
+            )
+            if problem:
+                record("quarantine.readback_unusable", reason=problem)
+                agreed = None
+                self.sleep(self.interval)
+                continue
+            floor = got.version
+            if agreed is not None and agreed == got.version:
+                try:
+                    quiet = self._quiet(sandbox, revision)
+                except UNAVAILABLE as error:
+                    record("quarantine.readback_unusable", reason=type(error).__name__)
+                    quiet = False
+                if quiet:
+                    record("quarantine.settled", version=got.version, repushes=pushes)
+                    return SETTLED
+            agreed = got.version
+            self.sleep(self.interval)
+        record("quarantine.could_not_settle", reason="deadline passed")
+        return NOT_SETTLED
+
+
+def for_gateway(
+    gateway,
+    policies: Readbacks,
+    grants,
+    decisions: Path,
+    gateway_log: Path,
+    workspace: str = "default",
+    **options,
+) -> Settle:
+    """The quarantine the take-back uses in production: drafts through the gateway, writes
+    in flight from the guard's decision log joined to the gateway's log."""
+    return Settle(
+        policies=policies,
+        drafts=GatewayDrafts(gateway, workspace),
+        in_flight=lambda revision: writes_in_flight(decisions, gateway_log, revision),
+        grants=grants,
+        **options,
+    )
+
+
+class GatewayDrafts:
+    """Pending drafts of one sandbox, through a running gateway."""
+
+    def __init__(self, gateway, workspace: str = "default"):
+        self.gateway = gateway
+        self.workspace = workspace
+
+    def _stub(self, channel):
+        from services.guard.gen import openshell_pb2_grpc as rpc
+
+        return rpc.OpenShellStub(channel)
+
+    def pending(self, sandbox: str) -> list[str]:
+        from services.guard.gen import datamodel_pb2 as dm
+        from services.guard.gen import openshell_pb2 as api
+
+        request = api.GetDraftPolicyRequest(
+            sandbox=sandbox,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
+            status_filter="pending",
+        )
+        with self.gateway.channel() as channel:
+            chunks: Iterable = self._stub(channel).GetDraftPolicy(request, timeout=10).chunks
+        return [c.id for c in chunks]
+
+    def reject(self, sandbox: str, chunk_id: str, reason: str) -> None:
+        from services.guard.gen import datamodel_pb2 as dm
+        from services.guard.gen import openshell_pb2 as api
+
+        request = api.RejectDraftChunkRequest(
+            sandbox=sandbox,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
+            chunk_id=chunk_id,
+            reason=reason,
+        )
+        with self.gateway.channel() as channel:
+            self._stub(channel).RejectDraftChunk(request, timeout=10)

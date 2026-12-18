@@ -1,0 +1,333 @@
+"""LP14b: a helper stays quarantined until no write is in flight, no draft is pending and
+two readbacks agree. A late grant is found and removed by another push."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from services.broker import settle as st
+
+RULES = [dict(host="pictures.example.test", port=443, method="GET", path="/p/drawing-1")]
+
+
+def span(rid: str) -> str:
+    # The request span the gateway prints before each line (the format of gateway.log).
+    return (
+        f'2026-12-18T16:33:05.980756Z  INFO request{{method=POST path="/openshell.v1.OpenShell/'
+        f'UpdateConfig" request_id="{rid}" otel.name=openshell.v1.OpenShell/UpdateConfig}}: '
+    )
+
+
+def evaluated(rid: str, did: str) -> str:
+    return span(rid) + (
+        "openshell_gateway_interceptors::runtime: gateway interceptor evaluated "
+        'interceptor=withdrawal-guard binding_id=validate-UpdateConfig phase="validate" '
+        'service=openshell.v1.OpenShell method=UpdateConfig decision="allow" patch_count=0 '
+        f'log_annotations={{"decision_id": "{did}", "decision": "allow"}}'
+    )
+
+
+def answered(rid: str) -> str:
+    return span(rid) + "openshell_server::multiplex: response status=200 latency_ms=2"
+
+
+def decision(did: str, rev: int, decision="allow", method="UpdateConfig", phase="validate"):
+    return json.dumps(
+        {"decision_id": did, "method": method, "phase": phase, "decision": decision,
+         "ledger_revision": rev}
+    )  # fmt: skip
+
+
+def logs(tmp_path, rows, lines):
+    d, g = tmp_path / "decisions.jsonl", tmp_path / "gateway.log"
+    d.write_text("".join(r + "\n" for r in rows))
+    g.write_text("".join(x + "\n" for x in lines))
+    return d, g
+
+
+def test_an_answered_write_is_not_in_flight(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), answered("r1")])
+    assert st.writes_in_flight(d, g, 2) == []
+
+
+def test_an_allowed_write_with_no_answer_is_in_flight(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1")])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_a_decision_the_gateway_has_not_logged_is_in_flight(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_another_requests_answer_does_not_count(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), answered("r2")])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        decision("a1", 2),  # validated after the withdrawal: the guard checked it
+        decision("a1", 1, decision="deny"),
+        decision("a1", 1, method="CreateSandbox"),
+        decision("a1", 1, decision="observe", phase="post_commit"),
+    ],
+)
+def test_only_writes_allowed_before_the_withdrawal_count(tmp_path, row):
+    d, g = logs(tmp_path, [row], [])
+    assert st.writes_in_flight(d, g, 2) == []
+
+
+def test_an_unreadable_decision_row_counts_as_in_flight(tmp_path):
+    d, g = logs(tmp_path, ["{torn"], [])
+    assert st.writes_in_flight(d, g, 2) == ["(unreadable decision row)"]
+
+
+def test_a_missing_gateway_log_leaves_every_allowed_write_in_flight(tmp_path):
+    d, _ = logs(tmp_path, [decision("a1", 1)], [])
+    assert st.writes_in_flight(d, tmp_path / "absent.log", 2) == ["a1"]
+
+
+# --- the quarantine loop -----------------------------------------------------------
+
+
+@dataclass
+class Got:
+    version: int
+    policy: object
+    problem: str | None = None
+
+
+class Gateway:
+    """Scripted readbacks: each effective() returns the next state; push resets to clean."""
+
+    def __init__(self, states, after_push=None):
+        self.states = list(states)
+        self.after_push = after_push or [Got(99, "clean")]
+        self.pushes = 0
+        self.drafts = []
+        self.rejected = []
+
+    def effective(self, sandbox):
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def push(self, sandbox, path):
+        self.pushes += 1
+        self.states = list(self.after_push)
+        return self.states[0].version
+
+    def pending(self, sandbox):
+        return list(self.drafts)
+
+    def reject(self, sandbox, chunk_id, reason):
+        self.rejected.append((chunk_id, reason))
+        self.drafts.remove(chunk_id)
+
+
+def grants(policy, rules):
+    return ["picture"] if policy == "grant" else []
+
+
+def make(gw, in_flight=lambda rev: [], deadline=30.0, max_pushes=3):
+    now = [0.0]
+    events = []
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    settle = st.Settle(
+        policies=gw, drafts=gw, in_flight=in_flight, grants=grants,
+        interval=2.0, deadline=deadline, max_pushes=max_pushes,
+        sleep=sleep, clock=lambda: now[0],
+    )  # fmt: skip
+
+    def record(name, **fields):
+        events.append((name, fields))
+
+    return settle, events, now
+
+
+def run(settle, events):
+    return settle.settle("sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)))
+
+
+def names(events):
+    return [n for n, _ in events]
+
+
+def test_two_agreeing_clean_readbacks_settle(tmp_path):
+    gw = Gateway([Got(5, "clean")])
+    settle, events, now = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert names(events) == ["quarantine.settled"]
+    assert events[-1][1] == {"version": 5, "repushes": 0}
+    assert now[0] == 2.0  # one interval between the two readbacks
+
+
+def test_readbacks_that_disagree_keep_waiting(tmp_path):
+    gw = Gateway([Got(5, "clean"), Got(6, "clean"), Got(6, "clean")])
+    settle, events, now = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert events[-1][1]["version"] == 6 and now[0] == 4.0
+
+
+def test_pending_drafts_are_rejected_before_settling(tmp_path):
+    gw = Gateway([Got(5, "clean")])
+    gw.drafts = ["c1", "c2"]
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert gw.rejected == [("c1", st.REJECT_REASON), ("c2", st.REJECT_REASON)]
+    assert names(events)[:2] == ["quarantine.draft_rejected", "quarantine.draft_rejected"]
+
+
+def test_a_late_grant_is_found_and_removed_by_another_push(tmp_path):
+    gw = Gateway([Got(7, "grant")], after_push=[Got(8, "clean")])
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert names(events) == [
+        "quarantine.late_grant_found",
+        "quarantine.repushed",
+        "quarantine.settled",
+    ]
+    assert gw.pushes == 1 and events[-1][1] == {"version": 8, "repushes": 1}
+
+
+def test_a_grant_that_keeps_coming_back_never_settles(tmp_path):
+    gw = Gateway([Got(7, "grant")], after_push=[Got(8, "grant")])
+    settle, events, _ = make(gw, max_pushes=2)
+    assert run(settle, events) == st.NOT_SETTLED
+    assert gw.pushes == 2
+    assert events[-1] == ("quarantine.could_not_settle", {"reason": "the grant keeps coming back"})
+
+
+def test_a_write_in_flight_holds_the_quarantine_until_it_answers(tmp_path):
+    busy = [["a1"], ["a1"], [], [], []]
+    gw = Gateway([Got(5, "clean")])
+    settle, events, _ = make(gw, in_flight=lambda rev: busy.pop(0) if busy else [])
+    assert run(settle, events) == st.SETTLED
+    assert names(events).count("quarantine.write_in_flight") == 2
+
+
+def test_a_write_that_never_answers_ends_in_could_not_settle(tmp_path):
+    gw = Gateway([Got(5, "clean")])
+    settle, events, _ = make(gw, in_flight=lambda rev: ["a1"], deadline=10.0)
+    assert run(settle, events) == st.NOT_SETTLED
+    assert events[-1] == ("quarantine.could_not_settle", {"reason": "deadline passed"})
+
+
+def test_a_draft_that_arrives_between_readbacks_is_rejected_first(tmp_path):
+    gw = Gateway([Got(5, "clean")])
+    settle, events, _ = make(gw)
+    real = gw.effective
+    arrived = []
+
+    def effective(sandbox):
+        if not arrived:
+            arrived.append(1)
+            gw.drafts.append("late")
+        return real(sandbox)
+
+    gw.effective = effective
+    assert run(settle, events) == st.SETTLED
+    assert gw.rejected == [("late", st.REJECT_REASON)]
+
+
+def test_an_unusable_readback_is_not_agreement(tmp_path):
+    gw = Gateway([Got(5, "clean", "configuration not admitted"), Got(5, "clean"), Got(5, "clean")])
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert names(events)[0] == "quarantine.readback_unusable"
+
+
+def test_a_readback_older_than_the_push_is_not_agreement():
+    gw = Gateway([Got(7, "grant")], after_push=[Got(6, "clean"), Got(8, "clean"), Got(8, "clean")])
+    gw.push = lambda sandbox, path: (
+        setattr(gw, "states", [Got(6, "clean"), Got(8, "clean"), Got(8, "clean")]) or 8
+    )
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.SETTLED
+    unusable = [f for n, f in events if n == "quarantine.readback_unusable"]
+    assert unusable == [{"reason": "older than the newest version seen"}]
+    assert events[-1][1]["version"] == 8
+
+
+def test_a_readback_never_goes_back_below_an_earlier_clean_one():
+    gw = Gateway([Got(5, "clean"), Got(4, "clean"), Got(5, "clean"), Got(5, "clean")])
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.SETTLED
+    assert (
+        "quarantine.readback_unusable",
+        {"reason": "older than the newest version seen"},
+    ) in events
+
+
+def test_an_unreadable_decision_log_holds_the_helper_until_the_deadline():
+    def broken(rev):
+        raise FileNotFoundError("decisions.jsonl")
+
+    gw = Gateway([Got(5, "clean")])
+    settle, events, _ = make(gw, in_flight=broken, deadline=6.0)
+    assert run(settle, events) == st.NOT_SETTLED
+    assert ("quarantine.readback_unusable", {"reason": "FileNotFoundError"}) in events
+    assert "quarantine.settled" not in names(events)
+
+
+def test_a_gateway_error_on_drafts_is_not_read_as_no_drafts():
+    import grpc
+
+    class Down(grpc.RpcError):
+        pass
+
+    gw = Gateway([Got(5, "clean")])
+
+    def pending(sandbox):
+        raise Down()
+
+    gw.pending = pending
+    settle, events, _ = make(gw, deadline=6.0)
+    assert run(settle, events) == st.NOT_SETTLED
+    assert ("quarantine.readback_unusable", {"reason": "Down"}) in events
+
+
+def test_the_production_quarantine_reads_both_logs(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1")])
+    q = st.for_gateway(object(), Gateway([Got(5, "clean")]), grants, d, g)
+    assert q.in_flight(2) == ["a1"]
+    g.write_text(g.read_text() + answered("r1") + "\n")
+    assert q.in_flight(2) == []
+    assert isinstance(q.drafts, st.GatewayDrafts)
+
+
+def test_a_write_seen_only_at_the_final_check_delays_settling():
+    calls = iter([[], [], ["late"]])
+    gw = Gateway([Got(5, "clean")])
+    settle, events, now = make(gw, in_flight=lambda rev: next(calls, []))
+    assert run(settle, events) == st.SETTLED
+    assert now[0] == 4.0  # the clean pair at 2 s did not settle; the next one did
+
+
+def test_a_final_check_that_cannot_read_does_not_settle():
+    calls = iter([[], [], OSError("decisions.jsonl")])
+
+    def in_flight(rev):
+        got = next(calls, [])
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    gw = Gateway([Got(5, "clean")])
+    settle, events, now = make(gw, in_flight=in_flight)
+    assert run(settle, events) == st.SETTLED
+    assert ("quarantine.readback_unusable", {"reason": "OSError"}) in events
+    assert now[0] == 4.0
+
+
+def test_a_decision_with_no_revision_counts_as_in_flight(tmp_path):
+    row = json.dumps({"decision_id": "a1", "method": "UpdateConfig", "decision": "allow"})
+    d, g = logs(tmp_path, [row], [])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
