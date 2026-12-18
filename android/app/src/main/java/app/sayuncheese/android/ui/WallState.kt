@@ -13,6 +13,7 @@ data class Tile(
     val photo: Boolean = false,
     val reason: String? = null,
     val rebuiltAt: Long = 0,
+    val pendingVersion: String? = null,
 )
 
 data class WallState(
@@ -44,15 +45,25 @@ data class WallState(
     }
 
     fun withReceipt(receipt: Receipt): WallState {
-        val sent = receipt.cards.filter { it.state == "already_sent" }.map { it.card }.toSet()
-        return copy(tiles = tiles.mapValues { (id, tile) ->
+        val states = receipt.cards.associate { it.card to it.state }
+        val replacements = receipt.replacements()
+        val updated = tiles.mapValues { (id, tile) ->
+            val version = replacements[id] ?: tile.pendingVersion ?: tile.version
             when {
                 tile.word == stamp.sent -> tile
-                id in sent -> tile.copy(version = id, word = stamp.sent, reason = null)
-                tile.version in sent -> tile.copy(word = stamp.sent, reason = null)
+                states[id] == "already_sent" ->
+                    tile.copy(version = id, word = stamp.sent, reason = null, pendingVersion = null)
+                states[version] == "already_sent" ->
+                    tile.copy(version = version, word = stamp.sent, reason = null, pendingVersion = null)
+                tile.word != stamp.rebuilt && (states[id] == "rebuilt" || states[version] == "rebuilt") ->
+                    tile.copy(version = version, word = stamp.rebuilt, reason = null,
+                        pendingVersion = null, rebuiltAt = last)
                 else -> tile
             }
-        }).announced()
+        }
+        // An early receipt must not stop the stream before receipt.ready.
+        val status = receiptStatus?.let { receipt.takeback ?: it }
+        return copy(tiles = updated, receiptStatus = status).announced()
     }
 
     private fun applyEvent(event: Event): WallState = when (event) {
@@ -88,9 +99,13 @@ data class WallState(
     private fun replace(original: String, version: String, word: String, reason: String? = null): WallState {
         val tile = tiles[original] ?: return this
         if (!committed || tile.word == stamp.sent || tile.word == stamp.rebuilt) return this
-        if (word == stamp.not_rebuilt) return update(tile.copy(word = word, reason = reason?.replace('_', ' ')))
-        if (version in tiles || tiles.values.any { it.version == version && it != tile }) return this
-        return update(tile.copy(version = version, word = word, rebuiltAt = last + 1, reason = null))
+        if (version in tiles || tiles.values.any {
+            it != tile && (it.version == version || it.pendingVersion == version)
+        }) return this
+        if (word == stamp.not_rebuilt) return update(tile.copy(word = word,
+            reason = reason?.replace('_', ' '), pendingVersion = version))
+        return update(tile.copy(version = version, word = word, rebuiltAt = last + 1,
+            reason = null, pendingVersion = null))
     }
 
     private fun record(event: Event.Helper): WallState {

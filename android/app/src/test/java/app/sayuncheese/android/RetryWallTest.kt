@@ -1,0 +1,38 @@
+package app.sayuncheese.android
+
+import app.sayuncheese.android.api.*
+import app.sayuncheese.android.ui.WallState
+import app.sayuncheese.android.ui.Words
+import kotlinx.serialization.json.Json
+import org.junit.Assert.*
+import org.junit.Test
+
+class RetryWallTest {
+    @Test fun receiptRecoversTheReplacementIdAfterASkippedEvent() {
+        val before = events().takeWhile { it.event !is Event.Rebuilt }.fold(WallState(), WallState::reduce)
+        val receipt = Json.decodeFromString<Receipt>(fixture("receipt-done.json"))
+        val tile = before.withReceipt(receipt).tiles.getValue("c2")
+        assertEquals(Words.stamp.rebuilt, tile.word)
+        assertEquals("c9", tile.version)
+    }
+
+    @Test fun retryReplacesFailureWithTheReleasedVersion() {
+        val failed = listOf(
+            Event.Queued("c2", "helper-1", "foil", true),
+            Event.Committed(2),
+            Event.NotRebuilt("c9", "c2", "pending"),
+            Event.ReceiptReady("incomplete"),
+        ).fold(WallState()) { wall, event -> wall.reduce(Entry(wall.last + 1, "", "", event)) }
+        assertEquals(Words.stamp.not_rebuilt, failed.tiles.getValue("c2").word)
+        for (id in listOf("c2", "c9")) {
+            val receipt = Receipt("done", takeback = "complete", cards = listOf(Card(id, "rebuilt")))
+            val updated = failed.withReceipt(receipt)
+            val tile = updated.tiles.values.single()
+            assertEquals(Words.stamp.rebuilt, tile.word)
+            assertEquals("c9", tile.version)
+            assertNull(tile.reason)
+            assertEquals(receipt.takeback, updated.receiptStatus)
+            assertEquals(updated, updated.withReceipt(receipt))
+        }
+    }
+}

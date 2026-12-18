@@ -41,7 +41,15 @@ import java.time.OffsetDateTime
     val S_rows: List<JsonObject> = emptyList(),
     val U_candidates: List<JsonElement> = emptyList(),
     val U_rows: List<JsonObject> = emptyList(),
-)
+) {
+    internal fun replacements() = buildMap {
+        for (row in rows) {
+            val old = (row["old_version_id"] as? JsonPrimitive)?.longOrNull ?: continue
+            val new = (row["replacement_version_id"] as? JsonPrimitive)?.longOrNull ?: continue
+            if (old > 0 && new > old) put("c$old", "c$new")
+        }
+    }
+}
 
 data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
 
