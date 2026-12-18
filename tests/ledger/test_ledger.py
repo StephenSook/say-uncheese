@@ -222,3 +222,14 @@ def test_version_digest_is_none_before_render_and_the_card_digest_after(ledger):
     assert ledger.version_digest(version + 1000) is None
     with pytest.raises(ValueError):
         ledger.version_digest(0)
+
+
+def test_holding_writes_keeps_a_restore_out_until_released(ledger, tmp_path):
+    rev = ledger.take_back(A).revision
+    with closing(Ledger(tmp_path / "work.sqlite")) as other:
+        other.db.execute("PRAGMA busy_timeout=50")
+        with ledger.holding_writes():
+            assert ledger.revision == rev  # reads still work inside
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.restore(A, rev)
+        other.restore(A, rev)  # released: the restore lands
