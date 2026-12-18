@@ -1,0 +1,91 @@
+// @vitest-environment node
+import { afterEach, expect, test, vi } from "vitest";
+import { Api } from "./client";
+import { follow, parseEvent } from "./events";
+
+const session = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+const line = (seq: number, fields = {}) =>
+  JSON.stringify({ seq, name: "card.queued", data: { card: "❄" }, time: new Date().toISOString(), ...fields }) + "\n";
+
+afterEach(() => { vi.useRealTimers(); });
+
+test("read split UTF-8 and recover a torn line, duplicates and gaps from the last event", async () => {
+  vi.useFakeTimers();
+  const bytes = new TextEncoder().encode(line(1) + line(2).slice(0, 5));
+  const split = bytes.indexOf(0xe2) + 1;
+  let part = 0;
+  const torn = new ReadableStream({
+    pull(c) {
+      if (!part++) c.enqueue(bytes.slice(0, split));
+      else if (part === 2) c.enqueue(bytes.slice(split));
+      else c.error(new Error("dropped"));
+    },
+  });
+  const replies = [new Response(torn), new Response(line(1) + line(3)),
+    new Response(line(2)), new Response(line(3).trim())];
+  const cursors: string[] = [];
+  const api = new Api(session, "http://localhost", async request => {
+    cursors.push(new URL(request.url).search);
+    return replies.shift()!;
+  });
+  const stop = new AbortController();
+  const seen: number[] = [];
+  const result = follow(api, { after: 0, signal: stop.signal, onEvent(event) {
+    expect(event.data.card).toBe("❄");
+    seen.push(event.seq);
+    if (event.seq === 3) stop.abort();
+  } });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(seen).toEqual([1, 2, 3]);
+  expect(cursors).toEqual([0, 1, 1, 2].map(n => "?after=" + n + "&wait=20"));
+  await result;
+});
+
+test.each([401, 403])("report %i without retry", async status => {
+  const error = { error: "session", fix: "Open a workshop." };
+  const fetch = vi.fn(async () => Response.json(error, { status }));
+  const api = new Api(session, "http://localhost", fetch);
+  await expect(follow(api, { after: 9, signal: new AbortController().signal, onEvent: vi.fn() }))
+    .rejects.toMatchObject({ status, ...error });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("cap retry delays and cancel a pending backoff", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const fetch = vi.fn(async () => { throw new Error("offline"); });
+  const result = follow(new Api(session, "http://localhost", fetch), {
+    after: 0, signal: stop.signal, onEvent: vi.fn(),
+  });
+  for (const delay of [500, 1000, 2000, 4000, 5000, 5000]) {
+    const calls = fetch.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(fetch).toHaveBeenCalledTimes(calls);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(calls + 1);
+  }
+  stop.abort();
+  await result;
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("abort an open reader", async () => {
+  const stop = new AbortController();
+  const cancel = vi.fn();
+  const api = new Api(session, "http://localhost", async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode(line(1) + line(2))); }, cancel,
+  })));
+  const onEvent = vi.fn(() => stop.abort());
+  await follow(api, { after: 0, signal: stop.signal, onEvent });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(onEvent).toHaveBeenCalledOnce();
+});
+
+test("reject events outside the contract", () => {
+  expect(parseEvent(line(1))?.seq).toBe(1);
+  for (const bad of [{ seq: 0 }, { seq: 2.5 }, { name: "unknown" }, { data: [] },
+    { data: null }, { time: "today" }, { extra: true }, { name: undefined }]) {
+    expect(parseEvent(line(1, bad))).toBeUndefined();
+  }
+  expect(parseEvent("{")).toBeUndefined();
+});
