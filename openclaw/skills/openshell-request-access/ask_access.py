@@ -9,7 +9,6 @@ import os
 import re
 import sys
 import time
-from datetime import UTC, datetime
 from fnmatch import fnmatchcase
 from http.client import HTTPException
 from pathlib import Path
@@ -18,7 +17,7 @@ from urllib.request import HTTPErrorProcessor, Request, build_opener
 
 NETWORK_ERRORS = (OSError, HTTPException, ValueError, OverflowError, RecursionError)
 POLICY = "http://policy.local"
-# Field names may also occur inside a header, query, JSON value or intent.
+CONFIG_PATH = Path("/etc/say-uncheese/access.json")
 PRIVATE = re.compile(
     r"(?i)(?<![a-z0-9])(?:x[-_])?(?:(?:review|access|auth|refresh|id|api|session|approval|human)"
     r"[-_ ]?)?(?:token|approval(?:[-_]?(?:id|status))?|approved(?:[-_]?by)?|approver?|"
@@ -29,7 +28,7 @@ PRIVATE = re.compile(
 
 
 class Refused(Exception):
-    """Local validation failed before any request."""
+    """Validation failed before submission."""
 
 
 class PolicyError(Exception):
@@ -38,7 +37,7 @@ class PolicyError(Exception):
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        # argparse normally echoes invalid values, including stray header arguments.
+        # argparse normally echoes invalid values, including private arguments.
         if message.startswith("the following arguments are required:"):
             raise Refused(message)
         if message.startswith("argument --"):
@@ -46,65 +45,44 @@ class Parser(argparse.ArgumentParser):
         raise Refused("use one endpoint and only the options in SKILL.md")
 
 
-def http_url(value):
-    try:
-        url = urlsplit(value)
-        if (
-            value.isascii()
-            and not re.search(r"[\s\x00-\x1f\x7f#\\]", value)
-            and url.scheme in ("http", "https")
-            and url.hostname
-            and url.username is None
-            and url.port != 0
-            and not url.netloc.endswith(":")
-        ):
-            return url
-    except ValueError:
-        pass
-    raise Refused("--retry-url must be an HTTP(S) URL without credentials or fragment")
-
-
-def target(url):
-    port = url.port or (443 if url.scheme == "https" else 80)
-    return url.hostname, port, url.path or "/"
+def reject_private(value):
+    match = PRIVATE.search(unquote(value))
+    if match:
+        raise Refused(f"remove {match[0]} from the request. Leave review to the human")
 
 
 def check_inputs(args, options):
     seen = set()
-    previous = None
     for arg in args:
-        flag, _, value = arg.partition("=")
-        option = arg.startswith("--")
-        field = flag if option else previous
-        previous = flag if option else None
-        if option and flag in options and flag != "--header":
-            if flag in seen:
-                raise Refused(f"supply only one {flag} value")
-            seen.add(flag)
-        # A directory name is not a field. Still check assignments inside filenames.
-        if field in {"--log-file", "--rules-file", "--binary"}:
-            path = value if option else arg
-            if not re.search(r"[:=\s]", unquote(path)):
-                continue
-        match = PRIVATE.search(unquote(arg))
-        if match:
-            raise Refused(f"remove {match[0]} from the request. Leave review to the human")
+        if not arg.startswith("--"):
+            continue
+        flag = arg.partition("=")[0]
+        if flag in {"--binary", "--host", "--port", "--config"}:
+            raise Refused(f"remove {flag} because the broker sets this")
+        if flag in {"--retry-url", "--header", "--log-file"}:
+            raise Refused(f"remove {flag}. Only the card worker fetches the picture")
         if flag == "--policy-base":
             raise Refused("remove --policy-base. Use policy.local")
         if flag in {"--endpoint", "--endpoints"}:
-            raise Refused(f"replace {flag} with one --host, --port and --path")
+            raise Refused(f"replace {flag} with one --path")
+        reject_private(flag)
+        if flag in options:
+            if flag in seen:
+                raise Refused(f"supply only one {flag} value")
+            seen.add(flag)
 
 
 def worker(path):
-    fix = "--binary must name one existing executable by absolute path"
-    if not path or not os.path.isabs(path):
+    fix = "access.json needs an absolute worker_binary path to an executable without symlinks"
+    if not isinstance(path, str) or not os.path.isabs(path):
         raise Refused(fix)
     try:
         resolved = os.path.realpath(path, strict=True)
     except (OSError, ValueError):
         raise Refused(fix) from None
     if (
-        re.search(r"[*?{}\[\]\x00-\x1f]", path + resolved)
+        path != resolved
+        or re.search(r"[*?{}\[\]\x00-\x1f]", path)
         or not os.path.isfile(resolved)
         or not os.access(resolved, os.X_OK)
     ):
@@ -112,19 +90,41 @@ def worker(path):
     return resolved
 
 
+def load_config():
+    try:
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise Refused("ask the broker to install a readable, valid access.json") from None
+    if not isinstance(config, dict) or config.keys() != {"worker_binary", "picture_host", "port"}:
+        raise Refused("access.json needs worker_binary, picture_host and port")
+
+    host = config["picture_host"]
+    if not isinstance(host, str) or not host.isascii():
+        raise Refused("access.json needs an ASCII picture_host")
+    host = host.lower()
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    if (
+        len(host) > 253
+        or "." not in host
+        or host.endswith((".local", ".internal"))
+        or host == "metadata.goog"
+        or not all(re.fullmatch(label, x) for x in host.split("."))
+        or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host)
+    ):
+        raise Refused("access.json needs one public DNS name for picture_host")
+    port = config["port"]
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise Refused("access.json needs an integer port from 1 to 65535")
+    return host, port, worker(config["worker_binary"])
+
+
 def arguments():
     parser = Parser(description=__doc__, allow_abbrev=False, add_help=False)
     options = {
-        "--host": {"required": True},
         "--method": {"required": True},
         "--path": {"required": True},
-        "--intent": {"default": ""},
-        "--port": {"type": int, "default": 443},
+        "--intent": {},
         "--wait": {"type": int, "default": 300},
-        "--binary": {},
-        "--retry-url": {},
-        "--header": {"action": "append", "default": []},
-        "--log-file": {"type": Path},
         "--rules-file": {"type": Path},
         "--check-drafts": {"action": "store_true"},
     }
@@ -132,27 +132,6 @@ def arguments():
     for flag, settings in options.items():
         parser.add_argument(flag, **settings)
     a = parser.parse_args()
-    if not a.host.isascii():
-        raise Refused("--host must be an ASCII DNS name")
-    a.host = a.host.lower()
-    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-    if (
-        len(a.host) > 253
-        or not all(re.fullmatch(label, x) for x in a.host.split("."))
-        or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", a.host)
-        or a.host
-        in {
-            "policy.local",
-            "metadata",
-            "metadata.google.internal",
-            "metadata.goog",
-            "instance-data",
-            "instance-data.ec2.internal",
-        }
-    ):
-        raise Refused("--host must be one public DNS name without wildcards or IPs")
-    if not 1 <= a.port <= 65535:
-        raise Refused("--port must be 1-65535")
     if a.method != "GET":
         raise Refused("--method must be GET")
     if (
@@ -161,47 +140,29 @@ def arguments():
         or {".", ".."}.intersection(a.path.split("/"))
     ):
         raise Refused("--path must be one literal /path without patterns, query or dot segments")
-    if not a.check_drafts or a.binary is not None:
-        a.binary = worker(a.binary)
-    if a.check_drafts:
-        if not a.rules_file or a.retry_url:
-            raise Refused("--check-drafts needs --rules-file without --retry-url")
-    else:
-        if not a.intent.strip() or not a.intent.isprintable():
-            raise Refused("--intent must explain the task on one line")
+    if a.check_drafts and not a.rules_file:
+        raise Refused("--check-drafts needs --rules-file")
     if a.wait < 0:
         raise Refused("--wait must be nonnegative")
-    if a.retry_url is not None:
-        url = http_url(a.retry_url)
-        if target(url) != (a.host, a.port, a.path):
-            raise Refused("--retry-url must match host, port and path")
-    a.headers = {"user-agent": "openshell-request-access/1"}
-    for item in a.header:
-        key, colon, value = item.partition(":")
-        if (
-            not colon
-            or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key)
-            or key.lower()
-            in {
-                "host",
-                "content-length",
-                "transfer-encoding",
-                "proxy-authorization",
-                "x-http-method-override",
-                "x-method-override",
-                "x-http-method",
-                "connection",
-            }
-            or not re.fullmatch(r"[ -~]+", value)
-            or not value.strip()
+    if a.intent is not None:
+        reject_private(a.intent)
+        if re.search(
+            r"approve|authori[sz]ed|consent|permission|said[ .,-]+yes|ok'?d", a.intent, re.I
         ):
-            raise Refused("--header needs K: V without routing, framing or control characters")
-        a.headers[key.lower()] = value.strip()
+            raise Refused("remove approval or consent claims from --intent")
+        if not a.intent.strip() or not re.fullmatch(r"[A-Za-z0-9 .,-]{1,120}", a.intent):
+            raise Refused(
+                "--intent needs up to 120 letters, digits, spaces, periods, commas or hyphens"
+            )
+    a.host, a.port, a.binary = load_config()
     return a
 
 
 def proposal(a):
-    binary = worker(a.binary)
+    binary = a.binary
+    intent = f"GET {a.host}:{a.port}{a.path} with {binary}."
+    if a.intent:
+        intent += f" agent note (unverified): {a.intent.strip()}"
     scope = json.dumps([a.host, a.port, a.method, a.path, binary]).encode()
     suffix = hashlib.sha256(scope).hexdigest()[:16]
     host = re.sub("[^a-z0-9]", "_", a.host[:30])
@@ -215,7 +176,7 @@ def proposal(a):
     }
     rule = {"name": name, "endpoints": [endpoint], "binaries": [{"path": binary}]}
     return {
-        "intent_summary": a.intent.strip(),
+        "intent_summary": intent,
         "operations": [{"addRule": {"ruleName": name, "rule": rule}}],
     }
 
@@ -271,20 +232,6 @@ def wait(policy, chunk, seconds):
     return "TIMEOUT"
 
 
-def event_time(line):
-    """Exported sandbox logs use bracketed epoch seconds. Shorthand uses UTC."""
-    match = re.match(r"^\[(\d+(?:\.\d+)?)\]", line)
-    if match:
-        return float(match[1])
-    try:
-        stamp = datetime.fromisoformat(line.partition(" ")[0])
-        if stamp.tzinfo:
-            return stamp.timestamp()
-    except (ValueError, OverflowError, OSError):
-        pass
-    return None
-
-
 def read_tail(path):
     # Diagnostic files may be large. Skip a partial first line.
     limit = 1024 * 1024
@@ -297,29 +244,6 @@ def read_tail(path):
     if size > limit:
         data = data.partition(b"\n")[2]
     return data.decode(errors="replace")
-
-
-def reload_fence(lines, chunk, candidate, observed):
-    """Bind CONFIG:LOADED to this candidate, or to this chunk's approval."""
-    approved = False
-    fence = None
-    for line in lines:
-        if "CONFIG:APPROVED " in line:
-            approved = f"[chunk_id:{chunk}]" in line or f"chunk:{chunk} " in line
-            if approved:
-                fence = None
-        if approved and "CONFIG:LOADED " in line:
-            matches = (
-                not candidate
-                or f"[policy_hash:{candidate}]" in line
-                or f"[hash:{candidate}]" in line
-            )
-            if matches and (stamp := event_time(line)) is not None:
-                fence = stamp
-            approved = False
-    # The denial endpoint omits CONFIG events. The local /wait acknowledgement
-    # is a conservative, later boundary when the matching log has rotated out.
-    return fence if fence is not None else observed
 
 
 def broader_draft(a, own=None):
@@ -357,7 +281,6 @@ def broader_draft(a, own=None):
                     and allow.groups() == ("GET", a.path)
                     and row.strip() == f"{a.host}:{a.port} [{scope}]"
                     and len(endpoints) == 1
-                    and a.binary
                     and binaries == [a.binary]
                 ):
                     continue
@@ -371,88 +294,76 @@ def broader_draft(a, own=None):
     return False
 
 
-def http_event(line, a, verdict):
-    if "HTTP:GET " not in line:
-        return False
-    match = re.search(rf" {verdict} GET (https?://\S+)", line)
+def matches_url(value, a):
     try:
-        return bool(match and target(urlsplit(match[1])) == (a.host, a.port, a.path))
+        url = urlsplit(value)
+        port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+        return (
+            url.scheme in ("http", "https")
+            and url.username is None
+            and not url.netloc.endswith(":")
+            and (url.hostname, port, url.path or "/") == (a.host, a.port, a.path)
+        )
     except ValueError:
         return False
 
 
-def denial(policy, a, fence, lines):
-    try:
-        events = policy.call("/v1/denials?last=10").get("denials")
-        if not isinstance(events, list):
-            raise PolicyError("invalid denial log")
-    except (*NETWORK_ERRORS, PolicyError):
-        print("Denial lookup failed")
-        events = []
-    destination = re.compile(rf"-> {re.escape(a.host)}:{a.port}(?=/|\s|$)", re.IGNORECASE)
-    newest = fence
-    match = None
-    for line in events + lines:
-        if not isinstance(line, str) or " DENIED " not in line:
-            continue
-        stamp = event_time(line)
-        if stamp is None or stamp <= newest:
-            continue
-        if http_event(line, a, "DENIED") or ("NET:" in line and destination.search(line)):
-            newest = stamp
-            match = line
-    for line in lines:
-        if (event_time(line) or 0) > newest and http_event(line, a, "ALLOWED"):
-            return "UPSTREAM"
-    if match:
-        print(f"denial_time={newest}")
-        actor = re.search(r"DENIED (/.+?)\(\d+\) ->", match)
-        if actor and actor[1] != a.binary:
-            print("Binary hint: the denied process differs from --binary.")
-        return "OPENSHELL"
-    return "UNKNOWN"
+def denial_match(event, a):
+    """Return None only when the event gives no target to compare."""
+    if isinstance(event, str):
+        event = {"message": event}
+    if not isinstance(event, dict):
+        return None
 
+    line = event.get("message")
+    target = re.search(r"https?://\S+", line, re.I) if isinstance(line, str) else None
+    url = event.get("url")
+    if not target and not isinstance(url, str) and not {"host", "path"} <= event.keys():
+        return None
 
-def retry(policy, a, chunk, decision, observed):
-    request = Request(a.retry_url, headers=a.headers, method="GET")
-    connect = False
-    try:
-        # Close immediately, including for redirects and errors. Only the worker reads the image.
-        with policy.open(request, timeout=30) as response:
-            status = response.status
-        print(f"retry_status={status}")
-        if 200 <= status < 300:
-            return "APPROVED_LIVE"
-    except NETWORK_ERRORS as exc:
-        error = getattr(exc, "reason", exc)
-        detail = type(error).__name__
-        if isinstance(error, OSError) and error.errno:
-            detail += f" errno={error.errno}"
-        print("Retry failed", detail)
-        connect = bool(
-            re.search(
-                r"(?i)^(?:Tunnel connection failed: 403\b|CONNECT (?:denied|403)\b)", str(error)
-            )
+    # A matching URL cannot overrule a conflicting field in the same event.
+    if event.get("host", a.host) != a.host or event.get("path", a.path) != a.path:
+        return False
+    if "port" in event and (type(event["port"]) is not int or event["port"] != a.port):
+        return False
+    if url is not None and (not isinstance(url, str) or not matches_url(url, a)):
+        return False
+    if event.get("protocol", "HTTP") not in ("HTTP", "HTTPS"):
+        return False
+    if event.get("method", "GET") != "GET" or event.get("type", "HTTP") not in ("HTTP", "HTTP:GET"):
+        return False
+    verdicts = [event[k] for k in ("verdict", "status", "decision", "action") if k in event]
+    if any(v != "DENIED" for v in verdicts):
+        return False
+    if target:
+        prefix = line[: target.start()]
+        return bool(
+            re.search(r"\bHTTP:GET\s+(?:\[[^\]]+\]\s+)?DENIED GET $", prefix)
+            and matches_url(target[0], a)
         )
-    log = a.log_file or Path(f"/var/log/openshell.{datetime.now(UTC):%Y-%m-%d}.log")
-    try:
-        lines = read_tail(log).splitlines()
-    except (OSError, ValueError):
-        lines = []
-    fence = reload_fence(lines, chunk, decision.get("candidate_effective_policy_hash"), observed)
-    source = denial(policy, a, fence, lines)
-    if connect:
-        print("CONNECT denied")
-        source = "OPENSHELL"
-    print(f"source={source}")
-    for line in lines:
-        if (
-            re.search(r"Flushed denial analysis to gateway proposals=[1-9]\d*\b", line)
-            and (event_time(line) or 0) > fence
-        ):
-            print("OpenShell draft signal after reload. Check the scope before review.")
-            break
-    return "ERROR"
+    return (
+        bool(verdicts)
+        and (event.get("method") == "GET" or event.get("type") == "HTTP:GET")
+        and (url is not None or "port" in event)
+    )
+
+
+def check_denials(policy, a):
+    events = policy.call("/v1/denials").get("denials")
+    named = False
+    if isinstance(events, list):
+        for event in events:
+            match = denial_match(event, a)
+            if match:
+                return
+            if match is False:
+                named = True
+    if named:
+        raise Refused("use the exact --path of a DENIED HTTP GET on the broker host and port")
+    print(
+        "No denial target. Using the broker host, port and binary. "
+        "The human must re-check the path against the job."
+    )
 
 
 def check_after_submission(a, chunk):
@@ -475,6 +386,7 @@ def run(a):
     if len(data) > 65536:
         raise Refused("shorten --intent or --path. The proposal exceeds 64 KiB")
     policy = Policy()
+    check_denials(policy, a)
     reply = policy.call("/v1/proposals", data)
     reasons = reply.get("rejection_reasons", [])
     if isinstance(reasons, list) and reasons:
@@ -498,15 +410,9 @@ def run(a):
     decision = wait(policy, chunk, a.wait)
     if isinstance(decision, str):
         return decision
-    observed = time.time()
     if check_after_submission(a, chunk):
         return "REFUSED_DRAFT"
-    if not a.retry_url:
-        return "APPROVED_LIVE"
-    result = retry(policy, a, chunk, decision, observed)
-    if check_after_submission(a, chunk):
-        return "REFUSED_DRAFT"
-    return result
+    return "APPROVED_AND_RELOADED"
 
 
 def main():
@@ -522,7 +428,7 @@ def main():
         print(f"Policy request or response failed ({type(exc).__name__})")
         result = "ERROR"
     print(result)
-    return 0 if result in {"APPROVED_LIVE", "CHECKED"} else 1
+    return 0 if result in {"APPROVED_AND_RELOADED", "CHECKED"} else 1
 
 
 if __name__ == "__main__":
