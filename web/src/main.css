@@ -1,0 +1,6 @@
+main { max-width: 44rem; margin: auto; font: 1rem/1.5 system-ui, sans-serif; }
+canvas { display: block; max-width: 100%; height: auto; outline: 1px solid; }
+button, a { display: inline-block; font: inherit; padding: .6rem; margin: .5rem .5rem 0 0; }
+button { touch-action: none; user-select: none; }
+li { margin-block: .5rem; }
+li span { margin-inline-start: .6rem; }
