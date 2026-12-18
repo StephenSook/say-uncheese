@@ -455,3 +455,44 @@ def test_sleeps_never_run_past_the_deadline():
     )  # fmt: skip
     assert settle.settle("sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: None) == st.NOT_SETTLED
     assert slept == [2.0, 1.0]
+
+
+def test_a_failed_push_holds_the_helper_and_names_why():
+    import subprocess
+
+    gw = Gateway([Got(7, "grant")])
+
+    def push(sandbox, path):
+        raise subprocess.CalledProcessError(1, ["openshell", "policy", "set"])
+
+    gw.push = push
+    settle, events, _ = make(gw)
+    assert run(settle, events) == st.NOT_SETTLED
+    name, fields = events[-1]
+    assert name == "quarantine.could_not_settle"
+    assert fields["reason"].startswith("push failed: CalledProcessError(")
+
+
+def test_a_failed_grant_check_holds_the_helper():
+    def broken(policy, rules):
+        raise KeyError("endpoints")
+
+    gw = Gateway([Got(5, "clean")])
+    settle, events, _ = make(gw)
+    settle.grants = broken
+    assert run(settle, events) == st.NOT_SETTLED
+    assert events[-1] == (
+        "quarantine.could_not_settle",
+        {"reason": "grant check failed: KeyError('endpoints')"},
+    )
+    assert settle.final_check("sb-0", RULES, 2) == "grant check failed: KeyError('endpoints')"
+
+
+def test_a_stale_readback_that_grants_does_not_use_up_a_push():
+    gw = Gateway([Got(1, "grant"), Got(5, "clean"), Got(5, "clean")])
+    settle, events, _ = make(gw)
+    got = settle.settle(
+        "sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)), floor=2
+    )
+    assert got == st.SETTLED and gw.pushes == 0
+    assert "quarantine.late_grant_found" not in names(events)

@@ -152,9 +152,11 @@ class Settle:
             return got.problem
         if got.version < floor:
             return "older than the newest version seen"
-        if self.grants(got.policy, rules):
-            return "the grant came back"
-        return None
+        try:
+            left = self.grants(got.policy, rules)
+        except Exception as error:  # a reason, so nothing is purged
+            return f"grant check failed: {error!r}"
+        return "the grant came back" if left else None
 
     def _quiet(self, sandbox: str, revision: int) -> bool:
         return not self.drafts.pending(sandbox) and not self.in_flight(revision)
@@ -195,18 +197,8 @@ class Settle:
                 agreed = None
                 pause()
                 continue
-            left = self.grants(got.policy, rules)
-            if left:
-                record("quarantine.late_grant_found", rules=left, version=got.version)
-                if pushes >= self.max_pushes:
-                    record("quarantine.could_not_settle", reason="the grant keeps coming back")
-                    return NOT_SETTLED
-                version = self.policies.push(sandbox, policy_path)
-                pushes += 1
-                floor = max(floor, version)
-                record("quarantine.repushed", version=version)
-                agreed = None
-                continue
+            # An unusable or stale readback proves nothing, either way: set it aside
+            # before looking for a grant, so a lagging gateway cannot use up the pushes.
             problem = got.problem or (
                 "older than the newest version seen" if got.version < floor else None
             )
@@ -214,6 +206,26 @@ class Settle:
                 record("quarantine.readback_unusable", reason=problem)
                 agreed = None
                 pause()
+                continue
+            try:
+                left = self.grants(got.policy, rules)
+            except Exception as error:  # recorded; the helper stays held
+                record("quarantine.could_not_settle", reason=f"grant check failed: {error!r}")
+                return NOT_SETTLED
+            if left:
+                record("quarantine.late_grant_found", rules=left, version=got.version)
+                if pushes >= self.max_pushes:
+                    record("quarantine.could_not_settle", reason="the grant keeps coming back")
+                    return NOT_SETTLED
+                try:
+                    version = self.policies.push(sandbox, policy_path)
+                except Exception as error:  # recorded; the helper stays held
+                    record("quarantine.could_not_settle", reason=f"push failed: {error!r}")
+                    return NOT_SETTLED
+                pushes += 1
+                floor = max(floor, version)
+                record("quarantine.repushed", version=version)
+                agreed = None
                 continue
             floor = got.version
             if agreed is not None and agreed == got.version:
