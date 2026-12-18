@@ -4,20 +4,26 @@ from hashlib import sha256
 import pytest
 
 from services.ledger.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, ready, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows, verify_draw
 
 
 @pytest.fixture
 def ledger(tmp_path):
-    with closing(Ledger(tmp_path / "work.sqlite")) as workshop:
+    with closing(Ledger(tmp_path / "work.sqlite", verify_release=verify_draw)) as workshop:
+        workshop.pin_recipe("same", A, '{"template":"clean"}')
+        workshop.pin_recipe("family", B, '{"template":"clean"}')
         workshop.grant(A)
         yield workshop
 
 
-def release(ledger, version):
+def release(ledger, version, *, legacy=False):
     ledger.render(version, draw)
     ledger.collect(version)
-    ledger.send(version, ledger.authorize(version, ledger.revision))
+    if legacy:
+        legacy_send(ledger, version)
+    else:
+        fence = ledger.authorize(version, ledger.revision)
+        ledger.send(version, fence)
 
 
 def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
@@ -34,19 +40,19 @@ def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
         (rev, old, new) for old, new in pairs
     ]
     passed, failed, unchecked = result.replacements
-    for version in result.replacements:
-        release(ledger, version)
+    for version in (failed, unchecked):
+        release(ledger, version, legacy=True)
     before = ledger.accounting(A, rev)
     assert before["N"] == before["pending"] == len(pairs)
     assert before["K"] == before["F"] == before["failed"] == 0
-    ledger.record_release_check(passed, passed=True)
+    release(ledger, passed)
     ledger.record_release_check(failed, passed=False)
     with closing(Ledger(tmp_path / "work.sqlite")) as reader:
         report = reader.accounting(asset_id=A, withdrawal_revision=rev)
         assert report["N"] == len(pairs)
         assert report["K"] == 1
         assert report["F"] == report["failed"] == report["pending"] == 1
-        assert report["K"] + report["F"] + report["pending"] == report["N"]
+        assert report["K"] + report["F"] + report["pending"] + report["unverified"] == report["N"]
         assert report["D"] == 0
         assert report["rows"] == [
             dict(
@@ -68,8 +74,8 @@ def test_check_requires_a_release_and_cannot_be_rewritten(ledger):
     ready(ledger)
     [new] = ledger.take_back(A).replacements
     with pytest.raises(Denied):
-        ledger.record_release_check(new, True)
-    release(ledger, new)
+        ledger.record_release_check(new, False)
+    release(ledger, new, legacy=True)
     with pytest.raises(ValueError):
         ledger.record_release_check(new, "false")
     ledger.record_release_check(new, False)
@@ -91,6 +97,7 @@ def test_unknown_is_distinct_from_no_affected_versions(ledger):
         F=0,
         failed=0,
         pending=0,
+        unverified=0,
         rows=[],
         S=0,
         S_rows=[],
@@ -232,7 +239,6 @@ def test_cascade_keeps_each_withdrawal_separate(ledger):
     second = ledger.take_back(B)
     [last] = second.replacements
     release(ledger, last)
-    ledger.record_release_check(last, True)
     assert ledger.card_state(old) == "rebuilt"
     assert ledger.accounting(A, first.revision)["F"] == 1
     assert ledger.accounting(B, second.revision)["K"] == 1
