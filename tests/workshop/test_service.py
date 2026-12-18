@@ -1048,6 +1048,41 @@ def test_close_records_unfinished_teardown_for_restart(service, env, tmp_path):
     assert recovered.calls.count(("teardown",)) == 1
 
 
+def crash_copy(service, tmp_path):
+    """Copy the disk as a hard crash leaves it: no retire, no close, no teardown."""
+    import shutil
+
+    snapshot = tmp_path.parent / (tmp_path.name + "-crash")
+    shutil.copytree(tmp_path, snapshot)
+    return replace(service.config, origin_root=snapshot, evidence_root=snapshot / "evidence")
+
+
+def test_a_crash_after_storing_the_picture_removes_it_on_restart(service, env, tmp_path):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    stored = PictureApp(config.origin_root)._path(asset)
+    assert stored.read_bytes() == PNG
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert not stored.exists()
+        assert stored.with_suffix(".gone").exists()
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+    assert recovered.calls == [("create", "one"), ("teardown",)]
+
+
+@pytest.mark.parametrize("origin", [7, "../x", "short", "-" + "a" * 30])
+def test_a_teardown_record_with_a_bad_origin_is_refused(service, env, tmp_path, origin):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    [record] = config.evidence_root.glob("tmp*/teardown.json")
+    record.write_text(json.dumps(json.loads(record.read_text()) | {"origin": origin}))
+    with pytest.raises(ValueError, match="Invalid teardown record"):
+        Workshops(config, env.factory)
+
+
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
     from pathlib import Path
 

@@ -55,6 +55,17 @@ class _Draft:
     approved: bool = False
 
 
+# The IDs put_picture makes: URL-safe, alphanumeric first, as long as the origin requires.
+_ORIGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}")
+
+
+def _withdraw_origin(root, origin_id):
+    """Close the origin to new requests, then remove the picture. Safe to repeat."""
+    path = PictureApp(root)._path(origin_id)
+    path.with_suffix(".gone").touch(mode=0o600)
+    path.unlink(missing_ok=True)
+
+
 class _Workshop:
     def __init__(self, wid, sender, config, path, env, remaining):
         self.wid = wid
@@ -290,9 +301,7 @@ class _Workshop:
         # Each room has one immutable origin ID. Close admission before unlinking.
         with self.changed:
             if self.origin_id:
-                path = PictureApp(self.config.origin_root)._path(self.origin_id)
-                path.with_suffix(".gone").touch(mode=0o600)
-                path.unlink(missing_ok=True)
+                _withdraw_origin(self.config.origin_root, self.origin_id)
 
     def retire(self):
         # Synchronize with put_picture on this asset only. Never wait for a
@@ -309,7 +318,8 @@ class _Workshop:
 
     def save_teardown(self):
         with NamedTemporaryFile(mode="w", dir=self.path.parent, delete_on_close=False) as record:
-            json.dump({"workshop": self.wid, "keep_ledger": self.completed}, record)
+            saved = {"workshop": self.wid, "keep_ledger": self.completed}
+            json.dump(saved | {"origin": self.origin_id}, record)
             record.flush()
             os.fsync(record.fileno())
             record.close()
@@ -385,13 +395,21 @@ class Workshops:
                 raise ValueError("Expected a private teardown record.")
             saved = json.loads(marker.read_text())
             wid = saved["workshop"]
+            origin = saved.get("origin", "")
             if (
                 not isinstance(wid, str)
                 or wid in self._rooms
                 or type(saved["keep_ledger"]) is not bool
+                or not isinstance(origin, str)
+                or (origin and not _ORIGIN_ID.fullmatch(origin))
             ):
                 raise ValueError("Invalid teardown record.")
+            # A record written when the picture arrived means the process stopped before
+            # its own cleanup: remove the picture now, before anything else can serve it.
+            if origin:
+                _withdraw_origin(config.origin_root, origin)
             room = _Workshop(wid, None, config, marker.parent / "ledger.db", None, lambda: 0)
+            room.origin_id = origin
             room.expired = room.retired = True
             room.keep_ledger = saved["keep_ledger"]
             self._rooms[wid] = room
@@ -566,9 +584,16 @@ class Workshops:
             asset = secrets.token_urlsafe(24)
             while not ASSET.fullmatch(asset):
                 asset = secrets.token_urlsafe(24)
-            self.origin.put(asset, png)
-            room.digest = sha256(png).hexdigest()
+            # Record the cleanup before the picture exists, so a crash at any later
+            # point still leaves the restart enough to remove it.
             room.origin_id = asset
+            room.save_teardown()
+            try:
+                self.origin.put(asset, png)
+            except BaseException:
+                _withdraw_origin(self.config.origin_root, asset)
+                raise
+            room.digest = sha256(png).hexdigest()
             room.state = "picture"
             return asset
 
