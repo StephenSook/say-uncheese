@@ -1,3 +1,5 @@
+import Foundation
+
 struct WallState: Equatable {
     struct Tile: Identifiable, Equatable {
         enum State { case queued, fetching, made, sent, rebuilt, notRebuilt }
@@ -5,6 +7,7 @@ struct WallState: Equatable {
         var id: String { queue.card }
         var version: String
         var state = State.queued
+        var reason: String?
         var sticker = StickerState.none
     }
 
@@ -42,6 +45,7 @@ struct WallState: Equatable {
             guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card })
             else { return }
             tiles[i].version = release.card
+            tiles[i].reason = nil
             tiles[i].state = .sent
             let keep = tiles[i].id == release.card && tiles[i].sticker != .none
             tiles[i].sticker = keep ? .kept : .none
@@ -56,15 +60,21 @@ struct WallState: Equatable {
             receiptStatus = nil
         case .fact(let fact, let source):
             guard revision != nil, helpers.contains(source.helper),
-                  facts[source.helper]?.contains(fact) != true else { return }
+                  facts[source.helper]?.last != fact else { return }
+            if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
+                facts[source.helper]?[index] = fact
+                return
+            }
             facts[source.helper, default: []].append(fact)
         case .rebuilt(let replacement):
             guard revision != nil, !hasCard(replacement.card),
                   let i = unsent(replacement.replaces) else { return }
             tiles[i].version = replacement.card
+            tiles[i].reason = nil
             tiles[i].state = .rebuilt
         case .notRebuilt(let item):
             guard revision != nil, let i = unsent(item.replaces ?? item.card) else { return }
+            tiles[i].reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].state = .notRebuilt
         case .receipt(let result):
             receiptStatus = result.status

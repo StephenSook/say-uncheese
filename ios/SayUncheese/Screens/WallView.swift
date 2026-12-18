@@ -4,6 +4,7 @@ struct WallView: View {
     let api: APIClient
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var live = WallAnnouncements()
     @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
     @ViewState private var decided = Set<String>()
@@ -33,20 +34,10 @@ struct WallView: View {
                 } else if wall.tiles.isEmpty {
                     Text(Words.loader.loading)
                 }
-                ForEach(wall.helpers, id: \.self) { helper in
-                    if let facts = wall.facts[helper] {
-                        VStack(spacing: 8) {
-                            Text(helper).bold()
-                            ForEach(facts, id: \.self) { $0.stamp }
-                        }
-                        .padding().frame(maxWidth: .infinity).paper(Ink.cardSnow)
-                    }
+                CardWall(wall: wall, sweeps: sweeps, retry: withdraw) { id in
+                    try await api.card(id, in: workshop)
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 14)], spacing: 18) {
-                    ForEach(wall.tiles) { tile in
-                        CardTile(tile: tile, start: sweeps.starts[tile.id], api: api, workshop: workshop)
-                    }
-                }
+                .disabled(sending)
             }
             .padding(18)
         }
@@ -83,6 +74,11 @@ struct WallView: View {
             do {
                 try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) {
                     wall.apply($0)
+                    for message in live.consume(wall) {
+                        var announcement = AttributedString(message)
+                        announcement.accessibilitySpeechAnnouncementPriority = .low
+                        AccessibilityNotification.Announcement(announcement).post()
+                    }
                     if case .rebuilt(let item) = $0.data,
                        wall.tiles.contains(where: { $0.id == item.replaces && $0.version == item.card && $0.state == .rebuilt }) {
                         sweeps.enqueue(item.replaces, at: .now, reduced: reduced)
@@ -116,7 +112,7 @@ struct WallView: View {
 
     private func withdraw() {
         guard !sending else { return }
-        let retry = receipt?.retry == true
+        let retry = receipt?.retry == true || wall.needsRetry
         sending = true
         sendFailed = false
         Task {
@@ -163,69 +159,6 @@ private struct ApprovalSheet: View {
         Task {
             defer { busy = false }
             do { try await choose(allow) } catch { failed = true }
-        }
-    }
-}
-
-private struct CardTile: View {
-    let tile: WallState.Tile
-    let start: ContinuousClock.Instant?
-    let api: APIClient
-    let workshop: Workshop
-    @ViewState private var artwork: UIImage?
-
-    var body: some View {
-        VStack(spacing: 12) {
-            RebuildSweep(start: start) { swapped in
-                if let artwork, swapped {
-                    Image(uiImage: artwork).resizable().scaledToFit()
-                } else {
-                    Image(systemName: tile.queue.picture ? "photo" : "envelope")
-                        .font(.display)
-                        .frame(maxWidth: .infinity, minHeight: 86)
-                        .paper(tile.queue.picture ? Ink.pinkCandy : Ink.goldTinsel)
-                }
-            }
-            .accessibilityHidden(true)
-            .overlay { Sticker(state: tile.sticker).id(tile.sticker) }
-            Text(tile.queue.template).bold()
-            Text(tile.queue.helper)
-            switch tile.state {
-            case .queued: Stamp(Words.wall.queued, "clock", Ink.paperEggnog)
-            case .fetching: Stamp(Words.wall.fetching, "arrow.down", Ink.goldTinsel)
-            case .made: Stamp(Words.wall.made, "paintbrush", Ink.cardSnow)
-            case .sent: VerdictStamp(.sent)
-            case .rebuilt: VerdictStamp(.rebuilt)
-            case .notRebuilt: VerdictStamp(.notRebuilt)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .paper(Ink.cardSnow)
-        .accessibilityElement(children: .combine)
-        .task(id: tile.state) {
-            artwork = nil
-            guard tile.state == .sent || tile.state == .rebuilt else { return }
-            if let bytes = try? await api.card(tile.version, in: workshop), !Task.isCancelled {
-                artwork = UIImage(data: bytes)
-            }
-        }
-    }
-}
-
-private extension HelperFact {
-    @MainActor @ViewBuilder var stamp: some View {
-        switch self {
-        case .policy: Stamp("Policy loaded", "doc", Ink.cardSnow)
-        case .cut: VerdictStamp(.cut)
-        case .noneOpen: VerdictStamp(.noneOpen)
-        case .notCut: VerdictStamp(.notCut)
-        case .denied: VerdictStamp(.denied)
-        case .notDenied: VerdictStamp(.notDenied)
-        case .fetchUnchecked, .regrantUnchecked: VerdictStamp(.unchecked)
-        case .refused: VerdictStamp(.refused)
-        case .allowed: VerdictStamp(.allowed)
-        case .noneUnsent: Stamp(Words.wall.none_unsent, "tray", Ink.blueFrost)
         }
     }
 }
