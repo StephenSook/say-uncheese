@@ -134,6 +134,54 @@ class WorkshopModelTest {
         }
     }
 
+    @Test fun brokenStreamStopsAfterThreeReconnectsAndRetryReadsOnlyTheReceipt() {
+        val calls = mutableListOf<String>()
+        val first = fixture("events.ndjson").lineSequence().first()
+        workshop({ request ->
+            val route = request.url.pathSegments.last()
+            calls.add("${request.method} $route" + (request.url.queryParameter("after")?.let { " $it" } ?: ""))
+            when {
+                route == "receipt" -> fixture("receipt-done.json")
+                calls.size == 1 -> first + "\n{"
+                else -> "{"
+            }
+        }) {
+            assertEquals(listOf("GET events 0", "GET events 1", "GET events 1", "GET events 1"), calls)
+            assertEquals(1L, wall?.last)
+            assertTrue(streamBroken)
+            assertEquals(Words.wall.broken, error)
+            calls.clear()
+            showReceipt()
+            settle()
+            assertEquals(listOf("GET receipt"), calls)
+            assertEquals("done", receipt?.state)
+            assertEquals("complete", receipt?.takeback)
+            assertEquals(1L, wall?.last)
+        }
+    }
+
+    @Test fun aBrokenRetryStreamOffersReceiptRecoveryEvenWithAReceiptOpen() {
+        var posted = false
+        workshop({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> if (posted) "{" else failedEvents
+                "takeback" -> {
+                    posted = true
+                    fixture("takeback.json")
+                }
+                else -> """{"state":"ready","takeback":"incomplete"}"""
+            }
+        }) {
+            showReceipt()
+            settle()
+            retry()
+            settle()
+            assertTrue(streamBroken)
+            assertNull(receipt)
+            assertEquals(Words.wall.broken, error)
+        }
+    }
+
     @Test fun wallRetryChecksTheLatestReceipt() {
         for (state in listOf("done", "ready", "failed", "taking_back")) verifyRetry(state, true)
     }

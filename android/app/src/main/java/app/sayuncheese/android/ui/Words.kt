@@ -13,6 +13,7 @@ object Words {
     }
     object wall {
         const val cards = "Cards"
+        const val broken = "Card updates stopped"
         const val queued = "Queued"
         const val fetching = "Fetching"
         const val made = "Made"

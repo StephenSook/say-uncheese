@@ -99,8 +99,14 @@ fun decodeEvent(line: String): Entry {
     val row = json.parseToJsonElement(line).jsonObject
     val number = row["seq"] as? JsonPrimitive
     val seq = requireNotNull(number?.takeUnless { it.isString }?.content?.toLongOrNull())
-    val name = (row["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-    val time = (row["time"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    require(seq > 0)
+    fun text(key: String): String {
+        val value = row[key]
+        require(value is JsonPrimitive && value.isString)
+        return value.content
+    }
+    val name = text("name")
+    val time = text("time")
     // Once we have a cursor, a bad payload must not make the next read replay this line.
     val event = runCatching {
         OffsetDateTime.parse(time)

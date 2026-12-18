@@ -83,7 +83,7 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
             if (!busy && summary.retry) Action(Words.common.retry, P.goldTinsel, retry)
             if (data.takeback == "no_helpers") Label(Words.receipt.guide)
             if (summary.headline == Words.receipt.unknown) data.takeback?.let { Label(it) }
-            Counters(summary)
+            if (data.takeback == null) summary.guide?.let { Label(it) } else Counters(summary)
             for (card in data.cards) {
                 if (card.card.isBlank()) continue
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).drawBehind {

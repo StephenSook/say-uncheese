@@ -50,6 +50,7 @@ class Summary(data: Receipt) {
     val retry = headline == receipt.incomplete
     val guide = when {
         data.takeback == "no_helpers" -> receipt.guide
+        data.takeback == null && counts == null -> data.state
         counts == null -> Words.common.guide
         else -> null
     }

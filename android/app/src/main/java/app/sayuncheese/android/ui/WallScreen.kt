@@ -37,6 +37,7 @@ fun WallScreen(
     decide: (String, Boolean) -> Unit = { _, _ -> },
     load: (suspend (String) -> ByteArray)? = null,
     retry: () -> Unit = {},
+    streamBroken: Boolean = false,
     takeAnnouncements: (WallState) -> List<String> = { emptyList() },
     controls: @Composable () -> Unit = {},
 ) {
@@ -58,7 +59,7 @@ fun WallScreen(
     Page {
         Heading(Words.wall.cards)
         if (error != null) Label(error, P.textBerry)
-        if (busy || state.tiles.isEmpty()) Label(Words.loader.loading)
+        if (busy || (!streamBroken && state.tiles.isEmpty())) Label(Words.loader.loading)
         controls()
         BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = Words.wall.cards }) {
             val tiles = state.tiles.values.toList()
@@ -71,7 +72,7 @@ fun WallScreen(
                                 val wait = waits[tile.version]
                                 val sweep = if (wait != null) rebuildFrame(tile.version, wait, still) else null
                                 WallTile(tile, (i * columns + j) % 2 == 0, state.marks(tile),
-                                    sweep, still, busy, load, retry, Modifier.weight(1f))
+                                    sweep, still, busy || streamBroken, load, retry, Modifier.weight(1f))
                             }
                         }
                         if (row.size < columns) Spacer(Modifier.weight(1f))
@@ -87,7 +88,7 @@ fun WallScreen(
             })
         }
     }
-    if (!busy) state.requests.values.firstOrNull()?.let { access ->
+    if (!busy && !streamBroken) state.requests.values.firstOrNull()?.let { access ->
         key(access.request) {
             Choice(Words.approve.question(access.helper), Words.approve.allow, Words.approve.deny) {
                 decide(access.request, it)

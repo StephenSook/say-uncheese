@@ -23,6 +23,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         private set
     var receipt by mutableStateOf<Receipt?>(null)
         private set
+    var streamBroken by mutableStateOf(false)
+        private set
     var canReadReceipt by mutableStateOf(false)
         private set
 
@@ -31,6 +33,10 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             run()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: BrokenEventStream) {
+            receipt = null
+            streamBroken = true
+            error = Words.wall.broken
         } catch (e: ApiError) {
             error = e.fix
         } catch (_: Exception) {
@@ -62,6 +68,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     }
 
     private fun follow(workshop: Workshop) {
+        streamBroken = false
         val cursor = checkNotNull(wall).last
         reader = viewModelScope.launch {
             attempt {
@@ -111,12 +118,14 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             api.takeback(workshop)
             follow(workshop)
             result = api.receipt(workshop)
+            if (streamBroken) return
         }
         wall = wall?.withReceipt(result)
         receipt = result
     }
 
     fun closeReceipt() {
+        if (streamBroken) error = Words.wall.broken
         receipt = null
     }
 }

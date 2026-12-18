@@ -23,18 +23,35 @@ class EventDecodingTest {
         assertEquals("complete", wall.receiptStatus)
     }
 
-    @Test fun onlyAnIntegerSequenceIsRequiredToAdvance() {
+    @Test fun unreadableEnvelopeCannotSupplyACursor() {
+        for (seq in listOf("0", "-1", "null", "1.5", "1e2", "\"1\"", "false")) {
+            val line = """{"seq":$seq,"name":"card.made","time":"bad"}"""
+            assertThrows(line, IllegalArgumentException::class.java) { decodeEvent(line) }
+        }
+    }
+
+    @Test fun nameAndTimeMustBeStrings() {
         for (line in listOf(
-            """{"seq":4}""",
-            """{"seq":4,"name":"card.made","data":[],"time":false}""",
-            """{"seq":4,"time":"${events().first().time}","name":"download.cut","data":{}}""",
-        )) {
-            val entry = decodeEvent(line)
-            assertEquals(4L, entry.seq)
-            assertTrue(entry.event is Event.Unknown)
-        }
-        for (seq in listOf("null", "1.5", "\"1\"")) {
-            assertThrows(IllegalArgumentException::class.java) { decodeEvent("""{"seq":$seq}""") }
-        }
+            """{"seq":1,"name":"card.made"}""",
+            """{"seq":1,"time":"bad"}""",
+            """{"seq":1,"time":false,"name":"card.made"}""",
+            """{"seq":1,"time":"bad","name":7}""",
+            """{"seq":1,"time":null,"name":"card.made"}""",
+            """{"seq":1,"time":"bad","name":null}""",
+            """{"seq":1""",
+        )) assertThrows(line, IllegalArgumentException::class.java) { decodeEvent(line) }
+    }
+
+    @Test fun readableEnvelopeAdvancesPastBadTimeOrPayload() {
+        val time = events().first().time
+        val lines = listOf(
+            """{"seq":1,"time":"bad","name":"download.cut","data":{"helper":"helper-1"}}""",
+            """{"seq":2,"time":"$time","name":"download.cut","data":{}}""",
+            """{"seq":3,"time":"$time","name":"card.made","data":[]}""",
+            """{"seq":4,"time":"$time","name":"card.made"}""",
+        )
+        val entries = lines.map(::decodeEvent)
+        assertTrue(entries.all { it.event is Event.Unknown })
+        assertEquals(4L, entries.fold(WallState(), WallState::reduce).last)
     }
 }

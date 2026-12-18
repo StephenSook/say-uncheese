@@ -8,6 +8,13 @@ import app.sayuncheese.android.api.Receipt
 import kotlinx.serialization.json.JsonPrimitive
 
 class ReceiptScreenTest {
+    @Test fun beforeTakebackShowTheWorkshopState() {
+        val ready = Summary(Receipt("ready"))
+        assertEquals("ready", ready.guide)
+        assertEquals(Words.receipt.incomplete, ready.headline)
+        assertTrue(ready.retry)
+    }
+
     @Test fun countUpAndEquation() {
         val data = Receipt("done", K = JsonPrimitive(6), F = JsonPrimitive(3), N = JsonPrimitive(12),
             pending = JsonPrimitive(1), unverified = JsonPrimitive(2))
