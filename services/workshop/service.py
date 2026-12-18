@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
@@ -30,6 +31,7 @@ from .environment import AccessRequest, CardRequest, Environment, PartialBoot
 
 _LOG = logging.getLogger(__name__)
 _WORKER_TIMEOUT = 0.1
+_TEARDOWN_TIMEOUT = 0.1
 _RETRY_DELAY = 0.5
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
@@ -66,7 +68,10 @@ class _Workshop:
         self.changed = Condition()
         self.expired = False
         self.timer = None
-        self.torn_down = False
+        self.teardown_thread = None
+        self.retired = False
+        self.keep_ledger = False
+        self.marker = path.parent / "teardown.json"
         self.origin_id = ""
         self.digest = ""
         self.helpers = []
@@ -279,6 +284,28 @@ class _Workshop:
                 path.with_suffix(".gone").touch(mode=0o600)
                 path.unlink(missing_ok=True)
 
+    def retire(self):
+        # Synchronize with put_picture on this asset only. Never wait for a
+        # helper before removing the picture or saving the cleanup request.
+        with self.changed:
+            if self.retired:
+                return
+            if self.timer:
+                self.timer.cancel()
+            self.changed.notify_all()
+            self.remove_origin()
+            self.save_teardown()
+            self.retired = True
+
+    def save_teardown(self):
+        with NamedTemporaryFile(mode="w", dir=self.path.parent, delete_on_close=False) as record:
+            json.dump({"workshop": self.wid, "keep_ledger": self.completed}, record)
+            record.flush()
+            os.fsync(record.fileno())
+            record.close()
+            Path(record.name).replace(self.marker)
+        self.keep_ledger = self.completed
+
     def withdraw_without_helpers(self):
         rule = dict(
             host=self.config.picture_host, port=443, method="GET", path=f"/p/{self.origin_id}"
@@ -345,7 +372,23 @@ class Workshops:
         self._made = self._completed = 0
 
         self._closed = False
-        self._requested = False
+        # Reopen only for teardown. The record never supplies a filesystem path.
+        for marker in config.evidence_root.glob("tmp*/teardown.json"):
+            if marker.parent.is_symlink() or marker.is_symlink():
+                raise ValueError("Expected a private teardown record.")
+            saved = json.loads(marker.read_text())
+            wid = saved["workshop"]
+            if (
+                not isinstance(wid, str)
+                or wid in self._rooms
+                or type(saved["keep_ledger"]) is not bool
+            ):
+                raise ValueError("Invalid teardown record.")
+            room = _Workshop(wid, None, config, marker.parent / "ledger.db", None, lambda: 0)
+            room.expired = room.retired = True
+            room.keep_ledger = saved["keep_ledger"]
+            self._rooms[wid] = room
+        self._requested = bool(self._rooms)
         self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
         self._cleaner.start()
 
@@ -374,11 +417,20 @@ class Workshops:
                     room.expired = True
                     self._wake()
 
+    def _teardown(self, room):
+        # Only one call per room can run at a time, even after a timeout.
+        while True:
+            try:
+                if room.env is None:
+                    room.env = self.factory(room.wid, room.path)
+                room.env.teardown()
+                return
+            except Exception as exc:
+                _LOG.warning("Workshop cleanup failed (%s). Retrying.", type(exc).__name__)
+                time.sleep(_RETRY_DELAY)
+
     def _evict(self, room):
-        if room.timer:
-            room.timer.cancel()
         with room.changed:
-            room.changed.notify_all()
             if room.state == "taking_back":
                 return
         if room.worker.ident is not None:
@@ -388,14 +440,19 @@ class Workshops:
                 return
         with room.changed:
             room.released.clear()
-        if room.origin_id:
-            # A completed broker run normally removed the file already.
-            with self.origin.lock:
-                self.origin._path(room.origin_id).unlink(missing_ok=True)
-        if not room.torn_down:
-            room.env.teardown()
-            room.torn_down = True
-        if not room.completed:
+            # A withdrawal may have finished since the origin was removed.
+            if room.completed and not room.keep_ledger:
+                room.save_teardown()
+        if room.teardown_thread is None:
+            thread = Thread(target=self._teardown, args=(room,), daemon=True)
+            thread.start()
+            room.teardown_thread = thread
+            thread.join(timeout=_TEARDOWN_TIMEOUT)
+        if room.teardown_thread.is_alive():
+            return
+        if room.keep_ledger:
+            room.marker.unlink(missing_ok=True)
+        else:
             if room.path.parent.exists():
                 shutil.rmtree(room.path.parent)
             if room.origin_id:
@@ -418,18 +475,34 @@ class Workshops:
                 rooms = [room for room in self._rooms.values() if room.expired]
             for room in rooms:
                 try:
+                    room.retire()
+                except Exception as exc:
+                    _LOG.warning("Workshop retirement failed (%s). Retrying.", type(exc).__name__)
+            for room in rooms:
+                if not room.retired:
+                    continue
+                try:
                     self._evict(room)
                 except Exception as exc:
                     _LOG.warning("Workshop cleanup failed (%s). Retrying.", type(exc).__name__)
 
     def close(self):
-        """Stop accepting visitors and give the cleanup thread time to drain."""
+        """Remove every origin before returning. Bound the wait for helpers."""
         with self._lock:
             self._closed = True
-            for room in self._rooms.values():
+            rooms = list(self._rooms.values())
+            for room in rooms:
                 room.expired = True
             self._wake()
+        errors = []
+        for room in rooms:
+            try:
+                room.retire()
+            except OSError as exc:
+                errors.append(exc)
         self._cleaner.join(timeout=1)
+        if errors:
+            raise ExceptionGroup("Workshop retirement failed", errors)
 
     def create(self, workshop_id, sender_name, *, remaining=None):
         self._expire()

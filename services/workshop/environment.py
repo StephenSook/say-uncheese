@@ -114,5 +114,9 @@ class Environment(Protocol):
         ...
 
     def teardown(self) -> dict:
-        """Stop this workshop's resources, even after partial boot. Return cleanup results."""
+        """Stop resources idempotently, even after partial boot or restart.
+
+        A fresh factory instance for this ID and ledger may be asked to
+        tear down without booting. Raise on failure so cleanup retries.
+        """
         ...

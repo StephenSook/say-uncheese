@@ -954,3 +954,155 @@ def test_retry_only_publishes_current_attempt(service, env, status):
     assert service.numbers()["takebacks_completed"] == 1
     with pytest.raises(WrongState):
         service.take_back("one")
+
+
+def test_close_removes_origin_while_boot_is_blocked(service, env):
+    began, finish = Event(), Event()
+
+    def boot():
+        began.set()
+        assert finish.wait(5)
+        return HELPERS
+
+    env.boot = boot
+    start(service, "one")
+    path = service.origin._path(service._room("one").origin_id)
+    try:
+        assert began.wait(1)
+        assert path.read_bytes() == PNG
+        service.close()
+        assert not path.exists()
+        assert not env.stopped.is_set()
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+
+
+def test_hung_teardown_does_not_block_expiry(tmp_path, env):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+
+    def hang():
+        env.calls.append(("hang",))
+        began.set()
+        assert finish.wait(5)
+        return {}
+
+    env.teardown = hang
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    factory = {"one": env.factory, "two": other.factory}
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        for wid in factory:
+            service.create(wid, None, remaining=lambda: remaining)
+        path = service.origin._path(service.put_picture("two", PNG))
+        assert path.read_bytes() == PNG
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 0
+            assert began.wait(1)
+            assert other.stopped.wait(1)
+            assert not path.exists()
+            wait_for_eviction(service, "two")
+            assert "one" in service._rooms
+            assert env.calls.count(("hang",)) == 1
+        finally:
+            finish.set()
+        wait_for_eviction(service, "one")
+
+
+def test_close_records_unfinished_teardown_for_restart(service, env, tmp_path):
+    import shutil
+
+    began, finish = Event(), Event()
+
+    def hang():
+        began.set()
+        assert finish.wait(6)
+        return {}
+
+    env.teardown = hang
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    snapshot = tmp_path / "restart"
+    try:
+        service.close()
+        assert began.is_set()
+        assert not service.origin._path(asset).exists()
+        shutil.copytree(service.config.evidence_root, snapshot)
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+    recovered = replace(env, calls=[], stopped=Event())
+    config = replace(service.config, evidence_root=snapshot)
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+        assert recovered.path == snapshot / env.path.parent.name / "ledger.db"
+        assert not recovered.path.exists()
+    assert recovered.calls == [("create", "one"), ("teardown",)]
+    with closing(Workshops(config, recovered.factory)):
+        pass
+    assert recovered.calls.count(("teardown",)) == 1
+
+
+def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
+    from pathlib import Path
+
+    began, finish = Event(), Event()
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    with closing(Workshops(config, env.factory)) as service, ThreadPoolExecutor(1) as pool:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None)
+        path = service.origin._path(service.put_picture("one", PNG))
+        unlink = Path.unlink
+
+        def paused(target, **kwargs):
+            if target == path:
+                began.set()
+                assert finish.wait(4)
+            return unlink(target, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", paused)
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 1
+            assert began.wait(1)
+            asset = pool.submit(service.put_picture, "two", PNG).result(timeout=1)
+            assert service.origin._path(asset).read_bytes() == PNG
+        finally:
+            finish.set()
+
+
+def test_recovery_keeps_completed_evidence_without_counting_again(service, env):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    result = service.take_back("one")
+    began, finish = Event(), Event()
+
+    def hang():
+        began.set()
+        assert finish.wait(5)
+        return {}
+
+    env.teardown = hang
+    try:
+        service.close()
+        assert began.is_set()
+        record = env.path.parent / "teardown.json"
+        saved = record.read_bytes()
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+    assert not record.exists()
+    record.write_bytes(saved)
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(service.config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(1)
+        wait_for_eviction(restarted, "one")
+        assert restarted.numbers()["takebacks_completed"] == 0
+        assert env.path.is_file() and not record.exists()
+        with closing(Ledger(env.path)) as ledger:
+            assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
