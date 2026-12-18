@@ -430,3 +430,79 @@ def test_sigterm_drains_workshops_before_intake(configured, monkeypatch):
     assert caught.value.code == 0
     assert signal.getsignal(signal.SIGTERM) == previous
     assert events == ["drain", "shutdown", "closed"]
+
+
+def test_services_do_not_import_tests():
+    import ast
+
+    def imports(source):
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                yield from (alias.name for alias in node.names)
+            if isinstance(node, ast.ImportFrom):
+                yield node.module or ""
+
+    def forbidden(source):
+        return any(name.split(".")[0] == "tests" for name in imports(source))
+
+    assert forbidden("import os, tests.workshop") and forbidden("from tests import x")
+    files = set(Path("services").rglob("*.py"))
+    assert Path("services/workshop/live.py") in files
+    assert not [path for path in files if forbidden(path.read_bytes())]
+
+
+def test_repeat_scripted_warm_does_not_create_another_sandbox(tmp_path):
+    from unittest.mock import Mock
+
+    from services.broker.helpers import WARM_MESSAGE
+    from tests.live.test_workshop_live import WorkshopProfile
+
+    gateway = Mock()
+    gateway.exec.return_value = reply("ok")
+    profile = WorkshopProfile(gateway=gateway, model=None, image="local", base_policy=tmp_path)
+    profile.build()
+    for _ in range(2):
+        profile.agent_turn("agent:main:helper-1", WARM_MESSAGE)
+    assert len(profile.sandboxes()["agent:main:helper-1"]) == 1
+    assert gateway.create_sandbox.call_count == len(doubles.HELPERS)
+
+
+def test_live_api_driver_offline(room, monkeypatch):
+    from types import SimpleNamespace
+
+    from services.workshop import live, service
+    from tests.api.test_images import PNG
+    from tests.live.test_workshop_live import exercise
+
+    monkeypatch.setattr(service, "secrets", SimpleNamespace(token_urlsafe=lambda n: doubles.ORIGIN))
+    monkeypatch.setattr(live, "TakeBack", doubles.TakeBack)
+    room.intake.photo = sha256(PNG).hexdigest()
+    factory = live.live_factory(room.settings, intake=room.intake, facts_for=room.facts_for)
+    with closing(service.Workshops(room.settings.config, factory)) as workshops:
+        receipt = exercise(workshops, timeout=15)
+        assert receipt["takeback"] == "incomplete"
+
+
+def test_scripted_facts_read_the_withdrawal_after_commit(room):
+    from tests.api.test_images import PNG
+    from tests.live.test_workshop_live import WorkshopFacts
+
+    room.boot()
+    asset = sha256(PNG).hexdigest()
+    with closing(Ledger(room.ledger_path)) as ledger:
+        revision = ledger.grant(asset)
+        ledger.queue("post-v1", [asset], revision)
+        facts = WorkshopFacts(room)
+        withdrawal = ledger.take_back(
+            asset,
+            rule=dict(
+                host=doubles.HOST,
+                method="GET",
+                port=443,
+                path=f"/p/{doubles.ORIGIN}",
+                binary=doubles.WORKER,
+            ),
+        )
+        assert facts.rebuild(None).status == "rebuilt"
+        [replacement] = room.rebuild(asset, withdrawal.revision)
+        assert replacement.card_bytes and not replacement.reason
