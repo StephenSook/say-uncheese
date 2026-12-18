@@ -63,6 +63,7 @@ plant_in reference.yaml "binary not a mapping" "      - path: /usr/bin/python3.1
 
 plant_in reference.yaml "endpoint not a mapping" "      - host: " "      - just-a-string${nl}      - host: " \
   "unexpected policy shape"
+plant_in reference.yaml "self-referencing alias" "" "extra: &a [*a]${nl}" "unexpected policy shape"
 plant_in reference.yaml "landlock not a mapping" "" "landlock: [1]${nl}" "unexpected policy shape"
 plant_in reference.yaml "rules not a list" "        rules:${nl}" "        rules: 7${nl}        old_rules:${nl}" \
   "unexpected policy shape"

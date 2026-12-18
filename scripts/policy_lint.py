@@ -172,7 +172,7 @@ def lint_or_report(path: Path, root: Path) -> list[str]:
     """Any shape the checks did not expect is a problem with a message, never a crash."""
     try:
         return lint(path, root)
-    except (AttributeError, TypeError, KeyError) as exc:
+    except (AttributeError, TypeError, KeyError, RecursionError) as exc:
         return [f"{path.relative_to(root)}: unexpected policy shape ({exc.__class__.__name__})"]
 
 
