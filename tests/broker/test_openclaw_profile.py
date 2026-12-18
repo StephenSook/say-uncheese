@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 import stat
 import subprocess
 from pathlib import Path
@@ -203,3 +204,40 @@ def test_build_installs_every_skill_file_and_nothing_else(tmp_path):
     for rel in got:
         assert (skills / rel).read_bytes() == (op.SKILLS / rel).read_bytes()
     assert not any(p.is_symlink() for p in skills.rglob("*"))
+
+
+def test_transcript_reads_one_session_in_order(tmp_path):
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=b'{"tool": "exec", "error": "denied"}', capture_output=True,
+        check=True,
+    ).stdout  # fmt: skip
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.executemany(
+        "INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("s1", 2, "t2", "tool", None, packed),
+            ("s2", 1, "t9", "user", '{"text": "other session"}', None),
+            ("s1", 1, "t1", "assistant", '{"text": "hi"}', None),
+        ],
+    )
+    con.commit()
+    con.close()
+    rows = prof.transcript("s1")
+    assert [r["seq"] for r in rows] == [1, 2]
+    assert rows[0]["event"] == {"text": "hi"} and rows[0]["message_role"] == "assistant"
+    assert rows[1]["event"] == {"tool": "exec", "error": "denied"}
+    assert {r["session_id"] for r in rows} == {"s1"}
+    assert prof.transcript("missing") == []
+
+
+def test_transcript_needs_a_built_profile(tmp_path):
+    with pytest.raises(op.ProfileError):
+        make_profile(tmp_path).transcript("s1")

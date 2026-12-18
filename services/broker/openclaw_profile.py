@@ -25,6 +25,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -232,6 +233,45 @@ class HelperProfile:
             "--message-file", str(msg), "--timeout", str(timeout_s),
             timeout=timeout_s + 60,
         )  # fmt: skip
+
+    def transcript(self, session_id: str) -> list[dict]:
+        """One session's transcript events in order, read-only from OpenClaw's agent database.
+
+        The gateway deletes its state folder (this profile included) at teardown, so a
+        caller that needs the agent's tool calls as evidence must read them first.
+        """
+        if self.dir is None:
+            raise ProfileError("build the profile first")
+        db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
+        con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT seq, created_at, message_role, event_json, event_zstd "
+                "FROM transcript_events WHERE session_id = ? ORDER BY seq",
+                (session_id,),
+            ).fetchall()
+        finally:
+            con.close()
+        events = []
+        for seq, created_at, role, text, packed in rows:
+            if text is None and packed is not None:
+                text = subprocess.run(
+                    ["zstd", "-dc"], input=packed, capture_output=True, check=True, timeout=30
+                ).stdout.decode("utf-8", "replace")
+            try:
+                event = json.loads(text) if text else None
+            except ValueError:
+                event = text
+            events.append(
+                {
+                    "session_id": session_id,
+                    "seq": seq,
+                    "created_at": created_at,
+                    "message_role": role,
+                    "event": event,
+                }
+            )
+        return events
 
     def explain(self, session_key: str) -> dict:
         out = self.run("sandbox", "explain", "--session", session_key, "--json", timeout=120)
