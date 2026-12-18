@@ -61,6 +61,17 @@ def test_real_records_and_refusal_sources(attempt):
     assert approved["decided_by"] is None and approved["shown_sha256"] is None
 
 
+def test_snapshot_keeps_close_counts(attempt):
+    path = attempt / "origin-counters.json"
+    counters = json.loads(path.read_text())
+    counters["helpers"]["helper-a"].update(
+        requests=4, closed_first="client", closed_client=1, closed_server=1
+    )
+    path.write_text(json.dumps(counters))
+    (snapshot,) = layer(collect(attempt), "origin")
+    assert snapshot["counters"] == counters
+
+
 def test_current_broker_fields_and_http_refusal(attempt):
     # Adapt the older rows to the current helper's output and exercise a denial.
     approvals = attempt / "approvals.jsonl"
@@ -232,11 +243,14 @@ def test_guard_diagnostics_are_hashed_without_parsing_decisions(attempt):
     assert "test diagnostic" not in json.dumps(log)
 
 
-def test_same_millisecond_with_different_ports_is_not_a_mirror(attempt):
+def test_port_mirror_conflict(attempt):
     path = attempt / "sandbox-logs.txt"
     path.write_text(path.read_text().replace(":443 [policy:-", ":8443 [policy:-"))
-    denied, other, allowed = layer(collect(attempt), "openshell_network")
-    assert denied["port"] == 443 and other["port"] == 8443
+    records = collect(attempt)
+    denied, allowed = layer(records, "openshell_network")
+    assert denied["unjoined_reason"] == "mirror conflict: port"
+    assert "refused_by" not in denied
+    assert gaps(records, "ocsf-events.json")[0]["values"] == [443, 8443]
     assert allowed["event"] == "allow"
 
 
@@ -1526,3 +1540,58 @@ def test_mirror_outside_call_counts_gap(attempt):
     (http,) = layer(records, "openshell_http")
     assert not http["joined"]
     assert any(r.get("gap") == "mirror_outside_window" for r in records)
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_tunnel_closure_without_process(attempt, mirror):
+    text = (FIXTURES / "takeback.txt").read_text()
+    (attempt / "sandbox-logs.txt").write_text(text)
+    events = attempt / "ocsf-events.json"
+    structured = json.loads(events.read_text())[0]
+    structured.pop("actor")
+    stamp = text.splitlines()[1].split("]")[0]
+    structured.update(time=int(stamp[1:].replace(".", "")), message=text.split("[MED] ")[1].strip())
+    events.write_text(json.dumps([structured] if mirror else []))
+    records = collect(attempt)
+    (load,) = layer(records, "openshell_policy")
+    (deny,) = layer(records, "openshell_network")
+    assert deny["event"] == "deny" and deny["refused_by"] == "openshell_network"
+    assert deny["host"] == "pictures.example.test" and deny["port"] == 443
+    assert deny["message"] == text.split("[MED] ")[1].strip()
+    assert (deny["captured_generation"], deny["current_generation"]) == (4, 5)
+    assert ("sandbox_source" in deny) is mirror
+    assert deny["time_ms"] > load["time_ms"]
+    assert not deny["joined"] and not deny.get("process") and not deny.get("pid")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("DENIED", "ALLOWED"),
+        (":443", ":99999"),
+        ("DENIED", "DENIED x"),
+        ("current_generation:5", "current_generation:"),
+    ],
+)
+def test_invalid_tunnel_closure_is_a_gap(attempt, change):
+    line = (FIXTURES / "takeback.txt").read_text().splitlines()[1]
+    (attempt / "sandbox-logs.txt").write_text(line.replace(*change))
+    (attempt / "ocsf-events.json").write_text("[]")
+    records = collect(attempt)
+    assert not layer(records, "openshell_network")
+    assert [r["gap"] for r in gaps(records, "sandbox-logs.txt")] == ["invalid_network"]
+
+
+def test_preserve_regrant_scope_and_gateway_outcome(attempt):
+    gateway = attempt / "gateway"
+    decisions = gateway / "decisions.jsonl"
+    write_rows(decisions, [rows(decisions)[0] | {"sandbox": "box-a"}])
+    summary = attempt / "summary.json"
+    summary.write_text(json.dumps(json.loads(summary.read_text()) | {"sandbox": "box-b"}))
+    records = collect(attempt, gateway)
+    (guard,) = layer(records, "guard")
+    (request,) = layer(records, "gateway")
+    assert guard["sandbox"] == "box-a"
+    assert next(r for r in records if r["event"] == "ledger")["sandbox"] == "box-b"
+    assert request["operation"] == guard["method"]
+    assert request["status_detail"] == "rejected:permission_denied"
