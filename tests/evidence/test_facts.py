@@ -664,3 +664,47 @@ def test_mirrored_load_with_chunk_conflict(tmp_path):
     records = mirrored(tmp_path, load, LOAD.replace(HASH, "other"), STALE, DENY)
     assert facts.cut(records, **CUT).status == "not_cut"
     assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+@pytest.mark.parametrize(
+    "check,params,status",
+    [
+        (facts.fetch, FETCH, "could_not_check"),
+        (facts.cut, CUT, "not_cut"),
+        (facts.cut, IDLE, "not_cut"),
+    ],
+)
+@pytest.mark.parametrize("case", ["missing", "duplicate", "different"])
+def test_require_one_helper_binding(tmp_path, check, params, status, case):
+    records = attempt(tmp_path, LOAD, DENY, *([] if params is IDLE else [STALE]))
+    if case == "missing":
+        (tmp_path / "job.json").unlink()
+        records = collect(tmp_path)
+    else:
+        helper = HELPER if case == "duplicate" else "helper-b"
+        records.append(records[0] | {"helper_id": helper})
+    result = check(records, **params)
+    assert result.status == status
+    assert result.evidence["reason"] == "no helper binding"
+
+
+@pytest.mark.parametrize("field", ["helper_id", "unmapped"])
+def test_wrong_helper_load(tmp_path, field):
+    other = {"helper_id": "helper-b"}
+    event = CONFIG_LOAD | (
+        other if field == "helper_id" else {"unmapped": other | CONFIG_LOAD["unmapped"]}
+    )
+    records = mirrored(tmp_path, event, STALE, DENY)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+def test_wrong_helper_network(tmp_path):
+    records = mirrored(tmp_path, NET | {"unmapped": {"helper_id": "helper-b"}}, LOAD)
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+def test_wrong_helper_load_does_not_end_window(tmp_path):
+    records = attempt(tmp_path, LOAD, at(OTHER_LOAD, LOAD_MS + 1), STALE)
+    records[2]["helper_id"] = "helper-b"
+    assert facts.cut(records, **CUT).status == "cut"

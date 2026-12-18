@@ -585,7 +585,10 @@ def _structured(source, obj):
             status_detail=obj.get("status_detail"),
             operation=obj.get("api", {}).get("operation"),
         )
-    fields = {"uid": meta.get("uid"), **_pick(extra, "policy_hash hash")}
+    fields = {"uid": meta.get("uid"), **_pick(extra, "policy_hash hash helper_id")}
+    if "helper_id" in obj:
+        if fields.setdefault("helper_id", obj["helper_id"]) != obj["helper_id"]:
+            fields["unjoined_reason"] = "conflicting_helper_id"
     if kind == "Device Config State Change":
         fields.update(_pick(extra, "chunk_id actor rejection_reason"))
         row = _event(

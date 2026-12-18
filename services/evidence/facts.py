@@ -35,11 +35,19 @@ def _valid(row):
     )
 
 
-def _loads(records):
+def _job(records):
+    jobs = [r for r in records if r["layer"] == "app" and r["event"] == "job"]
+    return jobs[0] if len(jobs) == 1 else None
+
+
+def _loads(records, helper_id):
     return [
         r
         for r in records
-        if r["layer"] == CONFIG and r["event"] == "LOADED" and r["origin"] == "sandbox"
+        if r["layer"] == CONFIG
+        and r["event"] == "LOADED"
+        and r["origin"] == "sandbox"
+        and r.get("helper_id", helper_id) == helper_id
     ]
 
 
@@ -61,16 +69,12 @@ def _last(row):
 def _picture(records, helper_id, host, loaded_hash, before, after):
     """Keep both clocks of a mirrored event on the same side of a policy change."""
     evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
-    if (
-        not helper_id
-        or not host
-        or any(
-            r["layer"] == "app" and r["event"] == "job" and r.get("helper_id") != helper_id
-            for r in records
-        )
-    ):
-        return evidence | {"reason": "missing or mismatched helper or host"}, []
-    loads = _loads(records)
+    job = _job(records)
+    if not job or not helper_id or job.get("helper_id") != helper_id:
+        return evidence | {"reason": "no helper binding"}, []
+    if not host:
+        return evidence | {"reason": "missing host"}, []
+    loads = _loads(records, helper_id)
     hits = [r for r in loads if _hash_matches(r, loaded_hash)]
     if len(hits) != 1:
         return evidence | {
@@ -138,7 +142,11 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     )
     load = evidence["load"]
     end = min(
-        (_first(r) for r in _loads(records) if r is not load and _last(r) >= _first(load)),
+        (
+            _first(r)
+            for r in _loads(records, helper_id)
+            if r is not load and _last(r) >= _first(load)
+        ),
         default=float("inf"),
     )
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
@@ -242,7 +250,7 @@ def _allowed(records, job, evidence):
         return Fact("could_not_check", evidence | {"reason": "gateway did not apply the write"})
     if not job:
         return Fact("could_not_check", evidence | {"reason": "missing picture job"})
-    loads = [r for r in _loads(records) if _first(r) > guard["time_ms"]]
+    loads = [r for r in _loads(records, job.get("helper_id")) if _first(r) > guard["time_ms"]]
     if not loads:
         return Fact("could_not_check", evidence | {"reason": "no load after guard allow"})
     load = evidence["load"] = loads[0]
