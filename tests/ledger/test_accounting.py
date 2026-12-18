@@ -52,7 +52,7 @@ def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
         assert report["N"] == len(pairs)
         assert report["K"] == 1
         assert report["F"] == report["failed"] == report["pending"] == 1
-        assert report["K"] + report["F"] + report["pending"] == report["N"]
+        assert report["K"] + report["F"] + report["pending"] + report["unverified"] == report["N"]
         assert report["D"] == 0
         assert report["rows"] == [
             dict(
@@ -97,6 +97,7 @@ def test_unknown_is_distinct_from_no_affected_versions(ledger):
         F=0,
         failed=0,
         pending=0,
+        unverified=0,
         rows=[],
         S=0,
         S_rows=[],

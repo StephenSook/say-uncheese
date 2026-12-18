@@ -16,6 +16,7 @@ class RebuildResult:
     K: int
     F: int
     reasons: dict[int, str]  # Original version ids.
+    unverified: int = 0
 
 
 def prepare_card(ledger: Ledger, card: str, asset_id: str, template: str) -> None:
@@ -84,6 +85,9 @@ def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=cards.
     for row in report["rows"]:
         if row["status"] == "passed":
             continue
+        if row["status"] == "unverified":
+            errors[row["old_version_id"]] = "unverified"
+            continue
         version = row["replacement_version_id"]
         if row["sent_revision"] is not None:
             # Older ledgers could commit a send without a verdict. Never certify it on retry.
@@ -115,4 +119,4 @@ def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=cards.
         for row in report["rows"]
         if row["status"] != "passed"
     }
-    return RebuildResult(report["N"], report["K"], report["F"], reasons)
+    return RebuildResult(report["N"], report["K"], report["F"], reasons, report["unverified"])

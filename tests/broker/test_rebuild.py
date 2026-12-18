@@ -11,7 +11,7 @@ from services.broker.rebuild import prepare_card, queue_card, rebuild_after
 from services.ledger import Denied, Fence, Ledger
 from services.renderer_py import render as cards
 from services.renderer_py import verify as gate
-from tests.ledger.helpers import A, B, draw, legacy_send, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, legacy_workshop, rows
 from tests.renderer.fixtures import snowman
 from tests.renderer.test_verify import ATTACKS, contaminate
 
@@ -38,6 +38,31 @@ def receipt(db, rev, result, passed, failed):
     assert set(result.reasons) == {
         row["old_version_id"] for row in report["rows"] if row["status"] == "failed"
     }
+
+
+def test_old_positive_is_unverified_and_never_retried(tmp_path):
+    path = tmp_path / "legacy.sqlite"
+    legacy_workshop(path)
+    with closing(Ledger(path)) as ledger:
+        rev = ledger.revision
+        report = ledger.accounting(A, rev)
+        [row] = report["rows"]
+        assert row["status"] == "unverified"
+        assert report["N"] == report["unverified"] == 1
+        assert report["K"] == report["F"] == report["pending"] == 0
+        assert ledger.release_state(row["old_version_id"]) == "not rebuilt"
+        assert ledger.releases() == [(row["replacement_version_id"], rev, None)]
+        before = list(ledger.db.iterdump())
+        ledger.authorize = Mock(wraps=ledger.authorize)
+        ledger.send = Mock(wraps=ledger.send)
+        result = rebuild_after(ledger, A, rev)
+        ledger.authorize.assert_not_called()
+        ledger.send.assert_not_called()
+        assert result.N == result.unverified == 1
+        assert result.K == result.F == 0
+        assert result.reasons == {row["old_version_id"]: "unverified"}
+        assert list(ledger.db.iterdump()) == before
+        assert ledger.accounting(A, rev) == report
 
 
 def test_rebuild_sends_only_version_and_fence(ledger):
