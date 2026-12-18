@@ -34,6 +34,7 @@ from services.broker.gateway import Gateway
 REPO = Path(__file__).resolve().parents[2]
 TEMPLATE = REPO / "openclaw/profile/config.json5.tmpl"
 AGENTS_MD = REPO / "openclaw/profile/AGENTS.md"
+SKILLS = REPO / "openclaw/skills"
 OPENCLAW = Path(os.environ.get("OPENCLAW_BIN", Path.home() / ".local/opt/openclaw/bin/openclaw"))
 EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
@@ -204,6 +205,10 @@ class HelperProfile:
         workspace = pdir / "workspace"
         workspace.mkdir()
         shutil.copyfile(AGENTS_MD, workspace / "AGENTS.md")
+        # OpenClaw loads workspace skills; the sandbox receives them with the workspace.
+        shutil.copytree(
+            SKILLS, workspace / "skills", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+        )
         self.dir = pdir
         return pdir
 

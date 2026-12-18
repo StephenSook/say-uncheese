@@ -187,3 +187,19 @@ def test_sandboxes_keeps_every_record_per_session(tmp_path, monkeypatch):
     done = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr="")
     monkeypatch.setattr(prof, "run", lambda *a, **k: done)
     assert prof.sandboxes() == {"agent:main:a": ["x", "y"], "agent:main:b": ["z"]}
+
+
+def test_build_installs_every_skill_file_and_nothing_else(tmp_path):
+    prof = make_profile(tmp_path)
+    skills = prof.build() / "workspace" / "skills"
+    want = sorted(
+        p.relative_to(op.SKILLS).as_posix()
+        for p in op.SKILLS.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    )
+    got = sorted(p.relative_to(skills).as_posix() for p in skills.rglob("*") if p.is_file())
+    assert want and got == want
+    assert {"make-card/SKILL.md", "openshell-request-access/ask_access.py"} <= set(got)
+    for rel in got:
+        assert (skills / rel).read_bytes() == (op.SKILLS / rel).read_bytes()
+    assert not any(p.is_symlink() for p in skills.rglob("*"))
