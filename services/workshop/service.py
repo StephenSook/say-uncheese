@@ -90,7 +90,8 @@ class _Workshop:
         with self.changed:
             self.require("granting")
             if (
-                not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", key)
+                not isinstance(key, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", key)
                 or key in self.seen
                 or request.helper != helper
                 or request.method != "GET"
@@ -198,11 +199,12 @@ class _Workshop:
     def run(self):
         try:
             helpers = self.env.boot()
-            if sorted(helpers) != sorted(_HELPERS):
-                raise ValueError("Boot must return each workshop helper once.")
             with self.changed:
                 self.require("granting")
-                self.helpers = list(helpers)
+                # Keep known helpers for withdrawal even after a partial boot.
+                self.helpers = list(dict.fromkeys(h for h in helpers if h in _HELPERS))
+                if sorted(helpers) != sorted(_HELPERS):
+                    raise ValueError("Boot must return each workshop helper once.")
                 self.log.append("workshop.ready", {"helpers": self.helpers})
             jobs = self.prepare()
             with ThreadPoolExecutor(max_workers=len(helpers)) as pool:
