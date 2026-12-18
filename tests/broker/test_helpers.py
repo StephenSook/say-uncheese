@@ -1,0 +1,328 @@
+import json
+import stat
+import subprocess
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from services.broker import helpers as hp
+from services.broker.grants import Approved, Refused, Shown
+from services.ledger.ledger import Ledger
+
+PICTURE = b"\x89PNG drawing bytes"
+PICTURE_SHA = sha256(PICTURE).hexdigest()
+HOST = "pictures.203-0-113-7.sslip.io"
+NODE = "88f2978a3e7c"
+
+
+def job(**kw):
+    base = dict(
+        job_id="card-a-1",
+        helper_id="helper-a",
+        session_key="agent:main:helper-a",
+        asset_id="drawing-1",
+        asset_sha256=PICTURE_SHA,
+        recipe_id="globe-v1",
+    )
+    return hp.CardJob(**(base | kw))
+
+
+def done(stdout="", rc=0, stderr=""):
+    return subprocess.CompletedProcess([], rc, stdout=stdout, stderr=stderr)
+
+
+def reply(text):
+    return done(json.dumps({"payloads": [{"text": text}], "meta": {"durationMs": 5}}))
+
+
+def shown(chunk="c1", path="/p/drawing-1", refusal=None):
+    return Shown(chunk, "secret-review-token", "GET " + str(path), "ab" * 32, refusal, path)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("job_id", "A"),
+        ("helper_id", "bad id"),
+        ("session_key", "agent:other:x"),
+        ("asset_id", "../x"),
+        ("asset_sha256", "AB" * 32),
+        ("recipe_id", "tag-v1"),
+    ],
+)
+def test_card_job_refuses_bad_fields(field, value):
+    with pytest.raises(ValueError):
+        job(**{field: value})
+
+
+def test_card_job_message_names_the_job_recipe_and_path_only():
+    j = job()
+    assert j.picture_path == "/p/drawing-1"
+    text = j.message()
+    assert "card-a-1" in text and "globe-v1" in text and "--path /p/drawing-1" in text
+    assert PICTURE_SHA not in text and HOST not in text
+
+
+def test_allow_lines_match_only_this_exact_picture_url():
+    log = "\n".join(
+        [
+            f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1 [policy:p]",
+            f"x HTTP:GET [MED] DENIED GET https://{HOST}/p/drawing-1 [policy:p]",
+            f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-10 [policy:p]",
+            f"x HTTP:GET [INFO] ALLOWED GET http://{HOST}/p/drawing-1 [policy:p]",
+            f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1",
+        ]
+    )
+    assert len(hp.picture_allow_lines(log, HOST, "/p/drawing-1")) == 2
+
+
+def test_attempt_folders_are_private_and_never_overwritten(tmp_path):
+    a = hp.Attempt(tmp_path, "card-a-1", "S1")
+    assert stat.S_IMODE(a.path.stat().st_mode) == 0o700
+    a.save("x.json", {"k": 1})
+    with pytest.raises(FileExistsError):
+        a.save("x.json", {"k": 2})
+    with pytest.raises(FileExistsError):
+        hp.Attempt(tmp_path, "card-a-1", "S1")
+    assert json.loads((a.path / "x.json").read_text()) == {"k": 1}
+
+
+def test_turn_record_keeps_raw_output_and_parses_the_reply():
+    rec = hp.turn_record(reply("CARD_READY"))
+    assert rec["reply"] == "CARD_READY" and rec["returncode"] == 0 and "payloads" in rec["stdout"]
+    raw = hp.turn_record(done("not json", rc=1, stderr="boom"))
+    assert "reply" not in raw and raw["stderr"] == "boom" and raw["returncode"] == 1
+
+
+class FakeApprover:
+    def __init__(self, pending, results=None):
+        self._pending = pending
+        self.results = list(results or [])
+        self.calls = []
+
+    def pending(self, sandbox):
+        return self._pending() if callable(self._pending) else self._pending
+
+    def approve(self, sandbox, chunk_id, shown_sha256, picture_path, **extra):
+        self.calls.append((sandbox, chunk_id, shown_sha256, picture_path, extra))
+        return self.results.pop(0) if self.results else Approved(7)
+
+
+def lines(path):
+    return [json.loads(x) for x in Path(path).read_text().splitlines()]
+
+
+def test_poll_approves_only_the_jobs_own_path_and_never_logs_the_token(tmp_path):
+    refused = Refused("path", "Wrong picture path.", "fix")
+    appr = FakeApprover(
+        [shown("c0", refusal=refused), shown("c1", "/p/other"), shown("c2")], [Approved(9)]
+    )
+    w = hp.ApprovalWatcher(appr, "sb-1", "/p/drawing-1", tmp_path / "a.jsonl")
+    assert w.poll_once() == Approved(9)
+    assert appr.calls == [("sb-1", "c2", "ab" * 32, "/p/drawing-1", {})]
+    events = [r["event"] for r in lines(tmp_path / "a.jsonl")]
+    assert events == ["draft_refused", "draft_other_path", "approved"]
+    assert "secret-review-token" not in (tmp_path / "a.jsonl").read_text()
+
+
+def test_poll_logs_a_refused_listing_and_a_refused_approval(tmp_path):
+    w = hp.ApprovalWatcher(
+        FakeApprover(Refused("gateway", "down", "retry")), "sb", "/p/drawing-1", tmp_path / "l"
+    )
+    assert w.poll_once() is None
+    appr = FakeApprover([shown()], [Refused("provenance", "no", "again")])
+    w2 = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "m")
+    assert w2.poll_once() is None
+    assert [r["event"] for r in lines(tmp_path / "l")] == ["pending_refused"]
+    assert [r["event"] for r in lines(tmp_path / "m")] == ["approve_refused"]
+
+
+def test_watcher_thread_survives_errors_and_stops_after_one_approval(tmp_path):
+    state = {"n": 0}
+
+    def pending():
+        state["n"] += 1
+        if state["n"] == 1:
+            raise OSError("flaky gateway")
+        return [shown()]
+
+    appr = FakeApprover(pending)
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "w.jsonl", interval=0.01)
+    w.start()
+    w._thread.join(5)
+    w.stop()
+    assert w.approved == Approved(7) and len(appr.calls) == 1
+    events = [r["event"] for r in lines(tmp_path / "w.jsonl")]
+    assert events == ["start", "poll_error", "approved", "stop"]
+
+
+def test_watcher_refuses_a_bad_picture_path(tmp_path):
+    with pytest.raises(ValueError):
+        hp.ApprovalWatcher(FakeApprover([]), "sb", "/x/drawing", tmp_path / "x")
+
+
+class FakeProfile:
+    def __init__(self, card_turn, sandboxes=None):
+        self.card_turn = card_turn
+        self._sandboxes = {"agent:main:helper-a": ["sb-1"]} if sandboxes is None else sandboxes
+        self.turns = []
+
+    def agent_turn(self, session_key, message, timeout_s=600):
+        self.turns.append((session_key, message))
+        if message == hp.WARM_MESSAGE:
+            return reply(NODE)
+        return self.card_turn()
+
+    def sandboxes(self):
+        return self._sandboxes
+
+
+class FakeGateway:
+    def __init__(self, node=NODE, log=""):
+        self.node = node
+        self.log = log
+        self.sandboxes = []
+
+    def exec(self, name, *cmd, timeout=120.0):
+        assert cmd == ("uname", "-n")
+        return done(self.node + "\n")
+
+    def logs(self, name, n=2000):
+        return self.log
+
+    def supervisor_ocsf_events(self, name):
+        assert name in self.sandboxes
+        return [{"class_uid": 4002}]
+
+
+class FakeIntake:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.registered = []
+        self.card = None
+
+    def register(self, job_id, helper_id, picture_path, recipes, sandbox_id):
+        self.registered.append((job_id, helper_id, picture_path, list(recipes), sandbox_id))
+
+    def store(self, png=b"card png", photo=PICTURE_SHA, digest=None):
+        path = self.root / "card.png"
+        path.write_bytes(png)
+        self.card = {
+            "version": 1,
+            "recipe_id": "globe-v1",
+            "card_sha256": digest or sha256(png).hexdigest(),
+            "photo_sha256": photo,
+            "path": str(path),
+        }
+
+    def cards(self, job_id):
+        return [self.card] if self.card else []
+
+
+def runner(tmp_path, ledger, profile, intake, gateway=None, approver=None):
+    allow = f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1 [policy:p]"
+    return hp.HelperRunner(
+        profile=profile,
+        gateway=gateway or FakeGateway(log=allow),
+        intake=intake,
+        ledger=ledger,
+        approver=approver or FakeApprover([shown()]),
+        counters=lambda asset: {"helpers": {"helper-a": {"requests": 1}}},
+        picture_host=HOST,
+        evidence_root=tmp_path / "attempts",
+        approve_interval=0.01,
+    )
+
+
+@pytest.fixture
+def ledger(tmp_path):
+    with closing(Ledger(tmp_path / "ledger.sqlite")) as db:
+        db.grant(PICTURE_SHA)
+        yield db
+
+
+def test_make_card_records_the_intake_card_in_the_ledger(tmp_path, ledger):
+    intake = FakeIntake(tmp_path)
+
+    def card_turn():
+        intake.store()
+        return reply("CARD_READY")
+
+    profile = FakeProfile(card_turn)
+    r = runner(tmp_path, ledger, profile, intake)
+    result = r.make_card(job(), stamp="S1")
+    assert result.errors == []
+    assert intake.registered == [("card-a-1", "helper-a", "/p/drawing-1", ["globe-v1"], NODE)]
+    assert result.ledger_digest_matches and result.card_sha256 == sha256(b"card png").hexdigest()
+    assert ledger.version_digest(result.ledger_version) == result.card_sha256
+    assert result.approved and result.policy_version == 7
+    assert result.picture_allow_lines == 1 and result.reply == "CARD_READY"
+    assert hp.origin_requests(result.origin) == 1
+    assert [t[1] for t in profile.turns] == [hp.WARM_MESSAGE, job().message()]
+    folder = Path(result.attempt)
+    for name in (
+        "job.json",
+        "turn-warm.json",
+        "turn-card.json",
+        "approvals.jsonl",
+        "intake-cards.json",
+        "sandbox-logs.txt",
+        "ocsf-events.json",
+        "origin-counters.json",
+        "summary.json",
+    ):
+        assert (folder / name).is_file(), name
+    assert json.loads((folder / "summary.json").read_text())["ledger_digest_matches"] is True
+
+
+@pytest.mark.parametrize(
+    "store,error",
+    [
+        (None, "the intake holds no card for this job"),
+        ({"photo": None}, "the card was made without the picture"),
+        ({"photo": "cd" * 32}, "the card holds a different picture than this job's"),
+        ({"digest": "ef" * 32}, "intake card bytes do not match the intake digest"),
+    ],
+)
+def test_make_card_reports_each_bad_outcome_and_never_records_it(tmp_path, ledger, store, error):
+    intake = FakeIntake(tmp_path)
+
+    def card_turn():
+        if store is not None:
+            intake.store(**store)
+        return reply("CARD_READY")
+
+    result = runner(tmp_path, ledger, FakeProfile(card_turn), intake).make_card(job())
+    assert result.errors == [error]
+    assert not result.ledger_digest_matches
+    assert ledger.version_digest(result.ledger_version) is None
+
+
+@pytest.mark.parametrize("sandboxes", [{}, {"agent:main:helper-a": ["sb-1", "sb-2"]}])
+def test_make_card_needs_exactly_one_sandbox(tmp_path, ledger, sandboxes):
+    prof = FakeProfile(lambda: reply("x"), sandboxes=sandboxes)
+    with pytest.raises(hp.RunError):
+        runner(tmp_path, ledger, prof, FakeIntake(tmp_path)).make_card(job())
+
+
+@pytest.mark.parametrize("node", ["", "not-hex-name", NODE + "0"])
+def test_make_card_refuses_a_bad_nodename_before_registering(tmp_path, ledger, node):
+    intake = FakeIntake(tmp_path)
+    r = runner(tmp_path, ledger, FakeProfile(lambda: reply("x")), intake, FakeGateway(node=node))
+    with pytest.raises(hp.RunError):
+        r.make_card(job())
+    assert intake.registered == []
+
+
+def test_watcher_stops_even_when_the_card_turn_crashes(tmp_path, ledger):
+    def card_turn():
+        raise subprocess.TimeoutExpired("openclaw", 600)
+
+    appr = FakeApprover([])
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), FakeIntake(tmp_path), approver=appr)
+    with pytest.raises(subprocess.TimeoutExpired):
+        r.make_card(job(), stamp="S2")
+    log = (tmp_path / "attempts" / "S2-card-a-1" / "approvals.jsonl").read_text()
+    assert json.loads(log.splitlines()[-1])["event"] == "stop"
