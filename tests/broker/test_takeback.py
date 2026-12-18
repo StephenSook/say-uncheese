@@ -293,13 +293,14 @@ def test_guard_down_gives_could_not_check(tmp_path, ledger, guard_alive):
 def test_failed_facts_are_recorded_as_observed(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     facts = FakeFacts([], cut=False, fetch="not_denied", regrant="allowed", rebuilt=False)
-    run, _, _ = make(tmp_path, ledger, hs, facts=facts)
+    run, log, _ = make(tmp_path, ledger, hs, facts=facts)
     report = run.run(ASSET, ORIGIN, RULE, hs)
     ev = names(report)
     for name in ("download.not_cut", "fetch.not_denied", "regrant.allowed", "card.not_rebuilt"):
         assert name in ev
     assert report.status == "incomplete"
     assert tb.check_order(report.events, ["helper-0"]) == []
+    assert ("origin.purge", ORIGIN) not in log
 
 
 def test_an_unknown_observation_status_is_refused(tmp_path, ledger):
@@ -1690,3 +1691,58 @@ def test_gateway_adapters_pass_timeouts(tmp_path):
     assert call.call_args.kwargs["timeout"] == 2
     drafts.reject("sb-0", "a", st.REJECT_REASON, timeout=1)
     assert call.call_args.kwargs["timeout"] == 1
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_late_grant_requires_fresh_facts_only_for_repushed_helper(tmp_path, ledger, fresh):
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def late(helper):
+        if helper.sandbox == "sb-0":
+            if ("fact.rebuild", helper.helper_id) not in log:
+                policy = policies.policy[helper.sandbox]
+                policy.version += 1
+                policy.network_policies["picture"].CopyFrom(picture_rule())
+            elif not fresh:
+                return tb.Observation("not_rebuilt", {"reason": "failed after repush"})
+        return rebuild(helper)
+
+    run.facts.rebuild = late
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == ("complete" if fresh else "incomplete")
+    events = report.events
+    after = names(report).index("quarantine.repushed") + 1
+    if not fresh:
+        assert ("origin.purge", ORIGIN) not in log
+    purge = names(report).index("picture.purged") if fresh else len(events)
+    observed = [
+        (e["helper"], e["event"]) for e in events[after:purge] if e["event"] in tb.FACT_NAMES
+    ]
+    expected = [
+        "download.cut",
+        "fetch.denied",
+        "regrant.refused",
+        "card.rebuilt" if fresh else "card.not_rebuilt",
+    ]
+    assert observed == [("helper-0", name) for name in expected]
+    assert events[-1]["facts"][:4] == expected
+    assert len(events[-1]["facts"]) == 8
+    assert tb.check_order(events, ["helper-0", "helper-1"]) == []
+
+
+def test_repush_invalidates_prior_readback_and_facts():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": name, "helper": "a"} for name in tb.CONFIRMED),
+        {"event": "quarantine.repushed", "helper": "a"},
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's three facts" in problems
+    assert "picture.purged came before every helper's clean readback" in problems

@@ -21,10 +21,11 @@ so no other caller can write between its steps.
    with no evidence is recorded as unsupported and does not count toward `complete`.
 6. Quarantine (`services/broker/settle.py`). Each helper with a clean readback stays
    alive with no grant until no guarded write is in flight, no draft is pending and two
-   readbacks agree; a grant that comes back late is pushed away again. A helper that
-   cannot settle holds the deletion and the run ends `incomplete`.
+   readbacks agree. A late grant leads to another push. That load voids the helper's
+   earlier facts. After settlement, repeat steps 3 to 5 for each such helper. A helper
+   that cannot settle holds the deletion and the run ends `incomplete`.
 7. Delete. Origin bytes are purged only after every helper, since its latest load in this
-   attempt, had a clean readback and all of its facts, and only while the ledger's writer
+   attempt, had a clean readback and confirmed facts, and only while the ledger's writer
    slot is held and it still holds exactly the rules this run checked: a restore (or a new rule)
    cannot land between that check and the deletion. A restore since the commit ends the
    run as `superseded`, with nothing deleted; a rule added mid-run ends it `incomplete`.
@@ -91,7 +92,8 @@ QUARANTINE = {
     "quarantine.readback_unusable",
 }
 # Quarantine events that mean the helper is not settled (any more).
-UNSETTLING = {"quarantine.could_not_settle", "quarantine.late_grant_found", "quarantine.repushed"}
+UNSETTLING = {"quarantine.could_not_settle", "quarantine.late_grant_found"}
+LOADS = {"policy.loaded", "quarantine.repushed"}
 READBACKS = {
     "policy.clean",
     "policy.readback_unusable",
@@ -230,7 +232,7 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], se
         helper, name = e.get("helper"), e.get("event")
         if helper is None:
             continue
-        if name == "policy.loaded":
+        if name in LOADS:
             # A new load starts the helper over: earlier readbacks and facts described
             # the policy it replaced.
             loaded.add(helper)
@@ -279,7 +281,7 @@ def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool
         helper, name = e.get("helper"), e.get("event")
         if helper is None:
             continue
-        if name == "policy.loaded":
+        if name in LOADS:
             loaded.add(helper)
         elif (name in FACT_NAMES or name in READBACKS) and helper not in loaded:
             problems.append(f"{name} for {helper} came before its policy.loaded")
@@ -761,11 +763,26 @@ class TakeBack:
             self._event("takeback.superseded")
             return "superseded", []
         clean = [self._cut(b, rules) for b in binds]
-        facts = [f for b in binds for f in self._gather(b)]
-        names = [n if backed or n not in CONFIRMED else f"{n} (no evidence)" for n, backed in facts]
+        observations = {b.helper_id: self._gather(b) for b in binds}
+        self.settled_versions.clear()
         # Only helpers with a clean readback are held; an unclean one already stops the run.
         settled = all(clean) and all([self._quarantine(b, rules) for b in binds])
-        outcome = self._purge(origin_id, binds, rules) if settled else "not_settled"
+        repushed = {
+            e["helper"]
+            for e in self.events[self.attempt_start :]
+            if e["event"] == "quarantine.repushed"
+        }
+        for b in binds:
+            if b.helper_id in repushed:
+                # Settlement verified two clean reads after this helper's last push.
+                version = self.settled_versions.get(b.helper_id)
+                if version is not None:
+                    self._event("policy.clean", helper=b.helper_id, version=version)
+                observations[b.helper_id] = self._gather(b)
+        facts = [fact for group in observations.values() for fact in group]
+        names = [n if backed or n not in CONFIRMED else f"{n} (no evidence)" for n, backed in facts]
+        confirmed = all(n in CONFIRMED and backed for n, backed in facts)
+        outcome = self._purge(origin_id, binds, rules) if settled and confirmed else "not_settled"
         after = self._rules_now(rules)
         if "restored" in (outcome, after):
             self._event("takeback.superseded")
@@ -773,8 +790,7 @@ class TakeBack:
         if "changed" in (outcome, after):
             self._event("takeback.rules_changed")
             return "incomplete", names
-        complete = outcome == "purged" and all(n in CONFIRMED and backed for n, backed in facts)
-        return ("complete" if complete else "incomplete"), names
+        return ("complete" if outcome == "purged" else "incomplete"), names
 
     # -- the whole take-back -----------------------------------------------------------
     def run(
