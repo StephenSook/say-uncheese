@@ -51,17 +51,26 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_BACKGROUND_FILE` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_HOST` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_DENY` | Developer | no | $HOME/.config/say-uncheese/deny-strings.txt |
+| `SAY_UNCHEESE_ENVIRONMENT` | Service operator (the API starts only when this is live) | no | empty |
 | `SAY_UNCHEESE_EVIDENCE_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_GATEWAY_CLI` | Workshop operator (absolute path to the openshell CLI) | no | $OPENSHELL_PREFIX/bin/openshell |
+| `SAY_UNCHEESE_GATEWAY_ENDPOINT` | Workshop operator (loopback gateway URL) | no | https://127.0.0.1:17691 |
+| `SAY_UNCHEESE_HELPER_COUNT` | Workshop operator (1, 2 or 3) | no | 3 |
+| `SAY_UNCHEESE_INTAKE_BIND` | Workshop operator (loopback intake address) | no | 127.0.0.1:8091 |
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
+| `SAY_UNCHEESE_LIVE_DIAG` | Live tester (folder that receives the evidence of a failed live take-back) | no | empty |
 | `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origin, no trailing slash) | no | empty |
 | `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET_WITHHOLD` | Live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_FILE` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_TOKEN_ENV` | Workshop operator (name of the variable that holds the picture admin token) | no | PICTURE_ADMIN_TOKEN |
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
+| `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |

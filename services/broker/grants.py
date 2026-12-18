@@ -16,6 +16,7 @@ import grpc
 import yaml
 from google.protobuf.json_format import MessageToDict
 
+from services.broker.gateway import child_env
 from services.guard.gen import datamodel_pb2 as dm
 from services.guard.gen import openshell_pb2 as api
 from services.guard.gen import openshell_pb2_grpc as rpc
@@ -361,6 +362,7 @@ class Approver:
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     timeout=30,
+                    env=child_env(),
                 )
         except (OSError, subprocess.TimeoutExpired, yaml.YAMLError):
             return Refused("prover", "Check could not run.", "Check the prover and its files.")

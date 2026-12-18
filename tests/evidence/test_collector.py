@@ -1595,3 +1595,10 @@ def test_preserve_regrant_scope_and_gateway_outcome(attempt):
     assert next(r for r in records if r["event"] == "ledger")["sandbox"] == "box-b"
     assert request["operation"] == guard["method"]
     assert request["status_detail"] == "rejected:permission_denied"
+
+
+def test_summary_retains_private_errors(attempt):
+    errors = ["TimeoutError", "RunError: unable to read the sandbox"]
+    path = attempt / "summary.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": errors}))
+    assert next(r for r in collect(attempt) if r["event"] == "ledger").get("errors") == errors
