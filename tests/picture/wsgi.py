@@ -4,6 +4,9 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+ASSET = "fixture-asset-00000001"
+SECOND = "fixture-asset-00000002"
+
 
 def request(app, path, status=200, *, method="GET", helper=None, auth=None, write=None):
     env = {"REQUEST_METHOD": method, "PATH_INFO": path}
@@ -50,5 +53,5 @@ def paused_download(app, path, helper):
         yield from chunks[1:]
 
 
-def counters(app, admin, asset="card"):
+def counters(app, admin, asset=ASSET):
     return json.loads(b"".join(request(app, f"/admin/{asset}/counters", auth=admin)))

@@ -3,24 +3,24 @@ import secrets
 import pytest
 
 from services.picture.server import PictureApp
-from tests.picture.wsgi import counters, paused_download, request
+from tests.picture.wsgi import ASSET, SECOND, counters, paused_download, request
 
 
 def test_health_and_no_uploads(tmp_path):
     app = PictureApp(tmp_path)
     assert b"".join(request(app, "/health"))
-    request(app, "/p/card", 405, method="POST")
+    request(app, f"/p/{ASSET}", 405, method="POST")
     request(app, "/unknown", 404)
-    request(app, "/p/card", 404, helper="elf")
+    request(app, f"/p/{ASSET}", 404, helper="elf")
 
 
 def test_capped_put_and_download(tmp_path):
     app = PictureApp(tmp_path, max_bytes=4)
     with pytest.raises(ValueError, match="max_bytes"):
-        app.put("large", b"abcde")
-    request(app, "/p/large", 404, helper="elf")
-    app.put("card", b"abcd")
-    assert b"".join(request(app, "/p/card", helper="elf-1")) == b"abcd"
+        app.put(ASSET, b"abcde")
+    request(app, f"/p/{ASSET}", 404, helper="elf")
+    app.put(ASSET, b"abcd")
+    assert b"".join(request(app, f"/p/{ASSET}", helper="elf-1")) == b"abcd"
 
 
 @pytest.fixture
@@ -33,8 +33,8 @@ def admin(monkeypatch):
 @pytest.mark.parametrize("helper", [None, "", "two words", "a/b", "x" * 65, "a\n", "é"])
 def test_helper_error_gives_the_fix(tmp_path, helper):
     app = PictureApp(tmp_path)
-    app.put("card", b"abcdef")
-    message = b"".join(request(app, "/p/card", 400, helper=helper))
+    app.put(ASSET, b"abcdef")
+    message = b"".join(request(app, f"/p/{ASSET}", 400, helper=helper))
     assert b"X-Helper-Id" in message
     assert b"1-64" in message and b"letters" in message
 
@@ -52,8 +52,8 @@ def test_invalid_asset_id(tmp_path, asset):
 )
 def test_admin_required_and_private(tmp_path, admin, action, method, monkeypatch, capsys):
     app = PictureApp(tmp_path)
-    app.put("card", b"abcdef")
-    path = "/admin/card/" + action
+    app.put(ASSET, b"abcdef")
+    path = f"/admin/{ASSET}/" + action
     for credential in [None, secrets.token_hex(), "é"]:
         denied = request(app, path, 401, method=method, auth=credential)
         assert not b"".join(denied)
@@ -62,7 +62,7 @@ def test_admin_required_and_private(tmp_path, admin, action, method, monkeypatch
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", "")
     request(app, path, 401, method=method, auth="")
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", admin)
-    assert b"".join(request(app, "/p/card", helper="elf")) == b"abcdef"
+    assert b"".join(request(app, f"/p/{ASSET}", helper="elf")) == b"abcdef"
     body = request(app, path, 200, method=method, auth=admin)
     output = capsys.readouterr()
     leaked = admin in output.out + output.err or admin.encode() in b"".join(body)
@@ -71,35 +71,86 @@ def test_admin_required_and_private(tmp_path, admin, action, method, monkeypatch
 
 def test_counts_by_asset_and_helper(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"abc")
-    app.put("second", b"de")
+    app.put(ASSET, b"abc")
+    app.put(SECOND, b"de")
     for helper in ("a", "b", "a"):
-        assert b"".join(request(app, "/p/card", helper=helper)) == b"abc"
-    assert b"".join(request(app, "/p/second", helper="a")) == b"de"
+        assert b"".join(request(app, f"/p/{ASSET}", helper=helper)) == b"abc"
+    assert b"".join(request(app, f"/p/{SECOND}", helper="a")) == b"de"
     assert counters(app, admin)["helpers"] == {
         "a": {"requests": 2, "bytes_sent": 6, "completed": 2, "closed_first": "none"},
         "b": {"requests": 1, "bytes_sent": 3, "completed": 1, "closed_first": "none"},
     }
-    assert counters(app, admin, "second")["helpers"] == {
+    assert counters(app, admin, SECOND)["helpers"] == {
         "a": {"requests": 1, "bytes_sent": 2, "completed": 1, "closed_first": "none"}
     }
+
+
+def test_fold_helpers_per_asset(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"abc")
+    app.put(SECOND, b"de")
+    first = [f"h{i}" for i in range(64)]
+    for helper in [*first, "extra", "extra", "another", "h0"]:
+        request(app, f"/p/{ASSET}", helper=helper)
+    report = counters(app, admin)
+    assert set(report["helpers"]) == {*first, "other"}
+    assert report["helpers"]["h0"]["requests"] == 2
+    assert report["helpers"]["other"] == {
+        "requests": 3,
+        "bytes_sent": 9,
+        "completed": 3,
+        "closed_first": "none",
+    }
+    assert report["folded_ids"] == 2
+    request(app, f"/p/{SECOND}", helper="extra")
+    second = counters(app, admin, SECOND)
+    assert set(second["helpers"]) == {"extra"}
+    assert second["folded_ids"] == 0
+
+
+def test_large_overflow_stays_bounded(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"a")
+    for i in range(2100):
+        request(app, f"/p/{ASSET}", helper=str(i))
+    report = counters(app, admin)
+    assert len(report["helpers"]) == 65
+    assert report["helpers"]["other"]["requests"] == 2100 - 64
+    assert report["folded_ids_estimated"]
+    assert 1024 < report["folded_ids"] <= 2100 - 64
+
+
+@pytest.mark.parametrize("asset", ["short", "a" * 21, "a" * 22 + ".jpg"])
+def test_refuse_weak_put(tmp_path, asset):
+    with pytest.raises(ValueError, match="asset_id"):
+        PictureApp(tmp_path).put(asset, b"abc")
+
+
+def test_literal_other_is_separate(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"a")
+    for helper in ["other", *(str(i) for i in range(64)), "other"]:
+        request(app, f"/p/{ASSET}", helper=helper)
+    report = counters(app, admin)
+    assert report["helpers"]["id:other"]["requests"] == 2
+    assert report["helpers"]["other"]["requests"] == report["folded_ids"] == 1
 
 
 def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
     delays = []
     monkeypatch.setattr("time.sleep", delays.append)
     app = PictureApp(tmp_path, chunk_size=2, delay=0.25)
-    app.put("card", b"abcde")
-    stream = paused_download(app, "/p/card", helper="elf")
+    app.put(ASSET, b"abcde")
+    stream = paused_download(app, f"/p/{ASSET}", helper="elf")
     assert next(stream) == b"ab"
     assert delays == [0.25]
     report = counters(app, admin)
     assert report["chunk_size"] == 2 and report["delay"] == 0.25
     assert report["helpers"]["elf"]["bytes_sent"] == 2
     assert report["helpers"]["elf"]["completed"] == 0
-    request(app, "/admin/card/takeback", method="POST", auth=admin)
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
     for origin in (app, PictureApp(tmp_path)):
-        assert b"".join(request(origin, "/p/card", 410, helper="elf")) == b""
+        assert b"".join(request(origin, f"/p/{ASSET}", 410, helper="elf")) == b""
     assert list(stream) == [b"cd", b"e"]
     assert delays == [0.25, 0.25]
     stream.close()
@@ -111,7 +162,7 @@ def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
 @pytest.mark.parametrize("chunks", [0, 1, 2])
 def test_close_at_chunk_boundary(tmp_path, admin, chunks):
     app = PictureApp(tmp_path, chunk_size=2)
-    app.put("card", b"abcd")
+    app.put(ASSET, b"abcd")
     written = []
 
     def write(chunk):
@@ -121,9 +172,9 @@ def test_close_at_chunk_boundary(tmp_path, admin, chunks):
 
     if chunks < 2:
         with pytest.raises(BrokenPipeError):
-            request(app, "/p/card", helper="elf", write=write)
+            request(app, f"/p/{ASSET}", helper="elf", write=write)
     else:
-        request(app, "/p/card", helper="elf", write=write)
+        request(app, f"/p/{ASSET}", helper="elf", write=write)
     assert written == [b"ab", b"cd"][:chunks]
     assert counters(app, admin)["helpers"]["elf"] == {
         "requests": 1,
@@ -135,31 +186,31 @@ def test_close_at_chunk_boundary(tmp_path, admin, chunks):
 
 def test_purge_alone_deletes_bytes_and_keeps_counters(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
     [stored] = list(app.directory.iterdir())
-    assert b"".join(request(app, "/p/card", helper="elf")) == b"abc"
+    assert b"".join(request(app, f"/p/{ASSET}", helper="elf")) == b"abc"
     before = counters(app, admin)
-    request(app, "/admin/card/takeback", method="POST", auth=admin)
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
     assert stored.read_bytes() == b"abc"
-    request(app, "/admin/card/purge", method="POST", auth=admin)
+    request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
     assert not stored.exists()
     assert counters(app, admin) == before
-    request(app, "/p/card", 410, helper="elf")
+    request(app, f"/p/{ASSET}", 410, helper="elf")
     with pytest.raises(FileExistsError):
-        app.put("card", b"new")
+        app.put(ASSET, b"new")
 
 
 def test_wrong_admin_method_has_no_effect(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
     for action in ("purge", "takeback"):
-        request(app, "/admin/card/" + action, 405, auth=admin)
-    assert b"".join(request(app, "/p/card", helper="elf")) == b"abc"
+        request(app, f"/admin/{ASSET}/" + action, 405, auth=admin)
+    assert b"".join(request(app, f"/p/{ASSET}", helper="elf")) == b"abc"
 
 
 def test_failed_final_write_does_not_count(tmp_path, admin):
     app = PictureApp(tmp_path, chunk_size=2)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
     written = []
 
     def write(chunk):
@@ -167,7 +218,7 @@ def test_failed_final_write_does_not_count(tmp_path, admin):
             raise BrokenPipeError
         written.append(chunk)
 
-    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": f"/p/{ASSET}", "HTTP_X_HELPER_ID": "elf"}
     with pytest.raises(BrokenPipeError):
         app(env, lambda status, headers: write)
     assert written == [b"ab"]
@@ -187,8 +238,8 @@ def test_invalid_pace(tmp_path, options):
 
 def test_empty_body_completes_once(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"")
-    assert request(app, "/p/card", helper="elf") == []
+    app.put(ASSET, b"")
+    assert request(app, f"/p/{ASSET}", helper="elf") == []
     assert counters(app, admin)["helpers"]["elf"] == {
         "requests": 1,
         "bytes_sent": 0,
@@ -199,19 +250,19 @@ def test_empty_body_completes_once(tmp_path, admin):
 
 def test_admin_credential_cannot_be_recorded_as_helper(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"abc")
-    request(app, "/p/card", 400, helper=admin)
+    app.put(ASSET, b"abc")
+    request(app, f"/p/{ASSET}", 400, helper=admin)
     assert counters(app, admin)["helpers"] == {}
 
 
 def test_local_write_error_is_not_a_client_cut(tmp_path, admin):
     app = PictureApp(tmp_path)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
 
     def fail(chunk):
         raise RuntimeError("local writer failed")
 
-    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": f"/p/{ASSET}", "HTTP_X_HELPER_ID": "elf"}
     with pytest.raises(RuntimeError, match="local writer failed"):
         app(env, lambda status, headers: fail)
     assert counters(app, admin)["helpers"]["elf"]["closed_first"] == "server"
@@ -219,7 +270,7 @@ def test_local_write_error_is_not_a_client_cut(tmp_path, admin):
 
 def test_only_count_returned_writes(tmp_path, admin):
     app = PictureApp(tmp_path, chunk_size=2)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
     written = []
 
     def write(chunk):
@@ -228,7 +279,7 @@ def test_only_count_returned_writes(tmp_path, admin):
         assert row["completed"] == 0
         written.append(chunk)
 
-    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": f"/p/{ASSET}", "HTTP_X_HELPER_ID": "elf"}
     body = app(env, lambda status, headers: write)
     assert written == [b"ab", b"c"]
     assert list(body) == []
@@ -245,7 +296,7 @@ def test_only_count_returned_writes(tmp_path, admin):
 )
 def test_first_close_survives_retry(tmp_path, admin, first, later, reason):
     app = PictureApp(tmp_path, chunk_size=2)
-    app.put("card", b"abc")
+    app.put(ASSET, b"abc")
 
     def attempt(error):
         def write(chunk):
@@ -253,11 +304,11 @@ def test_first_close_survives_retry(tmp_path, admin, first, later, reason):
                 raise error
 
         with pytest.raises(error):
-            request(app, "/p/card", helper="elf", write=write)
+            request(app, f"/p/{ASSET}", helper="elf", write=write)
 
     attempt(first)
     if later is None:
-        assert b"".join(request(app, "/p/card", helper="elf")) == b"abc"
+        assert b"".join(request(app, f"/p/{ASSET}", helper="elf")) == b"abc"
     else:
         attempt(later)
     assert counters(app, admin)["helpers"]["elf"] == {

@@ -110,6 +110,72 @@ for d in node openclaw openshell; do
   chmod -R go-w "$PREFIX/$d"
 done
 
+# Asset origins share read-only code. Each owns only its state directory.
+app="$PREFIX/app"
+install -d -o root -g root -m 0755 "$app" "$app/services" /etc/say-uncheese
+install -o root -g root -m 0644 "$root/services/__init__.py" "$app/services/"
+for kind in picture background; do
+  user="$SVC_USER-$kind"
+  id -u "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home \
+    --home-dir /nonexistent --shell /usr/sbin/nologin "$user"
+  # Keep the service from replacing the child while root sets its owner.
+  state="$PREFIX/state/$kind"
+  install -d -o root -g root -m 0700 "$state"
+  if [ -L "$state/$kind" ]; then
+    echo "provision: refusing a symlink at $state/$kind" >&2
+    exit 1
+  fi
+  install -d -o "$user" -g "$user" -m 0700 "$state/$kind"
+  install -d -o "$user" -g "$user" -m 0700 "$state"
+  install -d -o root -g root -m 0755 "$app/services/$kind"
+  install -o root -g root -m 0644 "$root/services/$kind/"*.py "$app/services/$kind/"
+
+  env_file="/etc/say-uncheese/$kind.env"
+  if [ ! -e "$env_file" ]; then
+    # Publish a complete file without replacing one created by another run.
+    (
+      tmp="$(mktemp "$env_file.XXXXXXXX")"
+      trap 'rm -f "$tmp"' EXIT
+      {
+        printf '%s_ADMIN_TOKEN=' "$(printf '%s' "$kind" | tr '[:lower:]' '[:upper:]')"
+        python3 -B -c 'import secrets;print(secrets.token_urlsafe(48))'
+      } > "$tmp"
+      ln "$tmp" "$env_file"
+    )
+  fi
+  chown root:root "$env_file"
+  chmod 0600 "$env_file"
+  install -o root -g root -m 0644 "$root/deploy/systemd/say-uncheese-$kind.service" /etc/systemd/system/
+done
+systemctl daemon-reload
+for kind in picture background; do
+  systemctl enable "say-uncheese-$kind.service"
+  systemctl restart "say-uncheese-$kind.service"
+done
+
+for port in 8090 8092; do
+  url="http://127.0.0.1:$port/health"
+  for i in $(seq 1 20); do
+    if python3 -I -B -c '
+import sys
+from urllib.request import ProxyHandler, build_opener
+
+try:
+    with build_opener(ProxyHandler({})).open(sys.argv[1], timeout=1) as response:
+        sys.exit(0 if response.status == 200 and response.read(3) == b"ok" else 1)
+except OSError:
+    sys.exit(1)
+' "$url"; then
+      break
+    fi
+    if [ "$i" -eq 20 ]; then
+      echo "provision: $url failed after $i tries" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+done
+
 # Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
 caddyfile=/etc/caddy/Caddyfile
 cleanup_caddy() {
@@ -125,20 +191,9 @@ cleanup_caddy() {
 swapping=no
 work="$(mktemp -d /etc/caddy/.config.XXXXXXXX)"
 trap cleanup_caddy EXIT
-cat > "$work/Caddyfile" <<CADDY
-{
-	auto_https disable_redirects
-}
-
-$VM_HOST:443 {
-	encode gzip
-	reverse_proxy 127.0.0.1:8080
-	header {
-		-Server
-		Strict-Transport-Security "max-age=31536000"
-	}
-}
-CADDY
+# The CI rollback test sources just this block outside the checkout.
+python3 -B -c 'import sys; sys.stdout.write(sys.stdin.read().replace("${VM_HOST}", sys.argv[1]))' \
+  "$VM_HOST" < "${root:-$GITHUB_WORKSPACE}/deploy/Caddyfile.tmpl" > "$work/Caddyfile"
 chmod 0644 "$work/Caddyfile"
 caddy validate --config "$work/Caddyfile" --adapter caddyfile
 if [ -e "$caddyfile" ]; then
