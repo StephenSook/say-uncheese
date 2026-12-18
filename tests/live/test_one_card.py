@@ -38,6 +38,7 @@ from services.broker.helpers import CardJob, HelperRunner, origin_requests
 from services.broker.openclaw_profile import HelperProfile, ollama_route
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.ledger.ledger import Ledger
+from tests.live.scripted import ScriptedProfile
 
 pytestmark = pytest.mark.live
 
@@ -149,6 +150,42 @@ def stack(image, intake, origin, tmp_path_factory):
         assert not gw.leftover_containers()
 
 
+def check(result, origin, before):
+    assert result.errors == [], result.attempt
+    assert result.approved, f"no single approved grant ({result.attempt})"
+    assert result.picture_allow_lines == 1, result.attempt
+    assert origin_requests(result.origin) - before == 1, result.attempt
+    assert result.ledger_digest_matches, result.attempt
+    card = result.cards[-1]
+    assert card["photo_sha256"] == origin["sha256"] and card["recipe_id"] == "globe-v1"
+
+
+def test_scripted_helper_makes_one_card_without_a_model(stack, origin, image):
+    """The infrastructure alone: the two skills run by hand in a gateway-made sandbox."""
+    runner = HelperRunner(
+        profile=ScriptedProfile(
+            stack.gateway, image, REPO / "policy/helper.base.yaml", REPO / "openclaw/skills"
+        ),
+        gateway=stack.gateway,
+        intake=stack.intake,
+        ledger=stack.ledger,
+        approver=stack.approver,
+        counters=stack.counters,
+        picture_host=stack.picture_host,
+        evidence_root=stack.evidence_root,
+    )
+    before = origin_requests(stack.counters(origin["asset"]))
+    job = CardJob(
+        job_id=f"lp13s-{os.getpid()}",
+        helper_id="helper-s",
+        session_key="agent:main:scripted",
+        asset_id=origin["asset"],
+        asset_sha256=origin["sha256"],
+        recipe_id="globe-v1",
+    )
+    check(runner.make_card(job), origin, before)
+
+
 def test_one_helper_turn_makes_one_card_from_the_picture(stack, origin):
     before = origin_requests(stack.counters(origin["asset"]))
     job = CardJob(
@@ -159,11 +196,4 @@ def test_one_helper_turn_makes_one_card_from_the_picture(stack, origin):
         asset_sha256=origin["sha256"],
         recipe_id="globe-v1",
     )
-    result = stack.make_card(job)
-    assert result.errors == [], result.attempt
-    assert result.approved, f"the helper did not get one approved grant ({result.attempt})"
-    assert result.picture_allow_lines == 1, result.attempt
-    assert origin_requests(result.origin) - before == 1, result.attempt
-    assert result.ledger_digest_matches, result.attempt
-    card = result.cards[-1]
-    assert card["photo_sha256"] == origin["sha256"] and card["recipe_id"] == "globe-v1"
+    check(stack.make_card(job), origin, before)
