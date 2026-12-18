@@ -23,11 +23,17 @@ test("the drawing screen loads its body font and shows keyboard focus", async ({
     const { width, height, ring } = await focused.evaluate(element => {
       const { width, height } = element.getBoundingClientRect();
       const style = getComputedStyle(element);
-      const outline = style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;
-      const shadow = style.boxShadow !== "none" && /[1-9]\d*px/.test(style.boxShadow);
-      return { width, height, ring: outline || shadow };
+      // Our ring, not the browser default: 3 px ink outline plus a 3 px tinsel ring.
+      return {
+        width,
+        height,
+        ring: {
+          outline: `${style.outlineStyle} ${style.outlineWidth} ${style.outlineColor}`,
+          tinsel: style.boxShadow.includes("rgb(246, 185, 59)"),
+        },
+      };
     });
-    expect(ring).toBe(true);
+    expect(ring).toEqual({ outline: "solid 3px rgb(28, 21, 18)", tinsel: true });
     expect(width).toBeGreaterThanOrEqual(44);
     expect(height).toBeGreaterThanOrEqual(44);
   }
