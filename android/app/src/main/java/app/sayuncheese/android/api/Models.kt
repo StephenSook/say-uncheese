@@ -18,7 +18,7 @@ import java.time.OffsetDateTime
 @Serializable data class Approval(val approved: Boolean)
 @Serializable data class Takeback(val revision: Long? = null, val status: String)
 @Serializable data class Problem(val error: String, val fix: String = Words.common.retry)
-@Serializable data class Card(val card: String, val state: String)
+@Serializable data class Card(val card: String, val state: String = "")
 
 // Preserve invalid counters so the receipt can reject the whole equation.
 @Serializable data class Receipt(
