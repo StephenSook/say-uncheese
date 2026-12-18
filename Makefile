@@ -32,6 +32,11 @@ ci-local:
 	cd sandbox/card-worker && cargo clippy --locked --all-targets --all-features -- -D warnings
 	cd sandbox/card-worker && cargo test --locked --all-features
 	cd sandbox/card-worker && cargo test --locked
+	cd web && npm run check:api
+	cd web && npm run typecheck
+	cd web && npm run test
+	cd web && npm run build
+	cd web && npm run e2e
 	bash scripts/core_gate.sh
 
 guard-tests:
