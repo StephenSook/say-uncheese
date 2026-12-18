@@ -6,6 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.sayuncheese.android.design.Tokens
 import app.sayuncheese.android.ui.*
@@ -27,10 +30,17 @@ internal val Ink = Tokens.Palette.inkChimney
 @Composable
 fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
     var intro by rememberSaveable { mutableStateOf(true) }
+    var dive by remember { mutableStateOf(false) }
     val wall = model.wall
     val receipt = model.receipt
     when {
-        intro -> IntroScreen { intro = false }
+        intro && wall == null -> IntroScreen(onSkip = { intro = false }) {
+            dive = true
+            intro = false
+        }
+        wall == null && dive -> WindowDive(cover = {
+            BoilMarks(Mark.Snowflake, true, Modifier.size(180.dp))
+        }) { DrawScreen(model.busy, model.error, model::start) }
         wall == null -> DrawScreen(model.busy, model.error, model::start)
         receipt != null -> {
             BackHandler { if (!model.busy) model.closeReceipt() }

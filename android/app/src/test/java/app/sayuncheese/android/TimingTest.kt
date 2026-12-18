@@ -59,3 +59,7 @@ class DrawScreenTimingTest {
 class PostmarkLoaderTimingTest {
     @Test fun timings() = checkTiming("PostmarkLoader", "WebTiming.loaderStall D.counterRoll easeSnap")
 }
+
+class WindowDiveTimingTest {
+    @Test fun timings() = checkTiming("WindowDive", "D.introDive:6 D.introPageEntrance D.revealOpacity WebTiming.introSafety easeDive:2 easeSnap")
+}

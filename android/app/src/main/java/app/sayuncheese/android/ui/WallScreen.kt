@@ -161,6 +161,6 @@ private fun Preview(id: String, load: suspend (String) -> ByteArray) {
             failed = true
         }
     }
-    image?.let { Image(it, id, Modifier.fillMaxWidth().heightIn(max = 240.dp)) }
+    image?.let { OpenCard(it, id) }
     if (failed) Label(Words.wall.unavailable, P.textBerry)
 }

@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +33,9 @@ internal fun Page(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun Heading(label: String, color: Color = P.inkChimney) {
-    Text(label, Modifier.semantics { heading() }, color, fontFamily = Fonts.display,
+    val focus = LocalDiveFocus.current
+    val modifier = if (focus == null) Modifier else Modifier.focusRequester(focus).focusable(!LocalDiving.current)
+    Text(label, modifier.semantics { heading() }, color, fontFamily = Fonts.display,
         fontSize = 36.sp, lineHeight = 41.sp)
 }
 
