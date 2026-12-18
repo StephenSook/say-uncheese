@@ -15,6 +15,7 @@ The deployment scripts set their own installation prefix.
 | `BACKGROUND_DELAY` | Origin unit (seconds) | no | 0.5 |
 | `BACKGROUND_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
 | `BASE_REF` | Core gate job (pull request base branch) | no | empty |
+| `BEFORE` | Core gate job (the tip before a push; checks the whole pushed range) | no | empty |
 | `BODY` | Pull request job | no | empty |
 | `CARGO_HOME` | Developer | no | $HOME/.cargo |
 | `CI` | Actions runner (true on CI) | no | empty |

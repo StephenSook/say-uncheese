@@ -222,6 +222,7 @@ jobs:
       - name: Refuse gated paths until evidence/core-scene/GATE.json verifies
         env:
           BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
           EVENT: ${{ github.event_name }}
         run: bash scripts/core_gate.sh
 
