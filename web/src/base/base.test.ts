@@ -90,3 +90,18 @@ test("only the hold button stops touch scrolling", () => {
   expect(stopping).toEqual(["button.hold"]);
   expect(read("src/plain/takeback.ts")).toContain('button.className = "hold";');
 });
+
+test("reduced motion also clears delays and smooth scrolling", () => {
+  const reduced = base().split("@media (prefers-reduced-motion: reduce)")[1] ?? "";
+  for (const rule of ["animation-delay: 0s !important", "transition-delay: 0s !important", "scroll-behavior: auto !important"]) {
+    expect(reduced).toContain(rule);
+  }
+});
+
+test("base.css uses only palette tokens for colour", () => {
+  const css = base().replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\("data:image\/svg\+xml,[^"]+"\)/g, "");
+  expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+  expect(css).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i);
+  const named = /:\s*(?:[^;]*\s)?(?:white|black|red|green|blue|yellow|orange|gray|grey|pink|purple)\b/i;
+  expect(css).not.toMatch(named);
+});
