@@ -739,3 +739,15 @@ def test_decision_id_failure_aborts_rpc(client, monkeypatch):
     with pytest.raises(grpc.RpcError) as err:
         evaluate(client, update(network("/safe")))
     assert err.value.code() == grpc.StatusCode.INTERNAL
+
+
+@pytest.mark.parametrize(
+    "port,ports", [(443, [80]), (80, [443])], ids=["port-withdrawn", "ports-withdrawn"]
+)
+def test_both_port_fields_are_checked(client, withdrawn, port, ports):
+    # The gateway stores both fields on real drafts. Whichever field names the
+    # withdrawn port, the grant overlaps it.
+    rule = network()
+    rule.endpoints[0].port = port
+    rule.endpoints[0].ports.extend(ports)
+    denied(evaluate(client, update(rule)), withdrawn)
