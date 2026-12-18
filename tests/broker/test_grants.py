@@ -721,3 +721,21 @@ def test_policy_dict_merges_gateway_port_fields():
     assert endpoints[0]["port"] == 8091 and "ports" not in endpoints[0]
     assert "advisor_proposed" not in endpoints[0]
     assert endpoints[1]["ports"] == [443, 8443] and "port" not in endpoints[1]
+
+
+@pytest.mark.parametrize(
+    "host", ["Pictures.example.test", "PICTURES.EXAMPLE.TEST", "", "pict ures.test"]
+)
+def test_picture_host_must_match_what_the_access_tool_sends(prover, host):
+    # ask_access.py lowercases the host it proposes; a mixed-case config here would refuse
+    # every real draft, so it is refused at construction instead.
+    with pytest.raises(ValueError, match="picture_host"):
+        grants.Approver(
+            lambda: nullcontext(None),
+            sandbox_workspace="cards",
+            picture_host=host,
+            picture_port=443,
+            worker_binary=WORKER,
+            prover=prover,
+            boundary_base=BASE,
+        )

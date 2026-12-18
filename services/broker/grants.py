@@ -166,6 +166,16 @@ class Approver:
     prover: Path
     boundary_base: Path
 
+    def __post_init__(self) -> None:
+        # The access tool proposes the host lowercased; drafts are compared exactly.
+        host = self.picture_host
+        if (
+            not isinstance(host, str)
+            or not re.fullmatch(r"[a-z0-9.-]+", host)
+            or host != host.lower()
+        ):
+            raise ValueError("picture_host must be one lowercase DNS name")
+
     def _read(self, stub, sandbox):
         request = api.GetDraftPolicyRequest(
             sandbox=sandbox,
