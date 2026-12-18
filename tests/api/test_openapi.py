@@ -4,10 +4,35 @@ import json
 import re
 from pathlib import Path
 
-from services.api.events import EVENT_NAMES
+import pytest
+
+from services.api.events import EVENT_NAMES, EventLog
 from services.api.routes import ROUTES
 
 FILE = Path(__file__).resolve().parents[2] / "schema" / "openapi.json"
+SENDER_CASES = [
+    ("x", True),
+    ("  Ana  ", True),
+    (" " * 40 + "x" * 40, True),
+    ("Zoë", True),
+    ("名前", True),
+    ("", False),
+    (" ", False),
+    (" " * 41 + "x" * 40, False),
+    ("x" * 41, False),
+    ("a\tb", False),
+    ("a\u00a0b", False),
+    ("a\u200bb", False),
+    ("\u007f", False),
+    ("a\u2028b", False),
+    ("a\u0085b", False),
+    ("a\u00adb", False),
+    ("a\u1680b", False),
+    ("a\u180eb", False),
+    ("a\u2064b", False),
+    ("a\u3000b", False),
+    ("a\ufeffb", False),
+]
 
 
 def contract():
@@ -25,8 +50,27 @@ def test_exact_operations():
         if method not in {"parameters", "description", "summary", "servers"}
     }
     expected = {(route.method, route.path) for route in ROUTES}
-    assert actual == expected
     assert len(expected) == len(ROUTES) > 0
+    expected.update(("OPTIONS", route.path) for route in ROUTES)
+    assert actual == expected
+
+
+def test_preflight_operations():
+    paths = contract()["paths"]
+    for route in ROUTES:
+        item = paths[route.path]
+        primary = item[route.method.lower()]
+        options = item["options"]
+        assert options["operationId"] == primary["operationId"] + "Preflight"
+        assert options["summary"] == "Answer a CORS preflight"
+        assert options["security"] == []
+        assert options.get("parameters", []) == [
+            p for p in primary.get("parameters", []) if p["in"] == "path"
+        ]
+        assert options["responses"] == {
+            "204": {"$ref": "#/components/responses/Preflight"},
+            "403": {"$ref": "#/components/responses/Error403"},
+        }
 
 
 def test_operation_contracts():
@@ -56,9 +100,11 @@ def test_operation_contracts():
         if route.path.endswith("/events"):
             media = "application/x-ndjson"
             assert {p["name"] for p in params if p["in"] == "query"} == {"after", "wait"}
-            assert (
-                success["content"][media]["schema"]["items"]["$ref"] == "#/components/schemas/Event"
-            )
+            schema = success["content"][media]["schema"]
+            assert schema["type"] == "string"
+            assert "one Event JSON object per line" in schema["description"]
+            assert schema["x-item-schema"] == {"$ref": "#/components/schemas/Event"}
+            assert "items" not in schema
         assert set(success["content"]) == {media}
         for code, response in responses.items():
             if int(code) >= 400:
@@ -78,14 +124,24 @@ def test_event_and_error_schema():
     assert set(schemas["Error"]["required"]) == {"error", "fix"}
 
 
-def test_sender_schema():
+@pytest.mark.parametrize("name", ["download.none_open", "card.none_unsent"])
+def test_takeback_event_names(name):
+    log = EventLog()
+    log.append(name, {})
+    [line] = log.stream(after=0, wait=0)
+    assert json.loads(line)["name"] == name
+    assert name in contract()["components"]["schemas"]["Event"]["properties"]["name"]["enum"]
+
+
+def matches_sender_schema(name):
     sender = contract()["components"]["schemas"]["Create"]["properties"]["sender_name"]
-    pattern = sender["pattern"]
-    assert re.fullmatch(pattern, " " * 40 + "x" * 40)
-    assert not re.fullmatch(pattern, " " * 41 + "x" * 40)
-    assert not re.fullmatch(pattern, "x" * 41)
-    assert not re.fullmatch(pattern, " ")
     assert sender["maxLength"] == 80
+    return re.fullmatch(sender["pattern"], name) is not None
+
+
+@pytest.mark.parametrize("name,valid", SENDER_CASES)
+def test_sender_schema(name, valid):
+    assert matches_sender_schema(name) is valid
 
 
 def test_path_schema():

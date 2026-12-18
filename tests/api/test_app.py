@@ -4,6 +4,7 @@ import json
 import secrets
 import socket
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from http.client import HTTPConnection
 from io import BytesIO
 from queue import Queue
@@ -17,6 +18,7 @@ import pytest
 from services.api.events import EventLog
 from services.api.session import Sessions
 from tests.api.test_images import PNG
+from tests.api.test_openapi import SENDER_CASES, contract, matches_sender_schema
 
 ROOT = "/v1/workshops"
 ORIGIN = "https://page.invalid:8443"
@@ -186,6 +188,13 @@ def test_sender_is_plain_data(app, sender):
     assert receipt["sender_name"].encode() == sender.encode()
 
 
+@pytest.mark.parametrize("name,valid", SENDER_CASES)
+def test_sender_contract(app, name, valid):
+    body = json.dumps({"sender_name": name}).encode()
+    call(app, "POST", ROOT, 201 if valid else 400, body=body)
+    assert bool(app.service.senders) == matches_sender_schema(name)
+
+
 @pytest.mark.parametrize(
     "sender", ["a\u202eb", "x\0", "\tname", "x\n", "", " ", "a" * 41, False, None]
 )
@@ -331,6 +340,29 @@ def test_cors(app, origin):
         assert headers.get("Access-Control-Allow-Origin") == (ORIGIN if allowed else None)
 
 
+def test_preflight_contract(app):
+    from services.api.routes import ROUTES
+
+    components = contract()["components"]
+    preflight = components["responses"]["Preflight"]
+    assert "content" not in preflight
+    for route in ROUTES:
+        path = route.path.format(id="x" * 16, card="one")
+        headers, _ = call(app, "OPTIONS", path, 204, HTTP_ORIGIN=ORIGIN)
+        assert preflight["headers"].keys() == headers.keys()
+        dynamic = {
+            "Access-Control-Allow-Origin": ORIGIN,
+            "Access-Control-Allow-Methods": route.method,
+        }
+        for name, header in preflight["headers"].items():
+            if "$ref" in header:
+                header = components["headers"][header["$ref"].split("/")[-1]]
+            schema = header["schema"]
+            assert schema["type"] == "string"
+            assert headers[name] == (dynamic[name] if name in dynamic else schema["const"])
+        call(app, "OPTIONS", path, 403, HTTP_ORIGIN="https://foreign.invalid")
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -357,6 +389,34 @@ def test_wait_budget(app, query, wait):
     with patch.object(log, "stream", return_value=iter(())) as stream:
         call(app, "GET", base + "/events" + query, auth=auth)
         stream.assert_called_once_with(0, wait, clock=app.clock)
+
+
+def test_event_stream_contract(app):
+    base, auth = workshop(app)
+    log = app.service.events(base.split("/")[-1])
+    names = ["workshop.ready", "grant.loaded", "card.queued"]
+    for name in names:
+        log.append(name, {})
+    headers, stream = call(app, "GET", base + "/events?wait=0", auth=auth)
+    assert headers["Content-Type"] == "application/x-ndjson"
+    lines = b"".join(stream).decode("utf-8").split("\n")
+    assert lines.pop() == ""
+    assert len(lines) == len(names)
+
+    spec = contract()
+    response = spec["paths"][ROOT + "/{id}/events"]["get"]["responses"]["200"]
+    schema = response["content"][headers["Content-Type"]]["schema"]
+    assert schema["x-item-schema"]["$ref"] == "#/components/schemas/Event"
+    event = spec["components"]["schemas"]["Event"]
+    assert event["additionalProperties"] is False
+    for seq, line in enumerate(lines, start=1):
+        record = json.loads(line)
+        assert record.keys() == set(event["required"])
+        assert record["name"] in event["properties"]["name"]["enum"]
+        assert record["name"] == names[seq - 1]
+        assert type(record["seq"]) is int and record["seq"] == seq
+        assert datetime.fromisoformat(record["time"]).tzinfo == UTC
+        assert isinstance(record["data"], dict)
 
 
 def test_stream_and_resume(app):
