@@ -1,0 +1,219 @@
+import { Api, ApiError, type Workshop } from "../api/client";
+import { follow } from "../api/events";
+import { approvals } from "./approval";
+import { wall } from "./cards";
+import { drawing } from "./draw";
+import { advance, initial, receive, type State } from "./flow";
+import { receipt } from "./receipt";
+import { hold } from "./takeback";
+import { uploader, uploading } from "./upload";
+
+type Saved = { workshop: Workshop; state: State };
+
+function restore(): Saved | undefined {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
+    if (saved?.picturePending) return;
+    if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) {
+      const state: State = saved.state;
+      state.pending = state.pending?.filter(p => p.expiresAt > Date.now());
+      return saved;
+    }
+  } catch { /* Storage may be unavailable inside an iframe. */ }
+}
+
+export function mount(root: HTMLElement) {
+  const saved = restore();
+  const api = new Api(saved?.workshop);
+  let state = saved?.state ?? initial;
+  let stream: AbortController | undefined;
+  const page = new AbortController();
+  const title = document.createElement("h1");
+  title.tabIndex = -1;
+  const panel = document.createElement("div");
+  const alert = document.createElement("p");
+  alert.role = "alert";
+  root.replaceChildren(title, panel, alert);
+
+  function save(picturePending = false) {
+    if (page.signal.aborted) return;
+    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state, picturePending })); }
+    catch { /* Continue in memory. */ }
+  }
+
+  function fail(error: unknown) {
+    if (page.signal.aborted) return;
+    alert.textContent = error instanceof ApiError ? error.fix : "Try again.";
+    if (error instanceof ApiError && [401, 403].includes(error.status)) {
+      stream?.abort();
+      prompts.show([]);
+      try { sessionStorage.removeItem("workshop"); } catch { /* No session storage. */ }
+      const restart = document.createElement("button");
+      restart.textContent = "Start over";
+      restart.onclick = () => location.reload();
+      panel.replaceChildren(restart);
+    }
+  }
+
+  const cards = wall();
+  const prompts = approvals(api, (request, expired) => {
+    if (page.signal.aborted) return;
+    alert.textContent = expired ? "This request expired." : "";
+    state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
+    showCards();
+  }, fail);
+  const actions = document.createElement("div");
+  const back = hold(async () => {
+    back.button.disabled = true;
+    alert.textContent = "";
+    try {
+      const room = await api.receipt();
+      if (page.signal.aborted || state.screen !== "cards") return;
+      if (room.state !== "ready" && room.state !== "failed") {
+        alert.textContent = "The helpers are still working. Try again shortly.";
+        back.button.disabled = false;
+        return;
+      }
+      await api.takeBack();
+      if (state.screen !== "cards" || page.signal.aborted) return;
+      state = advance(state, "takeback");
+      showCards();
+    } catch (error) {
+      back.button.disabled = false;
+      if (state.screen === "cards") fail(error);
+    }
+  });
+
+  async function showReceipt() {
+    stream?.abort();
+    alert.textContent = "";
+    title.textContent = "Receipt";
+    title.focus();
+    panel.replaceChildren();
+    try {
+      const view = await receipt(api, state.tiles, page.signal, state.status);
+      if (!page.signal.aborted) panel.replaceChildren(view);
+    } catch (error) {
+      panel.append(open);
+      fail(error);
+    }
+  }
+
+  const open = document.createElement("button");
+  open.textContent = "Open receipt";
+  open.onclick = () => {
+    state = advance(state, "receipt");
+    save();
+    void showReceipt();
+  };
+
+  function showCards() {
+    if (!panel.contains(cards.list)) {
+      title.textContent = "Your cards";
+      title.focus();
+      panel.replaceChildren(prompts.list, cards.list, actions);
+    }
+    cards.show(state.tiles);
+    prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
+    if (state.ready) {
+      back.cancel();
+      actions.replaceChildren(open);
+      stream?.abort();
+    } else if (state.screen === "takeback") {
+      back.cancel();
+      actions.replaceChildren();
+    } else if (!actions.contains(back.button)) {
+      actions.replaceChildren(back.button, back.hint);
+    }
+    save();
+  }
+
+  function connect() {
+    stream?.abort();
+    if (state.ready || state.screen === "draw" || page.signal.aborted || !api.workshop) return;
+    const { signal } = stream = new AbortController();
+    void follow(api, {
+      after: state.after, signal,
+      onEvent(event) {
+        if (state.screen === "upload") state = advance(state, "grant");
+        state = receive(state, event);
+        showCards();
+      },
+    }).catch(error => { if (!signal.aborted) fail(error); });
+  }
+
+  async function grant() {
+    alert.textContent = "";
+    panel.replaceChildren(uploading());
+    try {
+      await api.grant();
+    } catch (error) {
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      const room = error instanceof ApiError && [409, 500].includes(error.status)
+        ? await api.receipt().catch(() => undefined) : undefined;
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      if (room?.state === "new") {
+        // The tab closed before the upload arrived. The drawing stays in memory only.
+        stream?.abort();
+        state = initial;
+        save();
+        draw();
+        return;
+      }
+      if (!room || room.state === "picture") {
+        retryGrant();
+        fail(error);
+        return;
+      }
+    }
+    if (state.screen !== "upload" || page.signal.aborted) return;
+    state = advance(state, "grant");
+    showCards();
+    connect();
+  }
+
+  function retryGrant() {
+    const retry = document.createElement("button");
+    retry.textContent = "Make cards";
+    retry.onclick = grant;
+    panel.replaceChildren(retry);
+    connect();
+  }
+
+  function draw() {
+    const upload = uploader(api, () => save(true));
+    const { canvas, clear, hint, exportPng } = drawing();
+    const make = document.createElement("button");
+    make.textContent = "Make cards";
+    title.textContent = "Draw your face";
+    panel.replaceChildren(canvas, clear, make, hint);
+    make.onclick = async () => {
+      alert.textContent = "";
+      state = advance(state, "upload");
+      panel.replaceChildren(uploading());
+      try {
+        await upload(await exportPng());
+        save();
+        if (!page.signal.aborted) await grant();
+      } catch (error) {
+        state = initial;
+        panel.replaceChildren(canvas, clear, make, hint);
+        fail(error);
+      }
+    };
+  }
+
+  if (state.screen === "draw") draw();
+  else if (state.screen === "upload") retryGrant();
+  else if (state.screen === "receipt") void showReceipt();
+  else { showCards(); connect(); }
+
+  window.addEventListener("offline", () => stream?.abort(), { signal: page.signal });
+  window.addEventListener("online", connect, { signal: page.signal });
+  return () => {
+    page.abort();
+    stream?.abort();
+    prompts.show([]);
+    back.cancel();
+  };
+}
