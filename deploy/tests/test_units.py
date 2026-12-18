@@ -2,6 +2,7 @@
 
 import configparser
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -83,6 +84,21 @@ def test_picture_pacing_defaults_reach_the_origin(tmp_path):
     )
     chunks = -(-60_000 // app.chunk_size)
     assert (chunks - 1) * app.delay >= 10
+
+
+def test_paced_download_fits_inside_the_card_worker_deadline():
+    """A 120 KB drawing must finish well inside the worker's one-exchange deadline, or the
+    no-push control arm would be cut by the worker instead of finishing in full."""
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.optionxform = str
+    unit.read_string((DEPLOY / "systemd" / "say-uncheese-picture.service").read_text())
+    env = dict(item.split("=", 1) for item in shlex.split(unit["Service"]["Environment"]))
+    delay, chunk = float(env["PICTURE_DELAY"]), int(env["PICTURE_CHUNK_SIZE"])
+    dockerfile = (DEPLOY.parent / "sandbox" / "Dockerfile").read_text()
+    deadlines = {int(x) for x in re.findall(r'ARG TIMEOUT_SECONDS="(\d+)"', dockerfile)}
+    assert len(deadlines) == 1, deadlines
+    (deadline,) = deadlines
+    assert (-(-120_000 // chunk) - 1) * delay + 10 <= deadline
 
 
 @pytest.fixture
