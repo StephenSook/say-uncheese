@@ -8,6 +8,8 @@ decides. Review the actual rule before you approve it.
    `/etc/say-uncheese/access.json` in the sandbox image. Its fields are
    `picture_host`, `port` and `worker_binary`. The worker must be an
    executable file at its real absolute path without symlinks.
+   Root must own the config and its directory, the worker and every
+   directory above the worker. Remove group and other write access.
 3. Require one enforced REST endpoint and one GET for that path. Reject
    wider drafts, including any missing the HTTP filter or worker binary.
 
@@ -17,14 +19,17 @@ It cannot establish consent.
 
 ## What the command checks
 
-The skill reads `http://policy.local/v1/denials` before filing. When it
-finds targets, it requires a denied HTTP GET for the exact host, port and
-path. If the response has no target details, it warns you and uses the
-broker's host, port and binary. Re-check the path against the job.
+The skill reads `http://policy.local/v1/denials` before filing. Treat a
+denied GET as a hint. The helper itself can produce one. The skill ignores
+events that name another binary. Without a target for the worker, it warns
+you and continues. Re-check the path against the job. The skill stops if
+the lookup fails or all reported targets for the worker conflict with the request.
 
 The skill posts one rule to `http://policy.local/v1/proposals` and waits
 on the returned chunk. It never contacts the picture host.
-`APPROVED_AND_RELOADED` confirms approval and local reload only.
+The helper checks any returned rule or rule hash against the proposal.
+If the reply lacks that evidence, `APPROVED_AND_RELOADED` includes the
+chunk ID and a reminder. The host broker checks the rule at the gateway.
 Ask the card worker to make the one fetch. Check the worker's result
 to learn whether the picture arrived.
 

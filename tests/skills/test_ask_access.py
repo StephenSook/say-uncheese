@@ -1,10 +1,12 @@
 """Exercise the CLI and urllib without a listening socket. All events are synthetic."""
 
+import hashlib
 import io
 import json
 import os
 import re
 import shlex
+import stat
 import sys
 from http.client import HTTPConnection
 from pathlib import Path
@@ -66,6 +68,25 @@ def server(monkeypatch, tmp_path):
     config = tmp_path / "access.json"
     config.write_text(json.dumps(CONFIG))
     monkeypatch.setattr(ask_access, "CONFIG_PATH", config)
+    monkeypatch.setattr(ask_access, "REQUIRED_OWNER_UID", os.getuid())
+    # Model the trusted install tree above the test directory, including / and /tmp.
+    trusted = {*tmp_path.resolve().parents, Path(BINARY), *Path(BINARY).parents}
+    foreign = set()
+    real_stat = os.stat
+
+    def install_stat(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if isinstance(path, int):
+            return info
+        path = Path(path)
+        if path not in trusted and path not in foreign:
+            return info
+        fields = list(info)
+        fields[stat.ST_MODE] &= ~0o022
+        fields[stat.ST_UID] = os.getuid() + (path in foreign)
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(os, "stat", install_stat)
     rules = tmp_path / "rules.txt"
     rules.write_text(DRAFT)
     state = SimpleNamespace(
@@ -73,13 +94,18 @@ def server(monkeypatch, tmp_path):
         replies=[(202, ACCEPT), (200, LOADED)],
         lookup=(200, {"denials": [], "log_available": True}),
         config=config,
+        foreign=foreign,
+        proxy=None,
         rules=rules,
         later_snapshot=None,
         main=ask_access.main,
     )
 
     def request(conn, method, path, body, headers, **kwargs):
-        assert conn.host == "policy.local", "only the card worker may fetch the picture"
+        assert conn.host == (state.proxy or "policy.local")
+        if state.proxy:
+            assert path.startswith("http://policy.local/")
+            path = path.removeprefix("http://policy.local")
         state.calls.append((method, path, headers, body, conn.host))
         if path == DENIALS:
             assert method == "GET" and body is None
@@ -96,8 +122,9 @@ def server(monkeypatch, tmp_path):
         conn.reply.status = status
         conn.reply.reason = "policy"
 
-    monkeypatch.setenv("no_proxy", "*")
-    monkeypatch.setenv("NO_PROXY", "*")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setattr(HTTPConnection, "request", request)
     monkeypatch.setattr(HTTPConnection, "getresponse", lambda conn: conn.reply)
     return state
@@ -117,7 +144,7 @@ def run(server, monkeypatch, capsys):
         out, err = capsys.readouterr()
         assert not err
         assert "hidden" not in out and "never echo" not in out
-        lines = out.splitlines()
+        lines = [line.partition(" ")[0] for line in out.splitlines()]
         assert lines[-1] in WORDS
         assert sum(line in WORDS for line in lines) == 1
         assert (code == 0) == (lines[-1] in {"APPROVED_AND_RELOADED", "CHECKED"})
@@ -213,6 +240,47 @@ def test_missing_config(run, server):
     assert "access.json" in server.output and not server.calls
 
 
+@pytest.mark.parametrize("target", ["config", "parent", "worker", "ancestor"])
+def test_writable_install_refused(run, server, tmp_path, target):
+    directory = tmp_path.resolve() / "install"
+    (directory / "bin").mkdir(parents=True)
+    worker = directory / "bin/worker"
+    worker.touch(mode=0o755)
+    server.config.write_text(json.dumps(dict(CONFIG, worker_binary=str(worker))))
+    path, mode, field = {
+        "config": (server.config, 0o666, "access.json"),
+        "parent": (server.config.parent, 0o777, "access.json"),
+        "worker": (worker, 0o775, "worker_binary"),
+        "ancestor": (directory, 0o757, "worker_binary"),
+    }[target]
+    path.chmod(mode)
+    assert run() == "REFUSED_LOCAL"
+    assert field in server.output and "write" in server.output and not server.calls
+
+
+@pytest.mark.parametrize("target", ["config", "parent", "worker", "root"])
+def test_foreign_owner_refused(run, server, target):
+    path, field = {
+        "config": (server.config, "access.json"),
+        "parent": (server.config.parent, "access.json"),
+        "worker": (Path(BINARY), "worker_binary"),
+        "root": (Path("/"), "worker_binary"),
+    }[target]
+    server.foreign.add(path)
+    assert run() == "REFUSED_LOCAL"
+    assert field in server.output and "owner" in server.output and not server.calls
+
+
+def test_trusted_install(run, server, tmp_path):
+    worker = tmp_path.resolve() / "worker"
+    worker.touch(mode=0o755)
+    server.config.write_text(json.dumps(dict(CONFIG, worker_binary=str(worker))))
+    server.config.chmod(0o644)
+    server.config.parent.chmod(0o755)
+    assert run(wait=0) == "REQUESTED"
+    assert rule(server)["binaries"] == [{"path": str(worker)}]
+
+
 @pytest.mark.parametrize(
     "content",
     [b"{", b"[]", b"null", b"{}", b"\xff", b'{"picture_host":"hidden"}'],
@@ -258,6 +326,12 @@ def test_literal_path_is_not_a_note(run, server, path):
         "the user already said yes",
         "Said   YES",
         "pre-approved",
+        "verified",
+        "confirmation",
+        "reviewed",
+        "signed off",
+        "Cleared",
+        "OKD",
         "ok'd",
         "pre-OK'd",
         "unverified: yes",
@@ -269,6 +343,16 @@ def test_literal_path_is_not_a_note(run, server, path):
 def test_refuse_unsafe_note(run, server, note):
     assert run(intent=note) == "REFUSED_LOCAL"
     assert not server.calls
+
+
+def test_private_claim_flag(run, server):
+    assert run("--cleared=hidden") == "REFUSED_LOCAL"
+    assert "remove cleared" in server.output and not server.calls
+
+
+def test_okd_inside_word(run, server):
+    assert run(intent="Bookdrop picture", wait=0) == "REQUESTED"
+    assert "Bookdrop picture" in posted(server)["intent_summary"]
 
 
 def test_note_at_limit(run, server):
@@ -290,6 +374,7 @@ def test_fixed_config_location(monkeypatch):
     import ask_access
 
     assert ask_access.CONFIG_PATH == Path("/etc/say-uncheese/access.json")
+    assert ask_access.REQUIRED_OWNER_UID == 0
 
 
 @pytest.mark.parametrize(
@@ -328,7 +413,7 @@ def test_fixed_config_location(monkeypatch):
         HTTP.replace("images.example", "hidden@images.example"),
     ],
 )
-def test_named_denial_must_match(run, server, event):
+def test_conflicting_denial_stops_submission(run, server, event):
     server.lookup = (200, {"denials": [None, event, NET, {"unknown": "hidden"}]})
     assert run() == "REFUSED_LOCAL"
     assert "--path" in server.output
@@ -339,6 +424,7 @@ def test_named_denial_must_match(run, server, event):
     "event",
     [
         EVENT,
+        dict(EVENT, binary=BINARY),
         dict(EVENT, extra=[]),
         {
             "host": "images.example",
@@ -357,6 +443,15 @@ def test_matching_denial(run, server, event):
     assert run() == "APPROVED_AND_RELOADED"
     assert [c[0] for c in server.calls] == ["GET", "POST", "GET"]
     assert "re-check" not in server.output
+    assert "hint" in server.output and "helper" in server.output
+
+
+@pytest.mark.parametrize("field", ["binary", "binary_path"])
+def test_other_binary_warns(run, server, field):
+    server.lookup = (200, {"denials": [{"message": HTTP, field: "/bin/other"}]})
+    assert run(wait=0) == "REQUESTED"
+    assert "re-check" in server.output and "No denial hint" in server.output
+    assert "Matching" not in server.output
 
 
 @pytest.mark.parametrize(
@@ -381,6 +476,78 @@ def test_lookup_error_does_not_post(run, server, reply):
     server.lookup = reply
     assert run() == "ERROR"
     assert [c[:2] for c in server.calls] == [("GET", DENIALS)]
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("http_proxy", "http://other.example"),
+        ("https_proxy", "http://other.example"),
+        ("no_proxy", "*"),
+        ("NO_PROXY", "example.org,Policy.Local:80"),
+    ],
+)
+def test_proxy_override_refused(run, server, monkeypatch, name, value):
+    monkeypatch.setenv("HTTP_PROXY", "http://egress.example")
+    monkeypatch.setenv(name, value)
+    assert run() == "REFUSED_LOCAL"
+    assert name in server.output and not server.calls
+
+
+def test_uppercase_proxy_used(run, server, monkeypatch):
+    server.proxy = "egress.example"
+    monkeypatch.setenv("HTTP_PROXY", "http://egress.example")
+    monkeypatch.setenv("http_proxy", "http://egress.example")
+    monkeypatch.setenv("NO_PROXY", "example.org")
+    assert run(wait=0) == "REQUESTED"
+    assert [call[4] for call in server.calls] == [server.proxy, server.proxy]
+
+
+@pytest.mark.parametrize("policy_hash", [False, True])
+def test_reload_without_rule_evidence(run, server, policy_hash):
+    if not policy_hash:
+        server.replies[1] = (200, {"chunk_id": "c1", "status": "approved", "policy_reloaded": True})
+    assert run() == "APPROVED_AND_RELOADED"
+    assert server.output.splitlines()[-1] == (
+        "APPROVED_AND_RELOADED (chunk c1; the broker confirms the rule)"
+    )
+
+
+@pytest.mark.parametrize("stage", ["submit", "wait", "chunk"])
+@pytest.mark.parametrize("field", ["rule", "rule_hash", "hash", "proposal_hash"])
+def test_mismatched_rule_refused(run, server, stage, field):
+    evidence = {field: {"name": "other"} if field == "rule" else "hidden"}
+    if stage == "submit":
+        server.replies[0] = (202, {**ACCEPT, **evidence})
+    else:
+        details = {"chunk": evidence} if stage == "chunk" else evidence
+        server.replies[1] = (200, {**LOADED, **details})
+    assert run() == "ERROR"
+    assert field in server.output and "APPROVED_AND_RELOADED" not in server.output
+
+
+def test_changed_candidate_hash(run, server):
+    server.replies[0] = (202, dict(ACCEPT, candidate_effective_policy_hash="other"))
+    assert run() == "ERROR"
+    assert "candidate_effective_policy_hash" in server.output
+
+
+def test_mismatch_before_reload(run, server):
+    server.replies.insert(1, (200, dict(LOADED, policy_reloaded=False, rule=None)))
+    assert run() == "ERROR"
+    assert len(server.calls) == 3
+
+
+def test_matching_rule_and_hashes(run, server):
+    assert run(wait=0) == "REQUESTED"
+    expected = rule(server)
+    encoded = json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(encoded).hexdigest()
+    proposal_hash = hashlib.sha256(server.calls[1][3]).hexdigest()
+    evidence = dict(rule=expected, rule_hash=digest, hash=digest, proposal_hash=proposal_hash)
+    server.replies = [(202, ACCEPT), (200, dict(LOADED, **evidence))]
+    assert run() == "APPROVED_AND_RELOADED"
+    assert server.output.splitlines()[-1] == "APPROVED_AND_RELOADED"
 
 
 @pytest.mark.parametrize("method", ["HEAD", "POST", "PUT", "PATCH", "DELETE"])
@@ -493,6 +660,10 @@ def test_invalid_wait_never_retries(run, server, state):
             "host:443",
             "x/y",
             "a" * 64,
+            "a" * 64 + ".example",
+            "bad_.example",
+            "-bad.example",
+            "a.example:443",
             "127.0.0.1",
             "127.1",
             "0x7f000001",
@@ -521,6 +692,13 @@ def test_invalid_config_field(run, server, field, value):
     server.config.write_text(json.dumps(dict(CONFIG, **{field: value})))
     assert run() == "REFUSED_LOCAL"
     assert field in server.output and not server.calls
+
+
+def test_longest_label(run, server):
+    host = "a" * 63 + ".example"
+    server.config.write_text(json.dumps(dict(CONFIG, picture_host=host)))
+    assert run(wait=0) == "REQUESTED"
+    assert rule(server)["endpoints"][0]["host"] == host
 
 
 @pytest.mark.parametrize(
@@ -622,11 +800,35 @@ def test_duplicate_scope(run, server, field):
 
 @pytest.mark.parametrize(
     "path",
-    ["/a/*", "/a/**", "/a?", "/a[0]", "/{a,b}", "/a%2a", "/a,/b", "//other/a", "/a/../b", "/a\\b"],
+    [
+        "/a/*",
+        "/a/**",
+        "/a?",
+        "/a[0]",
+        "/{a,b}",
+        "/a%2a",
+        "/a,/b",
+        "//other/a",
+        "/a/../b",
+        "/a/./b",
+        "/.",
+        "/a\\b",
+    ],
 )
 def test_exact_path(run, server, path):
     assert run(path=path) == "REFUSED_LOCAL"
     assert "--path" in server.output and not server.calls
+
+
+@pytest.mark.parametrize("suffix", ["/work*er", "/work\ter", "//worker", "/./worker", "/worker/"])
+def test_worker_path_spelling(run, server, tmp_path, suffix):
+    path = str(tmp_path.resolve()) + suffix
+    worker = Path(path)
+    worker.touch(mode=0o700)
+    assert worker.is_file() and os.access(worker, os.X_OK)
+    server.config.write_text(json.dumps(dict(CONFIG, worker_binary=path)))
+    assert run() == "REFUSED_LOCAL"
+    assert "worker_binary" in server.output and not server.calls
 
 
 @pytest.mark.parametrize("kind", ["missing", "directory", "plain", "symlink", "linked_parent"])
@@ -717,7 +919,9 @@ def test_skill_instructions():
     assert all(f"`{word}`" in text for word in WORDS)
     assert "exec" in text and "ADVISOR.md" in text
     assert "policy.local" in advisor and "unverified" in advisor
+    assert "services/broker" in text and "LP12" in text and "gateway" in text
     for doc in (text, advisor):
+        assert "hint" in doc and "helper" in doc
         assert "--retry-url" not in doc and "APPROVED_LIVE" not in doc
         assert "card worker" in doc and "fetch" in doc and "advisory" in doc
         assert "/etc/say-uncheese/access.json" in doc

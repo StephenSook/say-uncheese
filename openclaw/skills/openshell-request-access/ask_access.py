@@ -13,17 +13,18 @@ from fnmatch import fnmatchcase
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from urllib.request import HTTPErrorProcessor, Request, build_opener
+from urllib.request import HTTPErrorProcessor, ProxyHandler, Request, build_opener
 
 NETWORK_ERRORS = (OSError, HTTPException, ValueError, OverflowError, RecursionError)
 POLICY = "http://policy.local"
 CONFIG_PATH = Path("/etc/say-uncheese/access.json")
+REQUIRED_OWNER_UID = 0
 PRIVATE = re.compile(
     r"(?i)(?<![a-z0-9])(?:x[-_])?(?:(?:review|access|auth|refresh|id|api|session|approval|human)"
     r"[-_ ]?)?(?:token|approval(?:[-_]?(?:id|status))?|approved(?:[-_]?by)?|approver?|"
     r"attestation|authorization|cookie|bearer|"
     r"api[-_ ]?key|review[-_ ]?id|check-chunk|chunk[-_ ]?id|policy[-_ ]?reloaded)"
-    r"(?![a-z0-9])"
+    r"(?![a-z0-9])|verif|confirm|review|signed off|cleared"
 )
 
 
@@ -72,6 +73,18 @@ def check_inputs(args, options):
             seen.add(flag)
 
 
+def check_install(path, field):
+    try:
+        info = os.stat(path)
+    except OSError:
+        raise Refused(f"ask the broker to install a readable {field} and directory") from None
+    if info.st_uid != REQUIRED_OWNER_UID or info.st_mode & 0o022:
+        raise Refused(
+            f"{field}: ask the broker to set the owner to UID {REQUIRED_OWNER_UID} "
+            "and remove group and other write access on the file and its parent directories"
+        )
+
+
 def worker(path):
     fix = "access.json needs an absolute worker_binary path to an executable without symlinks"
     if not isinstance(path, str) or not os.path.isabs(path):
@@ -87,10 +100,15 @@ def worker(path):
         or not os.access(resolved, os.X_OK)
     ):
         raise Refused(fix)
+    executable = Path(resolved)
+    for item in (executable, *executable.parents):
+        check_install(item, "worker_binary")
     return resolved
 
 
 def load_config():
+    check_install(CONFIG_PATH.parent, "access.json")
+    check_install(CONFIG_PATH, "access.json")
     try:
         config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -147,7 +165,9 @@ def arguments():
     if a.intent is not None:
         reject_private(a.intent)
         if re.search(
-            r"approve|authori[sz]ed|consent|permission|said[ .,-]+yes|ok'?d", a.intent, re.I
+            r"approve|authori[sz]ed|consent|permission|said[ .,-]+yes|\bok'?d\b",
+            a.intent,
+            re.I,
         ):
             raise Refused("remove approval or consent claims from --intent")
         if not a.intent.strip() or not re.fullmatch(r"[A-Za-z0-9 .,-]{1,120}", a.intent):
@@ -191,7 +211,19 @@ class SingleResponse(HTTPErrorProcessor):
 
 class Policy:
     def __init__(self):
-        self.open = build_opener(SingleResponse).open
+        proxies = {}
+        for scheme in ("http", "https"):
+            name = scheme + "_proxy"
+            value = os.environ.get(name.upper())
+            if os.environ.get(name, value) != value:
+                raise Refused(f"unset {name} or match {name.upper()}")
+            if value:
+                proxies[scheme] = value
+        for name in ("NO_PROXY", "no_proxy"):
+            bypass = os.environ.get(name, "").lower()
+            if "policy.local" in bypass or "*" in bypass:
+                raise Refused(f"remove policy.local and * from {name}")
+        self.open = build_opener(ProxyHandler(proxies), SingleResponse).open
 
     def call(self, path, data=None, timeout=30):
         request = Request(POLICY + path, data=data, headers={"Accept": "application/json"})
@@ -206,7 +238,21 @@ class Policy:
         return result
 
 
-def wait(policy, chunk, seconds):
+def check_rule(response, expected):
+    """Check every supplied rule field, including fields on an embedded chunk."""
+    found = False
+    for part in (response, response.get("chunk")):
+        if not isinstance(part, dict):
+            continue
+        for field in expected.keys() & part.keys():
+            if part[field] != expected[field]:
+                raise PolicyError(f"{field} differs from the proposal. Check the OpenShell chunk")
+            if field != "candidate_effective_policy_hash":
+                found = True
+    return found
+
+
+def wait(policy, chunk, seconds, expected):
     deadline = time.monotonic() + seconds
     reload_check = False
     while reload_check or time.monotonic() < deadline:
@@ -215,12 +261,15 @@ def wait(policy, chunk, seconds):
         state = policy.call(f"/v1/proposals/{chunk}/wait?timeout={hold}", timeout=hold + 10)
         if state.get("chunk_id") != chunk:
             raise PolicyError("unexpected chunk id")
+        confirmed = check_rule(state, expected)
         status = state.get("status")
         if status == "rejected":
             return "DENIED"
         if status == "approved":
             if state.get("policy_reloaded") is True:
-                return state
+                if confirmed:
+                    return "APPROVED_AND_RELOADED"
+                return f"APPROVED_AND_RELOADED (chunk {chunk}; the broker confirms the rule)"
             if state.get("policy_reloaded") is False and not reload_check:
                 reload_check = True
                 continue
@@ -309,10 +358,12 @@ def matches_url(value, a):
 
 
 def denial_match(event, a):
-    """Return None only when the event gives no target to compare."""
+    """Return None for events that give no target for this worker."""
     if isinstance(event, str):
         event = {"message": event}
     if not isinstance(event, dict):
+        return None
+    if any(event.get(key, a.binary) != a.binary for key in ("binary", "binary_path")):
         return None
 
     line = event.get("message")
@@ -355,13 +406,14 @@ def check_denials(policy, a):
         for event in events:
             match = denial_match(event, a)
             if match:
+                print("Matching denial hint for the human. The helper itself can produce it.")
                 return
             if match is False:
                 named = True
     if named:
-        raise Refused("use the exact --path of a DENIED HTTP GET on the broker host and port")
+        raise Refused("Conflicting denial hint. Check --path against the job and broker settings")
     print(
-        "No denial target. Using the broker host, port and binary. "
+        "No denial hint for the worker. Using the broker host, port and binary. "
         "The human must re-check the path against the job."
     )
 
@@ -382,7 +434,8 @@ def run(a):
             return "REFUSED_DRAFT" if broad else "CHECKED"
         if broad:
             raise Refused("--rules-file shows a broader draft. Ask a human to reject it")
-    data = json.dumps(proposal(a)).encode()
+    request = proposal(a)
+    data = json.dumps(request).encode()
     if len(data) > 65536:
         raise Refused("shorten --intent or --path. The proposal exceeds 64 KiB")
     policy = Policy()
@@ -405,14 +458,25 @@ def run(a):
         raise PolicyError("expected one accepted chunk")
     chunk = ids[0]
     print(f"chunk={chunk}", flush=True)
+    rule = request["operations"][0]["addRule"]["rule"]
+    encoded = json.dumps(rule, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(encoded).hexdigest()
+    expected = {
+        "rule": rule,
+        "rule_hash": digest,
+        "hash": digest,
+        "proposal_hash": hashlib.sha256(data).hexdigest(),
+    }
+    # The whole policy can only be compared with a gateway value from submission.
+    if "candidate_effective_policy_hash" in reply:
+        expected["candidate_effective_policy_hash"] = reply["candidate_effective_policy_hash"]
+    check_rule(reply, expected)
     if not a.wait:
         return "REQUESTED"
-    decision = wait(policy, chunk, a.wait)
-    if isinstance(decision, str):
-        return decision
-    if check_after_submission(a, chunk):
+    decision = wait(policy, chunk, a.wait, expected)
+    if decision.startswith("APPROVED_AND_RELOADED") and check_after_submission(a, chunk):
         return "REFUSED_DRAFT"
-    return "APPROVED_AND_RELOADED"
+    return decision
 
 
 def main():
@@ -428,7 +492,7 @@ def main():
         print(f"Policy request or response failed ({type(exc).__name__})")
         result = "ERROR"
     print(result)
-    return 0 if result in {"APPROVED_AND_RELOADED", "CHECKED"} else 1
+    return 0 if result.partition(" ")[0] in {"APPROVED_AND_RELOADED", "CHECKED"} else 1
 
 
 if __name__ == "__main__":

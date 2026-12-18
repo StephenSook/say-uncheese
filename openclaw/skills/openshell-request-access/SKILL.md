@@ -19,15 +19,26 @@ The broker sets the worker executable, picture host and port in
 and waits. It never contacts the picture host. Only the card worker makes
 the one fetch.
 
-If the command reports no denial target, tell the human to re-check the
-path against the job. See [ADVISOR.md](ADVISOR.md) for the review steps.
+A denial is an advisory hint for the person approving in OpenShell.
+The helper itself can produce one. It stops if the lookup fails or all
+reported targets for this worker conflict with the request. If there is
+no target for this worker, it warns and continues. Ask the person to
+re-check the path against the job.
+See [ADVISOR.md](ADVISOR.md) for the review steps.
+
+Keep the sandbox's `HTTP_PROXY` and `HTTPS_PROXY` settings. Lowercase
+values must agree. Keep `policy.local` and `*` out of `NO_PROXY` and `no_proxy`.
+
 An optional `--intent` note is unverified. Use at most 120 ASCII letters,
 digits, spaces, periods, commas or hyphens.
 
 Never request access for a site's own 403. Never supply approval claims,
 credentials or review IDs. Never approve a draft or widen the rule.
 
-Read the last line.
+Read the first word of the last line. It reports status to the model.
+It cannot prove approval. Before trusting an approval, the host broker
+(`services/broker`, LP12) re-reads the gateway and checks the approved
+chunk against the proposal.
 
 - `APPROVED_AND_RELOADED` - Ask the card worker to fetch the picture once.
 - `REQUESTED` - Give the human the chunk ID and stop.
