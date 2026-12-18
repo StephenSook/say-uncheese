@@ -90,6 +90,56 @@ def test_hash_binds_each_part(chunk, part):
     assert grants.shown_hash(chunk) != before
 
 
+META_CHANGES = {
+    "rule_name": lambda c: setattr(c, "rule_name", "other"),
+    "rationale": lambda c: setattr(c, "rationale", "changed"),
+    "security_notes": lambda c: setattr(c, "security_notes", "changed"),
+    "confidence": lambda c: setattr(c, "confidence", 0.5),
+    "binary": lambda c: setattr(c, "binary", "/usr/bin/other"),
+    "stage": lambda c: setattr(c, "stage", "refined"),
+    "supersedes": lambda c: setattr(c, "supersedes_chunk_id", "older"),
+    "validation_result": lambda c: setattr(c, "validation_result", "changed"),
+    "application_error": lambda c: setattr(c, "application_error", "changed"),
+    "rejection_reason": lambda c: setattr(c, "rejection_reason", "changed"),
+    "status": lambda c: setattr(c, "status", "approved"),
+    "created_time": lambda c: setattr(c.created_time, "seconds", 101),
+    "first_seen_time": lambda c: setattr(c.first_seen_time, "seconds", 7),
+    "decided_time": lambda c: setattr(c.decided_time, "seconds", 7),
+    "current_policy": lambda c: setattr(c.current_effective_policy, "version", 9),
+    "current_hash": lambda c: setattr(c, "current_effective_policy_hash", "changed"),
+    "candidate_hash": lambda c: setattr(c, "candidate_effective_policy_hash", "changed"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(META_CHANGES))
+def test_hash_binds_everything_shown(chunk, change):
+    before = grants.shown_hash(chunk)
+    META_CHANGES[change](chunk)
+    assert grants.shown_hash(chunk) != before
+
+
+COUNTER_CHANGES = {
+    "hit_count": lambda c: setattr(c, "hit_count", c.hit_count + 3),
+    "last_seen_time": lambda c: setattr(c.last_seen_time, "seconds", 999),
+    "denial_summary_ids": lambda c: c.denial_summary_ids.append("d-2"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(COUNTER_CHANGES))
+def test_hash_ignores_repeat_counters(chunk, change):
+    # The gateway bumps these each time the same denial recurs; a person's view is unchanged.
+    before = grants.shown_hash(chunk)
+    COUNTER_CHANGES[change](chunk)
+    assert grants.shown_hash(chunk) == before
+
+
+def test_hash_binds_fields_newer_than_our_schema(chunk):
+    before = grants.shown_hash(chunk)
+    chunk.MergeFromString(bytes([0x9A, 0x06, 0x01]) + b"x")  # field 99, one byte "x"
+    assert grants._has_unknown_fields(chunk)
+    assert grants.shown_hash(chunk) != before
+
+
 @pytest.fixture
 def gateway(monkeypatch, chunk):
     gateway = Mock()
@@ -379,11 +429,17 @@ def test_extra_keyword(approver, gateway, field):
     gateway.ApproveDraftChunk.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["token", "candidate", "rule", "gone", "decided", "duplicate"])
+@pytest.mark.parametrize(
+    "change", ["token", "candidate", "rule", "rationale", "binary", "gone", "decided", "duplicate"]
+)
 def test_review_changed(approver, gateway, chunk, change):
     (shown,) = approver.pending("helper")
     field = "shown_sha256"
-    if change == "token":
+    if change == "rationale":
+        chunk.rationale = "changed after it was shown"
+    elif change == "binary":
+        chunk.binary = "/usr/bin/other"
+    elif change == "token":
         chunk.review_token = "changed"
     elif change == "candidate":
         chunk.candidate_effective_policy.process.run_as_user = "changed"

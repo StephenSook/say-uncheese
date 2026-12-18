@@ -34,14 +34,20 @@ def _unique_fields(pairs):
     return fields
 
 
+# The gateway bumps these each time the same denial recurs. They do not change what the
+# person approves, so a repeat does not invalidate what they were shown.
+REPEAT_COUNTERS = ("hit_count", "last_seen_time", "denial_summary_ids")
+SHOWN_HASH_DOMAIN = b"say-uncheese/shown-draft/v2"
+
+
 def shown_hash(chunk: api.PolicyChunk) -> str:
+    """Digest of the whole draft as shown, unknown fields included, minus repeat counters."""
+    shown = api.PolicyChunk()
+    shown.CopyFrom(chunk)
+    for name in REPEAT_COUNTERS:
+        shown.ClearField(name)
     digest = sha256()
-    for part in (
-        chunk.id.encode(),
-        chunk.review_token.encode(),
-        chunk.proposed_rule.SerializeToString(deterministic=True),
-        chunk.candidate_effective_policy.SerializeToString(deterministic=True),
-    ):
+    for part in (SHOWN_HASH_DOMAIN, shown.SerializeToString(deterministic=True)):
         digest.update(len(part).to_bytes(8, "big"))
         digest.update(part)
     return digest.hexdigest()
