@@ -32,7 +32,7 @@ def validate(data):
     for name in colors:
         if name not in data["palette"]:
             raise ValueError(f"unknown color {name}")
-    for name, time in data["durations"].items():
+    for name, time in (data["durations"] | data["webDurations"]).items():
         if not 0 <= time["reduced"] <= time["ms"]:
             raise ValueError(f"invalid duration {name}")
 
@@ -60,6 +60,45 @@ def members(data, section):
         yield first + "".join(part.capitalize() for part in rest), value
 
 
+def typescript(data):
+    curves = {}
+    for name, points in sorted(data["curves"].items()):
+        x1, y1, x2, y2 = points
+        curves[name.removeprefix("ease-")] = {
+            "points": [x1, y1, x2, y2],
+            "css": f"cubic-bezier({', '.join(map(str, points))})",
+        }
+    times = dict(members(data, "durations")) | dict(members(data, "webDurations"))
+    groups = {
+        "colors": {key: v["hex"] for key, v in members(data, "palette")},
+        "curves": curves,
+        "springs": {key: {"k": v["k"], "c": v["c"]} for key, v in members(data, "springs")},
+        "durations": {key: v["ms"] for key, v in times.items()},
+        "reduced": {key: v["reduced"] for key, v in times.items()},
+    }
+    lines = [f"// {HEADER}"]
+    for group, values in groups.items():
+        lines.append(f"export const {group} = {{")
+        lines.extend(f"  {key}: {json.dumps(v)}," for key, v in values.items())
+        lines.append("} as const;")
+    return "\n".join([*lines, ""])
+
+
+def swiftui(data):
+    lines = [f"// {HEADER}", "import SwiftUI", "", "enum Tokens {", "    enum Palette {"]
+    for name, color in members(data, "palette"):
+        r, g, b = bytes.fromhex(color["hex"][1:])
+        values = f"red: {r}/255, green: {g}/255, blue: {b}/255"
+        lines.append(f"        static let {name} = Color({values})")
+    lines.extend(["    }", "    enum TimingCurve {"])
+    for name, points in members(data, "curves"):
+        values = ", ".join(map(str, points))
+        lines.append(f"        static func {name}(_ duration: Double) -> Animation {{")
+        lines.append(f"            .timingCurve({values}, duration: duration)")
+        lines.append("        }")
+    return swift_durations(data, lines)
+
+
 def swift(data):
     lines = [f"// {HEADER}", "enum Tokens {", "    enum Color {"]
     for name, color in members(data, "palette"):
@@ -74,6 +113,10 @@ def swift(data):
         response, damping = spring(**params)
         values = f"response: {response:.3f}, dampingFraction: {damping:.3f}"
         lines.append(f"        static let {name} = ({values})")
+    return swift_durations(data, lines)
+
+
+def swift_durations(data, lines):
     for group, field in [("Duration", "ms"), ("ReducedDuration", "reduced")]:
         lines.extend(["    }", f"    enum {group} {{"])
         for name, time in members(data, "durations"):
@@ -173,6 +216,8 @@ def main():
             generated / "tokens.css": css(data),
             generated / "Tokens.swift": swift(data),
             generated / "Tokens.kt": kotlin(data),
+            ROOT / "web/src/base/tokens.gen.ts": typescript(data),
+            ROOT / "ios/SayUncheese/Design/Tokens.swift": swiftui(data),
             android / "Tokens.kt": compose(data),
         }
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:

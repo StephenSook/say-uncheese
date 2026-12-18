@@ -1,0 +1,32 @@
+.verdict-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: .38rem;
+  margin: 0;
+  padding: .22rem .55rem .22rem .28rem;
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: .55rem .4rem .65rem .35rem;
+  background: var(--c-pink-candy);
+  color: var(--c-ink-chimney);
+  font: 1.05rem/1.1 "Protest Riot", sans-serif;
+  rotate: -2deg;
+}
+.verdict-stamp svg {
+  flex: none;
+  width: 1.9rem;
+  height: 1.9rem;
+  stroke: var(--c-ink-chimney);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  fill: var(--c-paper-eggnog);
+}
+.verdict-stamp path + path { fill: none; stroke-width: 3; }
+.verdict-stamp[data-shape="circle"] { border-radius: 2rem; }
+.verdict-stamp:is([data-stamp="sent"], [data-stamp="none_open"]) { background: var(--c-blue-frost); }
+.verdict-stamp:is([data-stamp="unchecked"], [data-stamp="not_rebuilt"]) { background: var(--c-gold-tinsel); }
+.verdict-stamp:is([data-stamp="cut"], [data-stamp="denied"], [data-stamp="refused"], [data-stamp="rebuilt"]) {
+  background: var(--c-green-pine);
+}
+.verdict-stamp.landing { animation: stamp-press var(--t-press) var(--ease-snap); }
+@keyframes stamp-press { from { transform: scale(1.15); } to { transform: scale(1); } }

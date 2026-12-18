@@ -1,0 +1,15 @@
+.boil-ink { fill: var(--c-ink-chimney); pointer-events: none; }
+.waiting > .boil-ink { visibility: hidden; }
+.boil-trace path {
+  fill: none;
+  stroke: var(--c-card-snow);
+  stroke-width: 14;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+}
+.drawing > .boil-trace path { animation: mark-in var(--t-draw-in) var(--ease-snap) both; }
+@keyframes mark-in {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}

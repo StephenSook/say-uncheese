@@ -13,6 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "design/tokens.json"
 ANDROID = Path("android/app/src/main/java/app/sayuncheese/android/design/Tokens.kt")
+IOS = Path("ios/SayUncheese/Design/Tokens.swift")
 
 
 def test_design_source():
@@ -113,6 +114,25 @@ def test_generate_all_platforms(tmp_path):
     assert "press: Int = 0" in reduced
 
 
+def test_ios_tokens(tmp_path):
+    copy_project(tmp_path)
+    subprocess.run([sys.executable, "-B", "-I", "scripts/gen_tokens.py"], cwd=tmp_path, check=True)
+    output = tmp_path / IOS
+    swift = output.read_text()
+    assert swift == (ROOT / IOS).read_text()
+    assert "paperEggnog = Color(red: 253/255, green: 243/255, blue: 225/255)" in swift
+    assert "easeSnap" in swift and ".timingCurve(0.18, 0.9, 0.22, 1," in swift
+    regular, reduced = swift.split("enum ReducedDuration")
+    assert "peelOff: Double = 0.9" in regular
+    assert "peelOff: Double = 0.2" in reduced
+    assert check(tmp_path).returncode == 0
+    output.write_text("// stale")
+    result = check(tmp_path)
+    assert result.returncode == 1
+    assert result.stderr.strip() == f"stale: {IOS}"
+    assert output.read_text() == "// stale"
+
+
 def test_native_springs():
     swift = (ROOT / "design/generated/Tokens.swift").read_text()
     kotlin = (ROOT / "design/generated/Tokens.kt").read_text()
@@ -179,14 +199,18 @@ def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
     source = copy_project(tmp_path)
     generated = source.parent / "generated"
     shutil.copytree(ROOT / "design/generated", generated)
-    (tmp_path / ANDROID).parent.mkdir(parents=True)
-    shutil.copy(ROOT / ANDROID, tmp_path / ANDROID)
+    ts = Path("web/src/base/tokens.gen.ts")
+    for path in (ANDROID, ts, IOS):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / path, tmp_path / path)
     before = {file.name: file.read_bytes() for file in generated.iterdir() if file.is_file()}
     assert check(tmp_path).returncode == 0
     data = json.loads(source.read_text())
     data["durations"]["press"]["ms"] += 1
     source.write_text(json.dumps(data))
     result = check(tmp_path)
+    assert str(ts) in result.stderr
+    assert str(IOS) in result.stderr
     assert result.returncode == 1
     assert f"stale: {ANDROID}" in result.stderr
     assert (tmp_path / ANDROID).read_bytes() == (ROOT / ANDROID).read_bytes()
@@ -208,3 +232,16 @@ def test_ci_runs_the_check():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     runs = [step.get("run") for step in workflow["jobs"]["python"]["steps"]]
     assert "python -I scripts/gen_tokens.py --check" in runs
+
+
+def test_check_rejects_hand_edited_typescript(tmp_path):
+    copy_project(tmp_path)
+    subprocess.run([sys.executable, "-B", "-I", "scripts/gen_tokens.py"], cwd=tmp_path, check=True)
+    path = tmp_path / "web/src/base/tokens.gen.ts"
+    assert check(tmp_path).returncode == 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("// changed by hand\n")
+    result = check(tmp_path)
+    assert result.returncode == 1
+    assert "stale: web/src/base/tokens.gen.ts" in result.stderr
+    assert path.read_text() == "// changed by hand\n"

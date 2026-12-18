@@ -1,0 +1,2 @@
+// Split the slashes so xcconfig does not read them as a comment.
+API_BASE_URL = https:/$()/say-uncheese.invalid
