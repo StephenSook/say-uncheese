@@ -60,6 +60,21 @@ def members(data, section):
         yield first + "".join(part.capitalize() for part in rest), value
 
 
+def swiftui(data):
+    lines = [f"// {HEADER}", "import SwiftUI", "", "enum Tokens {", "    enum Palette {"]
+    for name, color in members(data, "palette"):
+        r, g, b = bytes.fromhex(color["hex"][1:])
+        values = f"red: {r}/255, green: {g}/255, blue: {b}/255"
+        lines.append(f"        static let {name} = Color({values})")
+    lines.extend(["    }", "    enum TimingCurve {"])
+    for name, points in members(data, "curves"):
+        values = ", ".join(map(str, points))
+        lines.append(f"        static func {name}(_ duration: Double) -> Animation {{")
+        lines.append(f"            .timingCurve({values}, duration: duration)")
+        lines.append("        }")
+    return swift_durations(data, lines)
+
+
 def swift(data):
     lines = [f"// {HEADER}", "enum Tokens {", "    enum Color {"]
     for name, color in members(data, "palette"):
@@ -74,6 +89,10 @@ def swift(data):
         response, damping = spring(**params)
         values = f"response: {response:.3f}, dampingFraction: {damping:.3f}"
         lines.append(f"        static let {name} = ({values})")
+    return swift_durations(data, lines)
+
+
+def swift_durations(data, lines):
     for group, field in [("Duration", "ms"), ("ReducedDuration", "reduced")]:
         lines.extend(["    }", f"    enum {group} {{"])
         for name, time in members(data, "durations"):
@@ -143,20 +162,25 @@ def main():
         data = json.loads((DESIGN / "tokens.json").read_text(encoding="utf-8"))
         validate(data)
         contrast_ok = not args.check or check_contrast(data)
-        outputs = {"tokens.css": css(data), "Tokens.swift": swift(data), "Tokens.kt": kotlin(data)}
+        generated = DESIGN / "generated"
+        outputs = {
+            generated / "tokens.css": css(data),
+            generated / "Tokens.swift": swift(data),
+            generated / "Tokens.kt": kotlin(data),
+            ROOT / "ios/SayUncheese/Design/Tokens.swift": swiftui(data),
+        }
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"design/tokens.json: {error}", file=sys.stderr)
         return 1
     stale = False
-    for name, text in sorted(outputs.items()):
-        path = DESIGN / "generated" / name
+    for path, text in sorted(outputs.items()):
         content = text.encode("utf-8")
         if args.check:
             if not path.is_file() or path.read_bytes() != content:
                 print(f"stale: {path.relative_to(ROOT)}", file=sys.stderr)
                 stale = True
         else:
-            path.parent.mkdir(exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
     return int(stale or not contrast_ok)
 
