@@ -2,6 +2,7 @@ import json
 import stat
 import subprocess
 import threading
+import time
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -562,3 +563,66 @@ def test_decision_rows_carry_the_digest_that_was_shown(tmp_path):
     w.poll_once()
     (row,) = lines(tmp_path / "a.jsonl")
     assert row["event"] == "approved" and row["shown_sha256"] == "ab" * 32
+
+
+def test_concurrent_polls_never_approve_a_declined_draft(tmp_path):
+    in_decide, release = threading.Event(), threading.Event()
+    answers = iter([False, True])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.chunk_id)
+        answer = next(answers)
+        if not answer:
+            in_decide.set()
+            release.wait(5)
+        return hp.Decision(answer, "person:owner")
+
+    appr = FakeApprover([shown("c2")], [Approved(9)])
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    first = threading.Thread(target=w.poll_once)
+    first.start()
+    assert in_decide.wait(5)
+    second = threading.Thread(target=w.poll_once)
+    second.start()
+    second.join(0.2)
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert appr.calls == [] and asked == ["c2"]
+
+
+def test_a_new_digest_clears_an_earlier_acceptance(tmp_path):
+    a = shown("c2")
+    b = Shown(a.chunk_id, "tok", a.summary, "cd" * 32, None, a.path)
+    drafts = iter([[a], [b], [a]])
+    appr = FakeApprover(lambda: next(drafts), [Refused("gateway", "x", "y"), Approved(9)])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.shown_sha256)
+        if draft.shown_sha256 == "cd" * 32:
+            raise RuntimeError("the person closed the dialog")
+        return hp.Decision(True, "person:owner")
+
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    assert w.poll_once() is None
+    with pytest.raises(RuntimeError):
+        w.poll_once()
+    assert w.poll_once() == Approved(9)
+    assert asked == ["ab" * 32, "cd" * 32, "ab" * 32]
+
+
+def test_settle_wait_is_bounded_in_time(tmp_path, ledger):
+    intake = FakeIntake(tmp_path)
+
+    def card_turn():
+        intake.store()
+        return reply("CARD_READY")
+
+    gw = LaggingGateway("never", ready_after=10**6)
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), intake, gateway=gw)
+    r.log_poll, r.log_settle = 0.01, 0.2
+    started = time.monotonic()
+    r.make_card(job(), stamp="S1")
+    assert time.monotonic() - started < 2.0

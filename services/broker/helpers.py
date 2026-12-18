@@ -193,6 +193,7 @@ class ApprovalWatcher:
         self._declined: set[str] = set()
         self._accepted: dict[str, tuple[str, str]] = {}  # chunk id -> (digest, decided by)
         self._gate = threading.Lock()  # stop() cannot pass an approval in flight
+        self._polling = threading.Lock()  # one poll at a time: decisions cannot interleave
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="approval-watcher", daemon=True)
 
@@ -202,6 +203,10 @@ class ApprovalWatcher:
             f.write(json.dumps(row, default=str) + "\n")
 
     def poll_once(self) -> Approved | None:
+        with self._polling:
+            return self._poll()
+
+    def _poll(self) -> Approved | None:
         shown = self.approver.pending(self.sandbox)
         if isinstance(shown, Refused):
             self._log("pending_refused", refusal=asdict(shown))
@@ -221,6 +226,7 @@ class ApprovalWatcher:
             if accepted and accepted[0] == draft.shown_sha256:
                 by = accepted[1]  # already accepted as shown: retry without asking again
             else:
+                self._accepted.pop(draft.chunk_id, None)  # a new digest needs a new answer
                 decision = self.decide(draft)
                 if not isinstance(decision, Decision):
                     raise TypeError("decide must return a Decision.")
@@ -341,7 +347,7 @@ class HelperRunner:
         attempt.save("transcript.jsonl", "".join(json.dumps(r, default=str) + "\n" for r in rows))
 
     def settled_logs(self, sandbox: str, picture_path: str, wait: bool) -> tuple[str, dict]:
-        """Read the sandbox log, waiting up to log_settle for the picture's allow line."""
+        """Read the sandbox log, waiting up to log_settle (plus one read) for the allow line."""
         deadline = time.monotonic() + (self.log_settle if wait else 0.0)
         reads = 0
         while True:
