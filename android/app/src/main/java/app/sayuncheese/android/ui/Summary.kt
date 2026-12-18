@@ -2,8 +2,7 @@ package app.sayuncheese.android.ui
 
 import app.sayuncheese.android.api.Receipt
 import app.sayuncheese.android.ui.Words.receipt
-import java.math.BigInteger
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.*
 
 class Summary(data: Receipt) {
     val headline = when (data.takeback) {
@@ -13,7 +12,41 @@ class Summary(data: Receipt) {
         else -> receipt.unknown
     }
     val retry = data.takeback == "incomplete"
-    val counts = validated(data)
+    private val fields = linkedMapOf(
+        receipt.N to data.N, receipt.K to data.K, receipt.F to data.F,
+        receipt.pending to data.pending, receipt.unverified to data.unverified,
+        receipt.S to data.S, receipt.U to data.U, receipt.U_changed to data.U_changed,
+        receipt.U_unknown to data.U_unknown, receipt.D to data.D,
+    )
+
+    private fun count(field: JsonElement?): Long? {
+        if (field !is JsonPrimitive || field.isString) return null
+        return field.longOrNull?.takeIf { it in 0..((1L shl 53) - 1) }
+    }
+
+    private fun checkLine(data: Receipt): String? {
+        val n = count(data.N) ?: return null
+        val terms = mutableListOf(count(data.K) ?: return null, count(data.F) ?: return null)
+        for (field in listOfNotNull(data.pending, data.unverified)) {
+            val value = count(field) ?: return null
+            if (value > 0) terms.add(value)
+        }
+        if (terms.sum() != n) return null
+        return terms.joinToString(" ${receipt.plus} ") + " ${receipt.equals} $n"
+    }
+
+    val equation = checkLine(data)
+    val visible = if (equation == null) null else buildMap<String, Long> {
+        val hideZero = setOf(receipt.pending, receipt.unverified, receipt.U_changed, receipt.U_unknown)
+        for ((label, field) in fields) {
+            val value = count(field) ?: continue
+            if (value != 0L || label !in hideZero) put(label, value)
+        }
+    }
+    // Sharing still requires a complete ledger, including the duplicate failed field if supplied.
+    val counts = visible?.takeIf {
+        fields.values.all { count(it) != null } && (data.failed == null || data.failed == data.F)
+    }
     val guide = when {
         data.takeback == "no_helpers" -> receipt.guide
         counts == null -> Words.common.guide
@@ -22,24 +55,11 @@ class Summary(data: Receipt) {
     val share = counts?.entries?.joinToString("\n", prefix = "$headline\n") { (label, count) ->
         "$label $count"
     }
+}
 
-    private fun validated(data: Receipt): Map<String, BigInteger>? {
-        val fields = linkedMapOf(
-            receipt.N to data.N, receipt.K to data.K, receipt.F to data.F,
-            receipt.pending to data.pending, receipt.unverified to data.unverified,
-            receipt.S to data.S, receipt.U to data.U, receipt.U_changed to data.U_changed,
-            receipt.U_unknown to data.U_unknown, receipt.D to data.D,
-        )
-        val counts = fields.mapValues { (_, field) ->
-            if (field !is JsonPrimitive || field.isString) return null
-            field.content.toBigIntegerOrNull()?.takeIf { it.signum() >= 0 } ?: return null
-        }
-        // The ledger also returns F under the name failed.
-        if (data.failed != null && data.failed != data.F) return null
-        val sum = counts.getValue(receipt.K) + counts.getValue(receipt.F) +
-            counts.getValue(receipt.pending) + counts.getValue(receipt.unverified)
-        if (sum != counts[receipt.N]) return null
-        val optional = setOf(receipt.pending, receipt.unverified, receipt.U_changed, receipt.U_unknown)
-        return counts.filter { (name, value) -> name !in optional || value.signum() > 0 }
-    }
+internal fun cardVerdict(state: String) = when (state) {
+    "released", "sent", "already_sent", "already sent" -> Words.stamp.sent
+    "rebuilt" -> Words.stamp.rebuilt
+    "not_rebuilt", "not_rebuilt_yet", "not rebuilt" -> Words.stamp.not_rebuilt
+    else -> receipt.unknown
 }
