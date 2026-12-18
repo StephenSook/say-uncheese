@@ -37,6 +37,16 @@ GATEWAY_SETTINGS = {
 OCSF_JSON_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z OCSF-JSON (\{.*\})$")
 
 
+def ocsf_records(stream: str) -> list[str]:
+    """Split a supervisor stream into records on "\n" only.
+
+    str.splitlines() also breaks on U+2028, U+2029, U+0085 and other separators
+    that may appear unescaped inside a JSON string the agent influences (a host or
+    path), which would let one record smuggle a second, forged one.
+    """
+    return [r[:-1] if r.endswith("\r") else r for r in stream.split("\n")]
+
+
 class GatewayError(RuntimeError):
     """A gateway step failed. The message names the step and the evidence file."""
 
@@ -242,8 +252,8 @@ class Gateway:
             out = subprocess.run(
                 ["docker", "logs", cid], capture_output=True, text=True, timeout=60, check=False
             )
-            for line in out.stderr.splitlines():
-                m = OCSF_JSON_LINE.match(line)
+            for line in ocsf_records(out.stderr):
+                m = OCSF_JSON_LINE.fullmatch(line)
                 if not m:
                     continue
                 try:
