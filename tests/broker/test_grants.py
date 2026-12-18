@@ -724,7 +724,22 @@ def test_policy_dict_merges_gateway_port_fields():
 
 
 @pytest.mark.parametrize(
-    "host", ["Pictures.example.test", "PICTURES.EXAMPLE.TEST", "", "pict ures.test"]
+    "host",
+    [
+        "Pictures.example.test",
+        "PICTURES.EXAMPLE.TEST",
+        "",
+        "pict ures.test",
+        ".",
+        "-",
+        "a..b",
+        ".x",
+        "x.",
+        "-x.test",
+        "x-.test",
+        "localhost",
+        "a" * 64 + ".test",
+    ],
 )
 def test_picture_host_must_match_what_the_access_tool_sends(prover, host):
     # ask_access.py lowercases the host it proposes; a mixed-case config here would refuse

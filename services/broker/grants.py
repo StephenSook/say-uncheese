@@ -174,10 +174,12 @@ class Approver:
     def __post_init__(self) -> None:
         # The access tool proposes the host lowercased; drafts are compared exactly.
         host = self.picture_host
+        label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
         if (
             not isinstance(host, str)
-            or not re.fullmatch(r"[a-z0-9.-]+", host)
-            or host != host.lower()
+            or len(host) > 253
+            or "." not in host
+            or not all(label.fullmatch(part) for part in host.split("."))
         ):
             raise ValueError("picture_host must be one lowercase DNS name")
 
