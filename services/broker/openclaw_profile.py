@@ -46,6 +46,46 @@ OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
 TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
 TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
+TRANSCRIPT_PACKED_MAX = 8 << 20  # compressed bytes read per event
+TRANSCRIPT_SESSION_MAX = 64 << 20  # UTF-8 bytes kept per session
+
+
+def _utf8_prefix(data: bytes, limit: int) -> bytes:
+    """The longest prefix of at most `limit` bytes that does not end inside a character."""
+    cut = data[:limit]
+    if len(cut) == len(data):
+        return cut
+    end = len(cut)
+    back = 0
+    while back < 3 and end - back > 0 and (cut[end - back - 1] & 0xC0) == 0x80:
+        back += 1
+    if end - back > 0:
+        lead = cut[end - back - 1]
+        need = (
+            2
+            if lead >> 5 == 0b110
+            else 3
+            if lead >> 4 == 0b1110
+            else 4
+            if lead >> 3 == 0b11110
+            else 1
+        )
+        if need > back + 1:
+            return cut[: end - back - 1]
+    return cut
+
+
+def _kept_text(data: bytes, cut: bool) -> tuple[str, bool]:
+    """Decode kept bytes so the text re-encodes to at most TRANSCRIPT_EVENT_MAX bytes."""
+    if cut:
+        data = _utf8_prefix(data, TRANSCRIPT_EVENT_MAX)
+    text = data.decode("utf-8", "replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) > TRANSCRIPT_EVENT_MAX:
+        # Replacement characters can grow invalid bytes; trim the valid text again.
+        text = _utf8_prefix(encoded, TRANSCRIPT_EVENT_MAX).decode("utf-8")
+        cut = True
+    return text, cut
 
 
 def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
@@ -280,46 +320,71 @@ class HelperProfile:
         if self.dir is None:
             raise ProfileError("build the profile first")
         db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
+        # Tool output comes from inside the sandbox: every value is bounded in SQL, rows are
+        # read one at a time, and the session has a total byte budget.
+        query = (
+            "SELECT seq, created_at, message_role, "
+            "substr(CAST(event_json AS BLOB), 1, ?), length(CAST(event_json AS BLOB)), "
+            "CASE WHEN length(event_zstd) <= ? THEN event_zstd END, length(event_zstd) "
+            "FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ?"
+        )
+        args = (
+            TRANSCRIPT_EVENT_MAX + 1,
+            TRANSCRIPT_PACKED_MAX,
+            session_id,
+            TRANSCRIPT_EVENTS_MAX + 1,
+        )
+        events: list[dict] = []
+        kept = 0
+        spent = 0
+        stop = None
         con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
         try:
-            rows = con.execute(
-                "SELECT seq, created_at, message_role, event_json, event_zstd "
-                "FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ?",
-                (session_id, TRANSCRIPT_EVENTS_MAX + 1),
-            ).fetchall()
+            for seq, created_at, role, head, size, packed, packed_size in con.execute(query, args):
+                if kept == TRANSCRIPT_EVENTS_MAX:
+                    stop = "events"
+                    break
+                row = {"session_id": session_id, "seq": seq, "created_at": created_at}
+                row["message_role"] = role
+                if head is None and packed_size is not None:
+                    if packed is None:
+                        events.append(row | {"event": None, "packed_too_large": True})
+                        kept += 1
+                        continue
+                    got = _unpack_capped(packed)
+                    if got is None:
+                        events.append(row | {"event": None, "unpack_error": True})
+                        kept += 1
+                        continue
+                    data, cut = got
+                else:
+                    data = bytes(head or b"")
+                    cut = (size or 0) > TRANSCRIPT_EVENT_MAX
+                raw, cut = _kept_text(data, cut)
+                cost = len(raw.encode("utf-8"))
+                if spent + cost > TRANSCRIPT_SESSION_MAX:
+                    stop = "bytes"
+                    break
+                spent += cost
+                kept += 1
+                if cut:
+                    # A cut event is never parsed as if it were whole.
+                    row |= {"event": raw, "truncated": True}
+                else:
+                    try:
+                        row["event"] = json.loads(raw) if raw else None
+                    except ValueError:
+                        row["event"] = raw
+                events.append(row)
         finally:
             con.close()
-        events: list[dict] = []
-        for seq, created_at, role, text, packed in rows[:TRANSCRIPT_EVENTS_MAX]:
-            # Tool output comes from inside the sandbox: never expand it without a bound.
-            row = {"session_id": session_id, "seq": seq, "created_at": created_at}
-            row["message_role"] = role
-            if text is None and packed is not None:
-                got = _unpack_capped(packed)
-                if got is None:
-                    events.append(row | {"event": None, "unpack_error": True})
-                    continue
-                data, cut = got
-            else:
-                data = (text or "").encode("utf-8", "replace")
-                cut = len(data) > TRANSCRIPT_EVENT_MAX
-                data = data[:TRANSCRIPT_EVENT_MAX]
-            raw = data.decode("utf-8", "replace")
-            if cut:
-                # A cut event is never parsed as if it were whole.
-                row |= {"event": raw, "truncated": True}
-            else:
-                try:
-                    row["event"] = json.loads(raw) if raw else None
-                except ValueError:
-                    row["event"] = raw
-            events.append(row)
-        if len(rows) > TRANSCRIPT_EVENTS_MAX:
+        if stop:
             events.append(
                 {
                     "session_id": session_id,
                     "transcript_truncated": True,
-                    "kept": TRANSCRIPT_EVENTS_MAX,
+                    "kept": kept,
+                    "reason": stop,
                 }
             )
         return events

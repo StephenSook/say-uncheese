@@ -7,6 +7,7 @@ import json
 import sqlite3
 import stat
 import subprocess
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -301,7 +302,12 @@ def test_transcript_caps_each_event_and_the_event_count(tmp_path, monkeypatch):
     assert got[0]["truncated"] is True and got[0]["event"] == "a" * 4096
     assert got[1]["truncated"] is True and got[1]["event"] == "x" * 4096
     assert got[2]["event"] == {"n": 3} and "truncated" not in got[2]
-    assert got[3] == {"session_id": "s1", "transcript_truncated": True, "kept": 3}
+    assert got[3] == {
+        "session_id": "s1",
+        "transcript_truncated": True,
+        "kept": 3,
+        "reason": "events",
+    }
     assert len(got) == 4
 
 
@@ -344,3 +350,67 @@ def test_transcript_flags_a_cut_multibyte_event(tmp_path, monkeypatch):
     con.close()
     (row,) = prof.transcript("s1")
     assert row["truncated"] is True and isinstance(row["event"], str)
+    # The kept text stays within the byte cap after decoding.
+    assert len(row["event"].encode("utf-8")) <= 4096
+
+
+def transcript_db(prof, rows):
+    db = prof.build() / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_transcript_never_loads_a_whole_huge_value(tmp_path, monkeypatch):
+    # A 32 MiB event: the reader may hold only the capped bytes, not the stored value.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * (32 << 20), None)])
+    tracemalloc.start()
+    try:
+        (row,) = prof.transcript("s1")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert row["truncated"] is True and row["event"] == "y" * 4096
+    assert peak < 4 << 20, peak
+
+
+def test_transcript_skips_a_packed_value_over_its_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_PACKED_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, bytes(range(256)))])
+    (row,) = prof.transcript("s1")
+    assert row["packed_too_large"] is True and row["event"] is None
+
+
+def test_transcript_stops_at_the_session_byte_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    monkeypatch.setattr(op, "TRANSCRIPT_SESSION_MAX", 10000)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", n, f"t{n}", "tool", "z" * 4000, None) for n in range(1, 6)])
+    got = prof.transcript("s1")
+    assert [r.get("seq") for r in got[:-1]] == [1, 2]
+    assert got[-1] == {
+        "session_id": "s1",
+        "transcript_truncated": True,
+        "kept": 2,
+        "reason": "bytes",
+    }
+
+
+@pytest.mark.parametrize("char", ["a", "\u00e9", "\u20ac", "\U0001f600"])
+def test_utf8_prefix_never_splits_a_character(char):
+    data = ("x" + char * 9).encode("utf-8")
+    width = len(char.encode("utf-8"))
+    for limit in range(len(data) + 1):
+        out = op._utf8_prefix(data, limit)
+        assert data.startswith(out) and len(out) <= limit
+        out.decode("utf-8")  # strict: raises if a character was split
+        assert len(out) > limit - width
