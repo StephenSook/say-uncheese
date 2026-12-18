@@ -48,6 +48,7 @@ class LiveFacts:
     attempts: dict[str, Path]
     states: Callable[[str], dict[int, str]]
     revision: Callable[[], int]
+    withdrawal_revision: Callable[[], int]
     settle_seconds: float = 5
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
@@ -201,7 +202,7 @@ class LiveFacts:
             row["binding_id"] != "validate-UpdateConfig"
             or row["ledger_revision"] != self.revision()
             or row["decision"] != ("deny" if refused else "allow")
-            or (refused and row["matched_rule_id"] != f"p-{self.revision()}")
+            or (refused and row["matched_rule_id"] != f"p-{self.withdrawal_revision()}")
         ):
             raise ValueError("Unrelated decision")
         if not refused:

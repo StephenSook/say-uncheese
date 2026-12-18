@@ -249,7 +249,8 @@ def stack(tmp_path, monkeypatch):
 
         def UpdateConfig(self, query, timeout):
             gw = case.env.gateway
-            row = DECISION | {"matched_rule_id": "p-2"}
+            with closing(Ledger(case.path)) as ledger:
+                row = DECISION | {"matched_rule_id": "p-2", "ledger_revision": ledger.revision}
             with gw.decisions_since[0].open("a") as stream:
                 print(json.dumps(row), file=stream)
             for src, dest in (
@@ -382,30 +383,32 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
     env.teardown()
 
 
-def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch):
+@pytest.mark.parametrize("step", ["denial", "rebuild"])
+def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
     env = stack.env
     helpers = env.boot()
     job = queue(stack)
     assert env.make_card(job, lambda _: Decision(True, "test-fixture:yes")).card_bytes
-    rebuild = LiveFacts.rebuild
+    observe = getattr(LiveFacts, step)
     accounting = Ledger.accounting
     receipts = []
 
-    def grant_then_rebuild(facts, helper):
+    def grant_then_observe(facts, helper):
         with closing(Ledger(stack.path)) as ledger:
             ledger.grant(sha256(b"another picture").hexdigest())
-        return rebuild(facts, helper)
+        return observe(facts, helper)
 
     def read(ledger, asset, revision):
         receipts.append(revision)
         return accounting(ledger, asset, revision)
 
-    monkeypatch.setattr(LiveFacts, "rebuild", grant_then_rebuild)
+    monkeypatch.setattr(LiveFacts, step, grant_then_observe)
     monkeypatch.setattr(Ledger, "accounting", read)
     out = env.take_back(DIGEST, ASSET, helpers)
     with closing(Ledger(stack.path)) as ledger:
         assert ledger.revision > out.revision
     assert receipts and set(receipts) == {out.revision}
+    assert "regrant.refused" in [row["event"] for row in out.events]
     assert out.status == "complete"
     (replacement,) = env.rebuild(DIGEST, out.revision)
     assert replacement.replaces == job.version and replacement.card_bytes

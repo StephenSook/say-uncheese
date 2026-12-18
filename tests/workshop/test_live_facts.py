@@ -107,6 +107,7 @@ def live(tmp_path, monkeypatch):
         {HELPER: attempt},
         lambda helper: case.states,
         revision=lambda: 2,
+        withdrawal_revision=lambda: 2,
         settle_seconds=0,
     )
 
@@ -207,10 +208,12 @@ def test_incomplete_evidence_cannot_pass(live, missing):
 
 
 @pytest.mark.parametrize(
-    "broken", ["wrong_rule", "no_gateway", "no_probe", "no_request", "no_guard"]
+    "broken", ["wrong_rule", "stale_snapshot", "no_gateway", "no_probe", "no_request", "no_guard"]
 )
 def test_no_unproven_refusal(live, broken):
     push(live)
+    if broken == "stale_snapshot":
+        live.facts.revision = lambda: 3
     if broken == "wrong_rule":
         live.decision["matched_rule_id"] = "p-1"
     if broken == "no_gateway":

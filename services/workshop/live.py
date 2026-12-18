@@ -331,6 +331,7 @@ class LiveEnvironment:
                 self.attempts,
                 states,
                 lambda: ledger.revision,
+                withdrawal_revision=lambda: broker.revision,
                 failed=self.failed,
             )
             broker = TakeBack(
