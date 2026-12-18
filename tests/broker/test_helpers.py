@@ -1,6 +1,7 @@
 import json
 import stat
 import subprocess
+import threading
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -495,3 +496,69 @@ def test_make_card_does_not_wait_when_no_card_arrived(tmp_path, ledger):
     r.log_poll, r.log_settle = 0.01, 5.0
     result = r.make_card(job(), stamp="S1")
     assert "the intake holds no card for this job" in result.errors and gw.reads == 1
+
+
+def test_no_approval_after_stop_even_if_the_person_answers_late(tmp_path):
+    asked, release = threading.Event(), threading.Event()
+
+    def slow_person(draft):
+        asked.set()
+        release.wait(5)
+        return hp.Decision(True, "person:owner")
+
+    appr = FakeApprover([shown("c2")])
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=slow_person)
+    w.start()
+    assert asked.wait(5)
+    with pytest.raises(hp.RunError):
+        w.stop(timeout=0.05)  # the person has not answered; the job ends anyway
+    release.set()
+    w._thread.join(5)
+    assert appr.calls == [] and w.approved is None
+    events = [r["event"] for r in lines(tmp_path / "a.jsonl")]
+    assert "decision_after_stop" in events and "approved" not in events
+
+
+def test_a_refused_approval_is_retried_without_asking_again(tmp_path):
+    refused = Refused("gateway", "Gateway request failed.", "retry")
+    appr = FakeApprover([shown("c2")], [refused, Approved(9)])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.shown_sha256)
+        return hp.Decision(True, "person:owner")
+
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    assert w.poll_once() is None
+    assert w.poll_once() == Approved(9)
+    assert asked == ["ab" * 32] and len(appr.calls) == 2
+
+
+def test_a_changed_draft_is_asked_again(tmp_path):
+    first = shown("c2")
+    changed = Shown(first.chunk_id, "tok", first.summary, "cd" * 32, None, first.path)
+    drafts = iter([[first], [changed]])
+    appr = FakeApprover(lambda: next(drafts), [Refused("gateway", "x", "y"), Approved(9)])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.shown_sha256)
+        return hp.Decision(True, "person:owner")
+
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    assert w.poll_once() is None and w.poll_once() == Approved(9)
+    assert asked == ["ab" * 32, "cd" * 32]
+
+
+@pytest.mark.parametrize("value", ["false", 1, None])
+def test_a_decision_is_a_real_yes_or_no(value):
+    with pytest.raises(TypeError):
+        hp.Decision(value, "person:owner")
+
+
+def test_decision_rows_carry_the_digest_that_was_shown(tmp_path):
+    appr = FakeApprover([shown("c2")], [Approved(9)])
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=yes)
+    w.poll_once()
+    (row,) = lines(tmp_path / "a.jsonl")
+    assert row["event"] == "approved" and row["shown_sha256"] == "ab" * 32

@@ -151,6 +151,8 @@ class Decision:
     by: str
 
     def __post_init__(self) -> None:
+        if type(self.approve) is not bool:
+            raise TypeError("A decision is True or False.")
         if not isinstance(self.by, str) or not self.by.strip():
             raise ValueError("A decision must name who decided.")
 
@@ -160,8 +162,11 @@ class ApprovalWatcher:
 
     Nothing is approved by default. Each draft for the job's path is shown to `decide`,
     which returns a Decision; only an accepted draft goes to the Approver, bound to the
-    digest that was shown. A declined draft is never approved or shown again. Every
-    decision is appended to a JSONL log with who made it. The review token is never logged.
+    digest that was shown. A declined draft is never approved or shown again. An accepted
+    draft whose approval the gateway refuses is retried without asking again, until its
+    digest changes. Nothing is approved once stop() has begun, even if the decider answers
+    late. Every decision is appended to a JSONL log with who made it and the digest shown.
+    The review token is never logged.
     """
 
     def __init__(
@@ -186,6 +191,8 @@ class ApprovalWatcher:
         self.interval = interval
         self.approved: Approved | None = None
         self._declined: set[str] = set()
+        self._accepted: dict[str, tuple[str, str]] = {}  # chunk id -> (digest, decided by)
+        self._gate = threading.Lock()  # stop() cannot pass an approval in flight
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="approval-watcher", daemon=True)
 
@@ -209,25 +216,31 @@ class ApprovalWatcher:
             if draft.path != self.picture_path:
                 self._log("draft_other_path", **ids)
                 continue
-            decision = self.decide(draft)
-            if not isinstance(decision, Decision):
-                raise TypeError("decide must return a Decision.")
-            if not decision.approve:
-                self._declined.add(draft.chunk_id)
-                self._log("declined", **ids, decided_by=decision.by)
-                continue
-            result = self.approver.approve(
-                self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
-            )
-            if isinstance(result, Approved):
-                self._log(
-                    "approved",
-                    **ids,
-                    decided_by=decision.by,
-                    policy_version=result.policy_version,
+            ids["shown_sha256"] = draft.shown_sha256
+            accepted = self._accepted.get(draft.chunk_id)
+            if accepted and accepted[0] == draft.shown_sha256:
+                by = accepted[1]  # already accepted as shown: retry without asking again
+            else:
+                decision = self.decide(draft)
+                if not isinstance(decision, Decision):
+                    raise TypeError("decide must return a Decision.")
+                if not decision.approve:
+                    self._declined.add(draft.chunk_id)
+                    self._log("declined", **ids, decided_by=decision.by)
+                    continue
+                by = decision.by
+                self._accepted[draft.chunk_id] = (draft.shown_sha256, by)
+            with self._gate:
+                if self._stop.is_set():
+                    self._log("decision_after_stop", **ids, decided_by=by)
+                    return None
+                result = self.approver.approve(
+                    self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
                 )
+            if isinstance(result, Approved):
+                self._log("approved", **ids, decided_by=by, policy_version=result.policy_version)
                 return result
-            self._log("approve_refused", **ids, decided_by=decision.by, refusal=asdict(result))
+            self._log("approve_refused", **ids, decided_by=by, refusal=asdict(result))
         return None
 
     def _run(self) -> None:
@@ -247,7 +260,8 @@ class ApprovalWatcher:
         self._thread.start()
 
     def stop(self, timeout: float = 30.0) -> None:
-        self._stop.set()
+        with self._gate:  # waits for an approval already in flight, then blocks new ones
+            self._stop.set()
         self._thread.join(timeout)
         if self._thread.is_alive():
             raise RunError("approval watcher did not stop")
