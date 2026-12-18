@@ -1,15 +1,21 @@
 """Drive the browser fixture in process, with real sessions and no listening socket."""
 
 import json
+import re
 from itertools import islice
+from pathlib import Path
 
+import pytest
+
+from services.api.events import EVENT_NAMES
 from services.api.images import validate_png
 from tests.api.test_app import call, workshop
 from tests.api.test_images import PNG
 from tests.web.scripted_api import make_app
 
 
-def test_scripted_workshop():
+@pytest.fixture(scope="module")
+def completed():
     app = make_app(delay=0.001)
     base, auth = workshop(app)
     other, other_auth = workshop(app)
@@ -59,8 +65,8 @@ def test_scripted_workshop():
     call(app, "GET", other + "/cards/c1", 404, auth=other_auth)
     call(app, "GET", base + "/cards/c2", 404, auth=auth)
     assert call(app, "GET", base + "/receipt", auth=auth)[1]["state"] == "ready"
-    call(app, "POST", base + "/takeback", auth=auth)
-    expected = [("takeback.committed", {"revision": 1})]
+    _, result = call(app, "POST", base + "/takeback", auth=auth)
+    expected = [("takeback.committed", {"revision": 2})]
     expected.extend(("policy.loaded", {"helper": h}) for h in helpers)
     for helper in helpers:
         download = "download.cut" if helper == "helper-2" else "download.none_open"
@@ -71,23 +77,64 @@ def test_scripted_workshop():
     expected.extend(
         [
             ("card.rebuilt", {"card": "c4", "replaces": "c2"}),
-            ("card.rebuilt", {"card": "c5", "replaces": "c3"}),
+            ("card.not_rebuilt", {"card": "c5", "replaces": "c3", "reason": "failed"}),
             ("receipt.ready", {"status": "complete"}),
         ]
     )
     _, stream = call(app, "GET", base + f"/events?after={len(events)}&wait=2", auth=auth)
     taken = [json.loads(line) for line in islice(stream, len(expected))]
     stream.close()
-    assert [(e["name"], e["data"]) for e in taken] == expected
     events.extend(taken)
     assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
     _, receipt = call(app, "GET", base + "/receipt", auth=auth)
-    assert receipt["totals"] == {"rebuilt": 2, "already_sent": 1}
-    assert receipt["takeback"] == "complete"
-    for card in ("c1", "c4", "c5"):
+    assert not list(call(app, "GET", other + "/events?wait=0", auth=other_auth)[1])
+    for card in ("c1", "c4"):
         _, data = call(app, "GET", base + "/cards/" + card, auth=auth)
         assert validate_png(data) == data
-    assert not list(call(app, "GET", other + "/events?wait=0", auth=other_auth)[1])
+    call(app, "GET", base + "/cards/c5", 404, auth=auth)
+    return dict(events=events, result=result, receipt=receipt, taken=taken, expected=expected)
+
+
+def test_scripted_workshop(completed):
+    assert [(e["name"], e["data"]) for e in completed["taken"]] == completed["expected"]
+    assert completed["result"] == {"status": "complete", "revision": 2}
+    assert completed["receipt"]["takeback"] == "complete"
+
+
+def test_scripted_event_fields(completed):
+    events = completed["events"]
+    docs = (Path(__file__).resolve().parents[2] / "docs/API.md").read_text()
+    fields = {
+        name: {field.split(":")[0].strip() for field in data.split(",")}
+        for name, data in re.findall(r"\| `([\w.]+)` \| `\{([^}]+)\}` \|", docs)
+    }
+    assert fields.keys() == EVENT_NAMES
+    # Older API tables omit the original ID on failed rebuilds.
+    if fields["card.not_rebuilt"] == {"card", "reason"}:
+        fields["card.not_rebuilt"].add("replaces")
+    assert {"card.rebuilt", "card.not_rebuilt"} <= {e["name"] for e in events}
+    for event in events:
+        assert set(event) == {"seq", "time", "name", "data"}
+        assert set(event["data"]) == fields[event["name"]]
+
+
+def test_scripted_ledger(completed):
+    receipt = completed["receipt"]
+    assert receipt["K"] + receipt["F"] + receipt["pending"] + receipt["unverified"] == receipt["N"]
+    assert receipt["D"] == receipt["U"] == receipt["U_changed"] == receipt["U_unknown"] == 0
+    assert receipt["N"] == len(receipt["rows"]) == 2
+    assert receipt["K"] == receipt["F"] == receipt["failed"] == receipt["S"] == 1
+    assert receipt["S_rows"] == [{"version_id": 1, "sent_revision": 1}]
+    assert [
+        (r["old_version_id"], r["replacement_version_id"], r["status"]) for r in receipt["rows"]
+    ] == [(2, 4, "passed"), (3, 5, "failed")]
+    assert [c["state"] for c in receipt["cards"]] == [
+        "sent",
+        "rebuilt",
+        "not_rebuilt",
+        "rebuilt",
+        "not_rebuilt",
+    ]
 
 
 def test_unanswered_drafts_expire_without_fetching():

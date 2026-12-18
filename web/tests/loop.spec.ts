@@ -6,7 +6,10 @@ test("draw, approve each helper, take back and open the released card", async ({
   await takeBack(page);
   await expectResult(page);
   await page.getByRole("button", { name: "Open receipt" }).click();
-  await expect(page.getByText("rebuilt 2", { exact: true })).toBeVisible();
+  await expect(page.getByText("rebuilt 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("failed 1", { exact: true })).toBeVisible();
+  await expect(page.getByText("sent after take-back 0", { exact: true })).toBeVisible();
+  await expect(page.locator('section [role="alert"]')).toHaveCount(0);
   await expect(page.getByText("already sent 1", { exact: true })).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(1);
   const popup = context.waitForEvent("page");

@@ -48,11 +48,13 @@ export async function takeBack(page: Page) {
 export async function expectResult(page: Page) {
   await expect(stamp(page, "Stopped by OpenShell")).toHaveCount(1);
   await expect(stamp(page, "Refused")).toHaveCount(2);
-  await expect(stamp(page, "Rebuilt")).toHaveCount(2);
+  await expect(stamp(page, "Rebuilt")).toHaveCount(1);
+  await expect(stamp(page, "Not rebuilt yet")).toHaveCount(1);
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
   await expect(page.getByRole("listitem")).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
   await expect(page.locator('[data-card="c1"] span')).toHaveCount(1);
   await expect(page.locator('[data-card="c4"]')).toContainText("Stopped by OpenShell");
-  await expect(page.locator('[data-card="c5"]')).toContainText("Refused");
+  await expect(page.locator('[data-card="c3"]')).toContainText("Refused");
+  await expect(page.locator('[data-card="c3"]')).toContainText("Not rebuilt yet");
 }

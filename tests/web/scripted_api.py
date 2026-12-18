@@ -11,11 +11,13 @@ from services.api.app import ApiApp
 from services.api.events import EventLog
 from services.api.service import UnknownRequest, WrongState
 from services.api.session import Sessions
+from services.workshop.config import Config
 
 ORIGIN = "http://127.0.0.1:5179"
 TEMPLATES = ("globe-v1", "foil-v1", "post-v1")
 HELPERS = ("helper-1", "helper-2", "helper-3")
 CARDS = dict(zip(HELPERS, ("c1", "c2", "c3"), strict=True))
+WITHDRAWAL = 2  # The grant is revision 1.
 
 
 def _png():
@@ -42,7 +44,8 @@ class _Workshop:
     approved: set[str] = field(default_factory=set)
     deadline: float = 0
     sent: str | None = None
-    rebuilt: dict[str, str] = field(default_factory=dict)
+    rows: list[dict] = field(default_factory=list)
+    rebuilt: set[str] = field(default_factory=set)
     step: str = "new"
 
     def expire(self):
@@ -126,10 +129,10 @@ class ScriptedWorkshops:
         with work.lock:
             work.move("ready", "taking_back")
         Thread(target=self._withdraw, args=(work,), daemon=True).start()
-        return {"accepted": True}
+        return {"status": "complete", "revision": WITHDRAWAL}
 
     def _withdraw(self, work):
-        work.log.append("takeback.committed", {"revision": 1})
+        work.log.append("takeback.committed", {"revision": WITHDRAWAL})
         for helper in HELPERS:
             time.sleep(self.delay)
             work.log.append("policy.loaded", {"helper": helper})
@@ -144,9 +147,25 @@ class ScriptedWorkshops:
                 continue
             time.sleep(self.delay)
             with work.lock:
-                new = f"c{len(CARDS) + len(work.rebuilt) + 1}"
-                work.rebuilt[card] = new
-                work.log.append("card.rebuilt", {"card": new, "replaces": card})
+                version = len(CARDS) + len(work.rows) + 1
+                new = f"c{version}"
+                passed = card != "c3"
+                work.rows.append(
+                    dict(
+                        withdrawal_revision=WITHDRAWAL,
+                        old_version_id=int(card[1:]),
+                        replacement_version_id=version,
+                        sent_revision=WITHDRAWAL if passed else None,
+                        release_check=passed,
+                        status="passed" if passed else "failed",
+                    )
+                )
+                data = {"card": new, "replaces": card}
+                if passed:
+                    work.rebuilt.add(new)
+                    work.log.append("card.rebuilt", data)
+                else:
+                    work.log.append("card.not_rebuilt", dict(data, reason="failed"))
         with work.lock:
             work.move("taking_back", "done")
             work.log.append("receipt.ready", {"status": "complete"})
@@ -157,21 +176,43 @@ class ScriptedWorkshops:
             work.expire()
             result = {"sender_name": work.sender, "state": work.step}
             if work.step == "done":
-                result["takeback"] = "complete"
-                result["totals"] = {
-                    "rebuilt": len(work.rebuilt),
-                    "already_sent": int(work.sent is not None),
-                }
-                result["cards"] = [
-                    {"card": card, "state": "sent" if card == work.sent else "rebuilt"}
-                    for card in (*CARDS.values(), *work.rebuilt.values())
-                ]
+                sent = []
+                states = {card: dict(state="sent") for card in CARDS.values()}
+                if work.sent:
+                    sent.append(dict(version_id=int(work.sent[1:]), sent_revision=1))
+                for row in work.rows:
+                    old = f"c{row['old_version_id']}"
+                    new = f"c{row['replacement_version_id']}"
+                    state = dict(state="rebuilt")
+                    if row["status"] == "failed":
+                        state = dict(state="not_rebuilt", reason="failed")
+                    states[old] = states[new] = state
+                failed = len(work.rows) - len(work.rebuilt)
+                result.update(
+                    takeback="complete",
+                    cards=[dict(card=card, **state) for card, state in states.items()],
+                    N=len(work.rows),
+                    K=len(work.rebuilt),
+                    F=failed,
+                    failed=failed,
+                    pending=0,
+                    unverified=0,
+                    rows=work.rows,
+                    D=0,
+                    S=len(sent),
+                    S_rows=sent,
+                    U=0,
+                    U_changed=0,
+                    U_unknown=0,
+                    U_candidates=[],
+                    U_rows=[],
+                )
             return result
 
     def card(self, workshop_id, card_id):
         work = self.workshops[workshop_id]
         with work.lock:
-            if card_id == work.sent or card_id in work.rebuilt.values():
+            if card_id == work.sent or card_id in work.rebuilt:
                 return self.png
             return None
 
@@ -190,7 +231,7 @@ class ScriptedWorkshops:
         }
 
 
-def make_app(delay: float = 0.15, approval_timeout: float = 30) -> ApiApp:
+def make_app(delay: float = 0.15, approval_timeout: float = Config.approval_timeout) -> ApiApp:
     service = ScriptedWorkshops(delay, approval_timeout)
     return ApiApp(service, Sessions(secrets.token_bytes(32)), ORIGIN)
 
