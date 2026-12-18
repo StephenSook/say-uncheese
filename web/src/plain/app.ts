@@ -143,14 +143,29 @@ export function mount(root: HTMLElement) {
     panel.replaceChildren(uploading());
     try {
       await api.grant();
-      state = advance(state, "grant");
-      showCards();
-      connect();
     } catch (error) {
-      if (state.screen !== "upload") return;
-      retryGrant();
-      fail(error);
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      const room = error instanceof ApiError && [409, 500].includes(error.status)
+        ? await api.receipt().catch(() => undefined) : undefined;
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      if (room?.state === "new") {
+        // The tab closed before the upload arrived. The drawing stays in memory only.
+        stream?.abort();
+        state = initial;
+        save();
+        draw();
+        return;
+      }
+      if (!room || room.state === "picture") {
+        retryGrant();
+        fail(error);
+        return;
+      }
     }
+    if (state.screen !== "upload" || page.signal.aborted) return;
+    state = advance(state, "grant");
+    showCards();
+    connect();
   }
 
   function retryGrant() {
@@ -172,9 +187,8 @@ export function mount(root: HTMLElement) {
       state = advance(state, "upload");
       panel.replaceChildren(uploading());
       try {
-        await upload(api, await exportPng());
-        save();
-        await grant();
+        await upload(api, await exportPng(), save);
+        if (!page.signal.aborted) await grant();
       } catch (error) {
         state = initial;
         panel.replaceChildren(canvas, clear, make, hint);
