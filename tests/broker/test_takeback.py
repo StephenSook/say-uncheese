@@ -2027,18 +2027,49 @@ def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
     assert ("origin.purge", ORIGIN) not in log
 
 
-def test_a_policy_changed_before_the_push_stops_the_run(tmp_path, ledger):
-    hs = helpers(tmp_path, 1)
+def recording_pushes(policies):
+    """Record the bytes each push sends, as the gateway would receive them."""
+    pushed = []
+    real = policies.push
+
+    def push(sandbox, policy_path, **kw):
+        pushed.append((sandbox, Path(policy_path).read_bytes()))
+        return real(sandbox, policy_path, **kw)
+
+    policies.push = push
+    return pushed
+
+
+@pytest.mark.parametrize("target", [0, 1])
+def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
+    tmp_path, ledger, target
+):
+    hs = helpers(tmp_path, 2)
+    other = tmp_path / "helper-1.yaml"
+    other.write_text("version: 1\n# helper-1\n")  # its own saved copy, not a shared one
+    hs[1] = rebind(hs[1], replacement_policy=other)
+    originals = [h.replacement_policy.read_bytes() for h in hs]
     policies = FakePolicies([h.sandbox for h in hs])
+    pushed = recording_pushes(policies)
+    seen = []
 
     class Meddling(FakeFacts):
         def before_push(self, helper):
-            Path(helper.replacement_policy).write_text("version: 2\n")
+            seen.append(helper)
+            if helper.helper_id == "helper-1":  # the last hook edits a saved copy
+                Path(seen[target].replacement_policy).write_text("version: 2\n")
 
     run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=Meddling([]))
-    with pytest.raises(tb.PolicyChanged, match="helper-0"):
+    with pytest.raises(tb.PolicyChanged, match=f"helper-{target}"):
         run.run(ASSET, ORIGIN, RULE, hs)
-    assert policies.pushes == []
+    assert pushed == []
     assert ("origin.purge", ORIGIN) not in log
     events = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
     assert events[-1]["event"] == "takeback.interrupted"
+    assert not {"policy.loaded", "receipt.ready"} & {e["event"] for e in events}
+
+    run.facts = FakeFacts(log)  # the retry copies the caller's file again
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "takeback.resumed" in names(report)
+    assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
