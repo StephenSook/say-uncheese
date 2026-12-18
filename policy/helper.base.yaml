@@ -16,7 +16,10 @@ network_policies:
   # card. OpenShell inspects these requests (REST rules, enforced). The leg is
   # plain HTTP inside the sandbox's own route to the gateway host: the helper
   # cannot sniff it (no raw sockets) or redirect it (ptrace is blocked, and the
-  # worker refuses to run with an extra seccomp filter; spike SP08).
+  # worker refuses to run with an extra seccomp filter; spike SP08). It cannot
+  # copy an admitted socket or read the launcher's memory either: pidfd_open,
+  # pidfd_getfd and process_vm_readv/writev are refused in the sandbox
+  # (tests/live/test_sandbox_syscalls.py).
   card_intake:
     name: card_intake
     endpoints:

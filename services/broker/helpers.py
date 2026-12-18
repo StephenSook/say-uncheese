@@ -5,8 +5,9 @@ The broker never hands a helper the picture. For one job it:
    reads that sandbox's nodename itself through the gateway (never from the model);
 2. queues the card in the ledger against the person's active grant, then registers the
    job with the card intake, bound to that sandbox;
-3. runs the helper's card turn while an ApprovalWatcher approves at most one draft: the
-   job's own picture path, in this sandbox, through the Approver's provenance and prover
+3. runs the helper's card turn while an ApprovalWatcher shows each draft for the job's
+   own picture path to a decider (the person; tests pass a labelled fixture) and approves
+   at most one that the decider accepted, through the Approver's provenance and prover
    checks;
 4. reads the card back from the intake, records its digest in the ledger, and keeps every
    artifact of the attempt (both turns, each approval decision, the sandbox log, the
@@ -21,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -137,10 +139,34 @@ def picture_allow_lines(log_text: str, host: str, path: str) -> list[str]:
     return [line for line in log_text.splitlines() if pattern.search(line)]
 
 
+@dataclass(frozen=True)
+class Decision:
+    """A decision on one shown draft, and who made it.
+
+    `by` names the decider in the evidence: `person:<who>` for a human, or
+    `test-fixture:<name>` for a test that stands in for one.
+    """
+
+    approve: bool
+    by: str
+
+    def __post_init__(self) -> None:
+        if type(self.approve) is not bool:
+            raise TypeError("A decision is True or False.")
+        if not isinstance(self.by, str) or not self.by.strip():
+            raise ValueError("A decision must name who decided.")
+
+
 class ApprovalWatcher:
     """Approve at most one draft for one sandbox: the job's own picture path.
 
-    Every decision is appended to a JSONL log. The review token is never logged.
+    Nothing is approved by default. Each draft for the job's path is shown to `decide`,
+    which returns a Decision; only an accepted draft goes to the Approver, bound to the
+    digest that was shown. A declined draft is never approved or shown again. An accepted
+    draft whose approval the gateway refuses is retried without asking again, until its
+    digest changes. Nothing is approved once stop() has begun, even if the decider answers
+    late. Every decision is appended to a JSONL log with who made it and the digest shown.
+    The review token is never logged.
     """
 
     def __init__(
@@ -150,16 +176,23 @@ class ApprovalWatcher:
         picture_path: str,
         log_path: Path,
         *,
+        decide: Callable[[Any], Decision],
         interval: float = 1.0,
     ):
         if not PICTURE_PATH.fullmatch(picture_path):
             raise ValueError("Invalid picture_path.")
+        if not callable(decide):
+            raise TypeError("decide must be callable.")
         self.approver = approver
         self.sandbox = sandbox
         self.picture_path = picture_path
         self.log_path = Path(log_path)
+        self.decide = decide
         self.interval = interval
         self.approved: Approved | None = None
+        self._declined: set[str] = set()
+        self._accepted: dict[str, tuple[str, str]] = {}  # chunk id -> (digest, decided by)
+        self._gate = threading.Lock()  # stop() cannot pass an approval in flight
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="approval-watcher", daemon=True)
 
@@ -175,19 +208,39 @@ class ApprovalWatcher:
             return None
         for draft in shown:
             ids = {"chunk_id": draft.chunk_id, "path": draft.path}
+            if draft.chunk_id in self._declined:
+                continue
             if draft.refusal is not None:
                 self._log("draft_refused", **ids, refusal=asdict(draft.refusal))
                 continue
             if draft.path != self.picture_path:
                 self._log("draft_other_path", **ids)
                 continue
-            result = self.approver.approve(
-                self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
-            )
+            ids["shown_sha256"] = draft.shown_sha256
+            accepted = self._accepted.get(draft.chunk_id)
+            if accepted and accepted[0] == draft.shown_sha256:
+                by = accepted[1]  # already accepted as shown: retry without asking again
+            else:
+                decision = self.decide(draft)
+                if not isinstance(decision, Decision):
+                    raise TypeError("decide must return a Decision.")
+                if not decision.approve:
+                    self._declined.add(draft.chunk_id)
+                    self._log("declined", **ids, decided_by=decision.by)
+                    continue
+                by = decision.by
+                self._accepted[draft.chunk_id] = (draft.shown_sha256, by)
+            with self._gate:
+                if self._stop.is_set():
+                    self._log("decision_after_stop", **ids, decided_by=by)
+                    return None
+                result = self.approver.approve(
+                    self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
+                )
             if isinstance(result, Approved):
-                self._log("approved", **ids, policy_version=result.policy_version)
+                self._log("approved", **ids, decided_by=by, policy_version=result.policy_version)
                 return result
-            self._log("approve_refused", **ids, refusal=asdict(result))
+            self._log("approve_refused", **ids, decided_by=by, refusal=asdict(result))
         return None
 
     def _run(self) -> None:
@@ -207,7 +260,8 @@ class ApprovalWatcher:
         self._thread.start()
 
     def stop(self, timeout: float = 30.0) -> None:
-        self._stop.set()
+        with self._gate:  # waits for an approval already in flight, then blocks new ones
+            self._stop.set()
         self._thread.join(timeout)
         if self._thread.is_alive():
             raise RunError("approval watcher did not stop")
@@ -244,8 +298,13 @@ class HelperRunner:
     counters: Callable[[str], dict]
     picture_host: str
     evidence_root: Path
+    decide: Callable[[Any], Decision]
     turn_timeout: int = 600
     approve_interval: float = 1.0
+    # The gateway's copy of the sandbox log lags the sandbox by a moment. When a card came
+    # back, keep reading (bounded) until the picture's allow line has arrived.
+    log_settle: float = 20.0
+    log_poll: float = 1.0
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -281,6 +340,18 @@ class HelperRunner:
                 rows.append({"session_id": sid, "transcript_error": f"{type(exc).__name__}: {exc}"})
         attempt.save("transcript.jsonl", "".join(json.dumps(r, default=str) + "\n" for r in rows))
 
+    def settled_logs(self, sandbox: str, picture_path: str, wait: bool) -> tuple[str, dict]:
+        """Read the sandbox log, waiting up to log_settle for the picture's allow line."""
+        deadline = time.monotonic() + (self.log_settle if wait else 0.0)
+        reads = 0
+        while True:
+            logs = self.gateway.logs(sandbox)
+            reads += 1
+            allows = picture_allow_lines(logs, self.picture_host, picture_path)
+            if allows or time.monotonic() >= deadline:
+                return logs, {"waited": wait, "reads": reads, "allow_lines": len(allows)}
+            time.sleep(self.log_poll)
+
     def _ledger_digest(self, version: int, card: dict, errors: list[str]) -> bool:
         data = Path(card["path"]).read_bytes()
         if sha256(data).hexdigest() != card["card_sha256"]:
@@ -300,6 +371,7 @@ class HelperRunner:
             sandbox,
             job.picture_path,
             attempt.path / "approvals.jsonl",
+            decide=self.decide,
             interval=self.approve_interval,
         )
         watcher.start()
@@ -314,7 +386,9 @@ class HelperRunner:
         errors: list[str] = []
         cards = self.intake.cards(job.job_id)
         attempt.save("intake-cards.json", cards)
-        logs = self.gateway.logs(sandbox)
+        fetched = any(c.get("photo_sha256") for c in cards)
+        logs, settle = self.settled_logs(sandbox, job.picture_path, wait=fetched)
+        attempt.save("log-settle.json", settle)
         attempt.save("sandbox-logs.txt", logs)
         attempt.save("ocsf-events.json", self.gateway.supervisor_ocsf_events(sandbox))
         origin = self.counters(job.asset_id)

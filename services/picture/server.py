@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
+RELEASE = Path("/opt/say-uncheese/app/RELEASE")
 _ASSET = r"[A-Za-z0-9_-]{22,100}"
 # Keep previously issued IDs addressable for withdrawal and existing downloads.
 _STORED = rf"(?:{_ASSET}|[A-Za-z0-9][A-Za-z0-9_.-]{{0,99}})"
@@ -139,6 +140,11 @@ class Origin:
         if delay < 0 or not math.isfinite(delay):
             raise ValueError("Use a finite, nonnegative delay in seconds.")
         self.directory = Path(root) / self.kind
+        # A link swap must not change the version of a still-running process.
+        try:
+            self.version = RELEASE.read_bytes().strip()
+        except FileNotFoundError:
+            self.version = b"unknown"
         self.max_bytes = max_bytes
         self.chunk_size = chunk_size
         self.delay = delay
@@ -210,6 +216,8 @@ class Origin:
         path = environ["PATH_INFO"]
         if method == "GET" and path == "/health":
             return _response(start_response, "200 OK", b"ok")
+        if method == "GET" and path == "/version":
+            return _response(start_response, "200 OK", self.version)
         admin = re.fullmatch(rf"/admin/({_STORED})/([^/]+)", path)
         if admin and admin[2] in self.actions:
             return self._admin(environ, start_response, admin[1], admin[2])

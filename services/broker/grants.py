@@ -34,14 +34,25 @@ def _unique_fields(pairs):
     return fields
 
 
+# The gateway bumps these each time the same denial recurs. They do not change what the
+# person approves, so a repeat does not invalidate what they were shown.
+REPEAT_COUNTERS = ("hit_count", "last_seen_time", "denial_summary_ids")
+SHOWN_HASH_DOMAIN = b"say-uncheese/shown-draft/v2"
+
+
+def _without_counters(chunk: api.PolicyChunk) -> api.PolicyChunk:
+    shown = api.PolicyChunk()
+    shown.CopyFrom(chunk)
+    for name in REPEAT_COUNTERS:
+        shown.ClearField(name)
+    return shown
+
+
 def shown_hash(chunk: api.PolicyChunk) -> str:
+    """Digest of the whole draft as shown, unknown fields included, minus repeat counters."""
+    shown = _without_counters(chunk)
     digest = sha256()
-    for part in (
-        chunk.id.encode(),
-        chunk.review_token.encode(),
-        chunk.proposed_rule.SerializeToString(deterministic=True),
-        chunk.candidate_effective_policy.SerializeToString(deterministic=True),
-    ):
+    for part in (SHOWN_HASH_DOMAIN, shown.SerializeToString(deterministic=True)):
         digest.update(len(part).to_bytes(8, "big"))
         digest.update(part)
     return digest.hexdigest()
@@ -88,7 +99,11 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
 
 
 def _effective_ports(endpoint: sb.NetworkEndpoint) -> list[int]:
-    """Every port the endpoint names, in either field (the gateway fills both)."""
+    """Every port the endpoint names, in either field (the gateway fills both).
+
+    `port` is a proto3 scalar with no presence, so 0 means unset to the gateway as well.
+    An endpoint left with no port, or with 0 in `ports`, never matches the picture port.
+    """
     return sorted({*endpoint.ports, *([endpoint.port] if endpoint.port else [])})
 
 
@@ -155,6 +170,18 @@ class Approver:
     worker_binary: str
     prover: Path
     boundary_base: Path
+
+    def __post_init__(self) -> None:
+        # The access tool proposes the host lowercased; drafts are compared exactly.
+        host = self.picture_host
+        label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        if (
+            not isinstance(host, str)
+            or len(host) > 253
+            or "." not in host
+            or not all(label.fullmatch(part) for part in host.split("."))
+        ):
+            raise ValueError("picture_host must be one lowercase DNS name")
 
     def _read(self, stub, sandbox):
         request = api.GetDraftPolicyRequest(
@@ -396,7 +423,9 @@ class Approver:
                 latest = self._find_pending(stub, sandbox, chunk_id)
                 if latest is None:
                     return Refused("chunk_id", "Expected one pending draft.", REFRESH)
-                if shown_hash(latest) != shown_sha256 or latest != chunk:
+                if shown_hash(latest) != shown_sha256 or _without_counters(
+                    latest
+                ) != _without_counters(chunk):
                     return Refused("shown_sha256", "The draft changed.", REFRESH)
                 response = stub.ApproveDraftChunk(request, timeout=10)
                 return Approved(response.policy_version)

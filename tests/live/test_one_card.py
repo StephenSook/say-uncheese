@@ -34,7 +34,7 @@ import pytest
 
 from services.broker.gateway import Gateway
 from services.broker.grants import Approver
-from services.broker.helpers import CardJob, HelperRunner, origin_requests
+from services.broker.helpers import CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import HelperProfile, ollama_route
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.ledger.ledger import Ledger
@@ -67,6 +67,15 @@ def origin() -> dict:
         "sha256": sha256(data).hexdigest(),
         "admin": os.environ["SAY_UNCHEESE_PICTURE_ADMIN"].rstrip("/"),
     }
+
+
+def fixture_decider(shown) -> Decision:
+    """Test fixture standing in for the person: accepts the job's own picture draft.
+
+    The watcher only shows drafts for the job's path that passed the Approver's checks.
+    The live product asks a person; every approval this makes is logged as a fixture.
+    """
+    return Decision(True, "test-fixture:live-one-card")
 
 
 def counters(origin: dict):
@@ -137,6 +146,7 @@ def stack(image, intake, origin, tmp_path_factory):
                 counters=counters(origin),
                 picture_host=origin["host"],
                 evidence_root=REPO / "evidence/attempts",
+                decide=fixture_decider,
             )
     finally:
         try:
@@ -158,6 +168,11 @@ def check(result, origin, before):
     assert result.ledger_digest_matches, result.attempt
     card = result.cards[-1]
     assert card["photo_sha256"] == origin["sha256"] and card["recipe_id"] == "globe-v1"
+    rows = [
+        json.loads(x) for x in (Path(result.attempt) / "approvals.jsonl").read_text().splitlines()
+    ]
+    approved = [r for r in rows if r["event"] == "approved"]
+    assert [r["decided_by"] for r in approved] == ["test-fixture:live-one-card"], result.attempt
 
 
 def test_scripted_helper_makes_one_card_without_a_model(stack, origin, image):
@@ -173,6 +188,7 @@ def test_scripted_helper_makes_one_card_without_a_model(stack, origin, image):
         counters=stack.counters,
         picture_host=stack.picture_host,
         evidence_root=stack.evidence_root,
+        decide=fixture_decider,
     )
     before = origin_requests(stack.counters(origin["asset"]))
     job = CardJob(

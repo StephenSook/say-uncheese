@@ -90,6 +90,56 @@ def test_hash_binds_each_part(chunk, part):
     assert grants.shown_hash(chunk) != before
 
 
+META_CHANGES = {
+    "rule_name": lambda c: setattr(c, "rule_name", "other"),
+    "rationale": lambda c: setattr(c, "rationale", "changed"),
+    "security_notes": lambda c: setattr(c, "security_notes", "changed"),
+    "confidence": lambda c: setattr(c, "confidence", 0.5),
+    "binary": lambda c: setattr(c, "binary", "/usr/bin/other"),
+    "stage": lambda c: setattr(c, "stage", "refined"),
+    "supersedes": lambda c: setattr(c, "supersedes_chunk_id", "older"),
+    "validation_result": lambda c: setattr(c, "validation_result", "changed"),
+    "application_error": lambda c: setattr(c, "application_error", "changed"),
+    "rejection_reason": lambda c: setattr(c, "rejection_reason", "changed"),
+    "status": lambda c: setattr(c, "status", "approved"),
+    "created_time": lambda c: setattr(c.created_time, "seconds", 101),
+    "first_seen_time": lambda c: setattr(c.first_seen_time, "seconds", 7),
+    "decided_time": lambda c: setattr(c.decided_time, "seconds", 7),
+    "current_policy": lambda c: setattr(c.current_effective_policy, "version", 9),
+    "current_hash": lambda c: setattr(c, "current_effective_policy_hash", "changed"),
+    "candidate_hash": lambda c: setattr(c, "candidate_effective_policy_hash", "changed"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(META_CHANGES))
+def test_hash_binds_everything_shown(chunk, change):
+    before = grants.shown_hash(chunk)
+    META_CHANGES[change](chunk)
+    assert grants.shown_hash(chunk) != before
+
+
+COUNTER_CHANGES = {
+    "hit_count": lambda c: setattr(c, "hit_count", c.hit_count + 3),
+    "last_seen_time": lambda c: setattr(c.last_seen_time, "seconds", 999),
+    "denial_summary_ids": lambda c: c.denial_summary_ids.append("d-2"),
+}
+
+
+@pytest.mark.parametrize("change", sorted(COUNTER_CHANGES))
+def test_hash_ignores_repeat_counters(chunk, change):
+    # The gateway bumps these each time the same denial recurs; a person's view is unchanged.
+    before = grants.shown_hash(chunk)
+    COUNTER_CHANGES[change](chunk)
+    assert grants.shown_hash(chunk) == before
+
+
+def test_hash_binds_fields_newer_than_our_schema(chunk):
+    before = grants.shown_hash(chunk)
+    chunk.MergeFromString(bytes([0x9A, 0x06, 0x01]) + b"x")  # field 99, one byte "x"
+    assert grants._has_unknown_fields(chunk)
+    assert grants.shown_hash(chunk) != before
+
+
 @pytest.fixture
 def gateway(monkeypatch, chunk):
     gateway = Mock()
@@ -325,6 +375,9 @@ def test_text_alone_is_not_proof(approver, chunk, prover):
         ("tls", lambda r: setattr(r.endpoints[0], "tls", sb.NETWORK_TLS_MODE_SKIP)),
         ("access", lambda r: setattr(r.endpoints[0], "access", sb.NETWORK_ACCESS_PRESET_FULL)),
         ("port", lambda r: (setattr(r.endpoints[0], "port", 80), r.endpoints[0].ports.append(443))),
+        # proto3 `uint32 port` has no presence: 0 reads as unset, so no port is named at all.
+        ("port", lambda r: setattr(r.endpoints[0], "port", 0)),
+        ("port", lambda r: r.endpoints[0].ports.extend([0, 443])),
     ],
 )
 def test_narrow_rule(approver, chunk, gateway, field, change):
@@ -379,11 +432,17 @@ def test_extra_keyword(approver, gateway, field):
     gateway.ApproveDraftChunk.assert_not_called()
 
 
-@pytest.mark.parametrize("change", ["token", "candidate", "rule", "gone", "decided", "duplicate"])
+@pytest.mark.parametrize(
+    "change", ["token", "candidate", "rule", "rationale", "binary", "gone", "decided", "duplicate"]
+)
 def test_review_changed(approver, gateway, chunk, change):
     (shown,) = approver.pending("helper")
     field = "shown_sha256"
-    if change == "token":
+    if change == "rationale":
+        chunk.rationale = "changed after it was shown"
+    elif change == "binary":
+        chunk.binary = "/usr/bin/other"
+    elif change == "token":
         chunk.review_token = "changed"
     elif change == "candidate":
         chunk.candidate_effective_policy.process.run_as_user = "changed"
@@ -561,6 +620,20 @@ def test_config_cannot_grant_a_binary_pattern(approver, chunk, gateway):
     check_blocked(approver, gateway, "binaries")
 
 
+def test_zero_scalar_port_beside_ports_is_unset(approver, chunk, gateway):
+    # The gateway cannot tell port 0 from no port (proto3 scalar), and `ports` wins when
+    # both are set, so a zero scalar beside ports [443] grants only 443.
+    for rule in (chunk.proposed_rule, chunk.candidate_effective_policy.network_policies["picture"]):
+        rule.endpoints[0].port = 0
+        rule.endpoints[0].ports.append(443)
+    assert grants._effective_ports(chunk.proposed_rule.endpoints[0]) == [443]
+    (shown,) = approver.pending("helper")
+    assert shown.refusal is None
+    assert approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE) == (
+        grants.Approved(7)
+    )
+
+
 @pytest.mark.parametrize("extra_live", [False, True], ids=["single", "extra-live"])
 def test_normalized_candidate_port(approver, chunk, gateway, prover, tmp_path, extra_live):
     endpoint = chunk.candidate_effective_policy.network_policies["picture"].endpoints[0]
@@ -648,3 +721,50 @@ def test_policy_dict_merges_gateway_port_fields():
     assert endpoints[0]["port"] == 8091 and "ports" not in endpoints[0]
     assert "advisor_proposed" not in endpoints[0]
     assert endpoints[1]["ports"] == [443, 8443] and "port" not in endpoints[1]
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "Pictures.example.test",
+        "PICTURES.EXAMPLE.TEST",
+        "",
+        "pict ures.test",
+        ".",
+        "-",
+        "a..b",
+        ".x",
+        "x.",
+        "-x.test",
+        "x-.test",
+        "localhost",
+        "a" * 64 + ".test",
+    ],
+)
+def test_picture_host_must_match_what_the_access_tool_sends(prover, host):
+    # ask_access.py lowercases the host it proposes; a mixed-case config here would refuse
+    # every real draft, so it is refused at construction instead.
+    with pytest.raises(ValueError, match="picture_host"):
+        grants.Approver(
+            lambda: nullcontext(None),
+            sandbox_workspace="cards",
+            picture_host=host,
+            picture_port=443,
+            worker_binary=WORKER,
+            prover=prover,
+            boundary_base=BASE,
+        )
+
+
+def test_repeat_counter_bump_during_approval_is_not_a_change(approver, gateway, chunk):
+    (shown,) = approver.pending("helper")
+    bumped = api.PolicyChunk()
+    bumped.CopyFrom(chunk)
+    bumped.hit_count += 1
+    bumped.denial_summary_ids.append("d-9")
+    reads = iter([chunk, bumped])
+    gateway.GetDraftPolicy.side_effect = lambda *a, **k: api.GetDraftPolicyResponse(
+        chunks=[next(reads)]
+    )
+    result = approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE)
+    assert result == grants.Approved(7)

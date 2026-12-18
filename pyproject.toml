@@ -5,7 +5,7 @@ requires-python = ">=3.12,<3.13"
 license = "Apache-2.0"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "deploy/tests"]
 addopts = "-ra --strict-markers"
 markers = [
   "live: needs a real OpenShell gateway, Docker or the network. Run with -m live. Under CI it fails unless the job sets SAY_UNCHEESE_LIVE=1.",
