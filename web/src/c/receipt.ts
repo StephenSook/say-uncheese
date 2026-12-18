@@ -8,9 +8,15 @@ import "./receipt.css";
 const labels = words.receipt;
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
+// Absent extra totals count as zero; present ones must be counts.
+const extra = (n: unknown) => (n === undefined ? 0 : n);
+
 function counters(panel: HTMLElement, receipt: Receipt) {
   const { N, K, F } = receipt;
-  if (!count(N) || !count(K) || !count(F) || K + F !== N) {
+  const pending = extra(receipt.pending), unverified = extra(receipt.unverified);
+  // The ledger's own invariant: every replacement is passed, failed, pending or unverified.
+  if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified)
+    || K + F + pending + unverified !== N) {
     const warning = document.createElement("p");
     warning.role = "alert";
     warning.textContent = words.common.guide;
@@ -33,7 +39,8 @@ function counters(panel: HTMLElement, receipt: Receipt) {
     list.append(group);
   }
   const check = document.createElement("small");
-  check.textContent = [K, labels.plus, F, labels.equals, N].join(" ");
+  const terms = [K, F, ...[pending, unverified].filter(n => n > 0)];
+  check.textContent = [terms.join(` ${labels.plus} `), labels.equals, N].join(" ");
   panel.append(list, check);
 
   const start = performance.now();

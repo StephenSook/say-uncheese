@@ -4,7 +4,7 @@ import { createReceipt } from "./receipt";
 import { media } from "./test-support";
 
 const base = {
-  N: 12, K: 9, F: 3, pending: 1, unverified: 2, failed: 0, rows: [],
+  N: 12, K: 6, F: 3, pending: 1, unverified: 2, failed: 3, rows: [],
   cards: [
     { card: "c1", state: "released" }, { card: "c2", state: "rebuilt" },
     { card: "c3", state: "not_rebuilt" }, { card_id: "c4", state: "pending" },
@@ -35,8 +35,8 @@ test("show final counts without motion and stamp only explicit card outcomes", (
   const view = createReceipt(root, { ...base, U: 77, D: 88 });
   const text = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.textContent);
   expect(text("dt")).toEqual(["Cards affected", "Rebuilt clean", "Not rebuilt", "Pending", "Unverified"]);
-  expect(text("dd")).toEqual(["12", "9", "3", "1", "2"]);
-  expect(root.textContent).toContain("9 + 3 = 12");
+  expect(text("dd")).toEqual(["12", "6", "3", "1", "2"]);
+  expect(root.textContent).toContain("6 + 3 + 1 + 2 = 12");
   expect(text("li [data-stamp]")).toEqual(["Sent", "Rebuilt", "Not rebuilt yet"]);
   expect(root.textContent).toContain("c4");
   expect(root.querySelector(".landing, .peeling, .rebuild-cover")).toBeNull();
@@ -44,7 +44,7 @@ test("show final counts without motion and stamp only explicit card outcomes", (
   view.destroy();
 });
 
-test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }])(
+test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }, { pending: "1" }, { unverified: -2 }])(
   "replace mismatched or invalid counters with an explicit warning %j", patch => {
     media();
     const root = document.createElement("div");
@@ -60,7 +60,7 @@ test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }])(
 test("count up and stop immediately on a change to reduced motion", () => {
   const motion = media();
   const root = document.createElement("div");
-  const view = createReceipt(root, { ...base, pending: 0, unverified: 0 });
+  const view = createReceipt(root, { ...base, K: 9, pending: 0, unverified: 0 });
   expect(root.querySelectorAll("dd")).toHaveLength(3);
   const n = root.querySelector("dd")!;
   expect(n.textContent).toBe("0");
@@ -79,7 +79,7 @@ test("finish all counters, and detach retry and cancel frames on destroy", () =>
   const onRetry = vi.fn();
   const view = createReceipt(root, base, { onRetry });
   vi.runAllTimers();
-  expect([...root.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["12", "9", "3", "1", "2"]);
+  expect([...root.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["12", "6", "3", "1", "2"]);
   const retry = root.querySelector("button")!;
   expect(retry.textContent).toBe("Try again");
   retry.click();
@@ -90,3 +90,14 @@ test("finish all counters, and detach retry and cancel frames on destroy", () =>
   again.destroy();
   expect(root.childElementCount).toBe(0);
 });
+
+test("pending and unverified cards count toward the total", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, N: 9, K: 9, F: 0, pending: 0, unverified: 0 });
+  expect(root.textContent).toContain("9 + 0 = 9");
+  expect(root.textContent).not.toContain("Counts do not add up");
+  expect([...root.querySelectorAll("dt")].map(el => el.textContent)).not.toContain("Pending");
+  view.destroy();
+});
+
