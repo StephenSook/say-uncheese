@@ -31,3 +31,7 @@ class VerdictStampTimingTest {
 class StickerTimingTest {
     @Test fun timings() = checkTiming("Sticker", "D.stickerOn:2 D.peelOff:2 ReducedDuration.peelOff:2 easeSnap:3 easeDive:3")
 }
+
+class RebuildSweepTimingTest {
+    @Test fun timings() = checkTiming("RebuildSweep", "D.rebuildWave:4 D.rebuildHold:2 D.rebuildReveal:3 D.rebuildStagger easeWipe easeExit")
+}
