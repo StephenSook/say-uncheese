@@ -961,8 +961,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Use up to 80 printable characters, with 1 to 40 after trimming spaces. The receipt keeps the original spaces.",
-            "pattern": "^(?=.{1,80}$) *\\S(?:.{0,38}\\S)? *$"
+            "description": "Use up to 80 printable characters, with 1 to 40 after trimming spaces. The server also rejects any non-printable character the pattern misses. The receipt keeps the original spaces.",
+            "pattern": "^(?!.*[\\u0000-\\u001f\\u007f-\\u009f\\u00a0\\u00ad\\u1680\\u180e\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u2064\\u3000\\ufeff])(?=.{1,80}$) *\\S(?:.{0,38}\\S)? *$"
           }
         },
         "additionalProperties": false

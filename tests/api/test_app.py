@@ -18,7 +18,7 @@ import pytest
 from services.api.events import EventLog
 from services.api.session import Sessions
 from tests.api.test_images import PNG
-from tests.api.test_openapi import contract
+from tests.api.test_openapi import SENDER_CASES, contract, matches_sender_schema
 
 ROOT = "/v1/workshops"
 ORIGIN = "https://page.invalid:8443"
@@ -186,6 +186,13 @@ def test_sender_is_plain_data(app, sender):
     base, auth = workshop(app, sender_name=sender)
     _, receipt = call(app, "GET", base + "/receipt", auth=auth)
     assert receipt["sender_name"].encode() == sender.encode()
+
+
+@pytest.mark.parametrize("name,valid", SENDER_CASES)
+def test_sender_contract(app, name, valid):
+    body = json.dumps({"sender_name": name}).encode()
+    call(app, "POST", ROOT, 201 if valid else 400, body=body)
+    assert bool(app.service.senders) == matches_sender_schema(name)
 
 
 @pytest.mark.parametrize(

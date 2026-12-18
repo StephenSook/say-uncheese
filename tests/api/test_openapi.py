@@ -4,10 +4,35 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from services.api.events import EVENT_NAMES
 from services.api.routes import ROUTES
 
 FILE = Path(__file__).resolve().parents[2] / "schema" / "openapi.json"
+SENDER_CASES = [
+    ("x", True),
+    ("  Ana  ", True),
+    (" " * 40 + "x" * 40, True),
+    ("Zoë", True),
+    ("名前", True),
+    ("", False),
+    (" ", False),
+    (" " * 41 + "x" * 40, False),
+    ("x" * 41, False),
+    ("a\tb", False),
+    ("a\u00a0b", False),
+    ("a\u200bb", False),
+    ("\u007f", False),
+    ("a\u2028b", False),
+    ("a\u0085b", False),
+    ("a\u00adb", False),
+    ("a\u1680b", False),
+    ("a\u180eb", False),
+    ("a\u2064b", False),
+    ("a\u3000b", False),
+    ("a\ufeffb", False),
+]
 
 
 def contract():
@@ -99,14 +124,15 @@ def test_event_and_error_schema():
     assert set(schemas["Error"]["required"]) == {"error", "fix"}
 
 
-def test_sender_schema():
+def matches_sender_schema(name):
     sender = contract()["components"]["schemas"]["Create"]["properties"]["sender_name"]
-    pattern = sender["pattern"]
-    assert re.fullmatch(pattern, " " * 40 + "x" * 40)
-    assert not re.fullmatch(pattern, " " * 41 + "x" * 40)
-    assert not re.fullmatch(pattern, "x" * 41)
-    assert not re.fullmatch(pattern, " ")
     assert sender["maxLength"] == 80
+    return re.fullmatch(sender["pattern"], name) is not None
+
+
+@pytest.mark.parametrize("name,valid", SENDER_CASES)
+def test_sender_schema(name, valid):
+    assert matches_sender_schema(name) is valid
 
 
 def test_path_schema():
