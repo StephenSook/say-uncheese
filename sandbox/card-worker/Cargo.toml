@@ -7,6 +7,13 @@ license = "Apache-2.0"
 publish = false
 description = "The only process in a helper sandbox that touches picture bytes."
 
+[features]
+insecure-http-for-tests = []
+
+[[test]]
+name = "flow"
+required-features = ["insecure-http-for-tests"]
+
 [dependencies]
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
 # ring instead of aws-lc-rs: it builds statically on musl with only a C compiler.

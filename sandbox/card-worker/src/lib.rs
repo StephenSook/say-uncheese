@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
@@ -75,6 +75,7 @@ struct Config {
     ca_bundle: PathBuf,
     max_picture_bytes: u64,
     timeout_seconds: u32,
+    expected_seccomp_filters: u32,
 }
 
 // Only an origin, with an optional trailing slash. The worker owns every path.
@@ -86,7 +87,8 @@ fn valid_base(base: &str) -> bool {
     let Some(authority) = uri.authority() else {
         return false;
     };
-    matches!(uri.scheme_str(), Some("http" | "https"))
+    (uri.scheme_str() == Some("https")
+        || (cfg!(feature = "insecure-http-for-tests") && uri.scheme_str() == Some("http")))
         && !host.is_empty()
         && !base.contains(['@', '?', '#'])
         && uri.path() == "/"
@@ -101,15 +103,17 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8], error: Status) -> Result
     serde_json::from_slice(bytes).map_err(|_| error)
 }
 
-fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
+fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> {
+    if !path.is_absolute() {
+        return Err(ConfigUnsafe);
+    }
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| ConfigUnsafe)?;
     let meta = file.metadata().map_err(|_| ConfigUnsafe)?;
-    if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o022 != 0 || meta.len() > JSON_LIMIT
-    {
+    if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o022 != 0 || meta.len() > limit {
         return Err(ConfigUnsafe);
     }
     let mut bytes = Vec::new();
@@ -119,7 +123,11 @@ fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
     if bytes.len() as u64 != meta.len() {
         return Err(ConfigUnsafe);
     }
-    let cfg: Config = object(&bytes, ConfigUnsafe)?;
+    Ok(bytes)
+}
+
+fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
+    let cfg: Config = object(&trusted_file(path, owner, JSON_LIMIT)?, ConfigUnsafe)?;
     if !valid_base(&cfg.intake_base)
         || !valid_base(&cfg.picture_base)
         || !cfg.ca_bundle.is_absolute()
@@ -135,27 +143,22 @@ fn join(base: &str, path: &str) -> String {
     format!("{}{path}", base.trim_end_matches('/'))
 }
 
-fn agent(config: &Config) -> Result<Agent, Status> {
+fn agent(config: &Config, owner: u32) -> Result<Agent, Status> {
+    let pem = trusted_file(&config.ca_bundle, owner, 1024 * 1024)?;
     let mut roots = Vec::new();
-    if [&config.intake_base, &config.picture_base]
-        .iter()
-        .any(|base| base.to_ascii_lowercase().starts_with("https:"))
-    {
-        let pem = fs::read(&config.ca_bundle).map_err(|_| ConfigUnsafe)?;
-        for item in parse_pem(&pem) {
-            let Ok(PemItem::Certificate(cert)) = item else {
-                return Err(ConfigUnsafe);
-            };
-            roots.push(cert);
-        }
-        // ureq ignores unusable roots. Require at least one rustls can load.
-        if !roots.iter().any(|cert| {
-            rustls::RootCertStore::empty()
-                .add(cert.der().into())
-                .is_ok()
-        }) {
+    for item in parse_pem(&pem) {
+        let Ok(PemItem::Certificate(cert)) = item else {
             return Err(ConfigUnsafe);
-        }
+        };
+        roots.push(cert);
+    }
+    // ureq ignores unusable roots. Require at least one rustls can load.
+    if !roots.iter().any(|cert| {
+        rustls::RootCertStore::empty()
+            .add(cert.der().into())
+            .is_ok()
+    }) {
+        return Err(ConfigUnsafe);
     }
     #[expect(
         deprecated,
@@ -238,17 +241,28 @@ fn intake_status(code: Option<u16>) -> Status {
 
 struct Picture(Vec<u8>);
 
+impl Picture {
+    fn wipe(&mut self) {
+        let ptr = self.0.as_mut_ptr();
+        for i in 0..self.0.capacity() {
+            // SAFETY: each byte is within this exclusively owned allocation.
+            // Volatile writes also clear spare space without reading it.
+            unsafe { ptr.add(i).write_volatile(0) };
+        }
+    }
+}
+
 impl Drop for Picture {
     fn drop(&mut self) {
         // Best effort on every return, including failed reads and POSTs.
         // This cannot wipe copies inside the HTTP or TLS implementation.
-        self.0.fill(0);
-        std::hint::black_box(&self.0);
+        self.wipe();
     }
 }
 
 fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Picture, Status> {
-    if length.is_some_and(|n| n > limit) {
+    let length = length.ok_or(PictureFailed)?;
+    if length == 0 || length > limit {
         return Err(PictureFailed);
     }
     // Reserve once so the allocation cannot move while it holds picture bytes.
@@ -270,10 +284,10 @@ fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Pi
                 PictureFailed
             }
         })? as u64;
-    if length.is_some_and(|n| count < n) {
+    if count < length {
         return Err(Cut);
     }
-    if count == 0 || count > limit || length.is_some_and(|n| count > n) {
+    if count > length {
         return Err(PictureFailed);
     }
     Ok(picture)
@@ -307,9 +321,34 @@ fn fetch_picture(client: &Agent, cfg: &Config, plan: &Plan) -> Result<Picture, S
     )
 }
 
+fn sandbox_id() -> Result<String, Status> {
+    let mut info = std::mem::MaybeUninit::<libc::utsname>::uninit();
+    // SAFETY: uname fills the struct, including a nul-terminated nodename, on success.
+    let info = unsafe {
+        if libc::uname(info.as_mut_ptr()) != 0 {
+            return Err(SealFailed);
+        }
+        info.assume_init()
+    };
+    // SAFETY: info lives through the copy and uname terminated the field.
+    let name = unsafe { std::ffi::CStr::from_ptr(info.nodename.as_ptr()) };
+    let name = name.to_str().map_err(|_| SealFailed)?;
+    if name.is_empty() {
+        return Err(SealFailed);
+    }
+    Ok(name.to_owned())
+}
+
 fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status {
+    let Ok(sandbox) = sandbox_id() else {
+        return SealFailed;
+    };
     let url = join(&config.intake_base, &format!("/intake/{job}"));
-    let Ok(mut response) = client.get(format!("{url}/plan")).call() else {
+    let Ok(mut response) = client
+        .get(format!("{url}/plan"))
+        .header("X-Sandbox-Id", &sandbox)
+        .call()
+    else {
         return NoPlan;
     };
     if response.status() != 200 {
@@ -323,15 +362,19 @@ fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status
     else {
         return NoPlan;
     };
-    let Ok(plan) = parse_plan(&bytes, job) else {
+    let Ok(mut plan) = parse_plan(&bytes, job) else {
         return NoPlan;
     };
+    if !matches!(recipe, "globe-v1" | "foil-v1" | "post-v1") {
+        plan.picture_path = None;
+    }
     let picture = match fetch_picture(client, config, &plan) {
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
     let result = client
         .post(url)
+        .header("X-Sandbox-Id", &sandbox)
         .header("X-Recipe-Id", recipe)
         .header("X-Helper-Id", &plan.helper_id)
         .header(
@@ -349,32 +392,66 @@ fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status
     intake_status(result.ok().map(|response| response.status().as_u16()))
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn parse_seal(status: &str) -> Result<u32, Status> {
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .ok_or(SealFailed)
+    };
+    if field("TracerPid:")? != 0 {
+        return Err(SealFailed);
+    }
+    field("Seccomp_filters:")
+}
+
+#[cfg(target_os = "linux")]
+pub fn process_filters() -> Result<u32, Status> {
+    parse_seal(&std::fs::read_to_string("/proc/self/status").map_err(|_| SealFailed)?)
+}
+
 /// The binary fixes both the path and owner. Tests can supply a local config.
 pub fn run(args: &[&str], path: &Path, owner: u32) -> Status {
+    #[cfg(target_os = "linux")]
+    let Ok(filters) = process_filters() else {
+        return SealFailed;
+    };
+    #[cfg(not(target_os = "linux"))]
+    let filters = 0;
+    run_with_filters(args, path, owner, filters)
+}
+
+fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Status {
     let Ok((job, recipe)) = parse_args(args) else {
         return BadInput;
     };
     let Ok(config) = load_config(path, owner) else {
         return ConfigUnsafe;
     };
-    let Ok(client) = agent(&config) else {
+    if filters != config.expected_seccomp_filters {
+        return SealFailed;
+    }
+    let Ok(client) = agent(&config, owner) else {
         return ConfigUnsafe;
     };
     make_card(&client, &config, job, recipe)
 }
 
 /// Called only after the binary seals its memory.
-pub fn command(mut args: impl Iterator<Item = std::ffi::OsString>) -> Status {
+pub fn command(mut args: impl Iterator<Item = std::ffi::OsString>, filters: u32) -> Status {
     let (Some(job), Some(recipe), None) = (args.next(), args.next(), args.next()) else {
         return BadInput;
     };
     let (Some(job), Some(recipe)) = (job.to_str(), recipe.to_str()) else {
         return BadInput;
     };
-    run(
+    run_with_filters(
         &[job, recipe],
         Path::new("/etc/say-uncheese/worker.json"),
         0,
+        filters,
     )
 }
 

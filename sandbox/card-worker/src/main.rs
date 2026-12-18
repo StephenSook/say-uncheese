@@ -10,7 +10,11 @@ fn start() -> Status {
             return Status::SealFailed;
         }
     }
-    card_worker::command(std::env::args_os().skip(1))
+    std::panic::set_hook(Box::new(|_| {}));
+    let Ok(filters) = card_worker::process_filters() else {
+        return Status::SealFailed;
+    };
+    card_worker::command(std::env::args_os().skip(1), filters)
 }
 
 #[cfg(not(target_os = "linux"))]

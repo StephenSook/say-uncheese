@@ -1,5 +1,8 @@
 use super::*;
-use std::io::{self, ErrorKind};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+};
 use ureq::{
     Body, SendBody,
     http::{Request, Response},
@@ -9,11 +12,12 @@ use ureq::{
 
 fn config() -> Config {
     Config {
-        intake_base: "http://intake.invalid".into(),
+        intake_base: "https://intake.invalid".into(),
         picture_base: "https://picture.invalid/".into(),
         ca_bundle: PathBuf::from("/etc/ssl/cert.pem"),
         max_picture_bytes: 4,
         timeout_seconds: 3,
+        expected_seccomp_filters: common::filters(),
     }
 }
 
@@ -107,11 +111,10 @@ fn plan_fields_cannot_change_the_request() {
 
 #[test]
 fn only_configured_roots_no_proxy_or_redirects() {
-    let mut cfg = config();
-    if !cfg.ca_bundle.exists() {
-        cfg.ca_bundle = "/etc/ssl/certs/ca-certificates.crt".into();
-    }
-    let client = agent(&cfg).unwrap();
+    let file = settings();
+    let mut cfg = load_config(&file.path, file.uid).unwrap();
+    let client = agent(&cfg, file.uid).unwrap();
+    assert_eq!(agent(&cfg, file.uid ^ 1).err(), Some(ConfigUnsafe));
     let settings = client.config();
     assert!(settings.proxy().is_none());
     assert_eq!(settings.max_redirects(), 0);
@@ -120,7 +123,7 @@ fn only_configured_roots_no_proxy_or_redirects() {
     assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if !certs.is_empty()));
     assert!(tls.unversioned_rustls_crypto_provider().is_some());
     cfg.ca_bundle = "Cargo.toml".into();
-    assert_eq!(agent(&cfg).err(), Some(ConfigUnsafe));
+    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
@@ -157,12 +160,10 @@ fn only_created_means_ready() {
 #[test]
 fn exact_limit_empty_oversize_and_short_read() {
     let bytes = &b"abcd"[..];
-    for length in [None, Some(4)] {
-        assert_eq!(read_picture(bytes, length, 4).unwrap().0, bytes);
-        assert_eq!(read_picture(bytes, length, 3).err(), Some(PictureFailed));
-    }
+    assert_eq!(read_picture(bytes, Some(4), 4).unwrap().0, bytes);
+    assert_eq!(read_picture(bytes, Some(4), 3).err(), Some(PictureFailed));
     assert_eq!(
-        read_picture(io::empty(), None, 4).err(),
+        read_picture(io::empty(), Some(0), 4).err(),
         Some(PictureFailed)
     );
     assert_eq!(read_picture(bytes, Some(5), 5).err(), Some(Cut));
@@ -181,10 +182,10 @@ fn body_errors_are_distinct_from_connect_errors() {
         ErrorKind::UnexpectedEof,
         ErrorKind::TimedOut,
     ] {
-        assert_eq!(read_picture(Broken(kind), None, 4).err(), Some(Cut));
+        assert_eq!(read_picture(Broken(kind), Some(4), 4).err(), Some(Cut));
     }
     assert_eq!(
-        read_picture(Broken(ErrorKind::InvalidData), None, 4).err(),
+        read_picture(Broken(ErrorKind::InvalidData), Some(4), 4).err(),
         Some(PictureFailed)
     );
 }
@@ -205,7 +206,7 @@ fn in_memory_flow_never_posts_a_partial_body() {
         let intercept = move |req: Request<SendBody>, _: MiddlewareNext| {
             let response = Response::builder();
             match req.uri().to_string().as_str() {
-                "http://intake.invalid/intake/abc/plan" => {
+                "https://intake.invalid/intake/abc/plan" => {
                     let plan = serde_json::json!({
                         "job_id":"abc", "helper_id":"Test_1",
                         "picture_path":picture.map(|_| "/p/test")
@@ -224,7 +225,7 @@ fn in_memory_flow_never_posts_a_partial_body() {
                         .body(Body::builder().data(picture.unwrap()))
                         .unwrap())
                 }
-                "http://intake.invalid/intake/abc" => {
+                "https://intake.invalid/intake/abc" => {
                     assert!(matches!(expected, CardReady | IntakeRefused | IntakeFailed));
                     assert_eq!(req.method(), "POST");
                     assert_eq!(req.headers()["X-Recipe-Id"], "foil-v1");
@@ -264,18 +265,18 @@ mod common;
 
 #[test]
 fn load_only_valid_config() {
-    let base = "http://localhost:8091";
+    let base = "https://localhost:8091";
     let file = common::Settings::new(base, "https://pictures.example", 10485760);
     assert_eq!(load_config(&file.path, file.uid).unwrap().intake_base, base);
     for bad in [
         "",
         "http://",
         "file:///tmp",
-        "http://host/path",
+        "https://host/path",
         "https://a@b",
         "https://a?b",
         "https://a#b",
-        "http://host:bad",
+        "https://host:bad",
     ] {
         let file = common::Settings::new(bad, base, 4);
         assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
@@ -301,7 +302,7 @@ fn config_must_be_an_object() {
     let cfg = common::Settings::new("http://a", "http://b", 4);
     std::fs::write(
         &cfg.path,
-        br#"["http://a","http://b","/etc/ssl/cert.pem",4,3]"#,
+        br#"["https://a","https://b","/etc/ssl/cert.pem",4,3,0]"#,
     )
     .unwrap();
     assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
@@ -325,6 +326,9 @@ fn worker_guide_explains_the_sandbox() {
         "no_new_privs",
         "binary path",
         "PR_SET_DUMPABLE",
+        "expected_seccomp_filters",
+        "X-Sandbox-Id",
+        "insecure-http-for-tests",
         "static",
         "Python",
         "best effort",
@@ -343,16 +347,194 @@ fn reject_bundle_without_a_usable_certificate() {
     .unwrap();
     let mut cfg = config();
     cfg.ca_bundle = file.path.clone();
-    assert_eq!(agent(&cfg).err(), Some(ConfigUnsafe));
+    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
 fn command_rejects_non_utf8_and_extra_arguments() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let invalid = OsString::from_vec(vec![0xff]);
-    assert_eq!(command([invalid, "tag-v1".into()].into_iter()), BadInput);
+    assert_eq!(command([invalid, "tag-v1".into()].into_iter(), 0), BadInput);
     assert_eq!(
-        command(["abc", "tag-v1", "extra"].into_iter().map(OsString::from)),
+        command(
+            ["abc", "tag-v1", "extra"].into_iter().map(OsString::from),
+            0
+        ),
         BadInput
     );
+}
+
+#[test]
+fn intake_receives_kernel_hostname_on_both_requests() {
+    let hostname = std::process::Command::new("uname")
+        .arg("-n")
+        .output()
+        .unwrap();
+    assert!(hostname.status.success());
+    let hostname = String::from_utf8(hostname.stdout).unwrap();
+    let intercept = move |req: Request<SendBody>, _: MiddlewareNext| {
+        assert_eq!(req.headers()["X-Sandbox-Id"], hostname.trim_end());
+        let (code, data) = if req.method() == "GET" {
+            (
+                200,
+                r#"{"job_id":"abc","helper_id":"h","picture_path":null}"#,
+            )
+        } else {
+            (201, "{}")
+        };
+        Ok(Response::builder()
+            .status(code)
+            .body(Body::builder().data(data))
+            .unwrap())
+    };
+    let client = Agent::config_builder().middleware(intercept).build().into();
+    assert_eq!(make_card(&client, &config(), "abc", "foil-v1"), CardReady);
+}
+
+#[test]
+fn non_cards_do_not_request_a_picture() {
+    let intercept = |req: Request<SendBody>, _: MiddlewareNext| {
+        let (code, data) = match req.uri().path() {
+            "/intake/abc/plan" => (
+                200,
+                r#"{"job_id":"abc","helper_id":"h","picture_path":"/p/a"}"#,
+            ),
+            "/intake/abc" => {
+                assert_eq!(req.headers()["X-Photo"], "none");
+                assert_eq!(req.headers()["Content-Length"], "0");
+                (201, "{}")
+            }
+            _ => panic!("unexpected picture request"),
+        };
+        Ok(Response::builder()
+            .status(code)
+            .body(Body::builder().data(data))
+            .unwrap())
+    };
+    let client = Agent::config_builder().middleware(intercept).build().into();
+    for recipe in ["envelope-v1", "tag-v1"] {
+        assert_eq!(make_card(&client, &config(), "abc", recipe), CardReady);
+    }
+}
+
+#[test]
+fn missing_picture_length_fails() {
+    assert_eq!(read_picture(&b"ab"[..], None, 4).err(), Some(PictureFailed));
+}
+
+#[cfg(not(feature = "insecure-http-for-tests"))]
+#[test]
+fn production_requires_https_on_each_leg() {
+    let http = "http://localhost";
+    let tls = "https://localhost";
+    for (intake, picture) in [(http, tls), (tls, http)] {
+        let cfg = common::Settings::new(intake, picture, 1);
+        assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
+    }
+}
+
+fn settings() -> common::Settings {
+    common::Settings::new("https://intake.invalid", "https://picture.invalid", 4)
+}
+
+#[test]
+fn config_requires_filter_count() {
+    let cfg = settings();
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
+    data.as_object_mut()
+        .unwrap()
+        .remove("expected_seccomp_filters");
+    fs::write(&cfg.path, data.to_string()).unwrap();
+    assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
+}
+
+#[test]
+fn config_rejects_relative_ca_and_unknown_fields() {
+    for (key, value) in [("ca_bundle", "ca.pem"), ("unknown", "value")] {
+        let cfg = settings();
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
+        data[key] = value.into();
+        fs::write(&cfg.path, data.to_string()).unwrap();
+        assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
+    }
+}
+
+#[test]
+fn config_rejects_links_directories_fifos_and_oversize() {
+    use std::{ffi::CString, os::unix::fs::symlink};
+    let cfg = settings();
+    let other = cfg.path.with_extension("other");
+    let rejected = |path: &Path| assert_eq!(load_config(path, cfg.uid).err(), Some(ConfigUnsafe));
+    assert!(load_config(&cfg.path, cfg.uid).is_ok());
+    symlink(&cfg.path, &other).unwrap();
+    rejected(&other);
+    fs::remove_file(&other).unwrap();
+    fs::create_dir(&other).unwrap();
+    rejected(&other);
+    fs::remove_dir(&other).unwrap();
+    let fifo = CString::new(other.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the path is a live, nul-terminated string.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    rejected(&other);
+    fs::remove_file(&other).unwrap();
+    let mut bytes = fs::read(&cfg.path).unwrap();
+    bytes.resize(JSON_LIMIT as usize + 1, b' ');
+    fs::write(&cfg.path, bytes).unwrap();
+    rejected(&cfg.path);
+}
+
+#[test]
+fn ca_rejects_symlinks() {
+    let file = settings();
+    let mut cfg = load_config(&file.path, file.uid).unwrap();
+    cfg.ca_bundle = file.path.with_extension("link");
+    std::os::unix::fs::symlink(&file.ca, &cfg.ca_bundle).unwrap();
+    let result = agent(&cfg, file.uid).err();
+    fs::remove_file(&cfg.ca_bundle).unwrap();
+    assert_eq!(result, Some(ConfigUnsafe));
+}
+
+#[test]
+fn ca_rejects_writable_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let file = settings();
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    fs::set_permissions(&file.ca, fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+}
+
+#[test]
+fn ca_rejects_oversize() {
+    let file = settings();
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    let mut pem = fs::read(&file.ca).unwrap();
+    pem.resize(1024 * 1024 + 1, b'\n');
+    fs::write(&file.ca, pem).unwrap();
+    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+}
+
+#[test]
+fn seal_requires_both_kernel_fields_and_no_tracer() {
+    assert_eq!(parse_seal("TracerPid:\t0\nSeccomp_filters:\t2\n"), Ok(2));
+    for bad in [
+        "TracerPid: 0",
+        "Seccomp_filters: 0",
+        "TracerPid: 7\nSeccomp_filters: 0",
+        "TracerPid: 0\nSeccomp_filters: x",
+        "TracerPid: 0\nSeccomp_filters: -1",
+    ] {
+        assert_eq!(parse_seal(bad), Err(SealFailed));
+    }
+}
+
+#[test]
+fn wipe_includes_spare_picture_bytes() {
+    let mut picture = Picture(vec![77; 16]);
+    picture.0.truncate(2);
+    picture.wipe();
+    // SAFETY: all 16 bytes were initialized before truncation.
+    unsafe { picture.0.set_len(16) };
+    assert_eq!(picture.0, [0; 16]);
 }

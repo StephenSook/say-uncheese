@@ -1,13 +1,14 @@
 use std::{
     fs,
     io::Write,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 pub struct Settings {
     pub path: PathBuf,
+    pub ca: PathBuf,
     pub uid: u32,
 }
 
@@ -21,10 +22,21 @@ impl Settings {
         ));
         let mut file = fs::File::create_new(&path).unwrap();
         let uid = file.metadata().unwrap().uid();
-        let settings = Self { path, uid };
+        let ca = path.with_extension("pem");
+        let mut bundle = fs::File::create_new(&ca).unwrap();
+        for f in [&file, &bundle] {
+            f.set_permissions(fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .unwrap()
+            .cert;
+        bundle.write_all(cert.pem().as_bytes()).unwrap();
+        let settings = Self { path, ca, uid };
         let cfg = serde_json::json!({
             "intake_base":intake, "picture_base":picture,
-            "ca_bundle":"/etc/ssl/cert.pem", "timeout_seconds":3,"max_picture_bytes":limit
+            "expected_seccomp_filters":filters(),
+            "ca_bundle":settings.ca, "timeout_seconds":3,"max_picture_bytes":limit
         });
         write!(file, "{cfg}").unwrap();
         settings
@@ -33,6 +45,24 @@ impl Settings {
 
 impl Drop for Settings {
     fn drop(&mut self) {
+        fs::remove_file(&self.ca).unwrap();
         fs::remove_file(&self.path).unwrap();
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn filters() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn filters() -> u32 {
+    0
 }
