@@ -78,10 +78,12 @@ def _port(value, prefix):
 def _check_cli(cli: Path) -> None:
     try:
         info = cli.stat()
+        linked = any(part.is_symlink() for part in (cli, *cli.parents))
     except OSError:
         raise ValueError("Set SAY_UNCHEESE_GATEWAY_CLI to an existing executable.") from None
     if (
         not cli.is_absolute()
+        or linked
         or not stat.S_ISREG(info.st_mode)
         or not os.access(cli, os.X_OK)
         or info.st_uid not in (0, os.getuid())
@@ -89,7 +91,7 @@ def _check_cli(cli: Path) -> None:
     ):
         raise ValueError(
             "Set SAY_UNCHEESE_GATEWAY_CLI to an absolute executable file owned by you or root. "
-            "Remove group and world write access."
+            "Use a path without symlinks. Remove group and world write access."
         )
 
 

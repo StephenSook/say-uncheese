@@ -709,6 +709,28 @@ def test_missing_cli_under_configured_prefix_is_refused(stack, monkeypatch, tmp_
         LiveSettings.from_env()
 
 
+@pytest.mark.parametrize("parent", [False, True])
+def test_gateway_cli_rejects_symlink_components(stack, monkeypatch, tmp_path, parent):
+    cli = stack.settings.gateway_cli
+    link = tmp_path / "alias"
+    link.symlink_to(cli.parent if parent else cli)
+    monkeypatch.setenv("SAY_UNCHEESE_GATEWAY_CLI", str(link / cli.name if parent else link))
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+def test_gateway_cli_rejects_symlink_swap_before_boot(stack):
+    cli = stack.settings.gateway_cli
+    real = cli.rename(cli.with_suffix(".real"))
+    cli.symlink_to(real)
+    try:
+        with pytest.raises(ValueError, match="GATEWAY_CLI"):
+            stack.env.boot()
+        assert stack.env.gateway.state is None
+    finally:
+        stack.env.teardown()
+
+
 def test_gateway_cli_is_rechecked_at_boot(stack):
     stack.settings.gateway_cli.chmod(0o777)
     try:
