@@ -69,7 +69,7 @@ class Reads:
 
 
 def checked_host(endpoint):
-    """Check every path before treating a host, port or binary as disjoint."""
+    """Check every path before treating a host or port as disjoint."""
     if not endpoint.host.strip().strip(".") or not all(
         1 <= p <= 65535 for p in (endpoint.ports or [endpoint.port])
     ):
@@ -146,14 +146,14 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     return False
 
 
-def rule_endpoints(rule, *, replacement=False):
+def rule_endpoints(rule):
     if not rule.endpoints:
         raise CannotInspect("supply the proposed rule with explicit endpoints")
     for endpoint in rule.endpoints:
-        yield endpoint, rule.binaries if replacement else ()
+        yield endpoint, ()
 
 
-def policy_endpoints(policy, *, replacement=False):
+def policy_endpoints(policy):
     if (
         policy.HasField("cedar_policy")
         or policy.provider_credential_rules
@@ -162,7 +162,7 @@ def policy_endpoints(policy, *, replacement=False):
     ):
         raise CannotInspect("supply an explicit network policy without Cedar or middleware")
     for network in policy.network_policies.values():
-        yield from rule_endpoints(network, replacement=replacement)
+        yield from rule_endpoints(network)
 
 
 def update_endpoints(request):
@@ -172,7 +172,7 @@ def update_endpoints(request):
         raise CannotInspect(
             "replace the global policy explicitly instead of exposing stored grants"
         )
-    yield from policy_endpoints(request.policy, replacement=not request.merge_operations)
+    yield from policy_endpoints(request.policy)
     for merge in request.merge_operations:
         kind = merge.WhichOneof("operation")
         if kind == "add_rule":
