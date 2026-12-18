@@ -43,10 +43,6 @@ import java.time.OffsetDateTime
     val U_rows: List<JsonObject> = emptyList(),
 )
 
-@Serializable private data class WireEvent(
-    val seq: Long, val name: String, val time: String, val data: JsonObject,
-)
-
 data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
 
 sealed interface Event {
@@ -73,11 +69,21 @@ sealed interface Event {
 internal val json = Json { ignoreUnknownKeys = true }
 
 fun decodeEvent(line: String): Entry {
-    val row = json.decodeFromString<WireEvent>(line)
-    require(row.seq > 0)
-    OffsetDateTime.parse(row.time)
-    val data = row.data
-    val event = when (row.name) {
+    val row = json.parseToJsonElement(line).jsonObject
+    val number = row["seq"] as? JsonPrimitive
+    val seq = requireNotNull(number?.takeUnless { it.isString }?.content?.toLongOrNull())
+    val name = (row["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val time = (row["time"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    // Once we have a cursor, a bad payload must not make the next read replay this line.
+    val event = runCatching {
+        OffsetDateTime.parse(time)
+        decodePayload(name, row.getValue("data").jsonObject)
+    }.getOrElse { Event.Unknown(name) }
+    return Entry(seq, name, time, event)
+}
+
+private fun decodePayload(name: String, data: JsonObject): Event {
+    return when (name) {
         "workshop.ready" -> json.decodeFromJsonElement<Event.Ready>(data)
         "access.requested" -> json.decodeFromJsonElement<Event.Access>(data)
         "grant.loaded" -> json.decodeFromJsonElement<Event.Grant>(data)
@@ -89,11 +95,10 @@ fun decodeEvent(line: String): Entry {
         "policy.loaded", "download.cut", "download.none_open", "download.not_cut",
         "fetch.not_denied", "fetch.could_not_check", "fetch.denied", "regrant.allowed",
         "regrant.could_not_check", "regrant.refused", "card.none_unsent" ->
-            Event.Helper(json.decodeFromJsonElement(data.getValue("helper")), row.name)
+            Event.Helper(json.decodeFromJsonElement(data.getValue("helper")), name)
         "card.rebuilt" -> json.decodeFromJsonElement<Event.Rebuilt>(data)
         "card.not_rebuilt" -> json.decodeFromJsonElement<Event.NotRebuilt>(data)
         "receipt.ready" -> json.decodeFromJsonElement<Event.ReceiptReady>(data)
-        else -> Event.Unknown(row.name)
+        else -> Event.Unknown(name)
     }
-    return Entry(row.seq, row.name, row.time, event)
 }
