@@ -1,0 +1,100 @@
+import createClient from "openapi-fetch";
+import type { components, paths } from "./schema";
+
+export type Workshop = components["schemas"]["Workshop"];
+export type Receipt = components["schemas"]["Receipt"] & Record<string, unknown>;
+
+export class ApiError extends Error {
+  constructor(readonly status: number, readonly error: string, readonly fix: string) {
+    super(fix);
+  }
+}
+
+type Result<T> = { response: Response; data?: T; error?: unknown };
+
+async function read<T>(send: () => Promise<Result<T>>): Promise<T> {
+  try {
+    const { response, data, error } = await send();
+    if (response.ok && data != null) return data;
+    if (error && typeof error === "object" && "error" in error && "fix" in error &&
+        typeof error.error === "string" && typeof error.fix === "string") {
+      throw new ApiError(response.status, error.error, error.fix);
+    }
+    throw new ApiError(response.status, "response", "Try the request again.");
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(0, "network", "Check your connection and try again.");
+  }
+}
+
+export class Api {
+  private readonly client;
+
+  constructor(
+    public workshop?: Workshop,
+    private readonly origin = location.origin,
+    fetch: (request: Request) => Promise<Response> = request => globalThis.fetch(request),
+  ) {
+    this.client = createClient<paths>({ baseUrl: origin, fetch });
+  }
+
+  private access() {
+    if (!this.workshop) throw new ApiError(401, "Invalid session", "Open a workshop first.");
+    const { workshop_id: id, token } = this.workshop;
+    return { params: { path: { id } }, headers: { Authorization: "Bearer " + token } };
+  }
+
+  async open(senderName?: string) {
+    this.workshop = await read(() => this.client.POST("/v1/workshops", {
+      body: { sender_name: senderName },
+    }));
+    return this.workshop;
+  }
+
+  putPicture(png: Blob) {
+    return read(() => {
+      const access = this.access();
+      return this.client.POST("/v1/workshops/{id}/picture", {
+        ...access,
+        headers: { ...access.headers, "Content-Type": "image/png" },
+        // OpenAPI types binary as string. The serializer sends the original bytes.
+        body: png as unknown as string,
+        bodySerializer: () => png,
+      });
+    });
+  }
+
+  grant() {
+    return read(() => this.client.POST("/v1/workshops/{id}/grant", { ...this.access(), body: {} }));
+  }
+
+  takeBack() {
+    return read(() => this.client.POST("/v1/workshops/{id}/takeback", { ...this.access(), body: {} }));
+  }
+
+  receipt(): Promise<Receipt> {
+    return read(() => this.client.GET("/v1/workshops/{id}/receipt", this.access()));
+  }
+
+  cardUrl(cardId: string) {
+    const { id } = this.access().params.path;
+    return this.origin + "/v1/workshops/" + encodeURIComponent(id) + "/cards/" + encodeURIComponent(cardId);
+  }
+
+  card(cardId: string): Promise<Blob> {
+    return read(() => {
+      const { params, headers } = this.access();
+      return this.client.GET("/v1/workshops/{id}/cards/{card}", {
+        headers, params: { path: { ...params.path, card: cardId } }, parseAs: "blob",
+      });
+    });
+  }
+
+  status() {
+    return read(() => this.client.GET("/status.json"));
+  }
+
+  numbers() {
+    return read(() => this.client.GET("/numbers.json"));
+  }
+}
