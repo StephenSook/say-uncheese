@@ -149,6 +149,37 @@ def test_overlapping_call_windows_never_guess(attempt):
     assert all(not r["joined"] for r in layer(records, "agent")[-2:])
 
 
+@pytest.mark.parametrize("other", ["unfinished", "different_command", "different_tool"])
+@pytest.mark.parametrize("target", ["card", "proposal", "approval"])
+def test_parallel_call_blocks_window(attempt, target, other):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    start = 6 if target == "card" else 4
+    call, result = rows(path)[start : start + 2]
+    block = call["event"]["message"]["content"][0]
+    block["id"] = result["event"]["message"]["toolCallId"] = "parallel"
+    block["arguments"]["command"] = "unrelated"
+    if other == "different_tool":
+        block["name"] = result["event"]["message"]["toolName"] = "read"
+    if target == "approval":
+        call["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[1]["time"] + 1
+    write_rows(path, data + ([call] if other == "unfinished" else [call, result]))
+    records = collect(attempt)
+    denied, allowed = layer(records, "openshell_network")
+    assert denied["joined"]
+    proposed, approved, *_ = layer(records, "openshell_policy")
+    if target == "card":
+        blocked = [allowed, *layer(records, "openshell_http")]
+    elif target == "proposal":
+        blocked = [proposed, approved]
+    else:
+        assert proposed["joined"]
+        blocked = [approved]
+    for event in blocked:
+        assert not event["joined"] and "tool_call_id" not in event
+        assert event["unjoined_reason"] == "overlapping_calls"
+
+
 def test_sandbox_without_structured_events(attempt):
     (attempt / "ocsf-events.json").write_text("[]")
     records = collect(attempt)

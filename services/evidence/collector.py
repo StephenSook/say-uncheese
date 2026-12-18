@@ -239,18 +239,29 @@ def _link(event, call, rule):
     )
 
 
-def _window(calls, time):
-    matches = [c for c in calls if c["time_ms"] <= time <= c["end_ms"]]
-    return matches[0] if len(matches) == 1 else None
+def _active(call, time):
+    # A missing or unproven result leaves the call open.
+    return call["time_ms"] <= time <= call.get("end_ms", time)
 
 
-def _access(events, asks, path):
+def _window(calls, event, time):
+    matches = [c for c in calls if _active(c, time)]
+    if len(matches) > 1:
+        event["unjoined_reason"] = "overlapping_calls"
+    elif matches and "end_ms" in matches[0] and matches[0]["tool"] == "exec":
+        return matches[0]
+    return None
+
+
+def _access(events, calls, ask, path):
     """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
     proposals = [r for r in events if r["event"] == "PROPOSED"]
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
     claims = Counter()
-    for call in asks:
+    for call in calls:
+        if call["tool"] != "exec" or call["command"] != ask or "end_ms" not in call:
+            continue
         for line in call["result"].split("\n"):
             if line.startswith("chunk="):
                 claims[line.removeprefix("chunk=")] += 1
@@ -258,13 +269,13 @@ def _access(events, asks, path):
     links = {}
     for proposal in proposals:
         chunk = proposal["chunk_id"]
-        if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1 or claims[chunk] > 1:
+        if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1:
             continue
         if proposal.get("process") != WORKER or proposal.get("path") != path:
             continue
         time = proposal.get("proposal_time_ms", proposal["time_ms"])
-        call = _window(asks, time)
-        if not call:
+        call = _window(calls, proposal, time)
+        if not call or call["command"] != ask or claims[chunk] > 1:
             continue
         source = proposal.get("proposal_source")
         if source:
@@ -286,7 +297,11 @@ def _access(events, asks, path):
             continue
         chunk = event["chunk_id"]
         proposal = by_chunk.get(chunk)
-        if not chunk or not proposal or "unjoined_reason" in proposal:
+        if not chunk or not proposal:
+            continue
+        if proposal.get("unjoined_reason") == "overlapping_calls":
+            event["unjoined_reason"] = "overlapping_calls"
+        elif "unjoined_reason" in proposal:
             continue
         for name in ("path", "method", "host", "port", "process"):
             if name in event and name in proposal and event[name] != proposal[name]:
@@ -296,6 +311,11 @@ def _access(events, asks, path):
         if chunk not in links or "unjoined_reason" in event:
             continue
         call, rule, source, time = links[chunk]
+        if event is not proposal and any(
+            c is not call and _active(c, event["time_ms"]) for c in calls
+        ):
+            event["unjoined_reason"] = "overlapping_calls"
+            continue
         if counts[id(call)] == 1 and (event["event"] == "PROPOSED" or event["time_ms"] >= time):
             _link(event, call, rule)
             event["proposal_source"] = source
@@ -312,9 +332,8 @@ def _join(events, calls, job):
         "cd skills/make-card && python3 make_card.py" + args,
     }
     ask = f"python3 -B skills/openshell-request-access/ask_access.py --method GET --path {path}"
-    complete = [c for c in calls if c.get("tool") == "exec" and "end_ms" in c]
-    _access(events, [c for c in complete if c["command"] == ask], path)
-    windows = [c for c in complete if c["command"] in commands]
+    calls = [c for c in calls if c["event"] == "call"]
+    _access(events, calls, ask, path)
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
     for event in events:
         if "unjoined_reason" in event:
@@ -325,7 +344,8 @@ def _join(events, calls, job):
             rule = "window_no_process"
         else:
             continue
-        if call := _window(windows, event["time_ms"]):
+        call = _window(calls, event, event["time_ms"])
+        if call and call["command"] in commands:
             _link(event, call, rule)
 
 
