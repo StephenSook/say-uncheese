@@ -10,7 +10,7 @@ from services.ledger.withdrawn_rules import dns_name
 
 from .gen import openshell_pb2 as api
 from .gen import sandbox_pb2 as sandbox
-from .ledger_adapter import InvalidRule, concrete_binary
+from .ledger_adapter import InvalidRule
 
 PROVIDER_WRITES = {
     "AttachSandboxProvider": api.AttachSandboxProviderRequest,
@@ -113,14 +113,12 @@ def covers(pattern, path):
 def matches(endpoint, rule, binaries=(), *, host=None):
     if host is None:
         host = checked_host(endpoint)
-    # Either unrestricted side intersects the other. Only disjoint concrete
-    # paths prove a miss. Unknown selectors may include the withdrawn binary.
-    if (
-        rule.binary
-        and binaries
-        and all(concrete_binary(b.path) and b.path != rule.binary for b in binaries)
-    ):
-        return False
+    # Binaries never prove a miss. OpenShell may match a binary through the
+    # process ancestor chain (DenialSummary.ancestors), and links can alias one
+    # executable, so a grant to another binary on the withdrawn endpoint is
+    # treated as overlapping. This costs availability only. `binaries` is kept
+    # for callers and future use.
+    del binaries
     # A star may span more DNS labels than OpenShell allows. Overlap is safer
     # than missing a recursive wildcard.
     if not fnmatchcase(rule.host, host):

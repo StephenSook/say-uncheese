@@ -277,7 +277,8 @@ def test_python_withdrawal_blocks_all_binaries(client, state, profiles):
     denied(evaluate(client, update(network())), key)
     rule = network()
     rule.binaries.add(path="/usr/bin/other")
-    assert evaluate(client, update(rule)).allowed
+    # A grant to another binary on the withdrawn endpoint is refused too.
+    denied(evaluate(client, update(rule)), key)
     rule.binaries.add(path=PYTHON)
     denied(evaluate(client, update(rule)), key)
     profile = profiles.profiles[None, "public"]

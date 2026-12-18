@@ -69,7 +69,8 @@ def named(state):
 def test_add_rule_cannot_rely_on_binary(client, named):
     rule = network()
     rule.binaries.add(path="/bin/other")
-    assert evaluate(client, update(rule)).allowed
+    # Another binary never proves a miss (ancestor matching, links), even inline.
+    denied(evaluate(client, update(rule)), named)
     op = api.UpdateConfigRequest(sandbox="helper")
     op.merge_operations.add().add_rule.rule.CopyFrom(rule)
     denied(evaluate(client, op), named)
