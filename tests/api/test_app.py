@@ -17,6 +17,7 @@ import pytest
 from services.api.events import EventLog
 from services.api.session import Sessions
 from tests.api.test_images import PNG
+from tests.api.test_openapi import contract
 
 ROOT = "/v1/workshops"
 ORIGIN = "https://page.invalid:8443"
@@ -329,6 +330,29 @@ def test_cors(app, origin):
     for path, code in [("/health", 200), (base + "/receipt", 401)]:
         headers, _ = call(app, "GET", path, code, HTTP_ORIGIN=origin)
         assert headers.get("Access-Control-Allow-Origin") == (ORIGIN if allowed else None)
+
+
+def test_preflight_contract(app):
+    from services.api.routes import ROUTES
+
+    components = contract()["components"]
+    preflight = components["responses"]["Preflight"]
+    assert "content" not in preflight
+    for route in ROUTES:
+        path = route.path.format(id="x" * 16, card="one")
+        headers, _ = call(app, "OPTIONS", path, 204, HTTP_ORIGIN=ORIGIN)
+        assert preflight["headers"].keys() == headers.keys()
+        dynamic = {
+            "Access-Control-Allow-Origin": ORIGIN,
+            "Access-Control-Allow-Methods": route.method,
+        }
+        for name, header in preflight["headers"].items():
+            if "$ref" in header:
+                header = components["headers"][header["$ref"].split("/")[-1]]
+            schema = header["schema"]
+            assert schema["type"] == "string"
+            assert headers[name] == (dynamic[name] if name in dynamic else schema["const"])
+        call(app, "OPTIONS", path, 403, HTTP_ORIGIN="https://foreign.invalid")
 
 
 @pytest.mark.parametrize(

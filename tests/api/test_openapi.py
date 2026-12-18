@@ -25,8 +25,27 @@ def test_exact_operations():
         if method not in {"parameters", "description", "summary", "servers"}
     }
     expected = {(route.method, route.path) for route in ROUTES}
-    assert actual == expected
     assert len(expected) == len(ROUTES) > 0
+    expected.update(("OPTIONS", route.path) for route in ROUTES)
+    assert actual == expected
+
+
+def test_preflight_operations():
+    paths = contract()["paths"]
+    for route in ROUTES:
+        item = paths[route.path]
+        primary = item[route.method.lower()]
+        options = item["options"]
+        assert options["operationId"] == primary["operationId"] + "Preflight"
+        assert options["summary"] == "Answer a CORS preflight"
+        assert options["security"] == []
+        assert options.get("parameters", []) == [
+            p for p in primary.get("parameters", []) if p["in"] == "path"
+        ]
+        assert options["responses"] == {
+            "204": {"$ref": "#/components/responses/Preflight"},
+            "403": {"$ref": "#/components/responses/Error403"},
+        }
 
 
 def test_operation_contracts():

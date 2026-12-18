@@ -70,6 +70,19 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "createPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/v1/workshops/{id}/picture": {
@@ -157,6 +170,32 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "picturePreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
           }
         }
       }
@@ -248,6 +287,32 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "grantPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/v1/workshops/{id}/takeback": {
@@ -335,6 +400,32 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "take_backPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
           }
         }
       }
@@ -428,6 +519,32 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "eventsPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/v1/workshops/{id}/cards/{card}": {
@@ -505,6 +622,43 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "cardPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          },
+          {
+            "name": "card",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/v1/workshops/{id}/receipt": {
@@ -570,6 +724,32 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "receiptPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/health": {
@@ -607,6 +787,19 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "healthPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
           }
         }
       }
@@ -651,6 +844,19 @@
             "$ref": "#/components/responses/Error503"
           }
         }
+      },
+      "options": {
+        "operationId": "statusPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
       }
     },
     "/numbers.json": {
@@ -691,6 +897,19 @@
           },
           "503": {
             "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "numbersPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
           }
         }
       }
@@ -1057,6 +1276,46 @@
             "schema": {
               "$ref": "#/components/schemas/Error"
             }
+          }
+        }
+      },
+      "Preflight": {
+        "description": "Allow the configured page origin to call this path.",
+        "headers": {
+          "Access-Control-Allow-Origin": {
+            "description": "The configured page origin.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Access-Control-Allow-Methods": {
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Access-Control-Allow-Headers": {
+            "schema": {
+              "type": "string",
+              "const": "Authorization, Content-Type"
+            }
+          },
+          "Access-Control-Max-Age": {
+            "schema": {
+              "type": "string",
+              "const": "600"
+            }
+          },
+          "Vary": {
+            "schema": {
+              "type": "string",
+              "const": "Origin"
+            }
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Private"
+          },
+          "X-Content-Type-Options": {
+            "$ref": "#/components/headers/NoSniff"
           }
         }
       }
