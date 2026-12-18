@@ -28,6 +28,7 @@ def test_worker_killed_then_restarted(tmp_path, point, state, authorized):
     root = Path(__file__).resolve().parents[2]
     worker = [sys.executable, "-B", "-m", "tests.ledger.worker", str(path)]
     with closing(Ledger(path)) as owner:
+        owner.pin_recipe("family", A, '{"template":"clean"}')
         owner.grant(A)
         before = owner.grant(B)
         old = owner.queue("family", [A, B], before)

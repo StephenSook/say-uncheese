@@ -4,12 +4,14 @@ from hashlib import sha256
 import pytest
 
 from services.ledger.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows, verify_draw
 
 
 @pytest.fixture
 def ledger(tmp_path):
-    with closing(Ledger(tmp_path / "work.sqlite")) as workshop:
+    with closing(Ledger(tmp_path / "work.sqlite", verify_release=verify_draw)) as workshop:
+        workshop.pin_recipe("same", A, '{"template":"clean"}')
+        workshop.pin_recipe("family", B, '{"template":"clean"}')
         workshop.grant(A)
         yield workshop
 
@@ -21,7 +23,7 @@ def release(ledger, version, *, legacy=False):
         legacy_send(ledger, version)
     else:
         fence = ledger.authorize(version, ledger.revision)
-        ledger.send(version, fence, host_checked_digest=ledger.version_digest(version))
+        ledger.send(version, fence)
 
 
 def test_persisted_pairs_and_checked_releases(ledger, tmp_path):

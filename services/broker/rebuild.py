@@ -57,23 +57,13 @@ def _rebuild(ledger, job, asset, renderer, expected_revision):
     recipe = _recipe(ledger, job.card, asset)
     version = job.version
     if job.stage == "render":
-        digest = None
-
-        def clean(_inputs):
-            nonlocal digest
-            data = _verified(recipe, renderer(deepcopy(recipe)), asset)
-            digest = cards.digest(data)
-            return data
-
-        ledger.render(version, clean)
+        ledger.render(version, lambda _: _verified(recipe, renderer(deepcopy(recipe)), asset))
     else:
-        digest = ledger.check_staged(
-            version, job.stage, lambda data: _verified(recipe, data, asset)
-        )
+        ledger.check_staged(version, job.stage, lambda data: _verified(recipe, data, asset))
     if job.stage != "deliver":
         ledger.collect(version)
     fence = ledger.authorize(version, expected_revision)
-    ledger.send(version, fence, host_checked_digest=digest)
+    ledger.send(version, fence)
 
 
 def _failed(ledger, version):

@@ -2,6 +2,8 @@
 
 from collections import Counter
 
+RELEASE_PROTOCOL = "host-render-v2"
+
 
 def _replacements(db, rev):
     # Count retired jobs separately. A missing replacement must fail the receipt.

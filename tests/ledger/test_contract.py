@@ -3,12 +3,13 @@ from contextlib import closing
 import pytest
 
 from services.ledger.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, ready, rows
+from tests.ledger.helpers import A, B, draw, ready, rows, verify_draw
 
 
 @pytest.fixture
 def ledger(tmp_path):
-    with closing(Ledger(tmp_path / "work.sqlite")) as workshop:
+    with closing(Ledger(tmp_path / "work.sqlite", verify_release=verify_draw)) as workshop:
+        workshop.pin_recipe("family", A, '{"template":"clean"}')
         workshop.grant(A)
         yield workshop
 
@@ -80,7 +81,7 @@ def test_card_states_follow_rebuild_and_keep_prior_releases(ledger):
     assert ledger.card_state(old) == ledger.card_state(new) == "rebuilt"
     ledger.collect(new)
     fence = ledger.authorize(new, ledger.revision)
-    ledger.send(new, fence, host_checked_digest=ledger.version_digest(new))
+    ledger.send(new, fence)
     assert ledger.card_state(old) == "rebuilt"
     assert ledger.card_state(new) == "already_sent"
 

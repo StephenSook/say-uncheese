@@ -4,7 +4,7 @@ import sys
 from contextlib import closing
 
 from services.ledger.ledger import Denied, Fence, Ledger
-from tests.ledger.helpers import A, B, draw, rows
+from tests.ledger.helpers import A, B, draw, rows, verify_draw
 
 
 def pause():
@@ -64,7 +64,7 @@ def recover(ledger, old):
     ledger.render(new, draw)
     ledger.collect(new)
     fence = ledger.authorize(new, ledger.revision)
-    assert ledger.send(new, fence, host_checked_digest=ledger.version_digest(new)) == draw((B,))
+    assert ledger.send(new, fence) == draw((B,))
     assert ledger.sent_versions(A) == []
     assert ledger.sent_versions(B) == [new]
     print("recovered")
@@ -72,7 +72,7 @@ def recover(ledger, old):
 
 if __name__ == "__main__":
     path, mode, version = sys.argv[1:]
-    with closing(Ledger(path)) as db:
+    with closing(Ledger(path, verify_release=verify_draw)) as db:
         if mode == "recover":
             recover(db, int(version))
         else:

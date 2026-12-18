@@ -4,8 +4,10 @@ send() provides at-most-once delivery. The release transaction clears the bytes.
 A crash between commit and return loses that delivery. A retry cannot send it twice.
 """
 
+import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -54,8 +56,20 @@ def _version_id(value):
         raise ValueError("version_id must be a plain int")
 
 
+def _host_render(recipe, staged, asset):
+    from services.renderer_py import render, verify
+
+    verdict = verify.verify(staged, render.manifest(recipe, staged), [asset])
+    if not verdict.ok:
+        raise Denied(verdict.check)
+    if verdict.release_png != render.render(recipe):
+        raise Denied("Clean reference changed")
+    return verdict.release_png
+
+
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, verify_release: Callable[[dict, bytes], bytes] | None = None):
+        self._verify_release = verify_release
         if not path or str(path) == ":memory:":
             raise ValueError("Expected a private workshop file")
         try:
@@ -356,7 +370,7 @@ class Ledger:
     @staticmethod
     def _verified(row):
         data, digest, _ = row
-        if not data or sha256(data).hexdigest() != digest:
+        if not isinstance(data, bytes) or not data or sha256(data).hexdigest() != digest:
             raise Denied("Card digest mismatch")
         return data
 
@@ -401,34 +415,59 @@ class Ledger:
             is not None
         )
 
-    def send(self, version_id, fence: Fence, *, host_checked_digest=None) -> bytes:
-        """Commit local release once. Return bytes only after the commit.
+    def _replacement_digest(self, version_id) -> str | None:
+        """Verify outside the writer lock. Only originals need no recipe."""
+        row = self.db.execute(
+            """SELECT e.asset,r.recipe FROM versions v
+               LEFT JOIN events e ON e.revision=v.withdrawal_revision AND e.kind='withdraw'
+               LEFT JOIN clean_recipes r ON r.card=v.card AND r.asset=e.asset
+               WHERE v.id=? AND v.replaces IS NOT NULL""",
+            (version_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        asset, saved = row
+        if saved is None:
+            raise Denied("Missing clean recipe")
 
-        Only services/broker/rebuild.py may pass host_checked_digest, after it
-        renders the pinned recipe on the host and checks the pixels. The ledger
-        only checks that this value equals the stored digest.
-        """
+        def verify(staged):
+            try:
+                recipe = json.loads(saved)
+                if not isinstance(recipe, dict):
+                    raise Denied("Invalid clean recipe")
+                if self._verify_release is None:
+                    return _host_render(recipe, staged, asset)
+                return self._verify_release(recipe, staged)
+            except Denied:
+                raise
+            except Exception as exc:
+                raise Denied("Release verification failed") from exc
+
+        return self.check_staged(version_id, "deliver", verify)
+
+    def send(self, version_id, fence: Fence) -> bytes:
+        """Commit local release once. Return bytes only after the commit."""
         _version_id(version_id)
         _version_id(fence.version_id)
         if fence.version_id != version_id:
             raise Denied("Fence belongs to another version")
+        checked_digest = self._replacement_digest(version_id)
         with self._write():
             self._expect(fence.revision)
             if not self._authorized(fence):
                 raise Denied("No authorization for this version and revision")
             row = self._check(version_id, "deliver")
             _, digest, replaces = row
-            matched = type(host_checked_digest) is str and host_checked_digest == digest
-            if replaces is not None and not matched:
-                raise Denied("Unverified replacement")
-            if host_checked_digest is not None and not matched:
-                raise Denied("Card digest mismatch")
             data = self._verified(row)
+            if replaces is not None and checked_digest != digest:
+                raise Denied("Replacement digest changed")
+            checked = replaces is not None
             self.db.execute(
-                "UPDATE versions SET state='sent',candidate=NULL,release_check=? WHERE id=?",
-                (1 if replaces is not None else None, version_id),
+                """UPDATE versions SET state='sent',candidate=NULL,
+                   release_check=?,release_protocol=? WHERE id=?""",
+                (1 if checked else None, receipt.RELEASE_PROTOCOL if checked else None, version_id),
             )
-            if replaces is not None:
+            if checked:
                 self.db.execute("DELETE FROM failed_builds WHERE version_id=?", (version_id,))
             seq = self._record(version_id, "send", fence.revision)
             self.db.execute(
@@ -454,11 +493,11 @@ class Ledger:
                    UNION ALL
                    SELECT v.id FROM versions v JOIN chain ON v.replaces=chain.id
                )
-               SELECT v.id, v.state, v.replaces, v.release_check,
+               SELECT v.id, v.state, v.replaces, v.release_check=1 AND v.release_protocol=?,
                       EXISTS(SELECT 1 FROM dependencies WHERE version=v.id)
                FROM chain JOIN versions v ON v.id=chain.id
                WHERE v.state != 'superseded'""",
-            (version_id,),
+            (version_id, receipt.RELEASE_PROTOCOL),
         ).fetchone()
 
     def release_state(self, version_id) -> str:
@@ -504,7 +543,7 @@ class Ledger:
         """Read one receipt. F aliases failed, excluding pending work.
 
         S counts prior sends that cannot be recalled. Only replacements enter N.
-        K counts checked successes, so K + failed + pending must equal N.
+        K counts checked successes. K + failed + pending + unverified must equal N.
         """
         rev = withdrawal_revision
         if type(rev) is not int:

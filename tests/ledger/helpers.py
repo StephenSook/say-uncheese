@@ -11,6 +11,12 @@ def draw(inputs):
     return b"winter" + b"".join(bytes.fromhex(asset) for asset in inputs)
 
 
+def verify_draw(recipe, staged):
+    """Stand in for the host renderer in synthetic ledger tests."""
+    assert recipe == {"template": "clean"}
+    return staged
+
+
 def ready(ledger, inputs=(A,), card="family"):
     version = ledger.queue(card, inputs, ledger.revision)
     ledger.render(version, draw)
@@ -52,7 +58,8 @@ def legacy_workshop(path):
 
 def legacy_send(ledger, version):
     """Recreate a replacement sent before the ledger recorded checks atomically."""
-    fence = ledger.authorize(version, ledger.revision)
-    digest = sha256(draw(ledger.manifest(version))).hexdigest()
-    ledger.send(version, fence, host_checked_digest=digest)
-    ledger.db.execute("UPDATE versions SET release_check=NULL WHERE id=?", (version,))
+    ledger.authorize(version, ledger.revision)
+    ledger.db.execute("UPDATE versions SET state='sent',candidate=NULL WHERE id=?", (version,))
+    ledger.db.execute(
+        "INSERT INTO events(version,kind,revision) VALUES(?,'send',?)", (version, ledger.revision)
+    )

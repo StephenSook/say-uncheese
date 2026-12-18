@@ -10,7 +10,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from services.ledger.ledger import Denied, Fence, Ledger
-from tests.ledger.helpers import A, B, draw, rows
+from tests.ledger.helpers import A, B, draw, rows, verify_draw
 
 
 class Model:
@@ -119,8 +119,7 @@ class Model:
                 with pytest.raises(Denied):
                     self.db.send(v, fence or Fence(v, self.rev))
                 return
-            digest = self.db.version_digest(v) if v in self.replaced.values() else None
-            assert self.db.send(v, fence, host_checked_digest=digest) == draw(sorted(inputs))
+            assert self.db.send(v, fence) == draw(sorted(inputs))
             self.stage[v] = "sent"
             self.releases.append((v, "send", self.rev))
 
@@ -184,9 +183,14 @@ stages = {"render": "render", "collect": "collect", "authorize": "deliver", "sen
 @settings(max_examples=200, deadline=None, derandomize=True)
 @given(st.lists(st.tuples(st.sampled_from(actions), st.integers(0, 255)), min_size=48, max_size=48))
 def test_interleavings(schedule):
-    with TemporaryDirectory() as tmp, closing(Ledger(Path(tmp) / "run.sqlite")) as ledger:
+    with (
+        TemporaryDirectory() as tmp,
+        closing(Ledger(Path(tmp) / "run.sqlite", verify_release=verify_draw)) as ledger,
+    ):
         model = Model(ledger)
         for photo in (A, B):
+            for i in range(10):
+                ledger.pin_recipe(str(i), photo, '{"template":"clean"}')
             model.consent("grant", photo)
         for i in range(10):
             v = model.queue(str(i), ({A}, {B}, {A, B})[i % 3])

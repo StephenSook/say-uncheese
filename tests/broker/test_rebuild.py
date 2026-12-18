@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 from services.broker.rebuild import prepare_card, queue_card, rebuild_after
-from services.ledger import Denied, Ledger
+from services.ledger import Denied, Fence, Ledger
 from services.renderer_py import render as cards
 from services.renderer_py import verify as gate
 from tests.ledger.helpers import A, B, draw, legacy_send, rows
@@ -40,16 +40,46 @@ def receipt(db, rev, result, passed, failed):
     }
 
 
-def test_rebuild_uses_public_ledger_and_checked_host_digest(ledger):
+def test_rebuild_sends_only_version_and_fence(ledger):
     api = Mock(spec_set=Ledger, wraps=ledger)
     prepare_card(api, "card", A, "globe-v1")
     queue_card(api, "card", A, ledger.grant(A))
     batch = ledger.take_back(A)
     api.revision = batch.revision
     receipt(ledger, batch.revision, rebuild_after(api, A, batch.revision), 1, 0)
-    png = cards.render(cards.approved_recipe("globe-v1"))
-    assert api.send.call_args.kwargs == {"host_checked_digest": cards.digest(png)}
+    [version] = batch.replacements
+    api.send.assert_called_once_with(version, Fence(version, batch.revision))
     api.record_release_check.assert_not_called()
+
+
+def test_default_send_verifies_real_render_and_marks_protocol(ledger, monkeypatch):
+    _, new, rev = withdraw(ledger)
+    recipe = cards.approved_recipe("globe-v1")
+    png = cards.render(recipe)
+    ledger.render(new, lambda _: png)
+    ledger.collect(new)
+    verify = Mock(wraps=gate.verify)
+    monkeypatch.setattr(gate, "verify", verify)
+    assert ledger.send(new, ledger.authorize(new, rev)) == png
+    verify.assert_called_once_with(png, cards.manifest(recipe, png), [A])
+    assert rows(ledger, "SELECT release_check,release_protocol FROM versions WHERE id=?", new) == [
+        (1, "host-render-v2")
+    ]
+
+
+def test_default_send_requires_fresh_render(ledger, monkeypatch):
+    _, new, rev = withdraw(ledger)
+    recipe = cards.approved_recipe("globe-v1")
+    png = cards.render(recipe)
+    assert gate.verify(png, cards.manifest(recipe, png), [A]).ok
+    ledger.render(new, lambda _: png)
+    ledger.collect(new)
+    fence = ledger.authorize(new, rev)
+    monkeypatch.setattr(cards, "render", lambda _: b"changed")
+    with pytest.raises(Denied, match="Clean reference changed"):
+        ledger.send(new, fence)
+    assert ledger.releases() == []
+    assert ledger.accounting(A, rev)["rows"][0]["release_check"] is None
 
 
 def test_restore_still_allows_the_clean_replacement_for_the_old_withdrawal(ledger):
@@ -240,13 +270,22 @@ def test_fresh_render_required_before_authorization(ledger, stage, monkeypatch):
     assert ledger.releases() == []
 
 
-def test_only_host_encoding_is_released(ledger):
+@pytest.mark.parametrize("direct", [False, True])
+def test_only_host_encoding_is_released(ledger, direct):
     _, new, rev = withdraw(ledger)
     png = cards.render(cards.approved_recipe("globe-v1"))
     out = BytesIO()
     with Image.open(BytesIO(png)) as image:
         image.save(out, format="PNG", compress_level=1)
     assert out.getvalue() != png
+    if direct:
+        ledger.render(new, lambda _: out.getvalue())
+        ledger.collect(new)
+        fence = ledger.authorize(new, rev)
+        with pytest.raises(Denied, match="host encoding"):
+            ledger.send(new, fence)
+        assert ledger.releases() == []
+        return
     receipt(ledger, rev, rebuild_after(ledger, A, rev, lambda _: out.getvalue()), 1, 0)
     assert ledger.version_digest(new) == cards.digest(png)
 
