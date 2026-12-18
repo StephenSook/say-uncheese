@@ -1,5 +1,6 @@
 package app.sayuncheese.android.api
 
+import app.sayuncheese.android.ui.Words
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -16,7 +17,7 @@ import java.time.OffsetDateTime
 @Serializable data class Picture(@SerialName("asset_id") val assetId: String)
 @Serializable data class Approval(val approved: Boolean)
 @Serializable data class Takeback(val revision: Long? = null, val status: String)
-@Serializable data class Problem(val error: String, val fix: String = "Try again")
+@Serializable data class Problem(val error: String, val fix: String = Words.common.retry)
 @Serializable data class Card(val card: String, val state: String)
 
 // Preserve invalid counters so the receipt can reject the whole equation.
