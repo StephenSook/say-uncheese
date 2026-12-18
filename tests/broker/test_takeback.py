@@ -393,6 +393,14 @@ def test_push_returns_the_loaded_version(tmp_path):
     ]
 
 
+def test_push_accepts_the_confirmation_on_stderr(tmp_path):
+    # OpenShell 0.1.12 writes both lines to stderr and nothing to stdout (OS04 live run,
+    # 2026-12-18; the SP02 capture had joined the two streams).
+    gw = FakeGateway("")
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", SET_OUTPUT)
+    assert tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml") == 2
+
+
 def test_push_without_a_loaded_line_is_an_error(tmp_path):
     gw = FakeGateway("\u2713 Policy version 2 submitted (hash: edceea09edc6)\n")
     with pytest.raises(subprocess.CalledProcessError):
@@ -654,10 +662,14 @@ def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
         ("Expected Policy version 7 loaded but timed out\n", ""),
         ("Policy version 7 ", "loaded (active version: 7)"),
         ("\u2713 Policy version 7 loaded (active version: 6)\n", ""),
-        ("", SET_OUTPUT),
+        ("", "Expected Policy version 7 loaded but timed out\n"),
+        ("", "\u2713 Policy version 7 loaded (active version: 6)\n"),
+        ("Error: wanted 'Policy version 7 loaded (active version: 7)' first\n", ""),
+        ("", "Error: wanted 'Policy version 7 loaded (active version: 7)' first\n"),
+        ("loaded (active version: 7)\n", "Policy version 7 \n"),
     ],
 )
-def test_push_accepts_only_a_whole_loaded_line_on_stdout(tmp_path, stdout, stderr):
+def test_push_accepts_only_a_whole_loaded_line(tmp_path, stdout, stderr):
     gw = FakeGateway(stdout)
     gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout, stderr)
     with pytest.raises(subprocess.CalledProcessError):
