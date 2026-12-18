@@ -23,3 +23,13 @@ enum HoldState {
         confirm()
     }
 }
+
+extension HoldState {
+    static func offersConfirm(after elapsed: Double) -> Bool { elapsed < WebTiming.tapLimit }
+    static func canAccept(after elapsed: Double) -> Bool { elapsed < WebTiming.confirmWindow }
+
+    static func ring(_ elapsed: Double, reduced: Bool) -> Double {
+        let fraction = min(1, max(0, elapsed / Tokens.Duration.holdConfirm))
+        return reduced ? (fraction * 4).rounded(.down) / 4 : fraction
+    }
+}
