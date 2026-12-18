@@ -303,7 +303,7 @@ def guarded(folder, *lines, boxes=(), decision=DECISION, request=REQUEST):
 
 
 def grant(records):
-    return facts.regrant(records, sandbox=BOX, since_ms=SINCE)
+    return facts.regrant(records, sandbox=BOX, host=HOST, since_ms=SINCE)
 
 
 def test_refusal_requires_joined_gateway_record(tmp_path):
@@ -315,7 +315,8 @@ def test_refusal_requires_joined_gateway_record(tmp_path):
     assert guard["gateway_ocsf_source"] == request["source"]
     assert guard["request_id"] == request["request_id"]
     assert (
-        facts.regrant(records, sandbox=BOX, since_ms=guard["time_ms"]).status == "could_not_check"
+        facts.regrant(records, sandbox=BOX, host=HOST, since_ms=guard["time_ms"]).status
+        == "could_not_check"
     )
     for key in ("joined", "request_id", "gateway_ocsf_source"):
         broken = [r | {key: None} if r == guard else r for r in records]
@@ -438,6 +439,7 @@ def examples(tmp_path_factory):
         decision=DECISION | {"sandbox": "box-b"},
     )
     noise = [r for r in other if r["layer"].startswith("openshell") or r.get("sandbox") == "box-b"]
+    noise.extend(r | {"helper_id": "helper-b"} for r in base if r["layer"].startswith("openshell"))
     # Keep the end of the window even when the sample drops other records.
     boundaries = attempt(
         folder, at(OTHER_LOAD, LOAD_MS + 1), at(OTHER_LOAD, LOAD_MS + 3), at(STALE, LOAD_MS + 4)
@@ -464,10 +466,15 @@ def test_unrelated_record_never_upgrades(examples, data):
     bases, noise, early, end, late = examples
     base = data.draw(st.sampled_from(bases))
     records = [r for r in base if data.draw(st.booleans())] + [end]
-    time = data.draw(st.integers(0, SINCE + 5))
+    time = data.draw(st.one_of(st.integers(0, SINCE + 5), st.integers(SINCE + 2, SINCE + 5)))
+    # A missing post-guard load could be supplied by a real load before the retry.
+    # Add a second one inside that window only if the first is still present.
+    extra_load = end | {"time_ms": SINCE + 5}
+    if any(r["event"] == "LOADED" and r["time_ms"] == SINCE + 4 for r in records):
+        extra_load["time_ms"] = SINCE + 3
     index = data.draw(st.integers(0, len(records)))
     before = ranks(records)
-    for extra in [early, late, *(r | {"time_ms": time} for r in noise)]:
+    for extra in [early, late, extra_load, *(r | {"time_ms": time} for r in noise)]:
         more = [*records[:index], extra, *records[index:]]
         for old, new in zip(before, ranks(more), strict=True):
             assert new <= old, extra
@@ -724,3 +731,26 @@ def test_idle_uses_first_load_clock(tmp_path):
     records = mirrored(tmp_path, CONFIG_LOAD, at(LOAD, LOAD_MS - 1), at(STALE, LOAD_MS - 1))
     assert facts.cut(records, **IDLE).status == "not_cut"
     assert facts.cut(records, **CUT).status == "not_cut"
+
+
+def test_regrant_cannot_infer_host_from_two_gets(tmp_path):
+    other = ALLOW.replace(HOST, "other.example.test")
+    records = guarded(
+        tmp_path,
+        other,
+        at(OTHER_LOAD, SINCE + 4),
+        at(other, SINCE + 5),
+        decision=DECISION | {"decision": "allow", "sandbox": BOX},
+        request=REQUEST | {"status": "Success", "status_detail": ""},
+    )
+    assert grant(records).status == "could_not_check"
+    result = facts.regrant(records, sandbox=BOX, host="other.example.test", since_ms=SINCE)
+    assert result.status == "allowed"
+
+
+@pytest.mark.parametrize("field", ["previous", "allow", "load"])
+def test_regrant_needs_same_helper(examples, field):
+    (_, records), *_ = examples
+    row = grant(records).evidence[field]
+    changed = [r | {"helper_id": "helper-b"} if r is row else r for r in records]
+    assert grant(changed).status == "could_not_check"

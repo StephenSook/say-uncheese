@@ -248,11 +248,11 @@ def _refusal(records, guard):
 
 
 def _allowed(records, job, evidence):
-    """The job gives the path. An earlier GET identifies its picture host."""
+    """Require picture reads on the trusted host before the write and after the load."""
     guard = evidence["guard"]
     if guard.get("gateway_status", "Success") != "Success":
         return Fact("could_not_check", evidence | {"reason": "gateway did not apply the write"})
-    if not job:
+    if not job or not job.get("helper_id"):
         return Fact("could_not_check", evidence | {"reason": "missing picture job"})
     loads = [r for r in _loads(records, job.get("helper_id")) if _first(r) > guard["time_ms"]]
     if not loads:
@@ -266,15 +266,15 @@ def _allowed(records, job, evidence):
         and r["event"] == "allow"
         and r["method"] == "GET"
         and r["path"] == job["picture_path"]
-        and r["host"]
+        and r["host"] == evidence["host"].lower()
+        and r.get("helper_id", job["helper_id"]) == job["helper_id"]
         and "unjoined_reason" not in r
     ]
-    earlier = {r["host"]: r for r in gets if _last(r) < guard["time_ms"]}
-    if len(earlier) == 1 and len(loads) == 1 and "unjoined_reason" not in load:
-        for row in gets:
-            if _first(row) > _last(load) and row["host"] in earlier:
-                evidence.update(job=job, previous=earlier[row["host"]], allow=row)
-                return Fact("allowed", evidence)
+    earlier = next((r for r in gets if _last(r) < guard["time_ms"]), None)
+    later = next((r for r in gets if _first(r) > _last(load)), None)
+    if earlier and later and len(loads) == 1 and "unjoined_reason" not in load:
+        evidence.update(job=job, previous=earlier, allow=later)
+        return Fact("allowed", evidence)
     return Fact("could_not_check", evidence | {"reason": "load does not prove a picture grant"})
 
 
@@ -286,10 +286,10 @@ def _bound(row, job, sandbox):
     return not job or row.get("picture_path") == job["picture_path"]
 
 
-def regrant(records, *, sandbox, since_ms) -> Fact:
+def regrant(records, *, sandbox, host, since_ms) -> Fact:
     """Decisions without a sandbox need the broker's own binding for this attempt."""
-    job = next((r for r in records if r["layer"] == "app" and r["event"] == "job"), None)
-    evidence = {"sandbox": sandbox, "since_ms": since_ms}
+    job = _job(records)
+    evidence = {"sandbox": sandbox, "host": host, "since_ms": since_ms}
     attempts = [
         r
         for r in records
