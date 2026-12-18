@@ -291,7 +291,13 @@ def test_broker_scope_and_incomplete_rebuild(service, env):
     [failed] = [e["data"] for e in events if e["name"] == "card.not_rebuilt"]
     assert failed["reason"] == "unverified"
     cards = {item["card"]: item for item in receipt["cards"]}
-    assert cards[failed["card"]] == dict(**failed, state="not_rebuilt")
+    assert cards[failed["card"]] == dict(
+        card=failed["card"], reason="unverified", state="not_rebuilt"
+    )
+    # The event names the original card too, so a page can mark the card the visitor saw.
+    assert cards[failed["replaces"]] == dict(
+        card=failed["replaces"], reason="unverified", state="not_rebuilt"
+    )
     with pytest.raises(UnknownCard):
         service.card("one", failed["card"])
     assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
@@ -1048,6 +1054,176 @@ def test_close_records_unfinished_teardown_for_restart(service, env, tmp_path):
     assert recovered.calls.count(("teardown",)) == 1
 
 
+def crash_copy(service, tmp_path):
+    """Copy the disk as a hard crash leaves it: no retire, no close, no teardown."""
+    import shutil
+
+    snapshot = tmp_path.parent / (tmp_path.name + "-crash")
+    shutil.copytree(tmp_path, snapshot)
+    return replace(service.config, origin_root=snapshot, evidence_root=snapshot / "evidence")
+
+
+def test_a_crash_after_storing_the_picture_removes_it_on_restart(service, env, tmp_path):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    stored = PictureApp(config.origin_root)._path(asset)
+    assert stored.read_bytes() == PNG
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert not stored.exists()
+        assert stored.with_suffix(".gone").exists()
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+    assert recovered.calls == [("create", "one"), ("teardown",)]
+
+
+@pytest.mark.parametrize("origin", [7, "../x", "short", "-" + "a" * 30])
+def test_a_teardown_record_with_a_bad_origin_is_refused(service, env, tmp_path, origin):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    [record] = config.evidence_root.glob("tmp*/teardown.json")
+    record.write_text(json.dumps(json.loads(record.read_text()) | {"origin": origin}))
+    with pytest.raises(ValueError, match="Invalid teardown record"):
+        Workshops(config, env.factory)
+
+
+def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_path):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    result = service.take_back("one")
+    assert result["status"] == "complete"
+    config = crash_copy(service, tmp_path)
+    [record] = config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["keep_ledger"] is True
+    ledger = record.parent / "ledger.db"
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+    assert ledger.is_file() and not record.exists()
+    with closing(Ledger(ledger)) as kept:
+        assert kept.accounting(DIGEST, result["revision"])["N"] == 0
+
+
+def test_the_record_exists_before_the_picture_is_stored(service, monkeypatch):
+    service.create("one", None)
+    real_put = service.origin.put
+
+    def put(asset, data):
+        [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+        assert json.loads(record.read_text())["origin"] == asset
+        real_put(asset, data)
+
+    monkeypatch.setattr(service.origin, "put", put)
+    service.put_picture("one", PNG)
+
+
+def test_a_crash_mid_upload_leaves_no_partial_picture_after_restart(service, env, tmp_path):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    stored = PictureApp(config.origin_root)._path(asset)
+    stored.unlink()
+    partial = stored.with_suffix(".part")
+    partial.write_bytes(PNG[:10])
+    with closing(Workshops(config, replace(env, calls=[], stopped=Event()).factory)):
+        assert not partial.exists() and not stored.exists()
+        assert stored.with_suffix(".gone").exists()
+
+
+def test_a_restart_tolerates_a_missing_origin_folder(service, env, tmp_path):
+    import shutil
+
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    shutil.rmtree(PictureApp(config.origin_root).directory)
+    with closing(Workshops(config, replace(env, calls=[], stopped=Event()).factory)):
+        assert PictureApp(config.origin_root)._path(asset).with_suffix(".gone").exists()
+
+
+def test_a_retry_first_removes_the_failed_upload(service, monkeypatch):
+    from services.workshop import service as module
+
+    service.create("one", None)
+    real_put, real_withdraw = service.origin.put, module._withdraw_origin
+    first = []
+
+    def put_then_fail(asset, data):
+        first.append(asset)
+        real_put(asset, data)
+        raise OSError("disk went away")
+
+    failures = [OSError("still busy")]
+
+    def withdraw_fails_once(root, asset):
+        if failures:
+            raise failures.pop()
+        real_withdraw(root, asset)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.origin, "put", put_then_fail)
+        patch.setattr(module, "_withdraw_origin", withdraw_fails_once)
+        with pytest.raises(OSError):
+            service.put_picture("one", PNG)
+    [failed] = first
+    assert service.origin._path(failed).exists()
+    second = service.put_picture("one", PNG)
+    assert second != failed
+    assert not service.origin._path(failed).exists()
+    assert service.origin._path(failed).with_suffix(".gone").exists()
+    [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["origin"] == second
+
+
+def test_a_failed_record_write_leaves_no_pending_id(service, monkeypatch):
+    from services.workshop.service import _Workshop
+
+    service.create("one", None)
+    real_save = _Workshop.save_teardown
+    with monkeypatch.context() as patch:
+
+        def fail(room, *args, **kwargs):
+            raise OSError("no space")
+
+        patch.setattr(_Workshop, "save_teardown", fail)
+        with pytest.raises(OSError):
+            service.put_picture("one", PNG)
+    folder = service.origin.directory
+    assert not folder.exists() or list(folder.iterdir()) == []
+    asset = service.put_picture("one", PNG)
+    [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["origin"] == asset
+    assert _Workshop.save_teardown is real_save
+
+
+def test_a_failed_completion_record_publishes_nothing(service, env, monkeypatch):
+    from services.workshop.service import _Workshop
+
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    real_save = _Workshop.save_teardown
+
+    def fail_when_keeping(room, *args, **kwargs):
+        if kwargs.get("keep"):
+            raise OSError("no space")
+        return real_save(room, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Workshop, "save_teardown", fail_when_keeping)
+        with pytest.raises(OSError):
+            service.take_back("one")
+    assert "takeback" not in service.receipt("one")
+    assert service.numbers()["takebacks_completed"] == 0
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    assert "receipt.ready" not in names and "takeback.committed" not in names
+    assert service.take_back("one")["status"] == "complete"
+
+
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
     from pathlib import Path
 
@@ -1143,6 +1319,35 @@ def test_receipt_requires_verified_replacements(service, env, status):
             assert cards[card] == dict(card=card, state="not_rebuilt", reason=status)
             with pytest.raises(UnknownCard):
                 service.card("one", card)
+
+
+def test_matching_bytes_without_a_passed_release_check_are_not_rebuilt(service, env):
+    from services.workshop.environment import RebuildOutcome
+
+    data = b"looks-clean"
+
+    def staged(asset, revision):
+        results = []
+        with closing(Ledger(env.path)) as ledger:
+            for job in ledger.pending():
+                ledger.render(job.version, lambda _: data)
+                ledger.collect(job.version)
+                assert ledger.version_digest(job.version) == sha256(data).hexdigest()
+                results.append(RebuildOutcome(job.version, job.replaces, data, None))
+        return results
+
+    ready(service)
+    env.rebuild = staged
+    env.status = "incomplete"
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["K"] == 0 and receipt["pending"] == receipt["N"] > 0
+    cards = {item["card"]: item for item in receipt["cards"]}
+    for row in receipt["rows"]:
+        card = f"c{row['replacement_version_id']}"
+        assert cards[card] == dict(card=card, state="not_rebuilt", reason="pending")
+        with pytest.raises(UnknownCard):
+            service.card("one", card)
 
 
 @pytest.mark.parametrize("interrupt", ["first", "all"])

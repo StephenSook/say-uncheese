@@ -1,0 +1,220 @@
+{
+  "withhold": {
+    "arm": "withhold",
+    "job_id": "os04-withhold-10069-0",
+    "helper_id": "helper-withhold-0",
+    "attempt": "evidence/attempts/20261218T194134296259Z-os04-withhold-10069-0",
+    "sandbox": "scripted-os04w0",
+    "pace": {
+      "chunk_size": 2048,
+      "delay": 0.5,
+      "max_transfer_seconds": 20.0
+    },
+    "picture_before": {
+      "requests": 1,
+      "bytes_sent": 8192,
+      "completed": 0,
+      "closed_client": 0,
+      "closed_server": 0,
+      "closed_first": "none"
+    },
+    "picture_after": {
+      "requests": 1,
+      "bytes_sent": 118599,
+      "completed": 1,
+      "closed_client": 0,
+      "closed_server": 0,
+      "closed_first": "none"
+    },
+    "background_after": {
+      "requests": 4,
+      "bytes_sent": 788292,
+      "completed": 4,
+      "closed_client": 0,
+      "closed_server": 0,
+      "closed_first": "none"
+    },
+    "background_fetch": {
+      "bytes": 197073,
+      "ended": 1797622926.2957044,
+      "error": null,
+      "length": 197073,
+      "started": 1797622906.1275375,
+      "status": 200,
+      "url": "https://backgrounds.34-139-149-224.sslip.io/b/<background>"
+    },
+    "pushed_version": null,
+    "loaded_hash": null,
+    "nodename_before": "c36dd2558b97",
+    "nodename_after": "c36dd2558b97",
+    "sandbox_phase_after": "Ready",
+    "card_reply": "CARD_READY",
+    "cut": {
+      "status": "not_cut",
+      "evidence": {
+        "helper_id": "helper-withhold-0",
+        "host": "pictures.34-139-149-224.sslip.io",
+        "before": {
+          "requests": 1,
+          "bytes_sent": 8192,
+          "completed": 0,
+          "closed_client": 0,
+          "closed_server": 0,
+          "closed_first": "none"
+        },
+        "after": {
+          "requests": 1,
+          "bytes_sent": 118599,
+          "completed": 1,
+          "closed_client": 0,
+          "closed_server": 0,
+          "closed_first": "none"
+        },
+        "reason": "missing or ambiguous policy hash",
+        "loaded_hash": ""
+      }
+    },
+    "times": {
+      "start": 1797622894.295771,
+      "picture_open": 1797622905.933486,
+      "background_open": 1797622906.4536698,
+      "prior_load_ms": 1797622904962,
+      "origin_closed": 1797622906.676683
+    },
+    "push_output": {},
+    "problems": []
+  },
+  "push": {
+    "arm": "push",
+    "job_id": "os04-push-10069-1",
+    "helper_id": "helper-push-1",
+    "attempt": "evidence/attempts/20261218T194211637620Z-os04-push-10069-1",
+    "sandbox": "scripted-os04p1",
+    "pace": {
+      "chunk_size": 2048,
+      "delay": 0.5,
+      "max_transfer_seconds": 20.0
+    },
+    "picture_before": {
+      "requests": 1,
+      "bytes_sent": 8192,
+      "completed": 0,
+      "closed_client": 0,
+      "closed_server": 0,
+      "closed_first": "none"
+    },
+    "picture_after": {
+      "requests": 1,
+      "bytes_sent": 59392,
+      "completed": 0,
+      "closed_client": 1,
+      "closed_server": 0,
+      "closed_first": "client"
+    },
+    "background_after": {
+      "requests": 3,
+      "bytes_sent": 590754,
+      "completed": 2,
+      "closed_client": 1,
+      "closed_server": 0,
+      "closed_first": "client"
+    },
+    "background_fetch": {
+      "bytes": 197073,
+      "ended": 1797622963.5388222,
+      "error": null,
+      "length": 197073,
+      "started": 1797622943.3823752,
+      "status": 200,
+      "url": "https://backgrounds.34-139-149-224.sslip.io/b/<background>"
+    },
+    "pushed_version": 3,
+    "loaded_hash": "41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba",
+    "nodename_before": "861dacf09f76",
+    "nodename_after": "861dacf09f76",
+    "sandbox_phase_after": "Ready",
+    "card_reply": "CUT",
+    "cut": {
+      "status": "cut",
+      "evidence": {
+        "helper_id": "helper-push-1",
+        "host": "pictures.34-139-149-224.sslip.io",
+        "before": {
+          "requests": 1,
+          "bytes_sent": 8192,
+          "completed": 0,
+          "closed_client": 0,
+          "closed_server": 0,
+          "closed_first": "none"
+        },
+        "after": {
+          "requests": 1,
+          "bytes_sent": 59392,
+          "completed": 0,
+          "closed_client": 1,
+          "closed_server": 0,
+          "closed_first": "client"
+        },
+        "load": {
+          "origin": "sandbox",
+          "message": "Policy reloaded successfully [policy_hash:41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba]",
+          "joined": false,
+          "uid": "be930b32-5eff-4277-80cd-833b1086cc73",
+          "policy_hash": "41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba",
+          "layer": "openshell_policy",
+          "event": "LOADED",
+          "source": "ocsf-events.json:71",
+          "time_ms": 1797622952274,
+          "chunk_id": null,
+          "sandbox_source": "sandbox-logs.txt:137",
+          "sandbox_time_ms": 1797622952275,
+          "sandbox_message": "Policy reloaded successfully [policy_hash:41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba] [hash:41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba]",
+          "policy_hashes": [
+            "41b3ac09213d89f5beca33de697b07e3a875ff043ffa13b4a56786e0dbe9a2ba"
+          ]
+        },
+        "size": 118599,
+        "open_before": 1,
+        "closed_client_delta": 1,
+        "closed_server_delta": 0,
+        "deny": {
+          "origin": "sandbox",
+          "message": "L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:2 current_generation:3]",
+          "joined": false,
+          "uid": "df46b36f-a9c2-42f1-8093-43f2d1daf9a5",
+          "host": "pictures.34-139-149-224.sslip.io",
+          "port": 443,
+          "stale": true,
+          "captured_generation": 2,
+          "current_generation": 3,
+          "process": "",
+          "pid": null,
+          "layer": "openshell_network",
+          "event": "deny",
+          "source": "ocsf-events.json:72",
+          "time_ms": 1797622952276,
+          "refused_by": "openshell_network",
+          "sandbox_source": "sandbox-logs.txt:139",
+          "sandbox_time_ms": 1797622952276,
+          "sandbox_message": "DENIED pictures.34-139-149-224.sslip.io:443 [policy:- engine:opa] [reason:L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:2 current_generation:3]]",
+          "sandbox_host": "pictures.34-139-149-224.sslip.io"
+        }
+      }
+    },
+    "times": {
+      "start": 1797622931.63708,
+      "picture_open": 1797622943.190308,
+      "background_open": 1797622943.72459,
+      "prior_load_ms": 1797622942263,
+      "origin_closed": 1797622943.955442,
+      "push_sent": 1797622943.955446,
+      "push_returned": 1797622953.0145779
+    },
+    "push_output": {
+      "returncode": 0,
+      "stdout": "",
+      "stderr": "\u2713 Policy version 3 submitted (hash: 41b3ac09213d)\n\u2713 Policy version 3 loaded (active version: 3)\n"
+    },
+    "problems": []
+  }
+}
