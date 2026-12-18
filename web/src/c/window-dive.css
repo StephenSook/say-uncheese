@@ -1,0 +1,12 @@
+.window-dive {
+  z-index: 2;
+  animation: window-dive var(--t-intro-dive) var(--ease-dive) both;
+}
+@keyframes window-dive {
+  to { transform: translate(var(--dx), var(--dy)) scale(var(--zoom)); }
+}
+.dive-wait { opacity: 0; }
+.dive-enter { animation: dive-enter var(--t-reveal-opacity) var(--ease-snap) both; }
+@keyframes dive-enter {
+  from { opacity: 0; transform: translateY(1rem); }
+}

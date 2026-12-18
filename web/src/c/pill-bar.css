@@ -1,0 +1,14 @@
+.pill-bar {
+  border: 3px solid var(--c-paper-eggnog);
+  background: var(--c-paper-eggnog);
+  transition-property: border-color, border-radius, box-shadow, margin-inline;
+  transition-duration: var(--t-header-pill);
+  transition-timing-function: var(--ease-snap);
+}
+.pill-bar.is-pill {
+  margin-inline: 4%;
+  border-color: var(--c-ink-chimney);
+  border-radius: 3rem;
+  box-shadow: 3px 3px var(--c-ink-chimney);
+}
+.pill-bar.still { transition: none; }
