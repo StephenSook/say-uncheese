@@ -120,11 +120,18 @@ def test_deploy_guide_matches_the_hosts():
     for key in ("vercel_project", "vercel_team", "vercel_url", "netlify_site", "netlify_url"):
         assert config[key] in guide
     assert f"{config['monthly_cap']} production deploys" in guide
-    for name in (
-        "NETLIFY_SITE_ID",
-        "NETLIFY_AUTH_TOKEN",
-        "VERCEL_ORG_ID",
-        "VERCEL_PROJECT_ID",
-        "VERCEL_TOKEN",
-    ):
-        assert f"`{name}`" in guide
+    # Releases use the CLIs already signed in on the owner's machine. No deploy token exists.
+    for name in ("NETLIFY_AUTH_TOKEN", "VERCEL_TOKEN"):
+        assert name not in guide
+
+
+def test_deploy_script_uses_the_signed_in_clis():
+    script = Path("scripts/deploy_front.sh").read_text()
+    assert "--token" not in script
+    for name in ("VERCEL_TOKEN", "NETLIFY_AUTH_TOKEN"):
+        assert name not in script
+    # It deploys only from a folder linked to this project, checks the mirror budget,
+    # and checks both hosts after publishing.
+    assert "vercel project inspect" in script
+    assert "scripts/netlify_deploy_budget.py" in script
+    assert "scripts/check_front.py" in script
