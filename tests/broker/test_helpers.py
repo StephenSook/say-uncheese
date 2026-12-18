@@ -117,12 +117,16 @@ def lines(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines()]
 
 
+def yes(shown):
+    return hp.Decision(True, "test-fixture:yes")
+
+
 def test_poll_approves_only_the_jobs_own_path_and_never_logs_the_token(tmp_path):
     refused = Refused("path", "Wrong picture path.", "fix")
     appr = FakeApprover(
         [shown("c0", refusal=refused), shown("c1", "/p/other"), shown("c2")], [Approved(9)]
     )
-    w = hp.ApprovalWatcher(appr, "sb-1", "/p/drawing-1", tmp_path / "a.jsonl")
+    w = hp.ApprovalWatcher(appr, "sb-1", "/p/drawing-1", tmp_path / "a.jsonl", decide=yes)
     assert w.poll_once() == Approved(9)
     assert appr.calls == [("sb-1", "c2", "ab" * 32, "/p/drawing-1", {})]
     events = [r["event"] for r in lines(tmp_path / "a.jsonl")]
@@ -132,11 +136,15 @@ def test_poll_approves_only_the_jobs_own_path_and_never_logs_the_token(tmp_path)
 
 def test_poll_logs_a_refused_listing_and_a_refused_approval(tmp_path):
     w = hp.ApprovalWatcher(
-        FakeApprover(Refused("gateway", "down", "retry")), "sb", "/p/drawing-1", tmp_path / "l"
+        FakeApprover(Refused("gateway", "down", "retry")),
+        "sb",
+        "/p/drawing-1",
+        tmp_path / "l",
+        decide=yes,
     )
     assert w.poll_once() is None
     appr = FakeApprover([shown()], [Refused("provenance", "no", "again")])
-    w2 = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "m")
+    w2 = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "m", decide=yes)
     assert w2.poll_once() is None
     assert [r["event"] for r in lines(tmp_path / "l")] == ["pending_refused"]
     assert [r["event"] for r in lines(tmp_path / "m")] == ["approve_refused"]
@@ -152,7 +160,9 @@ def test_watcher_thread_survives_errors_and_stops_after_one_approval(tmp_path):
         return [shown()]
 
     appr = FakeApprover(pending)
-    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "w.jsonl", interval=0.01)
+    w = hp.ApprovalWatcher(
+        appr, "sb", "/p/drawing-1", tmp_path / "w.jsonl", decide=yes, interval=0.01
+    )
     w.start()
     w._thread.join(5)
     w.stop()
@@ -163,7 +173,7 @@ def test_watcher_thread_survives_errors_and_stops_after_one_approval(tmp_path):
 
 def test_watcher_refuses_a_bad_picture_path(tmp_path):
     with pytest.raises(ValueError):
-        hp.ApprovalWatcher(FakeApprover([]), "sb", "/x/drawing", tmp_path / "x")
+        hp.ApprovalWatcher(FakeApprover([]), "sb", "/x/drawing", tmp_path / "x", decide=yes)
 
 
 class FakeProfile:
@@ -235,6 +245,7 @@ def runner(tmp_path, ledger, profile, intake, gateway=None, approver=None):
         counters=lambda asset: {"helpers": {"helper-a": {"requests": 1}}},
         picture_host=HOST,
         evidence_root=tmp_path / "attempts",
+        decide=yes,
         approve_interval=0.01,
     )
 
@@ -375,3 +386,56 @@ def test_make_card_without_a_transcript_reader_writes_none(tmp_path, ledger):
     result = runner(tmp_path, ledger, FakeProfile(lambda: reply("NO_ACCESS")), FakeIntake(tmp_path))
     result = result.make_card(job())
     assert not (Path(result.attempt) / "transcript.jsonl").exists()
+
+
+def test_poll_records_who_decided_each_approval(tmp_path):
+    appr = FakeApprover([shown("c2")], [Approved(9)])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.chunk_id)
+        return hp.Decision(True, "person:owner")
+
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    assert w.poll_once() == Approved(9) and asked == ["c2"]
+    (row,) = lines(tmp_path / "a.jsonl")
+    assert row["event"] == "approved" and row["decided_by"] == "person:owner"
+
+
+def test_a_declined_draft_is_never_approved_or_asked_again(tmp_path):
+    appr = FakeApprover([shown("c2")])
+    asked = []
+
+    def person(draft):
+        asked.append(draft.chunk_id)
+        return hp.Decision(False, "person:owner")
+
+    w = hp.ApprovalWatcher(appr, "sb", "/p/drawing-1", tmp_path / "a.jsonl", decide=person)
+    assert w.poll_once() is None and w.poll_once() is None
+    assert appr.calls == [] and asked == ["c2"]
+    assert [(r["event"], r["decided_by"]) for r in lines(tmp_path / "a.jsonl")] == [
+        ("declined", "person:owner")
+    ]
+
+
+@pytest.mark.parametrize("by", ["", "   ", None])
+def test_a_decision_names_who_decided(by):
+    with pytest.raises(ValueError):
+        hp.Decision(True, by)
+
+
+def test_watcher_and_runner_have_no_default_decider(tmp_path, ledger):
+    # Approval is a person's decision; nothing approves by default.
+    with pytest.raises(TypeError):
+        hp.ApprovalWatcher(FakeApprover([]), "sb", "/p/drawing-1", tmp_path / "x")
+    with pytest.raises(TypeError):
+        hp.HelperRunner(
+            profile=None,
+            gateway=None,
+            intake=None,
+            ledger=ledger,
+            approver=None,
+            counters=None,
+            picture_host=HOST,
+            evidence_root=tmp_path,
+        )

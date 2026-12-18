@@ -5,8 +5,9 @@ The broker never hands a helper the picture. For one job it:
    reads that sandbox's nodename itself through the gateway (never from the model);
 2. queues the card in the ledger against the person's active grant, then registers the
    job with the card intake, bound to that sandbox;
-3. runs the helper's card turn while an ApprovalWatcher approves at most one draft: the
-   job's own picture path, in this sandbox, through the Approver's provenance and prover
+3. runs the helper's card turn while an ApprovalWatcher shows each draft for the job's
+   own picture path to a decider (the person; tests pass a labelled fixture) and approves
+   at most one that the decider accepted, through the Approver's provenance and prover
    checks;
 4. reads the card back from the intake, records its digest in the ledger, and keeps every
    artifact of the attempt (both turns, each approval decision, the sandbox log, the
@@ -137,10 +138,29 @@ def picture_allow_lines(log_text: str, host: str, path: str) -> list[str]:
     return [line for line in log_text.splitlines() if pattern.search(line)]
 
 
+@dataclass(frozen=True)
+class Decision:
+    """A decision on one shown draft, and who made it.
+
+    `by` names the decider in the evidence: `person:<who>` for a human, or
+    `test-fixture:<name>` for a test that stands in for one.
+    """
+
+    approve: bool
+    by: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.by, str) or not self.by.strip():
+            raise ValueError("A decision must name who decided.")
+
+
 class ApprovalWatcher:
     """Approve at most one draft for one sandbox: the job's own picture path.
 
-    Every decision is appended to a JSONL log. The review token is never logged.
+    Nothing is approved by default. Each draft for the job's path is shown to `decide`,
+    which returns a Decision; only an accepted draft goes to the Approver, bound to the
+    digest that was shown. A declined draft is never approved or shown again. Every
+    decision is appended to a JSONL log with who made it. The review token is never logged.
     """
 
     def __init__(
@@ -150,16 +170,21 @@ class ApprovalWatcher:
         picture_path: str,
         log_path: Path,
         *,
+        decide: Callable[[Any], Decision],
         interval: float = 1.0,
     ):
         if not PICTURE_PATH.fullmatch(picture_path):
             raise ValueError("Invalid picture_path.")
+        if not callable(decide):
+            raise TypeError("decide must be callable.")
         self.approver = approver
         self.sandbox = sandbox
         self.picture_path = picture_path
         self.log_path = Path(log_path)
+        self.decide = decide
         self.interval = interval
         self.approved: Approved | None = None
+        self._declined: set[str] = set()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="approval-watcher", daemon=True)
 
@@ -175,19 +200,33 @@ class ApprovalWatcher:
             return None
         for draft in shown:
             ids = {"chunk_id": draft.chunk_id, "path": draft.path}
+            if draft.chunk_id in self._declined:
+                continue
             if draft.refusal is not None:
                 self._log("draft_refused", **ids, refusal=asdict(draft.refusal))
                 continue
             if draft.path != self.picture_path:
                 self._log("draft_other_path", **ids)
                 continue
+            decision = self.decide(draft)
+            if not isinstance(decision, Decision):
+                raise TypeError("decide must return a Decision.")
+            if not decision.approve:
+                self._declined.add(draft.chunk_id)
+                self._log("declined", **ids, decided_by=decision.by)
+                continue
             result = self.approver.approve(
                 self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
             )
             if isinstance(result, Approved):
-                self._log("approved", **ids, policy_version=result.policy_version)
+                self._log(
+                    "approved",
+                    **ids,
+                    decided_by=decision.by,
+                    policy_version=result.policy_version,
+                )
                 return result
-            self._log("approve_refused", **ids, refusal=asdict(result))
+            self._log("approve_refused", **ids, decided_by=decision.by, refusal=asdict(result))
         return None
 
     def _run(self) -> None:
@@ -244,6 +283,7 @@ class HelperRunner:
     counters: Callable[[str], dict]
     picture_host: str
     evidence_root: Path
+    decide: Callable[[Any], Decision]
     turn_timeout: int = 600
     approve_interval: float = 1.0
 
@@ -300,6 +340,7 @@ class HelperRunner:
             sandbox,
             job.picture_path,
             attempt.path / "approvals.jsonl",
+            decide=self.decide,
             interval=self.approve_interval,
         )
         watcher.start()
