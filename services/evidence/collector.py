@@ -559,6 +559,14 @@ def _event(layer, action, source, time, origin, message, **fields):
     return row
 
 
+def policy_hashes(row):
+    hashes = [row[k] for k in ("policy_hash", "hash") if k in row]
+    for key in ("message", "sandbox_message"):
+        if isinstance(text := row.get(key), str):
+            hashes.extend(re.findall(r"(?:\[|\s)(?:policy_)?hash:([^\s\]]+)", text))
+    return hashes
+
+
 def _structured(source, obj):
     kind, time = obj["class_name"], obj["time"]
     extra = obj.get("unmapped", {})
@@ -577,9 +585,9 @@ def _structured(source, obj):
             status_detail=obj.get("status_detail"),
             operation=obj.get("api", {}).get("operation"),
         )
-    fields = {"uid": meta.get("uid")}
+    fields = {"uid": meta.get("uid"), **_pick(extra, "policy_hash hash")}
     if kind == "Device Config State Change":
-        fields.update(_pick(extra, "chunk_id policy_hash actor rejection_reason"))
+        fields.update(_pick(extra, "chunk_id actor rejection_reason"))
         row = _event(
             CONFIG, obj["state"].upper(), source, time, origin, obj.get("message"), **fields
         )
@@ -593,6 +601,15 @@ def _structured(source, obj):
     fields.update(host=(dst.get("domain") or "").lower(), port=dst.get("port"))
     if kind == "Network Activity":
         layer = NETWORK
+        fields.update(_pick(extra, "stale captured_generation current_generation"))
+        message = obj.get("message")
+        if isinstance(message, str) and "policy generation is stale" in message:
+            fields["stale"] = True
+            for name, value in re.findall(
+                r"(captured_generation|current_generation):(\d+)", message
+            ):
+                if fields.setdefault(name, int(value)) != int(value):
+                    fields["unjoined_reason"] = "conflicting_" + name
         process = obj.get("actor", {}).get("process", {})
         fields.update(process=process.get("name", ""), pid=process.get("pid"))
     else:
@@ -639,7 +656,7 @@ def _sandbox(source, line):
             if not closure:
                 raise _Invalid("invalid_network")
             generations = dict(
-                captured_generation=int(closure[1]), current_generation=int(closure[2])
+                stale=True, captured_generation=int(closure[1]), current_generation=int(closure[2])
             )
             target = rest
         elif not match or not arrow or " -> " in target:
@@ -696,6 +713,16 @@ def _signature(row):
     return tuple(row.get(k) for k in names)
 
 
+def _mirror_key(row):
+    # Compare the endpoint and decision after pairing. Keep them in the
+    # within-source signature so that different events cannot collapse.
+    if row.get("layer") in (NETWORK, HTTP):
+        return tuple(row.get(k) for k in ("origin", "layer", "process", "pid", "method", "path"))
+    if row["event"] == "LOADED":
+        return row["origin"], row["layer"], row["event"]
+    return _signature(row)
+
+
 def _deduplicate(rows, field):
     """Keep conflicts visible so their mirrors cannot become standalone evidence."""
     first = {}
@@ -728,13 +755,44 @@ def _deduplicate(rows, field):
     return result
 
 
+def _merge_picture_event(event, row):
+    event["sandbox_message"] = row["message"]
+    if not event.get("message"):
+        event["message"] = row["message"]
+    hashes = list(dict.fromkeys(policy_hashes(event) + policy_hashes(row)))
+    if hashes:
+        event["policy_hashes"] = hashes
+        if len(hashes) > 1:
+            yield _problem(event, "mirror conflict: policy_hash", values=hashes)
+    if event["event"] == "LOADED":
+        return
+    event["sandbox_host"] = row["host"]
+    for name in (
+        "event",
+        "host",
+        "port",
+        "captured_generation",
+        "current_generation",
+        "stale",
+    ):
+        if name not in row:
+            continue
+        if name not in event or (name in ("host", "port") and event[name] in ("", None)):
+            event[name] = row[name]
+        elif type(event[name]) is not type(row[name]) or event[name] != row[name]:
+            field = "decision" if name == "event" else name
+            yield _problem(event, "mirror conflict: " + field, values=[event[name], row[name]])
+    if row.get("stale"):
+        event["stale"] = True
+
+
 def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
     mirrors = defaultdict(list)
     for event in _deduplicate(structured, "uid"):
         if event["event"] != "gap":
-            mirrors[_signature(event), event["time_ms"]].append(event)
+            mirrors[_mirror_key(event), event["time_ms"]].append(event)
         yield event
 
     pairs = []
@@ -743,7 +801,7 @@ def _events(structured, sandbox):
         if row["event"] == "gap":
             yield row
             continue
-        signature = _signature(row)
+        signature = _mirror_key(row)
         matches = [
             event
             for delta in (0, -1, 1)
@@ -768,6 +826,9 @@ def _events(structured, sandbox):
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]
             event.pop("refused_by", None)
+        if event.get("layer") in (NETWORK, HTTP) or event["event"] == "LOADED":
+            yield from _merge_picture_event(event, row)
+            continue
         for name in ("actor", "rejection_reason", "outcome", *_TARGET_FIELDS):
             if name in event and name in row and event[name] != row[name]:
                 yield _problem(
@@ -778,7 +839,6 @@ def _events(structured, sandbox):
                 )
         if "unjoined_reason" not in event:
             event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
-            event.update(_pick(row, "captured_generation current_generation"))
             if event["event"] == "REJECTED":
                 # A target visible only in text can still contradict the proposal.
                 event.update(_pick(row, " ".join(_TARGET_FIELDS)))

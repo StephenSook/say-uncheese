@@ -243,11 +243,14 @@ def test_guard_diagnostics_are_hashed_without_parsing_decisions(attempt):
     assert "test diagnostic" not in json.dumps(log)
 
 
-def test_same_millisecond_with_different_ports_is_not_a_mirror(attempt):
+def test_port_mirror_conflict(attempt):
     path = attempt / "sandbox-logs.txt"
     path.write_text(path.read_text().replace(":443 [policy:-", ":8443 [policy:-"))
-    denied, other, allowed = layer(collect(attempt), "openshell_network")
-    assert denied["port"] == 443 and other["port"] == 8443
+    records = collect(attempt)
+    denied, allowed = layer(records, "openshell_network")
+    assert denied["unjoined_reason"] == "mirror conflict: port"
+    assert "refused_by" not in denied
+    assert gaps(records, "ocsf-events.json")[0]["values"] == [443, 8443]
     assert allowed["event"] == "allow"
 
 

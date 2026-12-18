@@ -556,3 +556,111 @@ def test_failed_write_cannot_prove_restored_access(tmp_path):
         decision=DECISION | {"decision": "allow", "sandbox": BOX},
     )
     assert grant(records).status == "could_not_check"
+
+
+IDLE = CUT | {"before": DONE, "after": DONE}
+NET = {
+    "class_name": "Network Activity",
+    "action": "Denied",
+    "time": LOAD_MS + 2,
+    "dst_endpoint": {"domain": HOST, "port": 443},
+}
+CONFIG_LOAD = {
+    "class_name": "Device Config State Change",
+    "state": "LOADED",
+    "time": LOAD_MS,
+    "unmapped": {"policy_hash": HASH},
+}
+
+
+def mirrored(folder, event, *lines):
+    (folder / "ocsf-events.json").write_text(json.dumps([event]))
+    return attempt(folder, *lines)
+
+
+@pytest.mark.parametrize(
+    "check,params,status",
+    [
+        (facts.fetch, FETCH, "could_not_check"),
+        (facts.cut, IDLE, "not_cut"),
+        (facts.cut, CUT, "cut"),
+    ],
+)
+def test_mirrored_closure_without_message(tmp_path, check, params, status):
+    records = mirrored(tmp_path, NET, LOAD, STALE)
+    assert check(records, **params).status == status
+    deny = next(r for r in records if r["event"] == "deny")
+    assert deny["stale"] is True and deny["message"] == STALE.partition("[MED] ")[2]
+    assert (deny["captured_generation"], deny["current_generation"]) == (4, 5)
+
+
+@pytest.mark.parametrize(
+    "check,params,status",
+    [
+        (facts.fetch, FETCH, "could_not_check"),
+        (facts.cut, CUT, "not_cut"),
+    ],
+)
+def test_mirrored_hash_conflict(tmp_path, check, params, status):
+    other = "f" * 64
+    records = mirrored(tmp_path, CONFIG_LOAD, LOAD.replace(HASH, other), STALE, DENY)
+    assert check(records, **params).status == status
+    load = next(r for r in records if r["event"] == "LOADED")
+    assert load["unjoined_reason"] == "mirror conflict: policy_hash"
+    assert set(load["policy_hashes"]) == {HASH, other}
+
+
+@pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])
+def test_mirrored_load_agrees(tmp_path, fields):
+    records = mirrored(tmp_path, CONFIG_LOAD | {"unmapped": fields}, LOAD, STALE, DENY)
+    assert facts.cut(records, **CUT).status == "cut"
+    assert facts.fetch(records, **FETCH).status == "denied"
+
+
+@pytest.mark.parametrize(
+    "field,change",
+    [
+        ("host", {"dst_endpoint": {"domain": "other.example.test", "port": 443}}),
+        ("decision", {"action": "Allowed"}),
+        ("captured_generation", {"unmapped": {"captured_generation": 3}}),
+        ("current_generation", {"message": STALE.partition("[MED] ")[2].replace(":5]", ":6]")}),
+    ],
+)
+def test_mirrored_closure_conflict(tmp_path, field, change):
+    records = mirrored(tmp_path, NET | change, LOAD, STALE)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.cut(records, **IDLE).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+    row = next(r for r in records if r["layer"] == "openshell_network")
+    assert row["unjoined_reason"] == "mirror conflict: " + field
+    assert row["stale"] is True and row["sandbox_message"] == STALE.partition("[MED] ")[2]
+
+
+def test_structured_closure_cannot_become_a_fresh_deny(tmp_path):
+    event = NET | {"unmapped": {"stale": True, "captured_generation": 4, "current_generation": 5}}
+    records = mirrored(tmp_path, event, LOAD)
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+    assert facts.cut(records, **IDLE).status == "not_cut"
+
+
+def test_mirrored_closure_keeps_both_messages(tmp_path):
+    records = mirrored(tmp_path, NET | {"message": "network decision"}, LOAD, STALE)
+    result = facts.cut(records, **CUT)
+    assert result.status == "cut"
+    assert result.evidence["deny"]["message"] == "network decision"
+    assert result.evidence["deny"]["sandbox_message"] == STALE.partition("[MED] ")[2]
+
+
+def test_mirrored_http_hash_conflict(tmp_path):
+    http = json.loads((FIXTURES / "ocsf-events.json").read_text())[-1]
+    http.update(action="Denied", unmapped={"policy_hash": HASH})
+    line = ALLOW.replace("ALLOWED", "DENIED") + " [policy_hash:other]"
+    records = mirrored(tmp_path, http, LOAD, line)
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+def test_mirrored_load_with_chunk_conflict(tmp_path):
+    load = CONFIG_LOAD | {"unmapped": {"chunk_id": "test", "policy_hash": HASH}}
+    records = mirrored(tmp_path, load, LOAD.replace(HASH, "other"), STALE, DENY)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"

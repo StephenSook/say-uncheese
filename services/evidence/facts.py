@@ -1,9 +1,8 @@
 """Decide take-back facts from one helper's saved attempt."""
 
-import re
 from dataclasses import dataclass
 
-from services.evidence.collector import CONFIG, HTTP, NETWORK
+from services.evidence.collector import CONFIG, HTTP, NETWORK, policy_hashes
 
 
 @dataclass(frozen=True)
@@ -47,12 +46,7 @@ def _loads(records):
 def _hash_matches(row, digest):
     if not isinstance(digest, str) or not digest.strip() or "unjoined_reason" in row:
         return False
-    message = row.get("message")
-    tags = (
-        re.findall(r"\[(?:policy_)?hash:([^\s\]]+)\]", message) if isinstance(message, str) else []
-    )
-    if "policy_hash" in row:
-        tags.append(row["policy_hash"])
+    tags = policy_hashes(row)
     return bool(tags) and all(tag == digest for tag in tags)
 
 
@@ -98,7 +92,7 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
         for r in records
         if r["layer"] in (NETWORK, HTTP)
         and r["origin"] == "sandbox"
-        and r.get("host") == host.lower()
+        and host.lower() in (r.get("host"), r.get("sandbox_host"))
         and r.get("helper_id", helper_id) == helper_id
         and _first(r) > _last(load)
     ]
@@ -106,19 +100,22 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
 
 
 def _closure_message(row):
-    message = row.get("message")
-    return (
-        row["layer"] == NETWORK
-        and isinstance(message, str)
-        and "policy generation is stale" in message
+    return row["layer"] == NETWORK and any(
+        isinstance(text, str) and "policy generation is stale" in text
+        for text in (row.get("message"), row.get("sandbox_message"))
     )
+
+
+def _closure(row):
+    return row.get("stale") is True or _closure_message(row)
 
 
 def _stale(row):
     captured = row.get("captured_generation")
     current = row.get("current_generation")
     return (
-        _closure_message(row)
+        row.get("stale") is True
+        and _closure_message(row)
         and row.get("origin") == "sandbox"
         and not row.get("process")
         and row.get("pid") is None
@@ -146,11 +143,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     )
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
     deny = next(
-        (
-            r
-            for r in events
-            if r["event"] == "deny" and _stale(r) and (not open_before or _last(r) < end)
-        ),
+        (r for r in events if _closure(r) and (not open_before or _last(r) < end)),
         None,
     )
     if deny:
@@ -175,7 +168,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
             reason = "idle counters changed"
         else:
             return Fact("none_open", evidence)
-    elif not deny or "unjoined_reason" in deny:
+    elif not deny or deny["event"] != "deny" or not _stale(deny) or "unjoined_reason" in deny:
         reason = "no clear stale generation denial under this policy"
     elif before["closed_first"] != "none":
         reason = "origin already recorded an earlier closure"
@@ -200,8 +193,10 @@ def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact
         return Fact("could_not_check", evidence)
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if row.get("path", path) != path or _closure_message(row):
+        if row.get("path", path) != path or _closure(row):
             continue
+        if str(row.get("unjoined_reason", "")).startswith("mirror conflict:"):
+            return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})
         if row["event"] == "allow":
             return Fact(
                 "not_denied", evidence | {"allow": row, "reason": "OpenShell allowed access"}
