@@ -1,0 +1,40 @@
+"""The coordinator supplies the workshop operations and their public results."""
+
+from typing import Protocol
+
+from .events import EventLog
+
+
+class WrongState(Exception):
+    """The workshop needs a different step first."""
+
+
+class Busy(Exception):
+    """The requested result is temporarily unavailable."""
+
+
+class UnknownCard(Exception):
+    """The workshop has no released card with this id."""
+
+
+class WorkshopService(Protocol):
+    """Keep all data scoped to the checked workshop id."""
+
+    def create(self, workshop_id: str, sender_name: str | None) -> None:
+        """Keep the name verbatim for the receipt only.
+
+        Raise Busy at capacity. Evict each workshop when its token expires.
+        """
+        ...
+
+    def put_picture(self, workshop_id: str, png: bytes) -> str: ...
+    def grant(self, workshop_id: str) -> dict: ...
+    def take_back(self, workshop_id: str) -> dict: ...
+    def card(self, workshop_id: str, card_id: str) -> bytes | None:
+        """Return only released PNG bytes."""
+        ...
+
+    def receipt(self, workshop_id: str) -> dict: ...
+    def events(self, workshop_id: str) -> EventLog: ...
+    def status(self) -> dict: ...
+    def numbers(self) -> dict: ...

@@ -25,7 +25,11 @@ def deny_list():
     entries = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
-        if line and not line.startswith("#"):
+        if line.startswith("\\#"):
+            line = line[1:]  # "\#a1b2c3" is the literal "#a1b2c3"; a bare "#" line is a comment
+        elif line.startswith("#"):
+            continue
+        if line:
             entries.append((n, line.lower()))
     if len(entries) < 5:
         raise SystemExit(f"check_private_leak: only {len(entries)} deny strings loaded (want 5+)")
