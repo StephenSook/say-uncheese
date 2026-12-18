@@ -62,19 +62,43 @@ install -d -o "$GW_USER" -g "$GW_USER" -m 0750 "$PREFIX/state/gw"
 # Pinned OpenShell (every tarball checked against scripts/openshell.lock).
 PREFIX="$PREFIX/openshell" bash "$root/scripts/install_openshell.sh"
 
-# Node 24, verified against the release's SHASUMS256.txt. Always reinstalled into a
-# fresh directory and swapped in, so the skip decision never runs a binary from disk.
-work="$(mktemp -d)"
+# Node 24, verified against the release's SHASUMS256.txt. Stage on the same filesystem.
+cleanup_node() {
+  if [ "$swapping" = yes ]; then
+    # Preserve the backup if a recovery move itself fails.
+    if [ ! -e "$work/node" ]; then
+      mv "$PREFIX/node" "$work/node" || return 1
+    fi
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$PREFIX/node" || return 1
+    fi
+  fi
+  rm -rf --one-file-system "${work:?}"
+}
+check_node() {
+  local actual
+  actual="$("$1/bin/node" --version)"
+  [ "$actual" = "v$NODE_VERSION" ] || { echo "provision: unexpected Node $actual" >&2; exit 1; }
+}
+swapping=no
+work="$(mktemp -d "$PREFIX/.node.XXXXXXXX")"
+trap cleanup_node EXIT
 tarball="node-v$NODE_VERSION-linux-x64.tar.xz"
 curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VERSION/$tarball"
 curl -fsSL -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
 (cd "$work" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -)
 install -d -o root -g root -m 0755 "$work/node"
 tar --no-same-owner -xJf "$work/$tarball" -C "$work/node" --strip-components 1
-[ -e "$PREFIX/node" ] && rm -rf --one-file-system "${PREFIX:?}/node"
+check_node "$work/node"
+swapping=yes
+if [ -e "$PREFIX/node" ]; then
+  mv "$PREFIX/node" "$work/previous"
+fi
 mv "$work/node" "$PREFIX/node"
-rm -rf "$work"
-"$PREFIX/node/bin/node" --version
+check_node "$PREFIX/node"
+swapping=no
+cleanup_node
+trap - EXIT
 
 # Pinned OpenClaw.
 PATH="$PREFIX/node/bin:$PATH" npm install -g --prefix "$PREFIX/openclaw" "openclaw@$OPENCLAW_VERSION"
@@ -87,7 +111,21 @@ for d in node openclaw openshell; do
 done
 
 # Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
-cat > /etc/caddy/Caddyfile <<CADDY
+caddyfile=/etc/caddy/Caddyfile
+cleanup_caddy() {
+  if [ "$swapping" = yes ] && [ ! -e "$work/Caddyfile" ]; then
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$caddyfile" || return 1
+    else
+      rm -f "$caddyfile"
+    fi
+  fi
+  rm -rf "${work:?}"
+}
+swapping=no
+work="$(mktemp -d /etc/caddy/.config.XXXXXXXX)"
+trap cleanup_caddy EXIT
+cat > "$work/Caddyfile" <<CADDY
 {
 	auto_https disable_redirects
 }
@@ -101,7 +139,16 @@ $VM_HOST:443 {
 	}
 }
 CADDY
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+chmod 0644 "$work/Caddyfile"
+caddy validate --config "$work/Caddyfile" --adapter caddyfile
+if [ -e "$caddyfile" ]; then
+  cp -p "$caddyfile" "$work/previous"
+fi
+swapping=yes
+mv "$work/Caddyfile" "$caddyfile"
 systemctl enable --now docker caddy
 systemctl reload caddy
+swapping=no
+cleanup_caddy
+trap - EXIT
 echo "provision: done for $VM_HOST"
