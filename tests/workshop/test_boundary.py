@@ -74,3 +74,19 @@ def test_boundary_detects_untracked_imports(tmp_path):
     ]:
         planted.write_text(source)
         assert violations(root) == [planted], source
+
+
+def test_production_scan_includes_siblings(tmp_path, monkeypatch):
+    import pytest
+
+    # Exercise the same root selection as the real product test.
+    monkeypatch.setitem(globals(), "__file__", str(tmp_path / "tests/workshop/test_boundary.py"))
+    service = tmp_path / "services/workshop/service.py"
+    service.parent.mkdir(parents=True)
+    service.touch()
+    test_product_does_not_reference_doubles()
+    planted = tmp_path / "services/api/planted.py"
+    planted.parent.mkdir()
+    planted.write_text("from tests.workshop import doubles")
+    with pytest.raises(AssertionError, match="planted.py"):
+        test_product_does_not_reference_doubles()

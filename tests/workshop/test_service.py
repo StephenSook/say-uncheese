@@ -1242,3 +1242,28 @@ def test_expiry_during_worker_start(service, env):
         grant.result()
     wait_for_eviction(service, "one")
     assert ("boot",) not in env.calls
+
+
+def test_take_back_checks_state_under_lock(service, env, monkeypatch):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    room = service._room("one")
+    require = room.require
+    checked = Event()
+
+    def competing_reader():
+        if not room.changed.acquire(blocking=False):
+            return False
+        room.changed.release()
+        return True
+
+    def inspect(*states):
+        require(*states)
+        assert not pool.submit(competing_reader).result(timeout=1)
+        checked.set()
+
+    with ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(room, "require", inspect)
+        service.take_back("one")
+    assert checked.is_set()
