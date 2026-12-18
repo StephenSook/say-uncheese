@@ -1,0 +1,167 @@
+# Check a withdrawal run
+
+```sh
+python3 -I verify_evidence.py
+```
+
+**PASS means the folder is complete, internally consistent and matches the
+current code inputs listed in the manifest.** A failed or unfinished rebuild
+can have valid evidence. The verifier reads the saved JSON, the chain head
+and the listed code files. It does not run the product or Git.
+
+`run.json` is the manifest. Its file hashes exclude the manifest itself.
+Hashes cannot show who wrote the files. Someone can rewrite the whole folder
+and recompute the hashes. The checks cannot detect events or attempts omitted
+before recording, or prove that a reported control ran.
+
+## Choose runs
+
+With no paths, the script checks each entry in `evidence/runs/` beside the
+script, in name order. To select runs, pass their folder paths. Use
+`--build <sha>` once to require an exact, case-sensitive match with the recorded
+build. Use 40 hex digits. Run `python3 -I verify_evidence.py --selftest` alone
+to check temporary examples. Usage errors exit 2.
+
+Each entry gets one `PASS <run_id>` or `FAIL <run_id>: <reason>` line.
+Names outside ASCII letters, digits, dots, underscores and hyphens use quoted
+ASCII escapes. The last line counts passes and failures. All runs must pass
+for exit 0. Any failure exits 1. A missing, unreadable, linked or empty
+default directory gives `FAIL evidence/runs: missing`, zero runs and exit 1.
+
+## Folder and manifest
+
+Use a new directory per run. Only regular files can appear inside it.
+The script checks directory and file types with `lstat`. A symlink, unreadable
+entry, non-directory run, bad manifest, file mismatch or broken chain fails
+as `hash`. It reports the first failed check per run.
+
+| Required file | Contents |
+| --- | --- |
+| `run.json` | Manifest |
+| `records.json` | Ordered list of chain links |
+| `HEAD` | Final hash followed by one LF byte |
+| `receipt.json` | One withdrawal receipt |
+| `controls.json` | List of checks |
+| `attempts.jsonl` | One JSON object per line |
+
+Use UTF-8 JSON without duplicate object keys, NaN or Infinity. Digests are
+64 lowercase hex digits for SHA-256. Integers exclude booleans.
+The manifest is an object with exactly these fields.
+
+| Field | Rule |
+| --- | --- |
+| `schema` | `say-uncheese/run/v1` |
+| `run_id` | Exact folder name |
+| `scenario` | Nonblank string shared by all attempts |
+| `started_at`, `finished_at` | UTC times. Finish at or after start |
+| `complete` | Boolean |
+| `build` | Git commit ID in 40 hex digits |
+| `files` | Object mapping every other file name, including any extra files, to its exact byte digest |
+| `inputs` | Object mapping code paths to their exact byte digests |
+
+Run and attempt IDs must be nonblank printable strings. Exclude `.`, `..`,
+slashes, backslashes, control characters and line separators.
+Use `YYYY-MM-DDTHH:MM:SS` with optional fractional seconds (1 to 6 digits
+after a dot). End with `Z` or `+00:00`.
+
+A bad build value, build mismatch or bad input fails as `stale`.
+Every input must be a regular file relative to the script directory.
+Exclude absolute paths, parent steps and symlinks. The verifier compares
+every listed digest with the current bytes. These paths are required.
+
+- `services/renderer_py/render.py`
+- `services/ledger/ledger.py`
+- `services/ledger/receipt.py`
+- `services/guard/guard.py`
+
+## Chain and events
+
+Each link stores `previous` and `hash` in lowercase hex plus a `record`.
+Start with the UTF-8 bytes of `say-uncheese/evidence/v1`. For later links
+use the preceding digest bytes. Check each predecessor. Hash it followed
+by the record encoded as compact UTF-8 JSON with sorted keys and unescaped
+non-ASCII text. Prefix each part with its byte length as an unsigned
+8-byte big-endian integer. Check each digest and the final `HEAD`.
+
+A missing or inconsistent event, bad receipt structure or mismatched
+revision fails as `missing`. Each record needs nonblank strings for
+`layer`, `event` and `source`, plus integer or null `time_ms`. Include an
+`openshell_policy` record with event `LOADED`, origin `sandbox` and no
+`unjoined_reason` field.
+
+- Non-null `version`, `version_id`, `ledger_version`, `old_version_id`,
+  `replacement_version_id` and `replaces` are positive integer card IDs.
+  An ID outside the receipt fails as `unexplained`.
+- Non-null `request_id` and `operation_id` are integers or nonblank strings.
+  For each layer and event, each of these fields and each of the first
+  three version fields must have unique non-null values. For ledger
+  `authorize`, version uniqueness applies within a revision. A second
+  `send` for the same version fails even across revisions.
+- Each `ledger` record needs a nonnegative integer `revision`. Use absent
+  or null `version` for `grant` and `withdraw`. Each of these events is
+  unique per revision. Other ledger events require `version`.
+  Repeated identities fail as `duplicate`.
+
+## Match one withdrawal
+
+Use exactly one ledger `withdraw`. Compare events by chain order.
+The receipt has three lists. Every card ID in these lists is a positive
+integer used once across all three. Reuse fails as `duplicate`.
+
+- Each entry in `rows` pairs `old_version_id` with `replacement_version_id`.
+  Its integer `withdrawal_revision` equals the withdrawal revision.
+  Queue the original before withdrawal at an earlier revision.
+  After withdrawal, record `supersede` for that original, then `queue`
+  for its replacement, both at the withdrawal revision. The full set
+  superseded at this revision must equal the original IDs.
+- A replacement's `sent_revision` is null without a send. Otherwise it
+  equals the integer revision of a send after its queue, at or after
+  withdrawal revision. A replacement that is itself superseded must
+  have that event after its queue at a later revision, be unsent and
+  have status `failed`.
+- `S_rows` records prior sends. Each `version_id` needs a queue before
+  its send and a send before withdrawal. Its integer `sent_revision`
+  matches the send and precedes the withdrawal revision.
+- Each `version_id` in `U_rows` needs a queue before withdrawal.
+  The receipt identifies these as cards without dependencies. The
+  verifier uses the recorded groups and cannot infer asset grants independently.
+
+## Check totals
+
+All counts are nonnegative integers. Inconsistent counts, release checks
+or snapshot results fail as `count`. For each replacement, match `status`
+and `release_check` to the saved send.
+
+| Send | `release_check` | Allowed `status` |
+| --- | --- | --- |
+| Absent | null | `pending` or `failed` |
+| Present | null | `pending` |
+| Present | false | `failed` |
+| Present | true | `passed` or `unverified` |
+
+- `N` counts replacement rows. `K` counts passed rows. `F` and `failed`
+  both count failed rows. Count `pending` and `unverified` separately.
+  Require `K + F + pending + unverified == N`.
+- `S` counts `S_rows`. `D` must equal the number of sends of superseded
+  originals after withdrawal, even for incomplete runs. Each such send
+  needs a revision at least as high as the withdrawal revision.
+- With `complete` true, `D`, `pending` and `unverified` must all be zero.
+- Each `U_rows` entry needs `snapshot_digest` and `current_digest`, each
+  a digest or null. A null snapshot gives `unknown`. Otherwise equal
+  digests give `unchanged` and any difference gives `changed`, including
+  a null current digest. The recorded `status` must agree.
+  `U`, `U_changed` and `U_unknown` count unchanged, changed and unknown
+  rows respectively. Require `U_candidates` to list exactly the unchanged
+  integer IDs in row order, including an empty list when none qualify.
+
+## Controls and attempts
+
+Controls need unique nonblank `name` strings. Both `old-permission` and
+`delivery-verifier` must appear. Each requires boolean true for `expected`,
+`observed` and `passed`. Extra controls require `passed` true and equal
+`observed` and `expected` values of the same type. Violations fail as `control`.
+
+Each attempt needs a unique `run_id`, the manifest's `scenario`, a UTC
+`started_at` and an `outcome` of `pass`, `fail` or `timeout`. Include this
+run exactly once. Its parsed start must equal the manifest start. A bad
+log, blank line or missing current run fails as `attempts`.

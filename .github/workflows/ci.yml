@@ -108,6 +108,8 @@ jobs:
         run: python -m pytest -q -m "not live"
       - name: Live checker proves red and green
         run: python -I scripts/check_live.py --selftest
+      - name: Check the evidence verifier on temporary runs
+        run: python3 -I verify_evidence.py --selftest
 
   caddy:
     name: caddy (public origin routes, real Caddy against a recording upstream)
