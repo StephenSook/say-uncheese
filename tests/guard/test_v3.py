@@ -282,7 +282,7 @@ def test_python_withdrawal_blocks_all_binaries(client, state, profiles):
     denied(evaluate(client, update(rule)), key)
     profile = profiles.profiles[None, "public"]
     profile.binaries.add(path="/usr/bin/other")
-    assert evaluate(client, attach("other")).allowed
+    denied(evaluate(client, attach("other")), key)
     profile.binaries.add(path="/usr/bin/python*")
     denied(evaluate(client, attach("other")), key)
 
@@ -301,6 +301,7 @@ def test_revision_change_during_read(client, gateway, state, action):
         event = ledger.change(state, "withdraw", "test", rule=BLOCK)
         args = {"rule_id": event["id"]}
     else:
+        ledger.change(state, "withdraw", "test", rule=replace(BLOCK, path="/other"))
         args = {"rule": BLOCK}
     with ThreadPoolExecutor(max_workers=2) as pool:
         result = pool.submit(evaluate, client, approve("a"))

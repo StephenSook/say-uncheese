@@ -347,7 +347,7 @@ def test_bulk_checks_every_reference(client, gateway, withdrawn):
         "application_error",
     ],
 )
-def test_uninspectable_approval(client, gateway, make, problem):
+def test_uninspectable_approval(client, gateway, make, problem, withdrawn):
     item = chunk("a", "/safe")
     if problem == "missing":
         item.id = "other"
@@ -408,11 +408,53 @@ def test_uninspectable_cedar_policy(client, withdrawn):
 @pytest.mark.parametrize(
     "operation", [approve("a"), batch("a"), batch(), api.EditDraftChunkRequest(chunk_id="a")]
 )
-def test_unknown_chunk_fails_closed_even_with_empty_ledger(client, operation):
+def test_unknown_chunk_allowed_with_empty_ledger(client, operation, gateway, state):
+    reply = evaluate(client, operation, chunk("a", "/safe"))
+    assert reply.allowed and not reply.reason
+    assert dict(reply.log_annotations) == {"decision": "allow"}
+    assert not gateway.calls
+    ledger.change(state, "withdraw", "test", rule=BLOCK)
     reply = evaluate(client, operation, chunk("a", "/safe"))
     assert not reply.allowed and reply.status_code == "PERMISSION_DENIED"
     assert operation.DESCRIPTOR.name.removesuffix("Request") in reply.reason
     assert dict(reply.log_annotations) == {"decision": "deny"}
+
+
+def test_empty_ledger_only_parses_bound_requests(client, gateway, monkeypatch):
+    from services.guard import matching
+
+    def unexpected(*args):
+        raise AssertionError("unexpected endpoint inspection")
+
+    monkeypatch.setattr(matching, "operation_endpoints", unexpected)
+    for binding in client.Describe(describe()).bindings:
+        service, method = binding.selector.rpc.split("/")
+        req = pb.InterceptorEvaluation(service=service, method=method)
+        req.validate.proposed_operation.update({"unknownGrant": True})
+        refused(client.Evaluate(req), method, "cannot parse")
+        operation = matching.REQUESTS[method]()
+        field = next(
+            f for f in operation.DESCRIPTOR.fields if f.type == f.TYPE_STRING and not f.is_repeated
+        )
+        setattr(operation, field.name, "example")
+        assert evaluate(client, operation).allowed, method
+    assert not gateway.calls
+
+
+def test_withdrawal_between_empty_snapshot_and_decision(client, state, gateway, monkeypatch):
+    from services.guard import matching
+
+    inspect = matching.inspect
+
+    def withdraw_after_inspection(*args, **kwargs):
+        result = inspect(*args, **kwargs)
+        assert result == ("", "")
+        ledger.change(state, "withdraw", "test", rule=BLOCK)
+        return result
+
+    monkeypatch.setattr(matching, "inspect", withdraw_after_inspection)
+    refused(evaluate(client, approve("a")), "ApproveDraftChunk", "retry")
+    assert not gateway.calls
 
 
 def test_edit_uses_replacement(client, withdrawn):
@@ -498,16 +540,13 @@ def test_reactivation_reads_effective_policy(client, gateway, withdrawn, make):
     refused(evaluate(client, op), method, "GetSandboxConfig")
 
 
-def test_undo_uses_approved_record(client, gateway, withdrawn):
+def test_undo_removes_approved_grant_without_reads(client, gateway, withdrawn):
     op = api.UndoDraftChunkRequest(chunk_id="a", sandbox="helper", workspace_scope=SCOPE)
-    refused(evaluate(client, op), "UndoDraftChunk", "GetDraftPolicy")
     item = gateway.draft.chunks.add()
     item.CopyFrom(chunk("a"))
     item.status = "approved"
-    denied(evaluate(client, op), withdrawn)
-    item.CopyFrom(chunk("a", "/safe"))
-    item.status = "approved"
     assert evaluate(client, op).allowed
+    assert not gateway.calls
 
 
 def test_submit_policy_analysis(client, withdrawn):
@@ -523,7 +562,10 @@ def test_submit_policy_analysis(client, withdrawn):
     denied(evaluate(client, op), withdrawn)
     second.ClearField("candidate_effective_policy")
     op.analysis_mode = "mechanistic"
-    refused(evaluate(client, op), "SubmitPolicyAnalysis", "agent_authored")
+    second.proposed_rule.CopyFrom(network(host="other.example"))
+    assert evaluate(client, op).allowed
+    second.proposed_rule.CopyFrom(network())
+    denied(evaluate(client, op), withdrawn)
     op.ClearField("proposed_chunks")
     op.network_activity_summaries.add()
     assert evaluate(client, op).allowed

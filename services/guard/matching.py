@@ -6,9 +6,11 @@ from time import monotonic
 import grpc
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
 
+from services.ledger.withdrawn_rules import dns_name
+
 from .gen import openshell_pb2 as api
 from .gen import sandbox_pb2 as sandbox
-from .ledger_adapter import concrete_binary
+from .ledger_adapter import InvalidRule, concrete_binary
 
 PROVIDER_WRITES = {
     "AttachSandboxProvider": api.AttachSandboxProviderRequest,
@@ -66,14 +68,32 @@ class Reads:
         return response
 
 
+def checked_host(endpoint):
+    """Check every path before treating a host, port or binary as disjoint."""
+    if not endpoint.host.strip().strip(".") or not all(
+        1 <= p <= 65535 for p in (endpoint.ports or [endpoint.port])
+    ):
+        raise CannotInspect("supply a host and valid ports for every endpoint")
+    try:
+        host = dns_name(endpoint.host.strip())
+    except ValueError:
+        raise CannotInspect("supply a valid DNS name") from None
+    if any(c in host for c in "[]{}\\%:/") or not host or host.endswith("."):
+        raise CannotInspect("use a host without a port or scheme")
+    for path in (endpoint.path, *(item.allow.path for item in endpoint.rules)):
+        if any(c in path for c in "[]{}\\%") or "//" in path or ".." in path.split("/"):
+            raise CannotInspect("use literal paths or star globs without %, // or .. segments")
+    return host
+
+
 def covers(pattern, path):
-    if any(ch in pattern for ch in "[]{}\\"):
-        raise CannotInspect("use literal paths or * and ** globs")
-    if not pattern or fnmatchcase(path, pattern):
+    path = path.removesuffix("/")
+    pattern = pattern.removesuffix("/")
+    if not pattern or fnmatchcase(path, pattern) or fnmatchcase(path + "/", pattern):
         return True
     if "**" not in pattern:
         # A directory prefix stops at a path component boundary.
-        return path.startswith(pattern.rstrip("/") + "/")
+        return path.startswith(pattern + "/")
     # Each ** can independently consume zero or more whole components.
     # Track reachable positions instead of enumerating glob combinations.
     parts = path.split("/")
@@ -90,7 +110,9 @@ def covers(pattern, path):
     return len(parts) in positions
 
 
-def matches(endpoint, rule, binaries=()):
+def matches(endpoint, rule, binaries=(), *, host=None):
+    if host is None:
+        host = checked_host(endpoint)
     # Either unrestricted side intersects the other. Only disjoint concrete
     # paths prove a miss. Unknown selectors may include the withdrawn binary.
     if (
@@ -101,10 +123,7 @@ def matches(endpoint, rule, binaries=()):
         return False
     # A star may span more DNS labels than OpenShell allows. Overlap is safer
     # than missing a recursive wildcard.
-    host = endpoint.host.strip().rstrip(".").casefold()
-    if any(c in host for c in "[]{}\\"):
-        raise CannotInspect("use a concrete host or a star wildcard")
-    if not fnmatchcase(rule.host.rstrip(".").casefold(), host):
+    if not fnmatchcase(rule.host, host):
         return False
     if rule.port not in (endpoint.ports or [endpoint.port]):
         return False
@@ -129,15 +148,15 @@ def matches(endpoint, rule, binaries=()):
     return False
 
 
-def rule_endpoints(rule):
+def rule_endpoints(rule, *, replacement=False):
     if not rule.endpoints:
         raise CannotInspect("supply the proposed rule with explicit endpoints")
     for endpoint in rule.endpoints:
-        yield endpoint, rule.binaries
+        yield endpoint, rule.binaries if replacement else ()
 
 
-def policy_endpoints(policy, withdrawn):
-    if withdrawn and (
+def policy_endpoints(policy, *, replacement=False):
+    if (
         policy.HasField("cedar_policy")
         or policy.provider_credential_rules
         or policy.endpoint_settings
@@ -145,17 +164,17 @@ def policy_endpoints(policy, withdrawn):
     ):
         raise CannotInspect("supply an explicit network policy without Cedar or middleware")
     for network in policy.network_policies.values():
-        yield from rule_endpoints(network)
+        yield from rule_endpoints(network, replacement=replacement)
 
 
-def update_endpoints(request, withdrawn):
+def update_endpoints(request):
     if not (request.HasField("policy") or request.merge_operations or request.setting_key.strip()):
         raise CannotInspect("supply a policy, merge operation or setting")
-    if withdrawn and request.setting_key.strip() == "policy":
+    if request.setting_key.strip() == "policy":
         raise CannotInspect(
             "replace the global policy explicitly instead of exposing stored grants"
         )
-    yield from policy_endpoints(request.policy, withdrawn)
+    yield from policy_endpoints(request.policy, replacement=not request.merge_operations)
     for merge in request.merge_operations:
         kind = merge.WhichOneof("operation")
         if kind == "add_rule":
@@ -172,21 +191,13 @@ def update_endpoints(request, withdrawn):
                 enforcement=sandbox.NETWORK_ENFORCEMENT_MODE_ENFORCE,
                 rules=add.rules,
             )
-            yield endpoint, () if add.target.any_binary else add.target.binaries
+            yield endpoint, ()
         elif kind not in ("remove_endpoint", "remove_rule", "remove_binary", "add_deny_rules"):
             raise CannotInspect("submit a supported merge operation")
 
 
-def draft_endpoints(method, request, withdrawn, reader):
+def draft_endpoints(method, request, reader):
     bulk = method == "ApproveAllDraftChunks"
-    undo = method == "UndoDraftChunk"
-    if undo and not withdrawn:
-        return
-    fix = (
-        "enable GetDraftPolicy and select an approved chunk in this workspace"
-        if undo
-        else DRAFT_FIX
-    )
     refs = request.approvals if bulk else [request]
     # An empty list means all pending at commit time, an unpinned set.
     if (
@@ -194,40 +205,33 @@ def draft_endpoints(method, request, withdrawn, reader):
         or not request.sandbox
         or not request.workspace_scope.workspace
         or len({ref.chunk_id for ref in refs}) != len(refs)
-        or any(not ref.chunk_id or (not undo and not ref.review_token) for ref in refs)
+        or any(not ref.chunk_id or not ref.review_token for ref in refs)
     ):
-        raise CannotInspect(fix)
+        raise CannotInspect(DRAFT_FIX)
     query = api.GetDraftPolicyRequest(
         sandbox=request.sandbox, workspace_scope=request.workspace_scope
     )
-    response = reader.get("GetDraftPolicy", query, fix)
+    response = reader.get("GetDraftPolicy", query, DRAFT_FIX)
     by_id = {}
     for chunk in response.chunks:
         if not chunk.id or chunk.id in by_id:
-            raise CannotInspect(fix)
+            raise CannotInspect(DRAFT_FIX)
         by_id[chunk.id] = chunk
     for ref in refs:
         chunk = by_id.get(ref.chunk_id)
-        if chunk is None:
-            raise CannotInspect(fix)
-        if undo:
-            if chunk.status != "approved":
-                raise CannotInspect("refresh the draft and select an approved chunk")
-        elif (
-            chunk.status not in (("pending",) if bulk else ("pending", "rejected"))
+        if (
+            chunk is None
+            or chunk.status not in (("pending",) if bulk else ("pending", "rejected"))
             or chunk.review_token != ref.review_token
             or chunk.application_error
             or not chunk.candidate_effective_policy.network_policies
         ):
-            raise CannotInspect(fix)
+            raise CannotInspect(DRAFT_FIX)
         yield from rule_endpoints(chunk.proposed_rule)
-        if chunk.HasField("candidate_effective_policy"):
-            yield from policy_endpoints(chunk.candidate_effective_policy, withdrawn)
+        yield from policy_endpoints(chunk.candidate_effective_policy)
 
 
-def lifecycle_endpoints(request, withdrawn, reader, *, probe=None):
-    if not withdrawn:
-        return
+def lifecycle_endpoints(request, reader, *, probe=None):
     fix = "enable GetSandboxConfig with config:read and verify the stored sandbox policy"
     name = request.name
     creating = isinstance(request, api.CreateSandboxRequest)
@@ -255,7 +259,7 @@ def lifecycle_endpoints(request, withdrawn, reader, *, probe=None):
         sandbox.POLICY_SOURCE_SANDBOX,
     ):
         raise CannotInspect(fix)
-    yield from policy_endpoints(config.policy, withdrawn)
+    yield from policy_endpoints(config.policy)
 
 
 PROVIDER_FIX = (
@@ -302,40 +306,36 @@ def provider_endpoints(reader, scope, name, proposed=None):
     yield from rule_endpoints(profile)
 
 
-def operation_endpoints(method, request, withdrawn, reader, policy_probe):
+def operation_endpoints(method, request, reader, policy_probe):
     if method == "UpdateConfig":
-        yield from update_endpoints(request, withdrawn)
+        yield from update_endpoints(request)
     elif method == "CreateSandbox":
-        if withdrawn and request.workload_template:
+        if request.workload_template:
             raise CannotInspect("remove the workload template and supply an explicit policy")
-        yield from policy_endpoints(request.spec.policy, withdrawn)
-        if withdrawn and not request.spec.HasField("policy"):
+        yield from policy_endpoints(request.spec.policy)
+        if not request.spec.HasField("policy"):
             raise CannotInspect("supply an explicit sandbox policy")
-        yield from lifecycle_endpoints(request, withdrawn, reader, probe=policy_probe)
-        if withdrawn:
-            for name in request.spec.providers:
-                yield from provider_endpoints(reader, request.workspace_scope, name)
+        yield from lifecycle_endpoints(request, reader, probe=policy_probe)
+        for name in request.spec.providers:
+            yield from provider_endpoints(reader, request.workspace_scope, name)
     elif method == "UpdateSandbox":
-        if withdrawn and (
-            any(request.HasField(k) for k in ("command", "environment", "image"))
-            or not (request.HasField("labels") or request.HasField("annotations"))
+        if any(request.HasField(k) for k in ("command", "environment", "image")) or not (
+            request.HasField("labels") or request.HasField("annotations")
         ):
             raise CannotInspect(
                 "submit only labels or annotations, without a workload change or resume"
             )
     elif method in ("StartSandbox", "ResumeSandbox"):
-        yield from lifecycle_endpoints(request, withdrawn, reader)
+        yield from lifecycle_endpoints(request, reader)
     elif method == "SubmitPolicyAnalysis":
         for chunk in request.proposed_chunks:
             yield from rule_endpoints(chunk.proposed_rule)
             if chunk.HasField("candidate_effective_policy"):
-                yield from policy_endpoints(chunk.candidate_effective_policy, withdrawn)
-        if withdrawn and request.proposed_chunks and request.analysis_mode == "mechanistic":
-            raise CannotInspect("submit an explicit agent_authored proposal for review")
+                yield from policy_endpoints(chunk.candidate_effective_policy)
     elif method == "EditDraftChunk":
         yield from rule_endpoints(request.proposed_rule)
-    elif method in ("ApproveDraftChunk", "ApproveAllDraftChunks", "UndoDraftChunk"):
-        yield from draft_endpoints(method, request, withdrawn, reader)
+    elif method in ("ApproveDraftChunk", "ApproveAllDraftChunks"):
+        yield from draft_endpoints(method, request, reader)
     elif method in ("UpdateProviderProfiles", "ImportProviderProfiles"):
         items = request.profiles if method == "ImportProviderProfiles" else [request.profile]
         if not items:
@@ -343,13 +343,10 @@ def operation_endpoints(method, request, withdrawn, reader, policy_probe):
         for item in items:
             if not item.profile.id.strip():
                 raise CannotInspect("include each profile with its ID and endpoint list")
-            if withdrawn and method == "UpdateProviderProfiles" and request.id != item.profile.id:
+            if method == "UpdateProviderProfiles" and request.id != item.profile.id:
                 raise CannotInspect("match the profile ID to the update target")
-            if withdrawn or item.profile.endpoints:
-                yield from rule_endpoints(item.profile)
+            yield from rule_endpoints(item.profile)
     elif method in PROVIDER_WRITES:
-        if not withdrawn:
-            return
         if method in ("CreateProvider", "UpdateProvider"):
             provider = request.provider
             if method == "CreateProvider" and not provider.type:
@@ -365,6 +362,7 @@ def operation_endpoints(method, request, withdrawn, reader, policy_probe):
 
 def inspect(method, validation, withdrawn, reader=None, policy_probe=None):
     """Return a safe reason and matched ledger ID, or two empty strings."""
+    repair = ""
     try:
         if not validation.HasField("proposed_operation"):
             raise CannotInspect("supply a complete request")
@@ -372,20 +370,28 @@ def inspect(method, validation, withdrawn, reader=None, policy_probe=None):
         if not data:
             raise CannotInspect("supply a complete request")
         request = ParseDict(data, REQUESTS[method]())
-        grants = operation_endpoints(method, request, withdrawn, Reads(reader), policy_probe)
+        if not withdrawn or method == "UndoDraftChunk":
+            return "", ""
+
+        # A malformed withdrawal cannot prove a grant safe. Removals and
+        # metadata edits still work because they yield no endpoints.
+        repair = next(
+            (r.repair for group in withdrawn.values() for r in group if isinstance(r, InvalidRule)),
+            "",
+        )
+        grants = operation_endpoints(method, request, Reads(reader), policy_probe)
         for endpoint, binaries in grants:
-            if not endpoint.host.strip().strip(".") or not all(
-                1 <= p <= 65535 for p in (endpoint.ports or [endpoint.port])
-            ):
-                raise CannotInspect("supply a host and valid ports for every endpoint")
+            if repair:
+                raise CannotInspect(repair)
+            host = checked_host(endpoint)
             for key, rules in withdrawn.items():
-                if any(matches(endpoint, rule, binaries) for rule in rules):
+                if any(matches(endpoint, rule, binaries, host=host) for rule in rules):
                     return (
                         f"{method} overlaps withdrawn rule {key}. Remove the grant and retry",
                         key,
                     )
     except CannotInspect as error:
-        return f"{method} cannot inspect this change. {error}", ""
+        return f"{method} cannot inspect this change. {repair or error}", ""
     except (ParseError, ValueError, TypeError, OverflowError, RecursionError):
         return f"{method} cannot parse this change. Send the v0.1.12 request fields", ""
     return "", ""
