@@ -65,7 +65,9 @@ if [ "$1" = deploy ]; then
   host=$3
   digest=$4
   release=$releases/$sha
-  upload=/tmp/su-src-$sha.tar
+  suffix=$5
+  [[ "$suffix" =~ ^[0-9a-f]{32}$ ]] || fail "invalid upload suffix"
+  upload=/tmp/su-src-$sha-$suffix.tar
   mkdir -p "$releases"
   stage=$(mktemp -d "$releases/.stage.XXXXXXXX")
   trap 'rm -rf "${stage:?}"; rm -f "$stage.tar" "$stage.host" "$upload"' EXIT
@@ -142,18 +144,21 @@ deploy() {
   [[ ${VM_HOST:-} =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || { echo "Set VM_HOST to a hostname" >&2; exit 1; }
   work=$(mktemp -d)
   trap 'rm -rf "${work:?}"' EXIT
-  archive="$work/su-src-$sha.tar"
+  suffix=$(openssl rand -hex 16)
+  [[ "$suffix" =~ ^[0-9a-f]{32}$ ]] || { echo "deploy: invalid upload suffix" >&2; exit 1; }
+  name=su-src-$sha-$suffix.tar
+  archive="$work/$name"
   git archive --format=tar --prefix="su-src-$sha/" "$sha" > "$archive"
   digest=$(shasum -a 256 < "$archive")
   if gcloud compute scp "${iap[@]}" "$archive" "$instance:/tmp/" &&
-      worker deploy "$sha" "$VM_HOST" "${digest%% *}"; then
+      worker deploy "$sha" "$VM_HOST" "${digest%% *}" "$suffix"; then
     return 0
   else
     status=$?
     # The remote trap cannot run if the upload or lock acquisition failed.
     gcloud compute ssh "${iap[@]}" "$instance" \
-      --command "rm -f /tmp/su-src-$sha.tar" </dev/null ||
-      echo "deploy: could not remove /tmp/su-src-$sha.tar" >&2
+      --command "rm -f /tmp/$name" </dev/null ||
+      echo "deploy: could not remove /tmp/$name" >&2
     return "$status"
   fi
 }

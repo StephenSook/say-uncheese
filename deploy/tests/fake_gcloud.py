@@ -44,6 +44,10 @@ try:
 except BlockingIOError:
     sys.exit(int(command[5]))
 assert command[7:10] == ["bash", "-s", "--"]
+if contender := os.environ.pop("CONTENDER", None):
+    # Hold the lock until the competing invocation finishes its cleanup.
+    loser = subprocess.run(["bash", contender, command[11]], stdin=subprocess.DEVNULL)
+    assert loser.returncode == 75
 script = sys.stdin.read().replace("/opt/say-uncheese", str(vm / "prefix"))
 script = script.replace("/tmp/su-src-", str(vm / "su-src-"))
 stubs = r"""

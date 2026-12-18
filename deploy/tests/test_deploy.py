@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -157,7 +158,7 @@ def test_deploy_and_rollback(worker):
         assert all(name == prefix[:-1] or name.startswith(prefix) for name in members)
         scp, ssh = w.calls()[-2:]
         assert scp[:2] == ["compute", "scp"]
-        assert Path(scp[-2]).name == f"su-src-{sha}.tar"
+        assert re.fullmatch(rf"su-src-{sha}-[0-9a-f]{{32}}\.tar", Path(scp[-2]).name)
         assert scp[-1] == "su-worker:/tmp/"
         assert ssh[:2] == ["compute", "ssh"] and "su-worker" in ssh
     assert previous.readlink() == first
@@ -324,6 +325,26 @@ def test_held_lock(worker, script):
     assert result.returncode == 75 and "another deploy holds the lock" in result.stderr
     assert not worker.prefix.exists()
     assert not list(worker.vm.glob("su-src-*.tar"))
+
+
+def test_same_sha_lock_loser(worker):
+    result = worker.run(worker.first, CONTENDER=str(DEPLOY / "deploy.sh"))
+    assert "another deploy holds the lock" in result.stderr
+    assert result.returncode == 0, result.stderr
+    winner, loser = [Path(call[-2]).name for call in worker.calls() if call[1] == "scp"]
+    assert winner != loser
+    assert worker.calls()[-1][-1] == f"rm -f /tmp/{loser}"
+    assert (worker.vm / "served").read_text().strip() == worker.first
+    assert not list(worker.vm.glob("su-src-*.tar"))
+
+
+def test_invalid_upload_suffix(worker, tmp_path):
+    openssl = tmp_path / "openssl"
+    openssl.write_text("#!/bin/sh\necho 'bad suffix'\n")
+    openssl.chmod(0o755)
+    result = worker.run(worker.first)
+    assert result.returncode != 0 and "invalid upload suffix" in result.stderr
+    assert not (worker.vm / "calls").exists()
 
 
 @pytest.mark.parametrize("failure", ["scp", "ssh"])
