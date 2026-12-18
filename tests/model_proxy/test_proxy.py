@@ -1,13 +1,18 @@
-"""Call the model proxy with in-memory requests and responses."""
+"""Call the model proxy in memory and over loopback."""
 
 import json
+import os
 import secrets
 import stat
 import time
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 from io import BytesIO
 from socketserver import ThreadingMixIn
+from threading import Event
 from unittest.mock import MagicMock, Mock
+from wsgiref.simple_server import make_server
 
 import pytest
 
@@ -26,6 +31,15 @@ def upstream():
     ]
     response.read1.side_effect = [b"data: hello\n\n", b"data: done\n\n", b""]
     return factory
+
+
+@pytest.fixture(autouse=True)
+def check_stderr(monkeypatch, capsys):
+    host = secrets.token_hex()
+    monkeypatch.setenv("TEST_MODEL_AUTH", host)
+    yield
+    leaked = host in capsys.readouterr().err
+    assert not leaked
 
 
 @pytest.fixture
@@ -52,7 +66,12 @@ def request(app, body=b"", **extra):
     start = Mock()
     data = b"".join(app(environ, start))
     status, headers = start.call_args.args
-    return int(status[:3]), dict(headers), data
+    code = int(status[:3])
+    if code >= 400 and app.auth_env:
+        host = os.environ.get(app.auth_env, "").strip()
+        leaked = bool(host) and host.encode() in data
+        assert not leaked
+    return code, dict(headers), data
 
 
 def test_chat_preserves_bytes_and_headers(app, upstream):
@@ -60,7 +79,6 @@ def test_chat_preserves_bytes_and_headers(app, upstream):
     status, headers, _ = request(
         app,
         body,
-        QUERY_STRING="stream=true",
         HTTP_HOST="local.invalid",
         HTTP_ACCEPT="text/event-stream",
         HTTP_CONNECTION="X-Local",
@@ -68,20 +86,21 @@ def test_chat_preserves_bytes_and_headers(app, upstream):
     )
     assert status == 200
     assert headers == {"Content-Type": "text/event-stream"}
-    upstream.assert_called_once_with("model.invalid", 8443, timeout=30)
+    upstream.assert_called_once_with("model.invalid", 8443, timeout=10)
+    upstream.return_value.sock.settimeout.assert_called_once_with(600)
     upstream.return_value.request.assert_called_once_with(
         "POST",
-        "/v1/chat?stream=true",
+        "/v1/chat",
         body=body,
         headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
     )
 
 
-def test_empty_request_and_escaped_path(app, upstream):
-    status, _, _ = request(app, REQUEST_METHOD="DELETE", PATH_INFO="/models/a b", CONTENT_LENGTH="")
+def test_empty_request_and_checked_path(app, upstream):
+    status, _, _ = request(app, REQUEST_METHOD="DELETE", PATH_INFO="/models/a-b", CONTENT_LENGTH="")
     assert status == 200
     sent = upstream.return_value.request.call_args
-    assert sent.args == ("DELETE", "/v1/models/a%20b")
+    assert sent.args == ("DELETE", "/v1/models/a-b")
     assert sent.kwargs["body"] == b""
 
 
@@ -90,6 +109,9 @@ def test_stream_reads_on_demand_and_closes(app, upstream, disconnect):
     conn = upstream.return_value
     response = conn.getresponse.return_value
     stream = iter(app({"REQUEST_METHOD": "GET", "PATH_INFO": "/events"}, Mock()))
+    conn.getresponse.assert_called_once()
+    response.getheaders.assert_called_once()
+    response.read1.assert_not_called()
     assert next(stream) == b"data: hello\n\n"
     assert response.read1.call_count == 1
     conn.close.assert_not_called()
@@ -117,6 +139,8 @@ def test_serve_uses_threaded_server_with_timeout(app, monkeypatch):
 
 
 def assert_refused(app, upstream, body, rule, expected=400, **extra):
+    if app.auth_env is None:
+        app.auth_env = "TEST_MODEL_AUTH"
     status, headers, data = request(app, body, **extra)
     assert status == expected
     assert headers["Content-Type"] == "application/json"
@@ -128,17 +152,19 @@ def assert_refused(app, upstream, body, rule, expected=400, **extra):
     upstream.assert_not_called()
 
 
-@pytest.mark.parametrize("kind", ["image", "image_url", "input_image", "image_file"])
+@pytest.mark.parametrize(
+    "kind", ["image", "image_url", "input_image", "image_file", "file", "input_file", "document"]
+)
 def test_image_part(app, upstream, kind):
     body = json.dumps({"messages": [{"content": [{"type": kind}]}]}).encode()
-    assert_refused(app, upstream, body, "image_part")
+    assert_refused(app, upstream, body, "image")
 
 
 @pytest.mark.parametrize(
     ("body", "rule"),
     [
-        (b'{"messages":[{"other":{"images":["x"]}}]}', "images"),
-        (b'{"images":["x"],"images":[]}', "images"),
+        (b'{"messages":[{"other":{"images":["x"]}}]}', "image"),
+        (b'{"images":["x"],"images":[]}', "image"),
         (b'{"text":"prefix: ' + b"Z+/=_-ab" * 32 + b'!"}', "base64"),
         (b'"' + b"aB05" * 64 + b'"', "hex"),
         (b'{"' + b"Z" * 256 + b'":true}', "base64"),
@@ -153,10 +179,28 @@ def test_body_rules(app, upstream, body, rule):
     assert_refused(app, upstream, body, rule)
 
 
-def test_registered_picture_digest(app, upstream):
+@pytest.mark.parametrize("form", ["raw", "escaped", "uppercase", "spaced"])
+def test_registered_picture_digest(tmp_path, upstream, form):
+    from services.model_proxy import ModelProxy
+
     digest = sha256(b"picture").hexdigest()
-    app.picture_digests = lambda: {digest}
-    assert_refused(app, upstream, f'"before{digest}after"'.encode(), "picture_digest")
+    registered = digest.upper() if form == "escaped" else digest
+    app = ModelProxy(
+        "https://model.invalid",
+        record=tmp_path / "log",
+        build_id="current",
+        picture_digests=lambda: {registered},
+        connection_factory=upstream,
+    )
+    if form == "escaped":
+        value = "".join(f"\\u{ord(char):04x}" for char in digest)
+    elif form == "uppercase":
+        value = digest.upper()
+    elif form == "spaced":
+        value = " ".join(digest[i : i + 4].upper() for i in range(0, len(digest), 4))
+    else:
+        value = digest
+    assert_refused(app, upstream, f'{{"before{value}after": 1}}'.encode(), "picture_digest")
 
 
 def test_run_boundary_at_body_limit(app, upstream):
@@ -190,7 +234,7 @@ def test_invalid_or_incomplete_body_length(app, upstream, extra):
 def test_auth_replaces_client_value_and_keeps_both_out_of_record(app, upstream, monkeypatch):
     app.auth_env = "TEST_MODEL_AUTH"
     client, host = secrets.token_hex(), secrets.token_hex()
-    monkeypatch.setenv(app.auth_env, host)
+    monkeypatch.setenv(app.auth_env, "  " + host + "  ")
     status, _, _ = request(app, b"{}", HTTP_AUTHORIZATION=client)
     assert status == 200
     headers = upstream.return_value.request.call_args.kwargs["headers"]
@@ -212,7 +256,7 @@ def test_missing_auth_refuses_even_with_client_header(app, upstream, monkeypatch
 def test_private_record_contains_only_metadata(app, upstream):
     body = b'{"prompt":"do not record this"}'
     start = time.time()
-    assert request(app, body, QUERY_STRING="omit=yes")[0] == 200
+    assert request(app, body)[0] == 200
     assert stat.S_IMODE(app.record.stat().st_mode) == 0o600
     app.record.chmod(0o644)
     assert request(app, b"not json")[0] == 400
@@ -266,7 +310,7 @@ def test_clean_record_rejects_damaged_file(app):
 
 def test_invalid_auth_cannot_reach_http_client(app, upstream, monkeypatch):
     app.auth_env = "TEST_MODEL_AUTH"
-    monkeypatch.setenv(app.auth_env, secrets.token_hex() + "\n")
+    monkeypatch.setenv(app.auth_env, secrets.token_hex() + "\ninvalid")
     assert_refused(app, upstream, b"{}", "auth_missing", 503)
 
 
@@ -291,11 +335,13 @@ def test_in_memory_http_stream_uses_only_client_headers(app, upstream, monkeypat
     monkeypatch.setattr(ServerHandler, "os_environ", {"HTTP_LOCAL_ONLY": "omit"})
     client = Mock()
     client.makefile.return_value = BytesIO(
-        b"GET /a%2Fb?x=y HTTP/1.1\r\nHost: local.invalid\r\nAccept: application/x-ndjson\r\n\r\n"
+        b"GET /a/b HTTP/1.1\r\nHost: local.invalid\r\nAccept: application/x-ndjson\r\n"
+        b"X-Trace: " + b"Z" * 256 + b"\r\n\r\n"
     )
     model = Mock()
     model.makefile.return_value = BytesIO(
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{}\n\r\n3\r\n[]\n\r\n0\r\n\r\n"
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"3\r\n{}\n\r\n3\r\n[]\n\r\n5\r\nnull\n\r\n0\r\n\r\n"
     )
     response = HTTPResponse(model)
     response.begin()
@@ -304,8 +350,296 @@ def test_in_memory_http_stream_uses_only_client_headers(app, upstream, monkeypat
     server.get_app.return_value = app
     _QuietHandler(client, ("localhost", 0), server)
     writes = [bytes(call.args[0]) for call in client.sendall.call_args_list]
-    assert writes[-2:] == [b"{}\n", b"[]\n"]
+    assert writes[-3:] == [b"{}\n", b"[]\n", b"null\n"]
     sent = upstream.return_value.request.call_args
-    assert sent.args == ("GET", "/v1/a%2Fb?x=y")
+    assert sent.args == ("GET", "/v1/a/b")
     assert sent.kwargs["headers"]["Accept"] == "application/x-ndjson"
     assert "Local-Only" not in sent.kwargs["headers"]
+    assert "X-Trace" not in sent.kwargs["headers"]
+
+
+@pytest.fixture(scope="module")
+def ordinary_chat():
+    prompt = """Review the changes in each module. Explain what the caller sees.
+Use the table to decide which tests to run. Include a link to the relevant guide.
+
+| Module | Guide |
+| --- | --- |
+| Parser | https://example.org/docs/parser |
+| Storage | https://example.org/docs/storage |
+
+```python
+def changed_files(rows):
+    return [row.path for row in rows if row.changed]
+```
+"""
+    for i in range(3):
+        prompt += "Check commit " + sha256(str(i).encode()).hexdigest()[:40] + ".\n"
+    for i in range(105):
+        prompt += (
+            f"\n## Review module {i}\n"
+            "Read the test cases before editing. Look for a missing check on empty input. "
+            "Keep existing callers working. Describe any change to the returned value. "
+            "Use the sample above to list the files that changed.\n"
+        )
+
+    body = json.dumps({"messages": [{"role": "system", "content": prompt}]}).encode()
+    return body.ljust(24 * 1024)
+
+
+@pytest.mark.parametrize(
+    ("payload", "rule"),
+    [
+        pytest.param("\n".join(["Z" * 76] * 4), "base64", id="lf"),
+        pytest.param("\r\n".join(["Z" * 76] * 4), "base64", id="crlf"),
+        pytest.param(r"\n".join(["Z" * 64] * 4), "base64", id="literal-lf"),
+        pytest.param(r"\r\n".join(["Z" * 64] * 4), "base64", id="literal-crlf"),
+        pytest.param("data:image/png;base64," + "\n".join(["Z" * 76] * 4), "base64", id="data"),
+        pytest.param(["Z" * 255] * 2, "base64", id="parts"),
+        pytest.param({"Z" * 240: ["Y" * 16]}, "base64", id="key-value"),
+        pytest.param(" ".join(["Fa" * 8] * 16), "hex", id="hex-lines"),
+        pytest.param(["FA" * 64, "ab" * 64], "hex", id="hex-leaves"),
+        pytest.param([":".join(["ff"] * 64)] * 2, "hex", id="hex-parts"),
+        pytest.param(":".join(["abcd" * 4] * 16), "hex", id="hex-groups"),
+        pytest.param(":".join(["ff", "d8", "ff", "e0"] * 32), "hex", id="hex-colon"),
+        pytest.param("-".join(["FA"] * 128), "hex", id="hex-dash"),
+        pytest.param(".".join(["fa"] * 128), "hex", id="hex-dot"),
+        pytest.param(", ".join(["0xFF"] * 128), "hex", id="hex-prefix"),
+        pytest.param("%fA" * 86, "percent", id="percent"),
+        pytest.param(list(range(256)), "bytes", id="array"),
+        pytest.param(",".join(map(str, range(256))), "bytes", id="decimal"),
+        pytest.param(" ".join(["123"] * 256), "bytes", id="decimal-spaces"),
+    ],
+)
+def test_encoded_bytes_and_ordinary_chat(app, upstream, ordinary_chat, payload, rule):
+    assert_refused(app, upstream, json.dumps({"content": payload}).encode(), rule)
+    assert len(ordinary_chat) == 24 * 1024
+    assert request(app, ordinary_chat)[0] == 200
+    assert upstream.return_value.request.call_args.kwargs["body"] == ordinary_chat
+
+
+def test_run_boundaries_and_resets(app, upstream):
+    assert_refused(app, upstream, json.dumps(["Z" * 240, "Z" * 16]).encode(), "base64")
+    allowed = [
+        "Z" * 240,
+        "Z" * 15,
+        "Z" * 240,
+        None,
+        "Z" * 240,
+        "!",
+        "Z" * 240,
+        " ".join(["Y" * 15] * 20),
+        "a" * 128 + " and " + "a" * 128,
+        "%ff" * 85 + "!" + "%ff",
+        list(range(255)),
+        [0] * 255 + [True],
+        [0] * 255 + [256],
+        ",".join(["127"] * 255 + ["256"]),
+        ",".join(["-1"] + ["127"] * 255),
+    ]
+    assert request(app, json.dumps(allowed).encode())[0] == 200
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Images",
+        "image_url",
+        "input_image",
+        "inline_data",
+        "inlineData",
+        "file_data",
+        "fileData",
+        "file_id",
+        "fileUri",
+        "file_uri",
+        "Type",
+    ],
+)
+def test_image_fields(app, upstream, name):
+    body = json.dumps({"nested": [{name: "ImAgE" if name == "Type" else "x"}]}).encode()
+    assert_refused(app, upstream, body, "image")
+    empty = json.dumps({name: []}).encode()
+    assert request(app, empty)[0] == 200
+
+
+def test_query_is_refused(app, upstream):
+    assert_refused(app, upstream, b"{}", "query", QUERY_STRING="data=" + "Z" * 256)
+    assert json.loads(app.record.read_text())["path"] == "/chat"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/../admin",
+        "//x",
+        "/./x",
+        "https://example.org/x",
+        "/a b",
+        "/a%2Fb",
+        "/",
+        "/chat/",
+        "/a//b",
+        "/" + "a" * 201,
+    ],
+    ids=["parent", "double", "dot", "absolute", "space", "encoded", "root", "end", "gap", "long"],
+)
+def test_bad_path_is_not_recorded_or_forwarded(app, upstream, path):
+    assert_refused(app, upstream, b"", "path", PATH_INFO=path)
+    assert json.loads(app.record.read_text())["path"] == ""
+    allowed = "/" + "a" * 200
+    assert request(app, PATH_INFO=allowed)[0] == 200
+    assert upstream.return_value.request.call_args.args[1] == "/v1" + allowed
+
+
+@pytest.mark.parametrize("path", [b"//x", b"/a%2Fb"])
+def test_handler_checks_original_path(app, upstream, path):
+    from services.model_proxy.proxy import _QuietHandler
+
+    client = Mock()
+    client.makefile.return_value = BytesIO(b"GET " + path + b" HTTP/1.1\r\nHost: local\r\n\r\n")
+    server = Mock(base_environ={})
+    server.get_app.return_value = app
+    _QuietHandler(client, ("localhost", 0), server)
+    upstream.assert_not_called()
+    assert json.loads(app.record.read_text())["verdict"] == "path"
+
+
+def test_client_authorization_and_header_allowlist(app, upstream):
+    client = secrets.token_hex()
+    status, _, _ = request(
+        app,
+        HTTP_AUTHORIZATION=client,
+        HTTP_X_TRACE="Z" * 256,
+        HTTP_COOKIE="Z" * 256,
+        HTTP_ACCEPT="text/plain",
+        HTTP_USER_AGENT="test",
+        HTTP_X_OTHER="omit",
+    )
+    assert status == 200
+    headers = upstream.return_value.request.call_args.kwargs["headers"]
+    matches = headers.pop("Authorization", None) == client
+    assert matches
+    assert headers == {
+        "Accept": "text/plain",
+        "User-Agent": "test",
+        "Content-Type": "application/json",
+    }
+
+
+def test_handler_keeps_upstream_error_private(app, upstream, capsys):
+    from services.model_proxy.proxy import _QuietHandler
+
+    app.auth_env = "TEST_MODEL_AUTH"
+    host = os.environ[app.auth_env]
+    upstream.return_value.getresponse.side_effect = TimeoutError(host)
+    client = Mock()
+    client.makefile.return_value = BytesIO(b"GET /chat HTTP/1.1\r\nHost: local\r\n\r\n")
+    server = Mock(base_environ={})
+    server.get_app.return_value = app
+    _QuietHandler(client, ("localhost", 0), server)
+    reply = b"".join(bytes(call.args[0]) for call in client.sendall.call_args_list)
+    leaked = host in capsys.readouterr().err or host.encode() in reply
+    assert not leaked
+    assert reply.startswith(b"HTTP/1.0 502 ")
+
+
+@pytest.mark.parametrize("stage", ["connect", "tls", "request", "status"])
+def test_upstream_failure(app, upstream, stage):
+    from ssl import SSLError
+
+    from services.model_proxy import clean_record
+
+    app.auth_env = "TEST_MODEL_AUTH"
+    conn = upstream.return_value
+    host = os.environ[app.auth_env]
+    if stage == "connect":
+        conn.connect.side_effect = ConnectionRefusedError(host)
+    elif stage == "tls":
+        conn.connect.side_effect = SSLError(host)
+    elif stage == "request":
+        conn.request.side_effect = TimeoutError(host)
+    else:
+        conn.getresponse.side_effect = HTTPException(host)
+    status, headers, data = request(app, b"{}")
+    assert status == 502
+    assert headers["Cache-Control"] == "no-store"
+    assert headers["Content-Type"] == "application/json"
+    assert json.loads(data) == {
+        "error": "upstream unavailable",
+        "rule": None,
+        "fix": "Retry in a few seconds.",
+    }
+    conn.close.assert_called_once()
+    rows = [json.loads(line) for line in app.record.read_text().splitlines()]
+    assert [row["verdict"] for row in rows] == ["pass", "upstream_error"]
+    assert clean_record(app.record, app.build_id)
+    assert request(app, b"invalid")[0] == 400
+    assert not clean_record(app.record, app.build_id)
+    app.record.write_text(json.dumps(rows[-1]) + "\n")
+    assert not clean_record(app.record, app.build_id)
+
+
+def test_configured_timeouts_and_close_before_read(tmp_path, upstream):
+    from services.model_proxy import ModelProxy
+
+    app = ModelProxy(
+        "https://model.invalid",
+        record=tmp_path / "log",
+        build_id="current",
+        connect_timeout=3,
+        read_timeout=45,
+        connection_factory=upstream,
+    )
+    stream = app({"REQUEST_METHOD": "GET", "PATH_INFO": "/events"}, Mock())
+    upstream.assert_called_once_with("model.invalid", None, timeout=3)
+    conn = upstream.return_value
+    conn.sock.settimeout.assert_called_once_with(45)
+    stream.close()
+    conn.getresponse.return_value.close.assert_called_once()
+    conn.close.assert_called_once()
+
+
+@pytest.mark.live
+def test_loopback_ndjson(tmp_path):
+    from services.model_proxy.proxy import ModelProxy, _QuietHandler
+
+    chunks = [b'{"i":1}\n', b'{"i":2}\n', b'{"i":3}\n']
+    received = [Event() for _ in chunks]
+    seen = []
+
+    def model(environ, start_response):
+        seen.append(environ.get("HTTP_X_TRACE"))
+        start_response("200 OK", [("Content-Type", "application/x-ndjson")])
+        for chunk, event in zip(chunks, received, strict=True):
+            yield chunk
+            if not event.wait(5):
+                return
+
+    host = "127.0.0.1"
+    with make_server(host, 0, model, handler_class=_QuietHandler) as origin:
+        app = ModelProxy(
+            f"http://{host}:{origin.server_port}", record=tmp_path / "log", build_id="current"
+        )
+        with (
+            make_server(host, 0, app, handler_class=_QuietHandler) as proxy,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            origin.timeout = proxy.timeout = 5
+            servers = [pool.submit(server.handle_request) for server in (origin, proxy)]
+            client = HTTPConnection(host, proxy.server_port, timeout=5)
+            try:
+                client.request("GET", "/chat", headers={"X-Trace": "Z" * 256})
+                with client.getresponse() as response:
+                    assert response.status == 200
+                    for chunk, event in zip(chunks, received, strict=True):
+                        assert response.readline() == chunk
+                        event.set()
+                    assert response.read() == b""
+            finally:
+                client.close()
+                for event in received:
+                    event.set()
+            for server in servers:
+                server.result()
+    assert seen == [None]
