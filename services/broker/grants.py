@@ -180,8 +180,12 @@ class Approver:
             or len(host) > 253
             or "." not in host
             or not all(label.fullmatch(part) for part in host.split("."))
+            # The same exclusions as the access tool (ask_access.py), so both agree.
+            or host.endswith((".local", ".internal"))
+            or host == "metadata.goog"
+            or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host)
         ):
-            raise ValueError("picture_host must be one lowercase DNS name")
+            raise ValueError("picture_host must be one lowercase public DNS name")
 
     def _read(self, stub, sandbox):
         request = api.GetDraftPolicyRequest(

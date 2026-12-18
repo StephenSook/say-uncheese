@@ -739,6 +739,11 @@ def test_policy_dict_merges_gateway_port_fields():
         "x-.test",
         "localhost",
         "a" * 64 + ".test",
+        "pictures.local",
+        "pictures.internal",
+        "metadata.goog",
+        "127.0.0.1",
+        "0x7f.1",
     ],
 )
 def test_picture_host_must_match_what_the_access_tool_sends(prover, host):
