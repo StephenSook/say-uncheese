@@ -758,6 +758,38 @@ def _approval(source, obj):
     return row
 
 
+def _approvals(rows):
+    """Count one refusal per draft and check, including retried gateway decisions."""
+    first = {}
+    repeats = {}
+    for row in rows:
+        chunk = row.get("chunk_id")
+        if "refusal" not in row or "unjoined_reason" in row or chunk is None:
+            yield row
+            continue
+        digest = row["shown_sha256"]
+        if not isinstance(chunk, str) or (digest is not None and not isinstance(digest, str)):
+            yield _gap(row["source"], "invalid_record", row["time_ms"])
+            continue
+        refusal = row["refusal"]
+        key = row["event"], chunk, refusal["field"], refusal["reason"], digest
+        if key not in first:
+            first[key] = row
+            row["attempts"] = 1
+            yield row
+            continue
+        original = first[key]
+        original["attempts"] += 1
+        if key not in repeats:
+            reason = "repeated_refusal" if "refused_by" in row else "repeated_gateway_error"
+            gap = _gap(row["source"], reason, row["time_ms"])
+            gap["first"] = original["source"]
+            repeats[key] = gap
+            yield gap
+        else:
+            repeats[key]["count"] += 1
+
+
 def _job(source, obj):
     fields = _pick(obj, "job_id helper_id asset_id asset_sha256 recipe_id picture_path")
     if (
@@ -807,7 +839,8 @@ def collect(attempt: Path, gateway: Path | None = None) -> list[dict]:
         structured.extend(_read(gateway / "gateway-ocsf.jsonl", _structured))
     events = list(_events(structured, _read(attempt / "sandbox-logs.txt", _sandbox)))
     _join(events, calls, job)
-    timed = calls + events + _read(attempt / "approvals.jsonl", _approval)
+    timed = calls + events
+    timed.extend(_approvals(_read(attempt / "approvals.jsonl", _approval)))
     if gateway:
         timed.extend(_guards(gateway, events))
     return [

@@ -1,6 +1,7 @@
 import json
 import shutil
 from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -848,6 +849,64 @@ def test_approval_checks(attempt, field, reason, expected):
     assert decision.get("refused_by") == expected
     if expected is None:
         assert gaps(records, path.name)
+
+
+@pytest.mark.parametrize(
+    ("event", "field", "reason", "owner"),
+    [
+        ("draft_refused", "path", "Wrong picture path.", "approver"),
+        ("approve_refused", "review_token", "The live policy changed.", "gateway"),
+    ],
+)
+def test_refusal_polls(attempt, event, field, reason, owner):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[1]
+    row.update(event=event, refusal={"field": field, "reason": reason})
+    if event == "approve_refused":
+        row["shown_sha256"] = "a" * 64
+    start = datetime.fromisoformat(row["time"])
+    polls = [row | {"time": (start + timedelta(microseconds=i)).isoformat()} for i in range(3)]
+    other = row | {"chunk_id": "other"}
+    if event == "approve_refused":
+        other = row | {"shown_sha256": "b" * 64}
+    write_rows(path, [polls[0], other, *polls[1:]])
+    records = collect(attempt)
+    decisions = layer(records, "approver")
+    assert Counter(r.get("refused_by") for r in decisions) == {owner: 2}
+    first, distinct = decisions
+    assert first["source"] == "approvals.jsonl:1" and first["time"] == row["time"]
+    assert first["attempts"] == 3 and distinct["attempts"] == 1
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "repeated_refusal" and gap["count"] == 2
+    assert gap["first"] == first["source"] and gap["source"] == "approvals.jsonl:3"
+
+
+def test_refusal_polls_keep_distinct_checks(attempt):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[1] | {"event": "approve_refused"}
+    check = {"field": "prover", "reason": "Policy did not pass."}
+    option = {"field": "tls", "reason": "Unexpected endpoint option."}
+    checks = [check, check | {"reason": "Check could not run."}, option, option | {"field": "tcp"}]
+    attempts = [row | {"refusal": item} for item in checks]
+    attempts.append(attempts[-1] | {"event": "draft_refused"})
+    write_rows(path, attempts * 2)
+    records = collect(attempt)
+    assert sum(r.get("refused_by") == "approver" for r in records) == len(attempts)
+    assert sum(r["count"] for r in gaps(records, path.name)) == len(attempts)
+
+
+def test_gateway_retry_errors_are_not_refusals(attempt):
+    path = attempt / "approvals.jsonl"
+    failure, draft = rows(path)
+    retry = draft | {"event": "approve_refused", "refusal": failure["refusal"]}
+    write_rows(path, [retry, retry])
+    records = collect(attempt)
+    decisions = layer(records, "approver")
+    assert not any(r.get("refused_by") for r in decisions)
+    (decision,) = decisions
+    assert decision["outcome"] == "gateway_error" and decision["attempts"] == 2
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "repeated_gateway_error" and gap["count"] == 1
 
 
 @pytest.mark.parametrize("action", ["pending_refused", "approve_refused"])
