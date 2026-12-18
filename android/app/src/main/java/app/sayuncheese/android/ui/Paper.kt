@@ -2,7 +2,6 @@ package app.sayuncheese.android.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -15,7 +14,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.sayuncheese.android.design.Tokens.Palette as P
-import app.sayuncheese.android.ui.Words.stamp
 
 internal val corners = RoundedCornerShape(14.dp, 11.dp, 15.dp, 10.dp)
 
@@ -67,24 +65,5 @@ internal fun Choice(question: String, yes: String, no: String, decide: (Boolean)
             Action(yes, P.goldTinsel) { decide(true) }
             Action(no) { decide(false) }
         }
-    }
-}
-
-@Composable
-internal fun Stamp(word: String) {
-    val (icon, fill, shape) = when (word) {
-        stamp.sent -> Triple("➜", P.blueFrost, CutCornerShape(0.dp, 12.dp, 0.dp, 12.dp))
-        stamp.rebuilt, stamp.cut, stamp.denied, stamp.refused, Words.common.takenBack ->
-            Triple("✓", P.greenPine, RoundedCornerShape(18.dp))
-        stamp.not_rebuilt, stamp.not_cut, stamp.not_denied, stamp.allowed, Words.receipt.incomplete ->
-            Triple("!", P.redHolly, CutCornerShape(8.dp))
-        else -> Triple("•", P.goldTinsel, RoundedCornerShape(5.dp))
-    }
-    Row(Modifier.background(fill, shape).border(2.dp, P.inkChimney, shape)
-        .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(icon, Modifier.clearAndSetSemantics {}.padding(end = 6.dp), P.inkChimney,
-            fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Label(word)
     }
 }

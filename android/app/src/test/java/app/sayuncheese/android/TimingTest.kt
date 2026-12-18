@@ -1,0 +1,29 @@
+package app.sayuncheese.android
+
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+private fun checkTiming(component: String, keys: String) {
+    val root = File(System.getProperty("uncheese.repoRoot")!!)
+    val ui = root.resolve("android/app/src/main/java/app/sayuncheese/android/ui")
+    val path = ui.resolve("$component.kt")
+    val source = if (path.isFile) path.readText() else ""
+    val literal = Regex("""(?:delay|tween|withTimeoutOrNull)\s*\(\s*\d|(?:durationMillis|delayMillis)\s*=\s*\d""")
+    // Check each use. A second reference elsewhere must not hide a typed duration.
+    val expected = keys.split(" ").associate {
+        it.substringBefore(':') to (it.substringAfter(':', "1").toInt())
+    }
+    fun valid(code: String) = !literal.containsMatchIn(code) && expected.all { (name, count) ->
+        Regex(Regex.escape(name)).findAll(code).count() >= count
+    }
+    assertTrue(component, valid(source))
+    for (key in expected.keys) {
+        assertFalse(key, valid(source.replaceFirst(key, "123")))
+    }
+    assertFalse(valid(source + " delay(123)"))
+}
+
+class VerdictStampTimingTest {
+    @Test fun timings() = checkTiming("VerdictStamp", "D.press:2 easeSnap:2")
+}
