@@ -145,9 +145,8 @@ class LiveFacts:
             records = self._records(helper)
             picture = self._picture(helper, records)
             # Idle counters alone cannot establish a download after a failed turn.
-            if not picture["before"]["requests"] or any(
-                row["event"] == "log_settle" and not row["allow_lines"] for row in records
-            ):
+            (count,) = [row.get("allow_lines") for row in records if row["event"] == "log_settle"]
+            if not picture["before"]["requests"] or type(count) is not int or count <= 0:
                 return Observation("not_cut", {"reason": "no picture download recorded"})
             result = facts.cut(records, size=self.size, **picture)
             return _observed(result)

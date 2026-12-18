@@ -63,6 +63,7 @@ def live(tmp_path, monkeypatch):
     attempt.mkdir()
     (attempt / "job.json").write_bytes((FIXTURES / "job.json").read_bytes())
     (attempt / "summary.json").write_text(json.dumps(dict(job_id=JOB["job_id"], sandbox=BOX)))
+    (attempt / "log-settle.json").write_text(json.dumps({"allow_lines": 1}))
     gateway = MagicMock(state=tmp_path)
     decisions = tmp_path / "decisions.jsonl"
     decisions.touch()
@@ -142,6 +143,28 @@ def test_cut_uses_the_snapshot_even_if_the_origin_mutates_its_row(live):
     got = live.facts.cut(HELP)
     assert got.status == "cut"
     assert got.evidence["before"] == OPEN and got.evidence["after"] == SHORT
+
+
+@pytest.mark.parametrize(
+    "bad", ["missing", "malformed", "unreadable", "duplicate", 0, -1, True, 1.5, "1"]
+)
+def test_download_needs_one_positive_settle_count(live, bad, monkeypatch):
+    push(live)
+    path = live.facts.attempts[HELPER] / "log-settle.json"
+    if bad == "missing":
+        path.unlink()
+    elif bad == "unreadable":
+        path.unlink()
+        path.mkdir()
+    elif bad == "malformed":
+        path.write_text("{")
+    elif bad == "duplicate":
+        records = live.facts._records(HELP)
+        records.extend([r for r in records if r["event"] == "log_settle"])
+        monkeypatch.setattr(live.facts, "_records", lambda _: records)
+    else:
+        path.write_text(json.dumps({"allow_lines": bad}))
+    assert live.facts.cut(HELP).status == "not_cut"
 
 
 def test_idle_and_denied_are_independent_of_the_guard(live):
