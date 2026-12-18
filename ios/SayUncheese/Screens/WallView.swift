@@ -4,6 +4,7 @@ struct WallView: View {
     let api: APIClient
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var opened: OpenedCard?
     @ViewState private var live = WallAnnouncements()
     @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
@@ -34,7 +35,7 @@ struct WallView: View {
                 } else if wall.tiles.isEmpty {
                     Text(Words.loader.loading)
                 }
-                CardWall(wall: wall, sweeps: sweeps, retry: withdraw) { id in
+                CardWall(wall: wall, sweeps: sweeps, retry: withdraw, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
                 }
                 .disabled(sending)
@@ -53,6 +54,12 @@ struct WallView: View {
                 }
                 .padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
             }
+        }
+        .coordinateSpace(name: "wall")
+        .allowsHitTesting(opened == nil)
+        .accessibilityHidden(opened != nil)
+        .overlay {
+            if let opened { CardDetail(card: opened) { self.opened = nil } }
         }
         .sheet(item: Binding(
             get: { wall.requests.first { !decided.contains($0.id) } },

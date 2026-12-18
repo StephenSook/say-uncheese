@@ -55,6 +55,7 @@ struct CardWall: View {
     let wall: WallState
     let sweeps: SweepQueue
     let retry: () -> Void
+    let open: (OpenedCard) -> Void
     let load: (String) async throws -> Data
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -64,7 +65,7 @@ struct CardWall: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 272), spacing: 22)], spacing: 22) {
             ForEach(Array(wall.tiles.enumerated()), id: \.element.id) { index, tile in
                 CardTile(tile: tile, pink: index % 2 == 1, stamps: wall.stamps(for: tile),
-                         start: sweeps.starts[tile.id], retry: retry, load: load)
+                         start: sweeps.starts[tile.id], retry: retry, open: open, load: load)
             }
             ForEach(wall.helpers, id: \.self) { helper in
                 if wall.facts[helper]?.contains(.noneUnsent) == true {
@@ -84,6 +85,7 @@ struct CardTile: View {
     let stamps: [Verdict]
     let start: ContinuousClock.Instant?
     let retry: () -> Void
+    let open: (OpenedCard) -> Void
     let load: (String) async throws -> Data
     @ViewState private var artwork: UIImage?
 
@@ -105,13 +107,24 @@ struct CardTile: View {
                         Image(uiImage: artwork).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .accessibilityHidden(true)
+                            .overlay {
+                                GeometryReader { box in
+                                    Button {
+                                        open(OpenedCard(id: tile.version, image: artwork,
+                                                        target: box.frame(in: .named("wall"))))
+                                    } label: {
+                                        Color.clear.contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain).accessibilityLabel(tile.version)
+                                }
+                            }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(swapped ? tile.version : tile.id)
                             .font(.custom("ProtestRiot-Regular", size: 32, relativeTo: .title))
                         if let stage { Text(stage) }
                     }
-                    .padding(16)
+                    .padding(16).allowsHitTesting(false)
                     Sticker(state: tile.sticker).id(tile.sticker)
                 }
                 .frame(maxWidth: .infinity, minHeight: 144)
