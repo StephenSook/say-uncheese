@@ -366,3 +366,67 @@ def test_admin_base(configured, monkeypatch):
         LiveSettings.from_env()
     monkeypatch.setenv("SAY_UNCHEESE_PICTURE_ADMIN", "http://127.0.0.1:8090/")
     assert LiveSettings.from_env().admin.base_url == "http://127.0.0.1:8090"
+
+
+def test_entry_point_refuses_missing_facts():
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "services.workshop"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={},
+        timeout=10,
+    )
+    assert result.returncode != 0
+    assert "live facts" in result.stderr and "Traceback" not in result.stderr
+
+
+def test_sigterm_drains_workshops_before_intake(configured, monkeypatch):
+    import secrets
+    import signal
+    from threading import Event
+    from unittest.mock import MagicMock
+
+    from services.api.session import Sessions
+    from services.workshop import __main__ as entry
+
+    events = []
+    running = Event()
+    stop = Event()
+    intake = MagicMock()
+    intake.__enter__.return_value = intake
+    intake.__exit__.side_effect = lambda *args: events.append("closed")
+
+    def serve_intake():
+        running.set()
+        assert stop.wait(5)
+
+    def shutdown():
+        events.append("shutdown")
+        stop.set()
+
+    intake.serve_forever.side_effect = serve_intake
+    intake.shutdown.side_effect = shutdown
+    server = MagicMock(return_value=intake)
+    monkeypatch.setattr(entry, "make_server", server)
+    monkeypatch.setattr(entry.Sessions, "from_env", lambda: Sessions(secrets.token_bytes(32)))
+    monkeypatch.setattr(entry.Workshops, "close", lambda self: events.append("drain"))
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def serve(app, host, port):
+        assert (host, port) == ("127.0.0.1", 8080)
+        assert running.wait(2)
+        assert server.call_args.args[:2] == ("127.0.0.1", 8091)
+        env = app.service.factory("room", configured.parent / "ledger.db")
+        assert env.intake is server.call_args.args[2]
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    monkeypatch.setattr(entry.ApiApp, "serve", serve)
+    with pytest.raises(SystemExit) as caught:
+        entry.serve(entry.LiveSettings.from_env(), facts_for=lambda env: object())
+    assert caught.value.code == 0
+    assert signal.getsignal(signal.SIGTERM) == previous
+    assert events == ["drain", "shutdown", "closed"]
