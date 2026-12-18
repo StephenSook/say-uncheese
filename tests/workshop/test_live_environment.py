@@ -612,6 +612,51 @@ def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
     env.gateway.stop.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "route,local,hosted,expected",
+    [
+        (None, None, None, "ollama/granite4:small-h"),
+        ("ollama", "custom", "unused", "ollama/custom"),
+        ("requesty", "unused", None, "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", "", "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", "provider/custom", "requesty/provider/custom"),
+    ],
+)
+def test_model_route_reaches_helper(stack, monkeypatch, route, local, hosted, expected):
+    for name, value in (
+        ("SAY_UNCHEESE_MODEL_ROUTE", route),
+        ("SAY_UNCHEESE_LOCAL_MODEL", local),
+        ("SAY_UNCHEESE_HOSTED_MODEL", hosted),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    settings = LiveSettings.from_env()
+    env = LiveEnvironment("room", stack.path, settings)
+    try:
+        env.boot()
+        assert env.profiles[HELPER].model.model_id == expected
+        assert env.profiles[HELPER].model == settings.model_route
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("route", ["", "other"])
+def test_invalid_model_route_fails_at_startup(stack, monkeypatch, route):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_MODEL_ROUTE.*ollama.*requesty"):
+        LiveSettings.from_env()
+
+
+def test_model_route_key_cannot_double_as_picture_token(stack, monkeypatch):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_TOKEN_ENV", "REQUESTY_API_KEY")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_PICTURE_TOKEN_ENV"):
+        LiveSettings.from_env()
+
+
 def test_live_cli_does_not_inherit_deploy_settings(stack, monkeypatch):
     monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
     stack.env.boot()

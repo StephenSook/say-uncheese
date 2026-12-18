@@ -57,10 +57,12 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_GATEWAY_CLI` | Workshop operator (absolute path to the openshell CLI) | no | $OPENSHELL_PREFIX/bin/openshell |
 | `SAY_UNCHEESE_GATEWAY_ENDPOINT` | Workshop operator (loopback gateway URL) | no | https://127.0.0.1:17691 |
 | `SAY_UNCHEESE_HELPER_COUNT` | Workshop operator (1, 2 or 3) | no | 3 |
+| `SAY_UNCHEESE_HOSTED_MODEL` | Workshop operator (empty uses the default) | no | nvidia/nemotron-3-ultra-550b-a55b |
 | `SAY_UNCHEESE_INTAKE_BIND` | Workshop operator (loopback intake address) | no | 127.0.0.1:8091 |
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
 | `SAY_UNCHEESE_LIVE_DIAG` | Live tester (folder that receives the evidence of a failed live take-back) | no | empty |
 | `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
+| `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
 | `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origins, comma-separated, no spaces, no trailing slash) | no | empty |

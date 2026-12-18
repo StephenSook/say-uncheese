@@ -22,7 +22,7 @@ from services.broker import settle
 from services.broker.gateway import Gateway, GatewayError, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
-from services.broker.openclaw_profile import HelperProfile, ollama_route
+from services.broker.openclaw_profile import HelperProfile, ModelRoute, ollama_route, requesty_route
 from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
 from services.broker.rebuild import rebuild_after
 from services.broker.takeback import GatewayPolicies, HelperBinding, TakeBack, _grants
@@ -95,6 +95,17 @@ def _check_cli(cli: Path) -> None:
         )
 
 
+def _model_route() -> ModelRoute:
+    route = os.environ.get("SAY_UNCHEESE_MODEL_ROUTE", "ollama")
+    if route == "ollama":
+        return ollama_route(os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"))
+    if route == "requesty":
+        default = "nvidia/nemotron-3-ultra-550b-a55b"
+        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", default)
+        return requesty_route(model or default)
+    raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
+
+
 @dataclass(frozen=True)
 class LiveSettings:
     config: Config
@@ -103,7 +114,7 @@ class LiveSettings:
     admin: OriginAdmin
     background_host: str
     intake_port: int
-    model: str
+    model_route: ModelRoute
     image: str
     helper_count: int
 
@@ -120,6 +131,9 @@ class LiveSettings:
             raise ValueError("Use separate background and picture hosts.")
         replace(config, picture_host=background)  # Apply the same public DNS checks.
         token_env = os.environ.get("SAY_UNCHEESE_PICTURE_TOKEN_ENV", "PICTURE_ADMIN_TOKEN")
+        route = _model_route()
+        if route.auth_env and token_env == route.auth_env:
+            raise ValueError("Set SAY_UNCHEESE_PICTURE_TOKEN_ENV to a separate variable.")
         cli = Path(
             os.environ.get("SAY_UNCHEESE_GATEWAY_CLI", str(default_prefix() / "bin/openshell"))
         )
@@ -136,7 +150,7 @@ class LiveSettings:
             OriginAdmin.from_env(token_env=token_env),
             background,
             _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
-            os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"),
+            route,
             os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
         )
@@ -230,7 +244,7 @@ class LiveEnvironment:
                     helper = f"helper-{number}"
                     self.profiles[helper] = HelperProfile(
                         self.gateway,
-                        ollama_route(self.settings.model),
+                        self.settings.model_route,
                         self.settings.image,
                         self.base,
                         name=helper,
