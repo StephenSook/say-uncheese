@@ -14,16 +14,19 @@ The deployment scripts set their own installation prefix.
 | `BACKGROUND_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
 | `BACKGROUND_DELAY` | Origin unit (seconds) | no | 0.5 |
 | `BACKGROUND_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `BASE_REF` | Core gate job (pull request base branch) | no | empty |
 | `BODY` | Pull request job | no | empty |
 | `CARGO_HOME` | Developer | no | $HOME/.cargo |
 | `CI` | Actions runner (true on CI) | no | empty |
 | `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
+| `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |
+| `GITLEAKS` | Secrets scan (path of the gitleaks binary) | no | gitleaks |
 | `HOME` | Login shell | no | $HOME |
 | `HTTPS_PROXY` | Sandbox proxy | yes | empty |
 | `HTTP_PROXY` | Sandbox proxy | yes | empty |
