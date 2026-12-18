@@ -10,8 +10,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
+import app.sayuncheese.android.design.Tokens
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -20,10 +20,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// The shell's two colours are the shared tokens paper-eggnog and ink-chimney; ShellTest checks them
-// against design/tokens.json.
-internal val Paper = Color(0xFFFDF3E1)
-internal val Ink = Color(0xFF1C1512)
+internal val Paper = Tokens.Palette.paperEggnog
+internal val Ink = Tokens.Palette.inkChimney
 
 @Composable
 fun Shell() {
