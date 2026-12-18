@@ -30,7 +30,10 @@ The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 After take-back, the receipt adds the ledger counts and rows, a `cards` list
 with each version's `card` and `state`, and the broker's `takeback` status.
 `receipt.ready` gives the same status. Only `complete` and `already_taken_back`
-confirm completion. Show `incomplete` or `superseded` as reported.
+confirm completion. Show `incomplete` or `superseded` as reported. `no_helpers`
+means no helper started (boot or worker start failed): the picture was withdrawn
+and its origin removed, so no helper fact applies. The room stays `failed` and
+`takebacks_completed` does not count it.
 
 `/status.json` reports `workshops_open`. `/numbers.json` also reports
 `cards_made` and `takebacks_completed` since process start. Only picture cards

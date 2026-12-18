@@ -26,7 +26,7 @@ from services.picture.server import PictureApp
 from services.renderer_py.render import CARDS, TEMPLATES, approved_recipe
 
 from .config import Config
-from .environment import AccessRequest, CardRequest, Environment
+from .environment import AccessRequest, CardRequest, Environment, PartialBoot
 
 _LOG = logging.getLogger(__name__)
 _WORKER_TIMEOUT = 0.1
@@ -199,11 +199,15 @@ class _Workshop:
 
     def run(self):
         try:
-            helpers = self.env.boot()
+            try:
+                helpers = self.env.boot()
+            except PartialBoot as exc:
+                self.helpers = list(dict.fromkeys(exc.helpers))
+                raise
             with self.changed:
                 self.require("granting")
                 # Keep known helpers for withdrawal even after a partial boot.
-                self.helpers = list(dict.fromkeys(h for h in helpers if h in _HELPERS))
+                self.helpers = list(dict.fromkeys(helpers))
                 if sorted(helpers) != sorted(_HELPERS):
                     raise ValueError("Boot must return each workshop helper once.")
                 self.log.append("workshop.ready", {"helpers": self.helpers})
@@ -267,12 +271,37 @@ class _Workshop:
             if name in _HELPER_EVENTS:
                 self.log.append(name, {"helper": helper})
 
+    def remove_origin(self):
+        # Each room has one immutable origin ID. Close admission before unlinking.
+        with self.changed:
+            if self.origin_id:
+                path = PictureApp(self.config.origin_root)._path(self.origin_id)
+                path.with_suffix(".gone").touch(mode=0o600)
+                path.unlink(missing_ok=True)
+
+    def withdraw_without_helpers(self):
+        rule = dict(
+            host=self.config.picture_host, port=443, method="GET", path=f"/p/{self.origin_id}"
+        )
+        with closing(Ledger(self.path)) as ledger:
+            revision = ledger.take_back(self.digest, rule=rule).revision
+            self.remove_origin()
+            accounting = ledger.accounting(self.digest, revision)
+        with self.changed:
+            self.state = "failed"
+            self.result = dict(**accounting, cards=[], takeback="no_helpers")
+            self.log.append("takeback.committed", {"revision": revision})
+            self.log.append("receipt.ready", {"status": "no_helpers"})
+            return {"status": "no_helpers", "revision": revision}
+
     def take_back(self):
         with self.changed:
             self.require("ready", "failed")
             previous = self.state
             self.state = "taking_back"
         try:
+            if not self.helpers:
+                return self.withdraw_without_helpers()
             outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
             if outcome.status not in ("complete", "incomplete", "superseded", "already_taken_back"):
                 raise ValueError("Unknown take-back status.")
@@ -472,7 +501,11 @@ class Workshops:
                     ledger.pin_recipe(template, room.digest, recipe)
                 ledger.grant(room.digest)
             room.state = "granting"
-            room.worker.start()
+            try:
+                room.worker.start()
+            except Exception:
+                room.state = "failed"
+                raise
             return {"granted": True}
 
     def wait_for_jobs(self, workshop_id, timeout):

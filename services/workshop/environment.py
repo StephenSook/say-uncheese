@@ -65,9 +65,21 @@ class RebuildOutcome:
     reason: str | None = None
 
 
+class PartialBoot(EnvironmentError):
+    """Boot failed after creating bindings. Keep all of them for withdrawal."""
+
+    def __init__(self, helpers: list[str]):
+        super().__init__("Helper startup interrupted.")
+        self.helpers = helpers.copy()
+
+
 class Environment(Protocol):
     def boot(self) -> list[str]:
-        """Start the gateway and helpers. Return their IDs or raise an EnvironmentError."""
+        """Return all helper IDs. Keep each binding as it is created.
+
+        Raise PartialBoot with every bound ID on a partial failure. Other
+        exceptions mean that no binding was created.
+        """
         ...
 
     def make_card(

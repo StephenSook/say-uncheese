@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Event, current_thread
 
+from services.broker.takeback import HelperBinding, TakeBack
 from services.ledger import Ledger
 from services.renderer_py.render import render
 from services.workshop.environment import (
@@ -71,6 +72,7 @@ class RecordingEnvironment:
         return self.plain[template]
 
     def take_back(self, asset_id, origin_id, helpers):
+        TakeBack._check_helpers([HelperBinding(h, h, self.path) for h in helpers])
         self.calls.append(("take_back", asset_id, origin_id, helpers))
         with closing(Ledger(self.path)) as ledger:
             withdrawal = ledger.take_back(asset_id)

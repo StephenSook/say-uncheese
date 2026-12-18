@@ -1195,7 +1195,8 @@
                     "complete",
                     "incomplete",
                     "superseded",
-                    "already_taken_back"
+                    "already_taken_back",
+                    "no_helpers"
                   ]
                 }
               },

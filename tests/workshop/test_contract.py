@@ -53,4 +53,5 @@ def test_receipt_event_schema():
         "incomplete",
         "superseded",
         "already_taken_back",
+        "no_helpers",
     }

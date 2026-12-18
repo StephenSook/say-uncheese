@@ -398,12 +398,11 @@ def test_retry_withdrawal(service, env, step):
     assert sum(b"takeback.committed" in line for line in lines) == 1
 
 
-@pytest.mark.parametrize("step", ["boot", "make_card"])
-def test_withdraw_after_worker_failure(service, env, step):
+def test_withdraw_after_worker_failure(service, env):
     def fail(*args):
         raise OSError("interrupted")
 
-    setattr(env, step, fail)
+    env.make_card = fail
     start(service, "one")
     service.wait_for_jobs("one", 3)
     assert service.receipt("one")["state"] == "failed"
@@ -415,7 +414,7 @@ def test_withdraw_after_worker_failure(service, env, step):
     env.take_back = take_back
     assert service.take_back("one")["status"] == "complete"
     [call] = [call for call in env.calls if call[0] == "take_back"]
-    assert call[3] == ([] if step == "boot" else HELPERS)
+    assert call[3] == HELPERS
 
 
 def test_invalid_rebuild_does_not_publish_partial_results(service, env):
@@ -876,3 +875,47 @@ def test_pin_every_template_before_grant(service, env, monkeypatch):
         for row in report["rows"]:
             assert row["release_check"] is True
             assert row["status"] == "passed"
+
+
+@pytest.mark.parametrize("step", ["start", "boot"])
+def test_no_helpers_withdrawal(service, env, step):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    path = service.origin._path(asset)
+    assert path.read_bytes() == PNG
+    if step == "start":
+
+        def fail():
+            raise RuntimeError("cannot start")
+
+        service._room("one").worker.start = fail
+        with pytest.raises(RuntimeError, match="cannot start"):
+            service.grant("one")
+    else:
+        env.boot_error = OSError("not started")
+        service.grant("one")
+        service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    result = service.take_back("one")
+    assert result["status"] == service.receipt("one")["takeback"] == "no_helpers"
+    assert not path.exists() and path.with_suffix(".gone").exists()
+    with closing(Ledger(env.path)) as ledger:
+        assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
+    assert not any(c[0] in ("take_back", "rebuild") for c in env.calls)
+    assert service.numbers()["takebacks_completed"] == 0
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [(r["name"], r["data"]) for r in rows] == [
+        ("takeback.committed", {"revision": result["revision"]}),
+        ("receipt.ready", {"status": "no_helpers"}),
+    ]
+
+
+def test_partial_boot_exception_keeps_bindings(service, env):
+    from services.workshop.environment import PartialBoot
+
+    env.boot_error = PartialBoot(HELPERS[:2])
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    service.take_back("one")
+    assert [c[3] for c in env.calls if c[0] == "take_back"] == [HELPERS[:2]]
