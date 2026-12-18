@@ -37,3 +37,47 @@ test("both bundled font licenses are present in full", () => {
   }
   expect(licenses).toContain("SIL Open Font License");
 });
+
+test("only local Latin and extended Latin font files can load", () => {
+  const fonts = read("src/base/fonts.ts");
+  const css = base() + read("../design/generated/tokens.css");
+  expect(fonts + css).not.toMatch(/https?:\/\//i);
+  expect(css.match(/@import[^;]+;/g)).toEqual(['@import "../../../design/generated/tokens.css";']);
+  const withoutGrain = css.replace(/url\("data:image\/svg\+xml,[^"]+"\)/, "");
+  expect(withoutGrain).not.toMatch(/url\(/i);
+  const imports = Array.from(fonts.matchAll(/(?:from|import)\s+["']([^"']+)["']/g), m => m[1]!);
+  const files = imports.filter(path => !path.endsWith("/unicode.json"));
+  expect(files.sort()).toEqual([
+    "@fontsource-variable/shantell-sans/files/shantell-sans-latin-ext-full-normal.woff2",
+    "@fontsource-variable/shantell-sans/files/shantell-sans-latin-full-normal.woff2",
+    "@fontsource/protest-riot/files/protest-riot-latin-400-normal.woff2",
+    "@fontsource/protest-riot/files/protest-riot-latin-ext-400-normal.woff2",
+  ]);
+  for (const file of files) {
+    expect(readFileSync("node_modules/" + file).subarray(0, 4).toString()).toBe("wOF2");
+  }
+});
+
+test("every control gets visible focus on both surfaces and links and buttons have room", () => {
+  const css = base();
+  const controls = "a, button, input, select, textarea, [tabindex]";
+  const focus = ":is(" + controls + "):focus-visible";
+  const rule = (selector: string) => {
+    const start = css.indexOf(selector + " {");
+    expect(start, selector).toBeGreaterThanOrEqual(0);
+    return css.slice(start, css.indexOf("}", start));
+  };
+  expect(rule(focus)).toContain("outline: 3px solid var(--c-ink-chimney)");
+  expect(rule(focus)).toContain("outline-offset: 3px");
+  expect(rule(focus)).toContain("box-shadow: 0 0 0 3px var(--c-gold-tinsel)");
+  expect(rule(".on-dark " + focus)).toContain("outline: 3px solid var(--c-gold-tinsel)");
+  expect(rule("button, a")).toContain("min-width: 44px");
+  expect(rule("button, a")).toContain("min-height: 44px");
+});
+
+test("reduced motion covers animations and transitions, including pseudo-elements", () => {
+  const block = base().split("@media (prefers-reduced-motion: reduce)")[1];
+  expect(block).toContain("*, *::before, *::after");
+  expect(block).toContain("animation-duration: 0.01ms !important");
+  expect(block).toContain("transition-duration: 0.01ms !important");
+});
