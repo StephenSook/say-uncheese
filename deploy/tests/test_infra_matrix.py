@@ -238,7 +238,8 @@ case "$*" in
   *"pip install "*)
     echo "$*" >> installs
     [ ! -e fail ] || exit 7
-    awk '/^[a-z]/{print $1}' requirements-worker.txt > prefix/venv/packages
+    awk '/^[a-zA-Z]/{print $1}' requirements-worker.txt |
+      tr '[:upper:]_' '[:lower:]-' > prefix/venv/packages
     ;;
   *"pip list "*) cat prefix/venv/packages ;;
   *) exit 9 ;;
@@ -412,6 +413,14 @@ def test_wrapper_local(wrapper, tmp_path):
     assert "PASS pins" in result.stdout and "bindings" not in result.stdout
     assert "--with-guard" not in (tmp_path / "ran").read_text()
     assert not (tmp_path / "calls").exists()
+
+
+def test_venv_lock_names_are_normalized(tmp_path, provision_venv):
+    lock = tmp_path / "requirements-worker.txt"
+    lock.write_text("Typing_Extensions==4.16.0 \\\n    --hash=sha256:" + "0" * 64 + "\n")
+    for _ in range(2):
+        provision_venv().check_returncode()
+    assert len((tmp_path / "installs").read_text().splitlines()) == 1
 
 
 def test_wrapper_remote_survives_a_stdin_reader(wrapper, tmp_path):

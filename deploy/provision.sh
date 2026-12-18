@@ -111,7 +111,7 @@ PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version
   lock="$root/requirements-worker.txt"
   digest=$(sha256sum < "$lock")
   digest=${digest%% *}
-  expected=$(awk '/^[a-zA-Z0-9].*==/ {print $1}' "$lock" | LC_ALL=C sort)
+  expected=$(awk '/^[a-zA-Z0-9].*==/ {print $1}' "$lock" | tr '[:upper:]_' '[:lower:]-' | LC_ALL=C sort)
   [[ "$digest" =~ ^[0-9a-f]{64}$ && -n "$expected" && ! -L "$venv" ]] || exit 1
 
   matches_lock() {
