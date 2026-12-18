@@ -55,3 +55,7 @@ class BoilMarksTimingTest {
 class DrawScreenTimingTest {
     @Test fun timings() = checkTiming("DrawScreen", "BoilMarks reducedMotion")
 }
+
+class PostmarkLoaderTimingTest {
+    @Test fun timings() = checkTiming("PostmarkLoader", "WebTiming.loaderStall D.counterRoll easeSnap")
+}
