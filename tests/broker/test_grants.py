@@ -2,7 +2,6 @@
 
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID
 
@@ -17,8 +16,23 @@ from services.guard.gen import sandbox_pb2 as sb
 
 POLICY = Path(__file__).resolve().parents[2] / "policy"
 BASE = POLICY / "boundary/no-photo.yaml"
-HOST = "pictures.example.org"
-WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+HOST = "picture.test"
+WORKER = "/usr/bin/python3"
+PICTURE = "/p/sp07"
+CHUNK_ID = "44920282-8b11-4254-9860-d17fe964fdd4"
+PROPOSAL = (
+    f"CONFIG:PROPOSED [INFO] agent_authored proposal chunk:{CHUNK_ID} "
+    f"on picture.test:443 [GET /p/sp07] by /usr/bin/python3 [chunk_id:{CHUNK_ID}]"
+)
+PROOF = (
+    '{"schema_version": 1, "prover_version": "0.1.12", "check": "boundary", '
+    '"result": "within_boundary", "exit_code": 0, "counterexample": null, '
+    '"reason_code": null, "reason": null}'
+)
+
+
+def log(message=PROPOSAL, source="sandbox", target="ocsf"):
+    return api.SandboxLogLine(source=source, level="OCSF", target=target, message=message)
 
 
 def read_policy(path):
@@ -43,11 +57,12 @@ def chunk():
     endpoint = rule.endpoints.add(
         host=HOST, port=443, protocol="rest", enforcement=sb.NETWORK_ENFORCEMENT_MODE_ENFORCE
     )
-    endpoint.rules.add().allow.CopyFrom(sb.L7Allow(method="GET", path="/p/card"))
+    endpoint.rules.add().allow.CopyFrom(sb.L7Allow(method="GET", path=PICTURE))
     candidate = read_policy(POLICY / "helper.base.yaml")
     candidate.network_policies[rule.name].CopyFrom(rule)
     return api.PolicyChunk(
-        id="a",
+        id=CHUNK_ID,
+        created_time={"seconds": 100, "nanos": 123456789},
         status="pending",
         rule_name=rule.name,
         proposed_rule=rule,
@@ -68,21 +83,16 @@ def test_hash_binds_each_part(chunk, part):
     elif part == "candidate":
         chunk.candidate_effective_policy.version += 1
     else:
-        chunk.id, chunk.review_token = "ab", "c"
+        chunk.id, chunk.review_token = CHUNK_ID + "b", "c"
     assert len(bytes.fromhex(before)) == 32
     assert grants.shown_hash(chunk) != before
 
 
 @pytest.fixture
 def gateway(monkeypatch, chunk):
-    # Only the test double can return a per-chunk mode with this proto revision.
-    def read(request, *, timeout):
-        row = SimpleNamespace(**{f.name: getattr(chunk, f.name) for f in chunk.DESCRIPTOR.fields})
-        row.analysis_mode = gateway.mode
-        return SimpleNamespace(chunks=[row])
-
-    gateway = Mock(mode="agent_authored")
-    gateway.GetDraftPolicy.side_effect = read
+    gateway = Mock()
+    gateway.GetDraftPolicy.side_effect = lambda *a, **kw: api.GetDraftPolicyResponse(chunks=[chunk])
+    gateway.GetSandboxLogs.return_value = api.GetSandboxLogsResponse(logs=[log()])
     gateway.ApproveDraftChunk.return_value = api.ApproveDraftChunkResponse(policy_version=7)
     monkeypatch.setattr(rpc, "OpenShellStub", lambda channel: channel)
     return gateway
@@ -93,9 +103,10 @@ def prover(tmp_path):
     program = tmp_path / "prover"
     program.write_text(
         "#!/bin/sh\nset -eu\n"
-        '[ "$#" = 4 ] && [ "$1" = check ] && [ "$3" = --boundary ] || exit 2\n'
+        '[ "$#" = 6 ] && [ "$1" = check ] && [ "$3" = --boundary ] || exit 2\n'
         'cp "$2" "$0.candidate"\ncp "$4" "$0.boundary"\n'
-        'echo "result: within_boundary"\n'
+        '[ "$5" = -o ] && [ "$6" = json ] || exit 2\n'
+        f"echo '{PROOF}'\n"
     )
     program.chmod(0o700)
     return program
@@ -118,10 +129,10 @@ def test_approve_exact_review(approver, chunk, gateway, tmp_path):
     (shown,) = approver.pending("helper")
     assert shown.refusal is None
     assert shown.chunk_id == chunk.id
-    assert shown.summary == f"GET https://{HOST}:443/p/card for the card worker"
+    assert shown.summary == f"GET https://{HOST}:443{PICTURE} for the card worker"
     assert shown.shown_sha256 == grants.shown_hash(chunk)
     assert shown.review_token == chunk.review_token
-    result = approver.approve("helper", shown.chunk_id, shown.shown_sha256)
+    result = approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE)
     assert result == grants.Approved(policy_version=7)
     assert gateway.GetDraftPolicy.call_count == 2
     for call in gateway.GetDraftPolicy.call_args_list:
@@ -148,17 +159,112 @@ def refused(result, field):
     assert result.reason and result.fix
 
 
-@pytest.mark.parametrize("mode", ["mechanistic", "unknown", "absent"])
-def test_requires_provenance(approver, gateway, chunk, mode):
-    if mode == "absent":
-        gateway.GetDraftPolicy.side_effect = None
-        gateway.GetDraftPolicy.return_value = api.GetDraftPolicyResponse(chunks=[chunk])
-    else:
-        gateway.mode = mode
+def test_supervisor_proposal(approver, gateway, chunk):
+    gateway.GetSandboxLogs.return_value.logs.extend(
+        [log(source="gateway"), log(PROPOSAL.replace(CHUNK_ID, "other")), log("GET " + PROPOSAL)]
+    )
     (shown,) = approver.pending("helper")
-    refused(shown.refusal, "analysis_mode")
-    refused(approver.approve("helper", chunk.id, shown.shown_sha256), "analysis_mode")
+    assert shown.refusal is None
+    assert approver.approve("helper", chunk.id, shown.shown_sha256, PICTURE) == grants.Approved(7)
+
+
+def test_log_request(approver, gateway, chunk):
+    approver.approve("helper", chunk.id, grants.shown_hash(chunk), PICTURE)
+    gateway.GetSandboxLogs.assert_called_once()
+    request = gateway.GetSandboxLogs.call_args.args[0]
+    assert request.sandbox == "helper"
+    assert request.workspace_scope.workspace == "cards"
+    assert request.sources == ["sandbox"]
+    assert request.lines == 2000
+    assert request.since_time.seconds == chunk.created_time.seconds - 10
+    assert request.since_time.nanos == chunk.created_time.nanos
+
+
+@pytest.mark.parametrize(
+    "logs",
+    [
+        pytest.param([], id="missing"),
+        pytest.param([log(), log()], id="duplicate"),
+        pytest.param([log("GET /p/" + PROPOSAL)], id="embedded"),
+        pytest.param([log(PROPOSAL + " extra")], id="suffix"),
+        pytest.param([log(PROPOSAL.replace(CHUNK_ID, "other", 1))], id="first-id"),
+        pytest.param([log(PROPOSAL.replace("chunk_id:", "chunk_id:x"))], id="last-id"),
+        pytest.param([log(source="gateway")], id="source"),
+        pytest.param([log(target="openshell_supervisor")], id="target"),
+        pytest.param([log(PROPOSAL.replace(HOST, "other.test"))], id="host"),
+        pytest.param([log(PROPOSAL.replace(":443", ":80"))], id="port"),
+        pytest.param([log(PROPOSAL.replace("GET", "PUT"))], id="method"),
+        pytest.param([log(PROPOSAL.replace(PICTURE, "/p/other"))], id="path"),
+        pytest.param([log(PROPOSAL.replace(WORKER, "/bin/sh"))], id="binary"),
+        pytest.param([log(), log(PROPOSAL.replace(PICTURE, "/p/other"))], id="conflict"),
+    ],
+)
+def test_requires_provenance(approver, gateway, chunk, logs, tmp_path):
+    gateway.GetSandboxLogs.return_value = api.GetSandboxLogsResponse(logs=logs)
+    refused(approver.approve("helper", chunk.id, grants.shown_hash(chunk), PICTURE), "provenance")
+    assert not (tmp_path / "prover.candidate").exists()
     gateway.ApproveDraftChunk.assert_not_called()
+
+
+def test_missing_created_time(approver, gateway, chunk):
+    chunk.ClearField("created_time")
+    check_blocked(approver, gateway, "provenance")
+    gateway.GetSandboxLogs.assert_not_called()
+
+
+def test_picture_path_required(approver, chunk):
+    with pytest.raises(TypeError, match="picture_path"):
+        approver.approve("helper", chunk.id, grants.shown_hash(chunk))
+
+
+@pytest.mark.parametrize("path", ["/p/other", "/p/.hidden", "/p/a/b", "/p/a\n", None, True])
+def test_job_path(approver, gateway, chunk, path):
+    result = approver.approve("helper", chunk.id, grants.shown_hash(chunk), picture_path=path)
+    refused(result, "path")
+    gateway.GetSandboxLogs.assert_not_called()
+    gateway.ApproveDraftChunk.assert_not_called()
+
+
+def test_picture_path_cannot_override_job(approver, chunk, gateway):
+    with pytest.raises(TypeError, match="picture_path"):
+        approver.approve(
+            "helper", chunk.id, grants.shown_hash(chunk), "/p/other", **{"picture_path": PICTURE}
+        )
+    gateway.ApproveDraftChunk.assert_not_called()
+
+
+@pytest.mark.parametrize("path", [PICTURE, "/p/a_b-2.jpg", "/p/" + "9" * 100])
+def test_shown_path(approver, gateway, chunk, path):
+    chunk.proposed_rule.endpoints[0].rules[0].allow.path = path
+    chunk.candidate_effective_policy.network_policies["picture"].CopyFrom(chunk.proposed_rule)
+    gateway.GetSandboxLogs.return_value.logs[0].message = PROPOSAL.replace(PICTURE, path)
+    (shown,) = approver.pending("helper")
+    assert shown.path == path
+    assert approver.approve("helper", chunk.id, shown.shown_sha256, path) == grants.Approved(7)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        pytest.param(PROOF.replace("boundary", "other", 1), id="check"),
+        pytest.param(PROOF.replace("within_boundary", "exceeds_boundary"), id="result"),
+        pytest.param(PROOF.replace(": 0", ": 1"), id="exit-code"),
+        pytest.param(PROOF.replace(": 0", ": false"), id="boolean"),
+        pytest.param(PROOF.replace('"exit_code": 0,', ""), id="missing-code"),
+        pytest.param('{"result":"exceeds_boundary",' + PROOF[1:], id="duplicate-key"),
+        pytest.param(PROOF + PROOF, id="two-results"),
+        pytest.param("[]", id="array"),
+    ],
+)
+def test_json_prover(approver, chunk, prover, invalid):
+    assert approver._prove(chunk) is None
+    prover.write_text(f"#!/bin/sh\necho '{invalid}'\n")
+    refused(approver._prove(chunk), "prover")
+
+
+def test_text_alone_is_not_proof(approver, chunk, prover):
+    prover.write_text('#!/bin/sh\necho "result: within_boundary"\necho "coverage: domains=1"\n')
+    refused(approver._prove(chunk), "prover")
 
 
 @pytest.mark.parametrize(
@@ -189,7 +295,7 @@ def test_narrow_rule(approver, chunk, gateway, field, change):
 def check_blocked(approver, gateway, field):
     (shown,) = approver.pending("helper")
     refused(shown.refusal, field)
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), field)
+    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), field)
     gateway.ApproveDraftChunk.assert_not_called()
 
 
@@ -203,7 +309,12 @@ def check_blocked(approver, gateway, field):
         "/./p",
         "/p/..",
         "/p//x",
-        "/p/x.jpg",
+        "/p/",
+        "/p/-a",
+        "/p/a+b",
+        "/p/a/b",
+        "/p/" + "a" * 101,
+        "/other",
         "relative",
         "",
         "/p/[a]",
@@ -213,24 +324,22 @@ def check_blocked(approver, gateway, field):
 def test_literal_path(approver, gateway, chunk, path):
     chunk.proposed_rule.endpoints[0].rules[0].allow.path = path
     check_blocked(approver, gateway, "path")
+    assert approver.pending("helper")[0].path is None
 
 
 def test_broad_draft(approver, chunk, gateway):
-    gateway.mode = "mechanistic"
     chunk.proposed_rule.endpoints[0].ClearField("rules")
     check_blocked(approver, gateway, "rules")
 
 
 @pytest.mark.parametrize("field", ["approved", "human", "review_token", "note", "analysis_mode"])
 def test_extra_keyword(approver, gateway, field):
-    refused(approver.approve("helper", "a", "", **{field: True}), field)
+    refused(approver.approve("helper", "a", "", PICTURE, **{field: True}), field)
     gateway.GetDraftPolicy.assert_not_called()
     gateway.ApproveDraftChunk.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "change", ["token", "candidate", "rule", "mode", "gone", "decided", "duplicate"]
-)
+@pytest.mark.parametrize("change", ["token", "candidate", "rule", "gone", "decided", "duplicate"])
 def test_review_changed(approver, gateway, chunk, change):
     (shown,) = approver.pending("helper")
     field = "shown_sha256"
@@ -240,9 +349,6 @@ def test_review_changed(approver, gateway, chunk, change):
         chunk.candidate_effective_policy.process.run_as_user = "changed"
     elif change == "rule":
         chunk.proposed_rule.endpoints[0].rules[0].allow.path = "/p/other"
-    elif change == "mode":
-        gateway.mode = "mechanistic"
-        field = "analysis_mode"
     else:
         field = "chunk_id"
         if change == "decided":
@@ -252,7 +358,12 @@ def test_review_changed(approver, gateway, chunk, change):
             gateway.GetDraftPolicy.side_effect = None
             rows = [] if change == "gone" else [chunk, chunk]
             gateway.GetDraftPolicy.return_value = api.GetDraftPolicyResponse(chunks=rows)
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), field)
+            if change == "duplicate":
+                first, second = approver.pending("helper")
+                refused(first.refusal, field)
+                refused(second.refusal, field)
+    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), field)
+    gateway.GetSandboxLogs.assert_not_called()
     gateway.ApproveDraftChunk.assert_not_called()
 
 
@@ -270,7 +381,7 @@ def test_incomplete_review(approver, chunk, gateway, field):
 @pytest.mark.parametrize(
     "output",
     [
-        'echo "result: within_boundary"; exit 1',
+        pytest.param(f"echo '{PROOF}'; exit 1", id="process-error"),
         'echo "result: exceeds_boundary"',
         'echo "result: within_boundary"; echo "result: exceeds_boundary"',
         'echo "result: within_boundary extra"',
@@ -284,7 +395,7 @@ def test_prover_required(approver, gateway, prover, output):
         prover.unlink()
     else:
         prover.write_text(f"#!/bin/sh\n{output}\n")
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), "prover")
+    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), "prover")
     gateway.ApproveDraftChunk.assert_not_called()
 
 
@@ -293,14 +404,14 @@ def test_race_at_write(approver, gateway):
     error = grpc.RpcError()
     error.code = lambda: grpc.StatusCode.FAILED_PRECONDITION
     gateway.ApproveDraftChunk.side_effect = error
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), "review_token")
+    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), "review_token")
     gateway.ApproveDraftChunk.assert_called_once()
 
 
 def test_gateway_unavailable(approver, gateway):
     gateway.GetDraftPolicy.side_effect = grpc.RpcError()
     refused(approver.pending("helper"), "gateway")
-    refused(approver.approve("helper", "a", ""), "gateway")
+    refused(approver.approve("helper", "a", "", PICTURE), "gateway")
     gateway.ApproveDraftChunk.assert_not_called()
 
 
@@ -315,9 +426,7 @@ def test_unprovable_candidate(approver, chunk, gateway, change):
         candidate.MergeFromString(b"\xf8\x07\x01")
     else:
         candidate.network_policies["other"].endpoints.add(enforcement=100)
-    (shown,) = approver.pending("helper")
-    refused(approver.approve("helper", chunk.id, shown.shown_sha256), "candidate_effective_policy")
-    gateway.ApproveDraftChunk.assert_not_called()
+    check_blocked(approver, gateway, "candidate_effective_policy")
 
 
 @pytest.mark.parametrize(
@@ -328,16 +437,16 @@ def test_bad_boundary(approver, tmp_path, gateway, data):
     base.write_text(data)
     approver.boundary_base = base
     (shown,) = approver.pending("helper")
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), "boundary_base")
+    refused(
+        approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), "boundary_base"
+    )
     gateway.ApproveDraftChunk.assert_not_called()
 
 
 def test_conflicting_stderr(approver, gateway, prover):
     (shown,) = approver.pending("helper")
-    prover.write_text(
-        '#!/bin/sh\necho "result: within_boundary"\necho "result: exceeds_boundary" >&2\n'
-    )
-    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256), "prover")
+    prover.write_text(f"#!/bin/sh\necho '{PROOF}'\necho 'result: exceeds_boundary' >&2\n")
+    refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), "prover")
     gateway.ApproveDraftChunk.assert_not_called()
 
 
@@ -355,5 +464,5 @@ def test_normalized_candidate_port(approver, chunk):
     (shown,) = approver.pending("helper")
     assert shown.refusal is None
     assert isinstance(
-        approver.approve("helper", shown.chunk_id, shown.shown_sha256), grants.Approved
+        approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), grants.Approved
     )

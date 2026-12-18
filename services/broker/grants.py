@@ -1,7 +1,9 @@
 """Review one OpenShell draft and prove its effective policy before approval."""
 
+import json
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass, field
 from hashlib import sha256
@@ -20,6 +22,14 @@ from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.withdrawn_rules import concrete_binary
 
 ENDPOINT_FIELDS = {"host", "port", "ports", "protocol", "enforcement", "rules"}
+PICTURE_PATH = re.compile(r"/p/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate prover field")
+    return fields
 
 
 def shown_hash(chunk: api.PolicyChunk) -> str:
@@ -93,12 +103,19 @@ class Shown:
     summary: str
     shown_sha256: str
     refusal: Refused | None
+    path: str | None
 
 
 REFRESH = "Refresh the draft and review it again."
 GATEWAY_ERROR = Refused("gateway", "Gateway request failed.", "Check the connection and refresh.")
 BAD_CANDIDATE = Refused(
     "candidate_effective_policy", "Cannot prove the reviewed rule in this policy.", REFRESH
+)
+BAD_PATH = Refused("path", "Wrong picture path.", "Use the exact /p/ path for this job.")
+NO_PROVENANCE = Refused(
+    "provenance",
+    "Cannot confirm a single supervisor proposal for this draft.",
+    "Request the picture again and review the new draft.",
 )
 
 
@@ -144,10 +161,8 @@ class Approver:
         allow = ep.rules[0].allow
         if allow.method != "GET":
             return Refused("method", "Only reads are allowed.", "Request GET.")
-        if not re.fullmatch(r"/[A-Za-z0-9_~+/-]*", allow.path) or "//" in allow.path:
-            return Refused(
-                "path", "Path is not literal.", "Use one absolute path without dots or globs."
-            )
+        if not PICTURE_PATH.fullmatch(allow.path):
+            return BAD_PATH
         if allow != sb.L7Allow(method="GET", path=allow.path):
             return Refused("allow", "Unexpected matchers.", "Use only method and path.")
         if (
@@ -158,44 +173,80 @@ class Approver:
             return Refused("binaries", "Wrong binary list.", "Specify only the card worker.")
         return None
 
-    def _show(self, chunk) -> Shown:
+    def _show(self, chunk, *, duplicate=False) -> Shown:
         rule = chunk.proposed_rule
         refusal = self._narrow(rule)
         summary = "Cannot grant this rule"
+        path = None
         if not refusal:
             ep = rule.endpoints[0]
             path = ep.rules[0].allow.path
             summary = f"GET https://{ep.host}:{self.picture_port}{path} for the card worker"
             candidate = chunk.candidate_effective_policy.network_policies.get(chunk.rule_name)
-            if not chunk.id:
-                refusal = Refused("chunk_id", "Missing draft ID.", REFRESH)
+            if not chunk.id or duplicate:
+                refusal = Refused("chunk_id", "Expected one pending draft.", REFRESH)
             elif not chunk.review_token.strip():
                 refusal = Refused("review_token", "Missing review token.", REFRESH)
             elif chunk.application_error:
                 refusal = Refused("application_error", "Gateway cannot apply this rule.", REFRESH)
-            # SubmitPolicyAnalysisRequest has this mode. The pinned PolicyChunk
-            # lacks it. Neither a rule name nor a rationale proves the origin.
-            elif getattr(chunk, "analysis_mode", None) != "agent_authored":
-                refusal = Refused(
-                    "analysis_mode",
-                    "Unverified agent proposal.",
-                    "Use a gateway that reports agent_authored on the reviewed chunk.",
-                )
+            elif not chunk.HasField("created_time"):
+                refusal = NO_PROVENANCE
             elif (
                 not chunk.rule_name
                 or candidate is None
                 or _normalized(candidate) != _normalized(rule)
             ):
                 refusal = BAD_CANDIDATE
-        return Shown(chunk.id, chunk.review_token, summary, shown_hash(chunk), refusal)
+            else:
+                try:
+                    policy_dict(chunk.candidate_effective_policy)
+                except ValueError:
+                    refusal = BAD_CANDIDATE
+        return Shown(chunk.id, chunk.review_token, summary, shown_hash(chunk), refusal, path)
 
     def pending(self, sandbox: str) -> list[Shown] | Refused:
         try:
             with self.channel_factory() as channel:
                 chunks = self._read(rpc.OpenShellStub(channel), sandbox)
-                return [self._show(c) for c in chunks if c.status == "pending"]
+                counts = Counter(c.id for c in chunks)
+                return [
+                    self._show(c, duplicate=counts[c.id] > 1)
+                    for c in chunks
+                    if c.status == "pending"
+                ]
         except (grpc.RpcError, OSError, ValueError):
             return GATEWAY_ERROR
+
+    def _provenance(self, stub, sandbox, chunk) -> Refused | None:
+        if not chunk.HasField("created_time"):
+            return NO_PROVENANCE
+        request = api.GetSandboxLogsRequest(
+            sandbox=sandbox,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.sandbox_workspace),
+            lines=2000,
+            sources=["sandbox"],
+            since_time=chunk.created_time,
+        )
+        request.since_time.seconds -= 10
+        logs = stub.GetSandboxLogs(request, timeout=10).logs
+        # Count proposals for this ID before comparing the helper's fields.
+        chunk_id = re.escape(chunk.id)
+        pattern = (
+            rf"CONFIG:PROPOSED \[INFO\] agent_authored proposal chunk:{chunk_id} "
+            rf"on (\S+):([0-9]+) \[(\S+) (\S+)\] by (\S+) \[chunk_id:{chunk_id}\]"
+        )
+        matches = [
+            match.groups()
+            for line in logs
+            if line.source == "sandbox" and line.target == "ocsf"
+            if (match := re.fullmatch(pattern, line.message))
+        ]
+        rule = chunk.proposed_rule
+        ep = rule.endpoints[0]
+        allow = ep.rules[0].allow
+        port = ep.port or ep.ports[0]
+        expected = (ep.host, str(port), allow.method, allow.path, rule.binaries[0].path)
+        return None if matches == [expected] else NO_PROVENANCE
 
     def _prove(self, chunk) -> Refused | None:
         try:
@@ -220,29 +271,43 @@ class Approver:
                 policy.write_text(yaml.safe_dump(candidate), encoding="utf-8")
                 limit.write_text(yaml.safe_dump(boundary), encoding="utf-8")
                 result = subprocess.run(
-                    [self.prover, "check", policy, "--boundary", limit],
+                    [self.prover, "check", policy, "--boundary", limit, "-o", "json"],
                     stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
+                    capture_output=True,
                     timeout=30,
                 )
         except (OSError, subprocess.TimeoutExpired, yaml.YAMLError):
             return Refused("prover", "Check could not run.", "Check the prover and its files.")
+        try:
+            proof = json.loads(result.stdout, object_pairs_hook=_unique_fields)
+        except (ValueError, RecursionError):
+            proof = None
+        # A conflicting text result can veto the JSON. Text alone cannot grant access.
         lines = [
-            line for line in result.stdout.split(b"\n") if line.lstrip().startswith(b"result:")
+            line for line in result.stderr.splitlines() if line.lstrip().startswith(b"result:")
         ]
-        if result.returncode or lines != [b"result: within_boundary"]:
+        if (
+            result.returncode
+            or (lines and lines != [b"result: within_boundary"])
+            or not isinstance(proof, dict)
+            or proof.get("check") != "boundary"
+            or proof.get("result") != "within_boundary"
+            or type(proof.get("exit_code")) is not int
+            or proof["exit_code"] != 0
+        ):
             return Refused(
                 "prover", "Policy did not pass.", "Check the candidate against the boundary."
             )
         return None
 
     def approve(
-        self, sandbox: str, chunk_id: str, shown_sha256: str, **extra
+        self, sandbox: str, chunk_id: str, shown_sha256: str, picture_path: str, **extra
     ) -> Approved | Refused:
         if extra:
             name = next(iter(extra))
             return Refused(name, "Unexpected approval field.", f"Remove {name}.")
+        if not isinstance(picture_path, str) or not PICTURE_PATH.fullmatch(picture_path):
+            return BAD_PATH
         try:
             with self.channel_factory() as channel:
                 stub = rpc.OpenShellStub(channel)
@@ -253,7 +318,11 @@ class Approver:
                 shown = self._show(chunk)
                 if shown.shown_sha256 != shown_sha256:
                     return Refused("shown_sha256", "The draft changed.", REFRESH)
-                refusal = shown.refusal or self._prove(chunk)
+                if shown.refusal:
+                    return shown.refusal
+                if picture_path != shown.path:
+                    return BAD_PATH
+                refusal = self._provenance(stub, sandbox, chunk) or self._prove(chunk)
                 if refusal:
                     return refusal
                 request = api.ApproveDraftChunkRequest(
