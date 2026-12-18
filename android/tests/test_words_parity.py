@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def check(root):
     return subprocess.run(
-        [sys.executable, "-B", "-I", ROOT / "scripts/check_words_parity.py", "--root", root],
+        [sys.executable, "-B", "-I", ROOT / "scripts/check_words_parity_android.py", "--root", root],
         text=True,
         capture_output=True,
     )

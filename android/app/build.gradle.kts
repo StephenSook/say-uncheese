@@ -72,7 +72,7 @@ dependencies {
 val repository = rootProject.projectDir.parentFile
 val checkWordsParity = tasks.register<Exec>("checkWordsParity") {
     workingDir(repository)
-    commandLine("python3", "-B", "-I", "scripts/check_words_parity.py")
+    commandLine("python3", "-B", "-I", "scripts/check_words_parity_android.py")
 }
 val checkWebTiming = tasks.register<Exec>("checkWebTiming") {
     workingDir(repository)
