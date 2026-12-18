@@ -1,0 +1,127 @@
+"""Run the event wrapper against real commits in disposable repositories."""
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+WRAPPER = "scripts/core_gate.sh"
+CHECKER = "scripts/check_core_gate.py"
+GATE = "evidence/core-scene/GATE.json"
+FACT = "evidence/core-scene/run/fact"
+VERIFY = "eval/core_scene.py"
+PASS = '{"status":"PASS","run":"run"}'
+PROOF = {
+    FACT: "ok",
+    VERIFY: (
+        "import sys\nfrom pathlib import Path\n"
+        "assert sys.argv[1] == '--verify'\n"
+        "assert (Path(sys.argv[2]) / 'fact').read_text() == 'ok'\n"
+    ),
+}
+
+
+def git(repo, *args):
+    return subprocess.check_output(
+        ["git", "-c", "user.name=fixture", "-c", "user.email=", *args], cwd=repo, text=True
+    ).strip()
+
+
+def write(repo, files):
+    for name, content in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+
+def revision(repo, files, *parents):
+    write(repo, files)
+    git(repo, "update-index", "--add", "--", *files)
+    args = [arg for parent in parents for arg in ("-p", parent)]
+    sha = git(repo, "commit-tree", git(repo, "write-tree"), "-m", "fixture", *args)
+    git(repo, "update-ref", "HEAD", sha)
+    return sha
+
+
+@pytest.fixture
+def repo(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "work")
+    scripts = {name: Path(name).read_text() for name in (WRAPPER, CHECKER)}
+    base = revision(tmp_path, {**scripts, **PROOF})
+    git(tmp_path, "update-ref", "refs/remotes/origin/main", base)
+    return tmp_path
+
+
+def run(repo, event="pull_request", base="main", wrapper=WRAPPER):
+    env = dict(os.environ, EVENT=event, BASE_REF=base)
+    env["PATH"] = f"{Path(sys.executable).parent}:{env['PATH']}"
+    result = subprocess.run(["bash", wrapper], cwd=repo, env=env, capture_output=True, text=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+def test_pr_cannot_empty_gated(repo):
+    edited, count = re.subn(r"(?m)^GATED = .*$", "GATED = ()", Path(CHECKER).read_text())
+    assert count == 1
+    revision(repo, {CHECKER: edited, "ios/x": ""}, "HEAD")
+    code, output = run(repo)
+    assert code == 1, output
+    assert CHECKER in output and "ios/x" in output
+
+
+def test_gate_only_then_mixed_pr(repo):
+    revision(repo, {GATE: PASS}, "HEAD")
+    code, output = run(repo)
+    assert code == 0, output
+    revision(repo, {"ios/x": ""}, "HEAD")
+    code, output = run(repo)
+    assert code == 1, output
+    assert GATE in output and "ios/x" in output
+
+
+def test_separation_even_after_pass(repo):
+    base = revision(repo, {GATE: PASS}, "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    changes = {
+        WRAPPER: Path(WRAPPER).read_text() + "\n",
+        VERIFY: PROOF[VERIFY] + "\n",
+        FACT + ".extra": "changed",
+        ".github/workflows/example.yml": "",
+        "ios/x": "",
+    }
+    revision(repo, changes, "HEAD")
+    code, output = run(repo)
+    assert code == 1, output
+    assert all(path in output for path in changes), output
+
+
+@pytest.mark.parametrize("path", [CHECKER, GATE, FACT, VERIFY])
+def test_reads_only_base_files(repo, path):
+    base = revision(repo, {GATE: PASS}, "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    revision(repo, {"ios/x": ""}, "HEAD")
+    # Change the checkout without changing the diff. Separation cannot mask a bad read.
+    write(repo, {path: "invalid"})
+    code, output = run(repo)
+    assert code == 0, output
+    assert "1 gated" in output
+
+
+def test_closed_base_and_event_routing(repo):
+    revision(repo, {"ios/line\nbreak": ""}, "HEAD")
+    assert run(repo, base="design") == (0, "base is design, not main: gate not applied\n")
+    code, output = run(repo, event="unknown")
+    assert code == 1 and "unknown event" in output
+    write(repo, {GATE: PASS})
+    code, output = run(repo)
+    assert code == 1 and "CLOSED" in output, output
+
+
+def test_trusted_wrapper_outside_checkout(repo, tmp_path_factory):
+    trusted = tmp_path_factory.mktemp("trusted") / "gate.sh"
+    trusted.write_text(Path(WRAPPER).read_text())
+    revision(repo, {WRAPPER: "exit 0\n", "ios/x": ""}, "HEAD")
+    code, output = run(repo, wrapper=trusted)
+    assert code == 1 and WRAPPER in output and "ios/x" in output, output
