@@ -75,7 +75,8 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     struct Release: Codable, Equatable { let card, recipient: String }
     struct Revision: Codable, Equatable { let revision: Int }
     struct Replacement: Codable, Equatable { let card, replaces: String }
-    struct Failure: Codable, Equatable { let card, reason: String }
+    // replaces names the original card; older payloads without it name the card itself.
+    struct Failure: Codable, Equatable { let card, reason: String; let replaces: String? }
     struct Result: Codable, Equatable { let status: String }
     struct Helpers: Codable, Equatable { let helpers: [String] }
     struct Helper: Codable, Equatable { let helper: String }

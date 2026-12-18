@@ -47,6 +47,28 @@ final class ScreenTests: XCTestCase {
         }
     }
 
+    func testFailedRebuildFindsTheOriginalCard() throws {
+        var wall = WallState()
+        for item in try events().prefix(29) { wall.apply(item) }
+        guard let i = wall.tiles.firstIndex(where: { $0.state != .sent && $0.state != .rebuilt && $0.queue.picture })
+        else { return XCTFail("no unsent picture card in the fixture prefix") }
+        let original = wall.tiles[i].version
+        wall.apply(try event(30, "takeback.committed", #"{"revision":9}"#))
+        // The server's payload: the failed replacement's own ID, and the original card in replaces.
+        wall.apply(try event(31, "card.not_rebuilt", #"{"card":"c90","replaces":"\#(original)","reason":"failed"}"#))
+        XCTAssertEqual(wall.tiles[i].state, .notRebuilt)
+        XCTAssertEqual(wall.tiles[i].version, original)
+    }
+
+    func testFailedRebuildNamingASentCardLeavesItSent() throws {
+        var wall = WallState()
+        for item in try events().prefix(2) { wall.apply(item) }
+        wall.apply(try event(3, "card.released", #"{"card":"c1","recipient":"mock-recipient"}"#))
+        wall.apply(try event(4, "takeback.committed", #"{"revision":2}"#))
+        wall.apply(try event(5, "card.not_rebuilt", #"{"card":"c9","replaces":"c1","reason":"failed"}"#))
+        XCTAssertEqual(wall.tiles.first?.state, .sent)
+    }
+
     func testUnknownReplacementAndGap() throws {
         var wall = WallState()
         for item in try events().prefix(29) { wall.apply(item) }
