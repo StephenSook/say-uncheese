@@ -55,8 +55,8 @@ def repo(tmp_path):
     return tmp_path
 
 
-def run(repo, event="pull_request", base="main", wrapper=WRAPPER):
-    env = dict(os.environ, EVENT=event, BASE_REF=base)
+def run(repo, event="pull_request", base="main", before="", wrapper=WRAPPER):
+    env = dict(os.environ, EVENT=event, BASE_REF=base, BEFORE=before)
     env["PATH"] = f"{Path(sys.executable).parent}:{env['PATH']}"
     result = subprocess.run(["bash", wrapper], cwd=repo, env=env, capture_output=True, text=True)
     return result.returncode, result.stdout + result.stderr
@@ -125,3 +125,46 @@ def test_trusted_wrapper_outside_checkout(repo, tmp_path_factory):
     revision(repo, {WRAPPER: "exit 0\n", "ios/x": ""}, "HEAD")
     code, output = run(repo, wrapper=trusted)
     assert code == 1 and WRAPPER in output and "ios/x" in output, output
+
+
+@pytest.mark.parametrize("before", ["", "0" * 40, "HEAD"])
+def test_push_requires_before_for_linear_history(repo, before):
+    revision(repo, {"file": ""}, "HEAD")
+    code, output = run(repo, event="push", before=before)
+    assert code == 1 and "BEFORE" in output, output
+
+
+def test_push_checks_whole_range(repo):
+    before = git(repo, "rev-parse", "HEAD")
+    revision(repo, {"ios/x": ""}, "HEAD")
+    revision(repo, {"file": ""}, "HEAD")
+    code, output = run(repo, event="push", before=before)
+    assert code == 1 and "ios/x" in output, output
+
+
+def test_push_merge_fallback_and_explicit_before(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    first = revision(repo, {"ios/x": ""}, base)
+    git(repo, "read-tree", base)
+    second = revision(repo, {"file": ""}, base)
+    revision(repo, {"ios/x": ""}, first, second)
+    code, output = run(repo, event="push")
+    assert code == 0 and "0 gated" in output, output
+    code, output = run(repo, event="push", before="0" * 40)
+    assert code == 1 and "BEFORE" in output, output
+    code, output = run(repo, event="push", before=base)
+    assert code == 1 and "ios/x" in output, output
+
+
+def test_root_push_rejects_even_a_supplied_before(repo):
+    code, output = run(repo, event="push", before=git(repo, "rev-parse", "HEAD"))
+    assert code == 1 and "root" in output, output
+
+
+def test_rewritten_push_compares_tips(repo):
+    base = git(repo, "rev-parse", "HEAD")
+    before = revision(repo, {"ios/x": ""}, base)
+    git(repo, "read-tree", base)
+    revision(repo, {"file": ""}, base)
+    code, output = run(repo, event="push", before=before)
+    assert code == 1 and "ios/x" in output, output

@@ -5,7 +5,7 @@ The core scene is one uncut run of the take-back through the product route. Unti
 `eval/core_scene.py --verify`, a change that adds or edits a gated path fails.
 
 usage:
-    python3 -I scripts/check_core_gate.py --base <git ref>   # gate the diff <base>...HEAD
+    python3 -I scripts/check_core_gate.py --base <git ref>   # gate the changes to HEAD
     python3 -I scripts/check_core_gate.py                     # report whether the gate is open
     python3 -I scripts/check_core_gate.py --selftest
 """
@@ -81,8 +81,10 @@ def gate_problem(repo: Path, base: str | None, root: Path) -> str | None:
 
 
 def changed(repo: Path, base: str) -> list[str]:
+    # A rewritten push can remove paths that were absent at the merge base.
+    span = f"{base}..HEAD" if os.environ.get("EVENT") == "push" else f"{base}...HEAD"
     out = subprocess.run(
-        ["git", "diff", "-z", "--name-only", "--no-renames", f"{base}...HEAD", "--"],
+        ["git", "diff", "-z", "--name-only", "--no-renames", span, "--"],
         cwd=repo,
         capture_output=True,
     )

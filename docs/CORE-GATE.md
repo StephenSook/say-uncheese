@@ -28,3 +28,16 @@ It runs the verifier there with `--verify` and requires success.
 A stacked PR into a design branch exits successfully and prints
 `base is design, not main: gate not applied` for a branch named `design`.
 The gate checks the combined changes when the stack targets `main`.
+
+## Pushes and local checks
+
+Pass the push event's previous commit ID through the `BEFORE` environment
+variable. The gate compares that commit directly with `HEAD`, including changes
+from earlier commits in the push. The same separation and proof checks apply.
+
+If `BEFORE` is missing or empty, only a merge can use its first parent instead.
+A root commit, missing history, or an invalid or all-zero ID fails the check.
+Unknown events fail too.
+
+Run `bash scripts/core_gate.sh` from the repo with `EVENT` unset for a local
+check. It uses the local checker and compares committed work with `origin/main`.
