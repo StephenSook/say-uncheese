@@ -146,13 +146,15 @@ class Readback:
 
 
 class Policies(Protocol):
-    def push(self, sandbox: str, policy_path: Path) -> int: ...
-    def effective(self, sandbox: str) -> Readback: ...
+    def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
+    def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback: ...
 
 
 class Picture(Protocol):
     def takeback(self, asset_id: str) -> None: ...
-    def purge(self, asset_id: str) -> None: ...
+    def purge(self, asset_id: str, *, timeout: float) -> None:
+        """Delete idempotently within timeout or raise TimeoutError before deletion."""
+        ...
 
 
 class Quarantine(Protocol):
@@ -165,7 +167,9 @@ class Quarantine(Protocol):
         floor: int = 0,
     ) -> str: ...
 
-    def final_check(self, sandbox: str, rules: list[dict], floor: int = 0) -> str | None: ...
+    def final_check(
+        self, sandbox: str, rules: list[dict], floor: int = 0, *, timeout: float = 30.0
+    ) -> str | None: ...
 
 
 class Facts(Protocol):
@@ -372,6 +376,7 @@ class TakeBack:
     evidence: Path
     quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
+    final_deadline: float = 30.0
 
     def __post_init__(self) -> None:
         if not self.workshop_id:
@@ -709,8 +714,9 @@ class TakeBack:
         problems = order_problems(attempt, [b.helper_id for b in binds], finished=False)
         if problems:
             raise OrderError("; ".join(problems))
-        unsettled: list[tuple[str, str]] = []
+        unsettled: list[tuple[str | None, str]] = []
         with self.ledger.holding_writes():
+            end = time.monotonic() + self.final_deadline
             state = self._rules_now(rules)
             if state != "same":
                 return state
@@ -718,16 +724,32 @@ class TakeBack:
             # guard cannot decide a write either, so these readbacks hold until the purge.
             for b in binds:
                 floor = self.settled_versions.get(b.helper_id, 0)
-                reason = self.quarantine.final_check(b.sandbox, rules, floor=floor)
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    unsettled.append((b.helper_id, "out of time"))
+                    break
+                reason = self.quarantine.final_check(
+                    b.sandbox, rules, floor=floor, timeout=remaining
+                )
+                if time.monotonic() >= end:
+                    reason = "out of time"
                 if reason:
                     unsettled.append((b.helper_id, reason))
+                    if reason == "out of time":
+                        break
             if not unsettled:
-                self.picture.purge(origin_id)
+                remaining = end - time.monotonic()
+                try:
+                    if remaining <= 0:
+                        raise TimeoutError
+                    self.picture.purge(origin_id, timeout=remaining)
+                except TimeoutError:
+                    unsettled.append((None, "out of time"))
         for helper_id, reason in unsettled:
             self._event(
                 "quarantine.could_not_settle",
                 helper=helper_id,
-                reason=f"before the purge: {reason}",
+                reason=reason if reason == "out of time" else f"before the purge: {reason}",
             )
         if unsettled:
             return "not_settled"
@@ -844,10 +866,10 @@ class GatewayPolicies:
         self.gateway = gateway
         self.workspace = workspace
 
-    def push(self, sandbox: str, policy_path: Path) -> int:
+    def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
-            timeout=120.0,
+            timeout=min(timeout, 120.0),
         )  # fmt: skip
         # Only a whole stdout line counts, so an error message that quotes the phrase
         # (or a phrase split across stdout and stderr) is never a confirmation.
@@ -859,7 +881,7 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def effective(self, sandbox: str) -> Readback:
+    def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm
         from services.guard.gen import openshell_pb2_grpc as rpc
 
@@ -867,5 +889,5 @@ class GatewayPolicies:
             name=sandbox, workspace_scope=dm.WorkspaceSelector(workspace=self.workspace)
         )
         with self.gateway.channel() as channel:
-            got = rpc.OpenShellStub(channel).GetSandboxConfig(query, timeout=20)
+            got = rpc.OpenShellStub(channel).GetSandboxConfig(query, timeout=min(timeout, 20.0))
         return Readback(got.version, got.policy, readback_problem(got, self.workspace))

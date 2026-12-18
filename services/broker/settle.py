@@ -47,16 +47,39 @@ _RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
 
 
 class Readbacks(Protocol):
-    def push(self, sandbox: str, policy_path: Path) -> int: ...
-    def effective(self, sandbox: str) -> Any: ...
+    def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
+    def effective(self, sandbox: str, *, timeout: float = 20.0) -> Any: ...
 
 
 class Drafts(Protocol):
-    def pending(self, sandbox: str) -> list[str]: ...
-    def reject(self, sandbox: str, chunk_id: str, reason: str) -> None: ...
+    def pending(self, sandbox: str, *, timeout: float = 10.0) -> list[str]: ...
+    def reject(
+        self, sandbox: str, chunk_id: str, reason: str, *, timeout: float = 10.0
+    ) -> None: ...
 
 
-def writes_in_flight(decisions: Path, gateway_log: Path, offset: int = 0) -> list[str]:
+LOG_LIMIT = 64 * 1024 * 1024
+
+
+def _gateway_lines(path: Path, end: float) -> Iterable[str]:
+    """Read at most the last LOG_LIMIT bytes. Never match a partial first line."""
+    with path.open("rb") as source:
+        size = source.seek(0, 2)
+        source.seek(max(0, size - LOG_LIMIT))
+        if size > LOG_LIMIT:
+            source.readline(LOG_LIMIT)
+        while source.tell() < size:
+            if time.monotonic() >= end:
+                raise TimeoutError
+            line = source.readline(size - source.tell())
+            if not line:
+                raise OSError("gateway log shortened during read")
+            yield line.decode("utf-8", errors="replace")
+
+
+def writes_in_flight(
+    decisions: Path, gateway_log: Path, offset: int = 0, *, timeout: float = 30.0
+) -> list[str]:
     """Allowed writes without a matching gateway response. A withdrawal can gain a rule
     without advancing the revision, so even newer decisions count.
 
@@ -73,32 +96,39 @@ def writes_in_flight(decisions: Path, gateway_log: Path, offset: int = 0) -> lis
     Only the gateway lock proves that decisions before the byte offset belong to
     a process that has exited. Log timestamps cannot prove this.
     """
+    end = time.monotonic() + timeout
+    if timeout <= 0:
+        raise TimeoutError
+    allowed: list[str] = []
     with Path(decisions).open("rb") as source:
         if source.seek(0, 2) < offset:
             return ["(decisions file shorter than its epoch)"]
         source.seek(offset)
-        rows = source.read().splitlines()
-    allowed: list[str] = []
-    for line in rows:
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            allowed.append("(unreadable decision row)")
-            continue
-        if not isinstance(row, dict):
-            allowed.append("(unreadable decision row)")
-            continue
-        if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
-            allowed.append(str(row.get("decision_id")))
+        for line in source:
+            if time.monotonic() >= end:
+                raise TimeoutError
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                allowed.append("(unreadable decision row)")
+                continue
+            if not isinstance(row, dict):
+                allowed.append("(unreadable decision row)")
+                continue
+            if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
+                allowed.append(str(row.get("decision_id")))
+    if time.monotonic() >= end:
+        raise TimeoutError
     if not allowed:
         return []
     log = Path(gateway_log)
-    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+    if not log.exists():
+        return allowed
     evaluations: dict[str, list[tuple[int, str, str]]] = {}  # rid -> (line, path, did)
     responses: dict[str, list[tuple[int, str]]] = {}  # rid -> (line, path)
-    for number, line in enumerate(text.splitlines()):
+    for number, line in enumerate(_gateway_lines(log, end)):
         span = _REQUEST.search(line)
         if not span:
             continue
@@ -109,12 +139,16 @@ def writes_in_flight(decisions: Path, gateway_log: Path, offset: int = 0) -> lis
             responses.setdefault(span["rid"], []).append((number, span["path"]))
     answered: set[str] = set()
     for rid, seen in evaluations.items():
+        if time.monotonic() >= end:
+            raise TimeoutError
         got = responses.get(rid, [])
         if len(seen) != 1 or len(got) != 1:
             continue  # ambiguous: every decision under this id stays in flight
         (at, path, did), (reply, reply_path) = seen[0], got[0]
         if reply > at and reply_path == path:
             answered.add(did)
+    if time.monotonic() >= end:
+        raise TimeoutError
     return [d for d in allowed if d not in answered]
 
 
@@ -122,7 +156,7 @@ def writes_in_flight(decisions: Path, gateway_log: Path, offset: int = 0) -> lis
 class Settle:
     policies: Readbacks
     drafts: Drafts
-    in_flight: Callable[[], list[str]]
+    in_flight: Callable[[float], list[str]]
     grants: Callable[[Any, list[dict]], list[str]]
     interval: float = 2.0
     deadline: float = 60.0
@@ -130,21 +164,33 @@ class Settle:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
-    def _reject_pending(self, sandbox: str, record: Callable[..., Any]) -> None:
-        for chunk_id in self.drafts.pending(sandbox):
-            self.drafts.reject(sandbox, chunk_id, REJECT_REASON)
+    def _remaining(self, end: float) -> float:
+        left = end - self.clock()
+        if left <= 0:
+            raise TimeoutError
+        return left
+
+    def _reject_pending(self, sandbox: str, record: Callable[..., Any], end: float) -> None:
+        for chunk_id in self.drafts.pending(sandbox, timeout=self._remaining(end)):
+            self.drafts.reject(sandbox, chunk_id, REJECT_REASON, timeout=self._remaining(end))
             record("quarantine.draft_rejected", chunk_id=chunk_id)
 
-    def final_check(self, sandbox: str, rules: list[dict], floor: int = 0) -> str | None:
+    def final_check(
+        self, sandbox: str, rules: list[dict], floor: int = 0, *, timeout: float = 30.0
+    ) -> str | None:
         """One last look right before a purge: why the helper is not settled, or None.
         No waiting and no push here; the caller holds the ledger's writer slot."""
+        end = self.clock() + timeout
         try:
-            if self.in_flight():
+            if self.in_flight(self._remaining(end)):
                 return "a write is in flight"
-            if self.drafts.pending(sandbox):
+            if self.drafts.pending(sandbox, timeout=self._remaining(end)):
                 return "a draft is pending"
-            got = self.policies.effective(sandbox)
+            got = self.policies.effective(sandbox, timeout=self._remaining(end))
+            self._remaining(end)
         except UNAVAILABLE as error:
+            if isinstance(error, TimeoutError) or self.clock() >= end:
+                return "out of time"
             return type(error).__name__
         if got.problem:
             return got.problem
@@ -156,8 +202,10 @@ class Settle:
             return f"grant check failed: {error!r}"
         return "the grant came back" if left else None
 
-    def _quiet(self, sandbox: str) -> bool:
-        return not self.drafts.pending(sandbox) and not self.in_flight()
+    def _quiet(self, sandbox: str, end: float) -> bool:
+        if self.drafts.pending(sandbox, timeout=self._remaining(end)):
+            return False
+        return not self.in_flight(self._remaining(end))
 
     def settle(
         self,
@@ -181,9 +229,11 @@ class Settle:
         agreed: int | None = None  # the version the previous clean readback showed
         while self.clock() < end:
             try:
-                self._reject_pending(sandbox, record)
-                busy = self.in_flight()
-                got = None if busy else self.policies.effective(sandbox)
+                self._reject_pending(sandbox, record, end)
+                busy = self.in_flight(self._remaining(end))
+                got = (
+                    None if busy else self.policies.effective(sandbox, timeout=self._remaining(end))
+                )
             except UNAVAILABLE as error:
                 record("quarantine.readback_unusable", reason=type(error).__name__)
                 agreed = None
@@ -214,8 +264,13 @@ class Settle:
                 if pushes >= self.max_pushes:
                     record("quarantine.could_not_settle", reason="the grant keeps coming back")
                     return NOT_SETTLED
+                remaining = end - self.clock()
+                if remaining <= 0:
+                    break
                 try:
-                    version = self.policies.push(sandbox, policy_path)
+                    version = self.policies.push(
+                        sandbox, policy_path, timeout=min(remaining, 120.0)
+                    )
                 except Exception as error:  # recorded; the helper stays held
                     record("quarantine.could_not_settle", reason=f"push failed: {error!r}")
                     return NOT_SETTLED
@@ -227,7 +282,7 @@ class Settle:
             floor = got.version
             if agreed is not None and agreed == got.version:
                 try:
-                    quiet = self._quiet(sandbox)
+                    quiet = self._quiet(sandbox, end)
                 except UNAVAILABLE as error:
                     record("quarantine.readback_unusable", reason=type(error).__name__)
                     quiet = False
@@ -236,7 +291,7 @@ class Settle:
                     return SETTLED
             agreed = got.version
             pause()
-        record("quarantine.could_not_settle", reason="deadline passed")
+        record("quarantine.could_not_settle", reason="out of time")
         return NOT_SETTLED
 
 
@@ -257,7 +312,7 @@ def for_gateway(
     return Settle(
         policies=policies,
         drafts=GatewayDrafts(gateway, workspace),
-        in_flight=lambda: writes_in_flight(decisions, gateway_log, offset),
+        in_flight=lambda timeout: writes_in_flight(decisions, gateway_log, offset, timeout=timeout),
         grants=grants,
         **options,
     )
@@ -275,7 +330,7 @@ class GatewayDrafts:
 
         return rpc.OpenShellStub(channel)
 
-    def pending(self, sandbox: str) -> list[str]:
+    def pending(self, sandbox: str, *, timeout: float = 10.0) -> list[str]:
         from services.guard.gen import datamodel_pb2 as dm
         from services.guard.gen import openshell_pb2 as api
 
@@ -285,10 +340,12 @@ class GatewayDrafts:
             status_filter="pending",
         )
         with self.gateway.channel() as channel:
-            chunks: Iterable = self._stub(channel).GetDraftPolicy(request, timeout=10).chunks
+            chunks: Iterable = (
+                self._stub(channel).GetDraftPolicy(request, timeout=min(timeout, 10.0)).chunks
+            )
         return [c.id for c in chunks]
 
-    def reject(self, sandbox: str, chunk_id: str, reason: str) -> None:
+    def reject(self, sandbox: str, chunk_id: str, reason: str, *, timeout: float = 10.0) -> None:
         from services.guard.gen import datamodel_pb2 as dm
         from services.guard.gen import openshell_pb2 as api
 
@@ -299,4 +356,4 @@ class GatewayDrafts:
             reason=reason,
         )
         with self.gateway.channel() as channel:
-            self._stub(channel).RejectDraftChunk(request, timeout=10)
+            self._stub(channel).RejectDraftChunk(request, timeout=min(timeout, 10.0))

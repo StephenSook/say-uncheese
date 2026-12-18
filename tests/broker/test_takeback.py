@@ -46,7 +46,8 @@ class FakePolicies:
         self.stale = set()
         self.problem = {}
 
-    def push(self, sandbox, policy_path):
+    def push(self, sandbox, policy_path, *, timeout=120):
+        assert timeout > 0
         if self.fail_push:
             raise self.fail_push
         self.pushes.append((sandbox, Path(policy_path).name))
@@ -56,7 +57,8 @@ class FakePolicies:
         self.policy[sandbox] = new
         return new.version
 
-    def effective(self, sandbox):
+    def effective(self, sandbox, *, timeout=20):
+        assert timeout > 0
         version = self.policy[sandbox].version - (1 if sandbox in self.stale else 0)
         return tb.Readback(version, self.policy[sandbox], self.problem.get(sandbox))
 
@@ -72,7 +74,8 @@ class FakePicture:
             raise ConnectionError("origin unreachable")
         self.log.append(("origin.takeback", asset_id))
 
-    def purge(self, asset_id):
+    def purge(self, asset_id, *, timeout):
+        assert timeout > 0
         self.log.append(("origin.purge", asset_id))
 
 
@@ -111,7 +114,7 @@ class FakeQuarantine:
         self.floors = []
         self.final = []
 
-    def final_check(self, sandbox, rules, floor=0):
+    def final_check(self, sandbox, rules, floor=0, *, timeout):
         self.final.append((sandbox, floor))
         return self.late.get(sandbox)
 
@@ -119,7 +122,7 @@ class FakeQuarantine:
         self.calls.append(sandbox)
         self.floors.append((sandbox, floor))
         if sandbox in self.stuck:
-            record("quarantine.could_not_settle", reason="deadline passed")
+            record("quarantine.could_not_settle", reason="out of time")
             return "could_not_settle"
         record("quarantine.settled", version=99, repushes=0)
         return "settled"
@@ -1248,14 +1251,14 @@ def test_a_restore_cannot_land_while_the_bytes_are_deleted(tmp_path, ledger):
     seen = []
     real = run.picture.purge
 
-    def purge(origin_id):
+    def purge(origin_id, *, timeout):
         with closing(Ledger(tmp_path / "work.sqlite")) as other:
             other.db.execute("PRAGMA busy_timeout=100")
             (kept,) = other.list_withdrawn()
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 other.restore(ASSET, kept["withdrawal_revision"])
             seen.append("refused")
-        real(origin_id)
+        real(origin_id, timeout=timeout)
 
     run.picture.purge = purge
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
@@ -1451,7 +1454,7 @@ def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, 
     seen = []
 
     class Watching(FakeQuarantine):
-        def final_check(self, sandbox, rules, floor=0):
+        def final_check(self, sandbox, rules, floor=0, *, timeout):
             import sqlite3
 
             # A second connection cannot write while the slot is held.
@@ -1463,7 +1466,7 @@ def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, 
                     other.db.rollback()
                 except sqlite3.OperationalError:
                     seen.append((sandbox, "held"))
-            return super().final_check(sandbox, rules, floor)
+            return super().final_check(sandbox, rules, floor, timeout=timeout)
 
     run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
@@ -1516,10 +1519,12 @@ def with_quarantine(run, in_flight):
     drafts = []
 
     class Drafts:
-        def pending(self, sandbox):
+        def pending(self, sandbox, *, timeout):
+            assert timeout > 0
             return list(drafts)
 
-        def reject(self, sandbox, chunk_id, reason):
+        def reject(self, sandbox, chunk_id, reason, *, timeout):
+            assert timeout > 0
             drafts.remove(chunk_id)
 
     def sleep(seconds):
@@ -1551,7 +1556,10 @@ def test_later_revision_write_can_predate_an_added_rule(tmp_path, ledger):
         assert ledger.revision == revision and len(ledger.list_withdrawn()) == 2
 
     run.picture.takeback = add_rule
-    with_quarantine(run, lambda: st.writes_in_flight(decisions, tmp_path / "gateway.log"))
+    with_quarantine(
+        run,
+        lambda timeout: st.writes_in_flight(decisions, tmp_path / "gateway.log", timeout=timeout),
+    )
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "incomplete"
     assert "quarantine.write_in_flight" in names(report)
@@ -1562,7 +1570,7 @@ def test_draft_arriving_as_the_last_write_answers_blocks_purge(tmp_path, ledger)
     hs = helpers(tmp_path, 1)
     run, log, _ = make(tmp_path, ledger, hs)
 
-    def last_response():
+    def last_response(timeout):
         if ledger.db.in_transaction:
             drafts.append("late")
         return []
@@ -1588,6 +1596,97 @@ def test_later_startup_line_cannot_allow_a_purge(tmp_path, ledger):
     gateway_log.write_text(
         "2026-12-18T16:30:00Z  INFO openshell_server::cli: Starting OpenShell server\n"
     )
-    with_quarantine(run, lambda: st.writes_in_flight(decisions, gateway_log))
+    with_quarantine(
+        run, lambda timeout: st.writes_in_flight(decisions, gateway_log, timeout=timeout)
+    )
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
     assert ("origin.purge", ORIGIN) not in log
+
+
+@pytest.mark.parametrize("budget", [5, 8])
+def test_one_final_budget_for_every_read_and_purge(tmp_path, ledger, monkeypatch, budget):
+    from types import SimpleNamespace
+
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    run.final_deadline = budget
+    now = [0.0]
+    seen = []
+    monkeypatch.setattr(tb, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def spend(timeout):
+        if ledger.db.in_transaction:
+            seen.append(timeout)
+            now[0] += 1
+
+    def in_flight(timeout=None):
+        spend(timeout)
+        return []
+
+    with_quarantine(run, in_flight)
+
+    def advance(seconds):
+        now[0] += seconds
+
+    run.quarantine.clock = lambda: now[0]
+    run.quarantine.sleep = advance
+    effective = policies.effective
+
+    def read(sandbox, timeout=None):
+        spend(timeout)
+        return effective(sandbox)
+
+    def pending(sandbox, timeout=None):
+        spend(timeout)
+        return []
+
+    def purge(origin, timeout=None):
+        spend(timeout)
+        log.append(("origin.purge", origin))
+
+    policies.effective, run.quarantine.drafts.pending, run.picture.purge = read, pending, purge
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    if budget == 5:
+        assert report.status == "incomplete"
+        assert ("origin.purge", ORIGIN) not in log
+        assert any(e.get("reason") == "out of time" for e in report.events)
+        assert seen == [5, 4, 3, 2, 1]
+    else:
+        assert report.status == "complete"
+        assert seen == [8, 7, 6, 5, 4, 3, 2]
+
+
+def test_origin_timeout_holds_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+
+    def slow(origin, timeout=None):
+        if timeout is not None:
+            raise TimeoutError
+        log.append(("origin.purge", origin))
+
+    run.picture.purge = slow
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert any(e.get("reason") == "out of time" for e in report.events)
+
+
+def test_gateway_adapters_pass_timeouts(tmp_path):
+    from unittest.mock import MagicMock
+
+    gw = MagicMock()
+    gw.run.return_value.stdout = SET_OUTPUT
+    policies = tb.GatewayPolicies(gw)
+    policies.push("sb-0", tmp_path / "p.yaml", timeout=4)
+    assert gw.run.call_args.kwargs["timeout"] == 4
+    call = gw.channel.return_value.__enter__.return_value.unary_unary.return_value
+    call.return_value = sb.GetSandboxConfigResponse()
+    policies.effective("sb-0", timeout=3)
+    assert call.call_args.kwargs["timeout"] == 3
+    drafts = st.GatewayDrafts(gw)
+    call.return_value = MagicMock(chunks=[])
+    drafts.pending("sb-0", timeout=2)
+    assert call.call_args.kwargs["timeout"] == 2
+    drafts.reject("sb-0", "a", st.REJECT_REASON, timeout=1)
+    assert call.call_args.kwargs["timeout"] == 1

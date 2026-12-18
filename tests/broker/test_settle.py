@@ -111,18 +111,18 @@ class Gateway:
         self.drafts = []
         self.rejected = []
 
-    def effective(self, sandbox):
+    def effective(self, sandbox, timeout=None):
         return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
-    def push(self, sandbox, path):
+    def push(self, sandbox, path, timeout=None):
         self.pushes += 1
         self.states = list(self.after_push)
         return self.states[0].version
 
-    def pending(self, sandbox):
+    def pending(self, sandbox, timeout=None):
         return list(self.drafts)
 
-    def reject(self, sandbox, chunk_id, reason):
+    def reject(self, sandbox, chunk_id, reason, timeout=None):
         self.rejected.append((chunk_id, reason))
         self.drafts.remove(chunk_id)
 
@@ -131,7 +131,7 @@ def grants(policy, rules):
     return ["picture"] if policy == "grant" else []
 
 
-def make(gw, in_flight=lambda: [], deadline=30.0, max_pushes=3):
+def make(gw, in_flight=lambda timeout: [], deadline=30.0, max_pushes=3):
     now = [0.0]
     events = []
 
@@ -206,16 +206,16 @@ def test_a_grant_that_keeps_coming_back_never_settles(tmp_path):
 def test_a_write_in_flight_holds_the_quarantine_until_it_answers(tmp_path):
     busy = [["a1"], ["a1"], [], [], []]
     gw = Gateway([Got(5, "clean")])
-    settle, events, _ = make(gw, in_flight=lambda: busy.pop(0) if busy else [])
+    settle, events, _ = make(gw, in_flight=lambda timeout: busy.pop(0) if busy else [])
     assert run(settle, events) == st.SETTLED
     assert names(events).count("quarantine.write_in_flight") == 2
 
 
 def test_a_write_that_never_answers_ends_in_could_not_settle(tmp_path):
     gw = Gateway([Got(5, "clean")])
-    settle, events, _ = make(gw, in_flight=lambda: ["a1"], deadline=10.0)
+    settle, events, _ = make(gw, in_flight=lambda timeout: ["a1"], deadline=10.0)
     assert run(settle, events) == st.NOT_SETTLED
-    assert events[-1] == ("quarantine.could_not_settle", {"reason": "deadline passed"})
+    assert events[-1] == ("quarantine.could_not_settle", {"reason": "out of time"})
 
 
 def test_a_draft_that_arrives_between_readbacks_is_rejected_first(tmp_path):
@@ -224,7 +224,7 @@ def test_a_draft_that_arrives_between_readbacks_is_rejected_first(tmp_path):
     real = gw.effective
     arrived = []
 
-    def effective(sandbox):
+    def effective(sandbox, timeout=None):
         if not arrived:
             arrived.append(1)
             gw.drafts.append("late")
@@ -244,7 +244,7 @@ def test_an_unusable_readback_is_not_agreement(tmp_path):
 
 def test_a_readback_older_than_the_push_is_not_agreement():
     gw = Gateway([Got(7, "grant")], after_push=[Got(6, "clean"), Got(8, "clean"), Got(8, "clean")])
-    gw.push = lambda sandbox, path: (
+    gw.push = lambda sandbox, path, timeout=None: (
         setattr(gw, "states", [Got(6, "clean"), Got(8, "clean"), Got(8, "clean")]) or 8
     )
     settle, events, _ = make(gw)
@@ -265,7 +265,7 @@ def test_a_readback_never_goes_back_below_an_earlier_clean_one():
 
 
 def test_an_unreadable_decision_log_holds_the_helper_until_the_deadline():
-    def broken():
+    def broken(timeout):
         raise FileNotFoundError("decisions.jsonl")
 
     gw = Gateway([Got(5, "clean")])
@@ -283,7 +283,7 @@ def test_a_gateway_error_on_drafts_is_not_read_as_no_drafts():
 
     gw = Gateway([Got(5, "clean")])
 
-    def pending(sandbox):
+    def pending(sandbox, timeout=None):
         raise Down()
 
     gw.pending = pending
@@ -299,16 +299,16 @@ def test_the_production_quarantine_reads_both_logs(tmp_path):
         decisions_since = (d, 0)
 
     q = st.for_gateway(Harness(), Gateway([Got(5, "clean")]), grants, g)
-    assert q.in_flight() == ["a1"]
+    assert q.in_flight(10) == ["a1"]
     g.write_text(g.read_text() + answered("r1") + "\n")
-    assert q.in_flight() == []
+    assert q.in_flight(10) == []
     assert isinstance(q.drafts, st.GatewayDrafts)
 
 
 def test_a_write_seen_only_at_the_final_check_delays_settling():
     calls = iter([[], [], ["late"]])
     gw = Gateway([Got(5, "clean")])
-    settle, events, now = make(gw, in_flight=lambda: next(calls, []))
+    settle, events, now = make(gw, in_flight=lambda timeout: next(calls, []))
     assert run(settle, events) == st.SETTLED
     assert now[0] == 4.0  # the clean pair at 2 s did not settle; the next one did
 
@@ -316,7 +316,7 @@ def test_a_write_seen_only_at_the_final_check_delays_settling():
 def test_a_final_check_that_cannot_read_does_not_settle():
     calls = iter([[], [], OSError("decisions.jsonl")])
 
-    def in_flight():
+    def in_flight(timeout):
         got = next(calls, [])
         if isinstance(got, Exception):
             raise got
@@ -392,10 +392,10 @@ def test_the_final_check_names_what_is_not_settled(setup, reason):
 
 def test_the_final_check_sees_a_write_in_flight_and_a_read_error():
     gw = Gateway([Got(5, "clean")])
-    settle, _, _ = make(gw, in_flight=lambda: ["a1"])
+    settle, _, _ = make(gw, in_flight=lambda timeout: ["a1"])
     assert settle.final_check("sb-0", RULES) == "a write is in flight"
 
-    def broken():
+    def broken(timeout):
         raise OSError("gone")
 
     settle, _, _ = make(gw, in_flight=broken)
@@ -434,7 +434,7 @@ def test_a_slow_readback_cannot_settle_past_the_deadline():
     settle, events, now = make(gw, deadline=8.0)
     real = gw.effective
 
-    def slow(sandbox):
+    def slow(sandbox, timeout=None):
         now[0] += 5.0
         return real(sandbox)
 
@@ -453,7 +453,7 @@ def test_sleeps_never_run_past_the_deadline():
         now[0] += seconds
 
     settle = st.Settle(
-        policies=gw, drafts=gw, in_flight=lambda: ["a1"], grants=grants,
+        policies=gw, drafts=gw, in_flight=lambda timeout: ["a1"], grants=grants,
         interval=2.0, deadline=3.0, sleep=sleep, clock=lambda: now[0],
     )  # fmt: skip
     assert settle.settle("sb-0", Path("p.yaml"), RULES, lambda n, **f: None) == st.NOT_SETTLED
@@ -465,7 +465,7 @@ def test_a_failed_push_holds_the_helper_and_names_why():
 
     gw = Gateway([Got(7, "grant")])
 
-    def push(sandbox, path):
+    def push(sandbox, path, timeout=None):
         raise subprocess.CalledProcessError(1, ["openshell", "policy", "set"])
 
     gw.push = push
@@ -567,3 +567,67 @@ def test_unguarded_gateway_has_no_epoch(tmp_path):
 
     with pytest.raises(ValueError, match="guarded"):
         st.for_gateway(Harness(), Gateway([]), grants, tmp_path / "gateway.log")
+
+
+def test_no_repush_after_a_read_consumes_the_deadline():
+    gw = Gateway([Got(7, "grant")])
+    settle, events, now = make(gw, deadline=3)
+
+    def slow(sandbox, timeout=None):
+        now[0] += 4
+        return Got(7, "grant")
+
+    gw.effective = slow
+    assert run(settle, events) == st.NOT_SETTLED
+    assert gw.pushes == 0
+    assert events[-1][1] == {"reason": "out of time"}
+
+
+def test_no_second_reject_past_deadline():
+    gw = Gateway([Got(5, "clean")])
+    gw.drafts = ["a", "b"]
+    settle, events, now = make(gw, deadline=3)
+    reject = gw.reject
+
+    def slow(sandbox, chunk_id, reason, timeout=None):
+        reject(sandbox, chunk_id, reason)
+        now[0] += 3
+
+    gw.reject = slow
+    assert run(settle, events) == st.NOT_SETTLED
+    assert gw.drafts == ["b"]
+
+
+@pytest.mark.parametrize("deadline, expected", [(9, 7), (180, 120)])
+def test_repush_timeout_uses_remaining_budget(deadline, expected):
+    gw = Gateway([Got(7, "grant")])
+    settle, events, now = make(gw, deadline=deadline)
+    seen = []
+    push = gw.push
+
+    def delayed(sandbox, timeout=None):
+        now[0] += 2
+        return gw.states[0]
+
+    def timed_push(sandbox, path, timeout=None):
+        seen.append(timeout)
+        return push(sandbox, path)
+
+    gw.effective, gw.push = delayed, timed_push
+    assert run(settle, events) == st.SETTLED
+    assert seen == [expected]
+
+
+def test_gateway_log_window_cannot_answer_a_missing_evaluation(tmp_path, monkeypatch):
+    rows = [decision("ab", 2), decision("cd", 3)]
+    tail = [answered("r1"), evaluated("r2", "cd"), answered("r2")]
+    d, g = logs(tmp_path, rows, [evaluated("r1", "ab"), "padding", *tail])
+    limit = len(("\n".join(tail) + "\n").encode()) + 3
+    monkeypatch.setattr(st, "LOG_LIMIT", limit, raising=False)
+    assert st.writes_in_flight(d, g) == ["ab"]
+
+
+def test_log_read_respects_timeout(tmp_path):
+    d, g = logs(tmp_path, [decision("ab", 2)], [])
+    with pytest.raises(TimeoutError):
+        st.writes_in_flight(d, g, timeout=0)
