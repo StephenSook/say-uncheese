@@ -1,3 +1,4 @@
+import { words } from "./words";
 import type { WorkshopEvent } from "../api/events";
 import { durations, reduced } from "../base/tokens.gen";
 import { reducedMotion, watchMotion } from "./motion";
@@ -71,7 +72,7 @@ export function createStickerLayer(tile: HTMLElement) {
   sticker.innerHTML = '<span class="sticker-front"></span><span class="sticker-fold"></span>';
   const label = document.createElement("span");
   label.className = "sticker-label";
-  label.textContent = "Taken back";
+  label.textContent = words.common.takenBack;
   let timer: number;
   let fade: Animation | undefined;
   let destroyed = false, kept = false;

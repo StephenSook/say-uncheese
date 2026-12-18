@@ -1,3 +1,4 @@
+import { words } from "./words";
 import { durations } from "../base/tokens.gen";
 import { watchMotion } from "./motion";
 import "./postmark-loader.css";
@@ -17,9 +18,9 @@ export function createPostmarkLoader(root: HTMLElement, {
 }: Options) {
   const panel = document.createElement("div");
   panel.className = "postmark-loader";
-  panel.innerHTML = `<strong role="progressbar" aria-label="Loading" aria-valuemin="0"
-    aria-valuemax="100" aria-valuenow="0">0</strong><span role="status">Loading</span>
-    <button type="button" hidden>Try again</button><button type="button">Skip</button>`;
+  panel.innerHTML = `<strong role="progressbar" aria-label="${words.loader.loading}" aria-valuemin="0"
+    aria-valuemax="100" aria-valuenow="0">0</strong><span role="status">${words.loader.loading}</span>
+    <button type="button" hidden>${words.common.retry}</button><button type="button">${words.loader.skip}</button>`;
   const bar = panel.querySelector("strong")!;
   const status = panel.querySelector("span")!;
   const again = panel.querySelector("button")!;
@@ -40,7 +41,7 @@ export function createPostmarkLoader(root: HTMLElement, {
     bar.style.opacity = String(.62 + .38 * n / 100);
     if (ready && !ended) {
       stop();
-      status.textContent = "Ready";
+      status.textContent = words.loader.ready;
       again.hidden = true;
       onReady();
     }
@@ -48,7 +49,7 @@ export function createPostmarkLoader(root: HTMLElement, {
 
   function stalled() {
     window.clearTimeout(timer);
-    status.textContent = "Still loading. Skip?";
+    status.textContent = words.loader.guide;
     again.hidden = false;
   }
   async function load(job: typeof jobs[number], signal: AbortSignal) {
@@ -100,7 +101,7 @@ export function createPostmarkLoader(root: HTMLElement, {
     attempt?.abort();
     window.clearTimeout(timer);
     const { signal } = attempt = new AbortController();
-    status.textContent = "Loading";
+    status.textContent = words.loader.loading;
     again.hidden = true;
     const deadline = now() + stallMs;
     for (const job of jobs) {

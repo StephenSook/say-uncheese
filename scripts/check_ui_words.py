@@ -1,0 +1,84 @@
+"""Check the small words.ts grammar and direct writes to visible text."""
+
+import re
+import sys
+from pathlib import Path
+
+COMPONENTS = Path(__file__).resolve().parents[1] / "web/src/c"
+SCREENS = {"wall", "stamp", "hold", "receipt", "loader", "draw", "common"}
+BANNED = re.compile(
+    r"[\u2013\u2014\u2018\u2019\u201c\u201d]|\b(simply|easily|seamless|leverage|robust)\b",
+    re.I,
+)
+INLINE = re.compile(
+    r"""(?:\b(?:textContent|ariaLabel|title|innerText)\s*\+?=|"""
+    r"""\bsetAttribute\s*\(\s*["'`]aria-label["'`]\s*,)\s*(["'`])(?!\1)"""
+)
+
+
+def check_words(source):
+    offset = 0
+
+    def take(pattern):
+        nonlocal offset
+        match = re.compile(r"\s*" + pattern).match(source, offset)
+        if not match:
+            raise ValueError(f"cannot parse words.ts near character {offset}")
+        offset = match.end()
+        return match
+
+    def key(seen):
+        name = take(r"([a-zA-Z_]\w*)\s*:")[1]
+        if name in seen:
+            raise ValueError(f"duplicate key {name}")
+        seen.add(name)
+        return name
+
+    take(r"export\s+const\s+words\s*=\s*\{")
+    screens = set()
+    for _ in SCREENS:
+        screen = key(screens)
+        take(r"\{")
+        fields = set()
+        while not source[offset:].lstrip().startswith("}"):
+            name = key(fields)
+            value = take(r'"([^"\\\r\n]*)"\s*,')[1]
+            if BANNED.search(value):
+                raise ValueError(f"{screen}.{name}: banned text")
+            if name == "guide":
+                if not 1 <= len(value) <= 90:
+                    raise ValueError(f"{screen}: guide must have 1 to 90 characters")
+            elif not 1 <= len(value.split()) <= 3:
+                raise ValueError(f"{screen}.{name}: label must have 1 to 3 words")
+        if not fields:
+            raise ValueError(f"empty screen {screen}")
+        take(r"\}\s*,")
+    take(r"\}\s+as\s+const;\s*\Z")
+    if screens != SCREENS:
+        raise ValueError(f"missing screens: {SCREENS - screens}")
+
+
+def main():
+    try:
+        check_words((COMPONENTS / "words.ts").read_text(encoding="utf-8"))
+        count = 0
+        for path in sorted(COMPONENTS.glob("*.ts")):
+            if path.name == "words.ts" or path.name.endswith(".test.ts"):
+                continue
+            count += 1
+            source = path.read_text(encoding="utf-8")
+            match = INLINE.search(source)
+            if match:
+                line = source.count("\n", 0, match.start()) + 1
+                raise ValueError(f"{path.name}:{line}: inline text, use words.ts")
+        if not count:
+            raise ValueError("no component files")
+    except (ValueError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"UI words OK, {count} component files checked")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
