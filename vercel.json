@@ -1,6 +1,6 @@
 {
   "installCommand": "",
-  "buildCommand": "export VITE_SAY_UNCHEESE_API_ORIGIN=https://api.34-139-149-224.sslip.io && cd web && npm ci && npm run build",
+  "buildCommand": "export VITE_SAY_UNCHEESE_API_ORIGIN=https://api.34-139-149-224.sslip.io && cd web && npm ci && npm run build && cd .. && python3 -B -I scripts/check_front.py --write-manifest",
   "outputDirectory": "web/dist",
   "headers": [
     {
@@ -56,7 +56,16 @@
       "headers": [
         {
           "key": "Cache-Control",
-          "value": "no-cache"
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/front-manifest.json",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
         }
       ]
     }

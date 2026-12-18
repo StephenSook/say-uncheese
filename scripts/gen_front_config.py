@@ -43,7 +43,9 @@ def headers(config, mirror=False):
             "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
         },
         "/assets/*": {"Cache-Control": "public, max-age=31536000, immutable"},
-        **{path: {"Cache-Control": "no-cache"} for path in ("/", "/index.html", "/front.json")},
+        **{path: {"Cache-Control": "no-cache"} for path in ("/", "/index.html")},
+        "/front.json": {"Cache-Control": "no-store"},
+        "/front-manifest.json": {"Cache-Control": "no-store"},
     }
 
 
@@ -57,7 +59,8 @@ def prebuilt(config):
 
 
 def render(config):
-    command = "cd web && npm ci && npm run build"
+    command = "cd web && npm ci && npm run build && cd .."
+    command += " && python3 -B -I scripts/check_front.py --write-manifest"
     command = f"export VITE_SAY_UNCHEESE_API_ORIGIN={config['api_origin']} && " + command
     vercel = {
         "installCommand": "",

@@ -23,9 +23,11 @@ The script:
 5. Deploys the same files to the mirror with `--no-build`.
 6. Runs `scripts/check_front.py` on both hosts: the SHA, one shared build id, the meta tag, the CSP header and the framing rule.
 
+The release writes `web/dist/front-manifest.json` after the build. It lists the SHA-256 digest of every file except itself, sorted by relative path. Both hosts serve the manifest and `front.json` with `Cache-Control: no-store`. Run the checker from the repository root with the matching local build in `web/dist`. It compares each manifest with the local one and checks each file, including the page at both `/` and `/index.html`.
+
 ## Repair one host
 
-Run `scripts/deploy_front.sh vercel` or `scripts/deploy_front.sh netlify` only when the other host already serves the commit. The script matches the local build to the healthy host and reuses its build id.
+Run `scripts/deploy_front.sh vercel` or `scripts/deploy_front.sh netlify` only when the other host already serves the commit. The script allows only the build id to change in the two stamped files. It checks both file lists and all digests before it copies the healthy stamps and updates the local manifest.
 
 ## Roll back
 

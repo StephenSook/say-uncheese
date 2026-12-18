@@ -39,6 +39,8 @@ python3 -B -I scripts/gen_front_config.py --check
 python3 -I -c 'import json, re, sys; d = json.load(open("web/dist/front.json")); sys.exit(not (d["sha"] == sys.argv[1] and re.fullmatch(r"[A-Za-z0-9._-]+", d["build"])))' "$sha" \
   || fail "web/dist/front.json does not name $sha"
 
+python3 -B -I scripts/check_front.py --write-manifest
+
 # A single-host repair reuses the healthy host's release id after matching the files.
 if [ "$target" != both ]; then
   healthy=$([ "$target" = vercel ] && echo "$mirror_url" || echo "$main_url")

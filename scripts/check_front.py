@@ -1,6 +1,7 @@
 """Verify the build and framing policy served by each web origin."""
 
 import argparse
+import hashlib
 import io
 import json
 import re
@@ -10,10 +11,29 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
-from urllib.parse import urlsplit
+from tempfile import TemporaryDirectory
+from urllib.parse import quote, urlsplit
 
 CONFIG = tomllib.loads((Path(__file__).resolve().parents[1] / "deploy/front.toml").read_text())
-LIMITS = {"/front.json": 4096, "/": 512 * 1024}
+DIST = Path("web/dist")
+MANIFEST = "front-manifest.json"
+LIMITS = {"/front.json": 4096, "/": 512 * 1024, "/" + MANIFEST: 1024 * 1024}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inventory(root):
+    return {
+        file.relative_to(root).as_posix(): digest(file.read_bytes())
+        for file in root.rglob("*")
+        if file.is_file() and file != root / MANIFEST
+    }
+
+
+def write_manifest(root, files):
+    (root / MANIFEST).write_text(json.dumps(files, sort_keys=True) + "\n")
 
 
 class Page(HTMLParser):
@@ -73,28 +93,42 @@ def check(base, sha, repair=None):
     page.close()
     if page.builds != [build]:
         raise ValueError("wrong or missing build meta tag")
+    root = repair or DIST
+    expected = inventory(root)
+    if json.loads((root / MANIFEST).read_bytes()) != expected:
+        raise ValueError("stale local manifest")
     if repair:
-        # A single-host repair must copy the existing release, including its identity.
-        # Compare every file before replacing either of the two stamped files.
-        local = repair / "front.json"
-        index = repair / "index.html"
-        previous = json.loads(local.read_bytes())
+        # Only the two stamps may change when adopting the healthy build id.
+        previous = json.loads((root / "front.json").read_bytes())
         if stamp != {**previous, "build": build}:
             raise ValueError("different local stamp")
-        if index.read_bytes().replace(previous["build"].encode(), build.encode(), 1) != html:
+        index = (root / "index.html").read_bytes()
+        if index.replace(previous["build"].encode(), build.encode(), 1) != html:
             raise ValueError("different index.html")
-        for file in repair.rglob("*"):
-            if file.is_file() and file not in (local, index):
-                path = "/" + file.relative_to(repair).as_posix()
-                data = file.read_bytes()
-                if fetch(base, path, mirror, limit=len(data)) != data:
-                    raise ValueError(f"different asset {path}")
-        local.write_bytes(raw)
-        index.write_bytes(html)
+        expected.update({"front.json": digest(raw), "index.html": digest(html)})
+    remote = json.loads(fetch(base, "/" + MANIFEST, mirror))
+    if remote != expected:
+        raise ValueError("different asset manifest")
+    if expected.get("index.html") != digest(html) or expected.get("front.json") != digest(raw):
+        raise ValueError("different build files")
+    for name, checksum in expected.items():
+        if name == "front.json":
+            continue  # Already fetched and checked above.
+        limit = len(html) if name == "index.html" else (root / name).stat().st_size
+        data = fetch(base, "/" + quote(name), mirror, limit=limit)
+        if digest(data) != checksum:
+            raise ValueError(f"different asset /{name}")
+    if repair:
+        (root / "front.json").write_bytes(raw)
+        (root / "index.html").write_bytes(html)
+        write_manifest(root, expected)
     return build
 
 
 def main(argv):
+    if argv == ["--write-manifest"]:
+        write_manifest(DIST, inventory(DIST))
+        return 0
     if argv == ["--selftest"]:
         return selftest()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -137,6 +171,8 @@ def selftest():
         label, error="", *, target=1, path="/", body=None, csp=None, status=200, split=False
     ):
         requests = []
+        stamp = json.dumps({"sha": sha, "build": "release"})
+        html = '<html><head><meta content="release" name="say-uncheese-build"></head>'
 
         def connect(address, *args, **kwargs):
             sock = Mock()
@@ -145,12 +181,9 @@ def selftest():
             def send(data):
                 route = data.split()[1].decode()
                 requests.append((index, route))
-                build = "other" if split and index == 1 else "release"
-                text = (
-                    json.dumps({"sha": sha, "build": build})
-                    if route == "/front.json"
-                    else f'<html><head><meta content="{build}" name="say-uncheese-build"></head>'
-                )
+                text = {"/front.json": stamp, "/" + MANIFEST: manifest}.get(route, html)
+                if split and index == 1:
+                    text = text.replace("release", "other")
                 selected = target == index and route == path
                 if selected and body is not None:
                     text = body
@@ -166,19 +199,27 @@ def selftest():
 
         output = io.StringIO()
         with (
+            TemporaryDirectory() as directory,
+            patch.object(sys.modules[__name__], "DIST", Path(directory)),
             patch("socket.create_connection", connect),
             redirect_stdout(output),
             redirect_stderr(output),
         ):
+            (DIST / "front.json").write_text(stamp)
+            (DIST / "index.html").write_text(html)
+            write_manifest(DIST, inventory(DIST))
+            manifest = (DIST / MANIFEST).read_text()
             result = main([*bases, "--sha", sha])
         if result != bool(error) or error not in output.getvalue():
             raise AssertionError(f"{label}: {output.getvalue()}")
-        if not error and requests != [(i, route) for i in range(2) for route in LIMITS]:
+        if not error and requests != [
+            (i, route) for i in range(2) for route in [*LIMITS, "/index.html"]
+        ]:
             raise AssertionError(requests)
         print(f"selftest: {label} returned {result} as expected")
 
     exercise("same build")
-    exercise("different builds", "different builds", split=True)
+    exercise("different builds", "different build files", split=True)
     exercise("wrong SHA", "wrong commit", path="/front.json", body='{"sha":"bad"}')
     exercise("bad JSON", "Expecting value", path="/front.json", body="<html>")
     exercise("challenge page", "meta tag", body="<title>Challenge</title>")
