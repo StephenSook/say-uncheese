@@ -58,14 +58,15 @@ test("replace the right card in place without replaying the helper's stamps", ()
 
 test.each([
   ["no_helpers", "No helper started"],
-  ["superseded", "Take-back incomplete"],
+  ["superseded", "Replaced"],
   ["incomplete", "Take-back incomplete"],
-  ["complete", ""],
-  ["already_taken_back", ""],
+  ["complete", "Take-back complete"],
+  ["already_taken_back", "Already taken back"],
 ])("show the %s result above the totals", async (status, message) => {
   const api = new Api();
-  vi.spyOn(api, "receipt").mockResolvedValue({ totals: { rebuilt: 0 } });
+  vi.spyOn(api, "receipt").mockResolvedValue({ N: 0, K: 0, F: 0, pending: 0, unverified: 0, D: 0 });
   const state = receive(initial, { seq: 1, time: "", name: "receipt.ready", data: { status } });
   const section = await receipt(api, state.tiles, new AbortController().signal, state.status);
-  expect(Array.from(section.children, row => row.textContent)).toEqual([message, "rebuilt 0"].filter(Boolean));
+  expect(section.firstElementChild?.textContent).toBe(message);
+  expect(section.querySelector('[role="alert"]')).toBeNull();
 });

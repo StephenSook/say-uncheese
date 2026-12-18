@@ -28,7 +28,7 @@ test("restore the wall and cursor together and link only released cards with loc
       });
     } });
   });
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ totals: { rebuilt: 1 } });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ N: 1, K: 1, F: 0, pending: 0, unverified: 0, D: 0 });
   vi.spyOn(Api.prototype, "card").mockResolvedValue(new Blob());
   const url = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:card");
   const stop = mount(root);
@@ -60,7 +60,8 @@ test("recover offline take-back without allowing a late POST to close the receip
   let finish!: () => void;
   const pending = new Promise<{}>(resolve => { finish = () => resolve({}); });
   vi.spyOn(Api.prototype, "takeBack").mockReturnValue(pending);
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready", totals: { rebuilt: 1 } });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "ready" })
+    .mockResolvedValue({ state: "done", N: 1, K: 1, F: 0, pending: 0, unverified: 0, D: 0 });
   const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) =>
     new ReadableStream({ start(c) {
       const rows = after ? [

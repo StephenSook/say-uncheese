@@ -9,9 +9,44 @@ const tiles: Tile[] = ["c1", "c2", "c3"].map(id => ({
 
 afterEach(() => { vi.restoreAllMocks(); });
 
+const counts = { N: 4, K: 1, F: 1, pending: 1, unverified: 1, D: 0, S: 2, U: 3, U_changed: 1, U_unknown: 2 };
+
+test("count pending and unverified replacements and keep other items separate", async () => {
+  const api = new Api();
+  vi.spyOn(api, "receipt").mockResolvedValue({ ...counts, failed: 1, takeback: "complete" });
+  const view = await receipt(api, [], new AbortController().signal);
+  expect(view.querySelector('[role="alert"]')).toBeNull();
+  expect(Array.from(view.children, row => row.textContent)).toEqual([
+    "Take-back complete", "cards to rebuild 4", "rebuilt 1", "failed 1", "pending 1", "unverified 1",
+    "sent after take-back 0", "already sent 2", "other items unchanged 3", "other items changed 1",
+    "other items unknown 2",
+  ]);
+});
+
+test.each([{ N: 2 }, { D: 1 }, { pending: undefined }])("warn above the counts for %j", async bad => {
+  const api = new Api();
+  const data = { ...counts, ...bad, takeback: "complete" };
+  vi.spyOn(api, "receipt").mockResolvedValue(data);
+  const view = await receipt(api, [], new AbortController().signal);
+  const warning = view.querySelector('[role="alert"]');
+  expect(warning?.textContent).toBe("Check this receipt. The counts do not match the take-back rules.");
+  expect(warning?.nextElementSibling?.textContent).toBe("cards to rebuild " + data.N);
+  expect(view.textContent).toContain("sent after take-back " + data.D);
+  expect(view.textContent).toContain("rebuilt 1");
+});
+
+test("keep partial totals visible without treating them as a full ledger", async () => {
+  const api = new Api();
+  vi.spyOn(api, "receipt").mockResolvedValue({ totals: { rebuilt: 2, already_sent: 1 } });
+  const view = await receipt(api, [], new AbortController().signal);
+  expect(view.querySelector('[role="alert"]')).toBeTruthy();
+  expect(view.textContent).toContain("already sent 1");
+  expect(view.textContent).toContain("rebuilt 2");
+});
+
 test("fetch released cards together and keep the wall numbers when one fails", async () => {
   const api = new Api();
-  vi.spyOn(api, "receipt").mockResolvedValue({ totals: { already_sent: 2 }, takeback: "complete" });
+  vi.spyOn(api, "receipt").mockResolvedValue({ ...counts, takeback: "complete" });
   let reject!: (error: Error) => void;
   const slow = new Promise<Blob>((_, fail) => { reject = fail; });
   const card = vi.spyOn(api, "card").mockReturnValueOnce(slow).mockResolvedValue(new Blob(["png"]));
@@ -34,7 +69,7 @@ test("fetch released cards together and keep the wall numbers when one fails", a
 
 test("give every local link a PNG type regardless of the response type", async () => {
   const api = new Api();
-  vi.spyOn(api, "receipt").mockResolvedValue({ takeback: "complete" });
+  vi.spyOn(api, "receipt").mockResolvedValue({ ...counts, takeback: "complete" });
   vi.spyOn(api, "card").mockResolvedValue(new Blob(["bytes"], { type: "text/html" }));
   const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:card");
   await receipt(api, tiles, new AbortController().signal);
