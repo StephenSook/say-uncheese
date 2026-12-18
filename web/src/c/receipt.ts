@@ -26,9 +26,11 @@ function counters(panel: HTMLElement, receipt: Receipt) {
 
   const list = document.createElement("dl");
   const numbers: { el: HTMLElement; value: number }[] = [];
-  for (const key of ["N", "K", "F", "pending", "unverified"] as const) {
+  // Zero pending, unverified, changed or unchecked is noise; zero U or D is the proof, so show it.
+  const hideZero = new Set(["pending", "unverified", "U_changed", "U_unknown"]);
+  for (const key of ["N", "K", "F", "pending", "unverified", "S", "U", "U_changed", "U_unknown", "D"] as const) {
     const value = receipt[key];
-    if (!count(value) || (!value && (key === "pending" || key === "unverified"))) continue;
+    if (!count(value) || (!value && hideZero.has(key))) continue;
     const group = document.createElement("div");
     const label = document.createElement("dt");
     label.textContent = labels[key];
