@@ -276,3 +276,93 @@ def test_factory_requires_facts_and_separates_workshops(room, tmp_path):
     assert three.gateway.port == one.gateway.port
     two.teardown()
     three.teardown()
+
+
+@pytest.fixture
+def configured(monkeypatch, tmp_path):
+    import secrets
+
+    path = tmp_path / "admin"
+    path.write_text(secrets.token_urlsafe(32) + "\n")
+    for key, value in dict(
+        ORIGIN_ROOT=tmp_path / "origin",
+        EVIDENCE_ROOT=tmp_path / "evidence",
+        PICTURE_HOST=doubles.HOST,
+        IMAGE="sandbox:local",
+        PICTURE_ADMIN="http://127.0.0.1:8090",
+        PICTURE_ADMIN_TOKEN_FILE=path,
+    ).items():
+        monkeypatch.setenv("SAY_UNCHEESE_" + key, str(value))
+    for field in ("INTAKE_HOST", "API_HOST", "API_PORT", "INTAKE_PORT", "MODEL", "PAGE_ORIGIN"):
+        monkeypatch.delenv("SAY_UNCHEESE_" + field, raising=False)
+    return path
+
+
+def test_settings(configured, monkeypatch):
+    from services.workshop.config import LiveSettings
+
+    settings = LiveSettings.from_env()
+    assert settings.model == doubles.ollama_route()
+    assert settings.image == "sandbox:local"
+    assert settings.admin.base_url == "http://127.0.0.1:8090"
+    if settings.admin.token != configured.read_text().strip() or settings.admin.token in repr(
+        settings
+    ):
+        pytest.fail("Admin file did not stay private")
+    assert (settings.intake_host, settings.intake_port) == ("127.0.0.1", 8091)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL", "local:small")
+    assert LiveSettings.from_env().model == doubles.ollama_route("local:small")
+
+
+@pytest.mark.parametrize("problem", ["missing", "short", "newline", "space", "unicode"])
+def test_settings_require_token_file(configured, monkeypatch, problem):
+    from services.workshop.config import LiveSettings
+
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", configured.read_text().strip())
+    if problem == "missing":
+        configured.unlink()
+    else:
+        value = {
+            "short": "x",
+            "newline": "x" * 20 + "\ny",
+            "space": " " + "x" * 20,
+            "unicode": "ü" * 20,
+        }[problem]
+        configured.write_text(value)
+    with pytest.raises(ValueError, match="PICTURE_ADMIN_TOKEN_FILE"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("PICTURE_HOST", "localhost"),
+        ("PICTURE_ADMIN", "http://public.example.org"),
+        ("PICTURE_ADMIN", "https://bad host"),
+        ("PICTURE_ADMIN", "https://a.example:0"),
+        ("INTAKE_HOST", "bad host"),
+        ("INTAKE_PORT", "65536"),
+        ("API_HOST", "host/path"),
+        ("PAGE_ORIGIN", "https://page.example/path"),
+        ("API_PORT", "-1"),
+        ("MODEL", " "),
+        ("IMAGE", ""),
+        ("IMAGE", "--argument"),
+    ],
+)
+def test_settings_reject_bad_values(configured, monkeypatch, field, bad):
+    from services.workshop.config import LiveSettings
+
+    monkeypatch.setenv("SAY_UNCHEESE_" + field, bad)
+    with pytest.raises(ValueError):
+        LiveSettings.from_env()
+
+
+def test_admin_base(configured, monkeypatch):
+    from services.workshop.config import LiveSettings
+
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_ADMIN", "https://-bad.example")
+    with pytest.raises(ValueError):
+        LiveSettings.from_env()
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_ADMIN", "http://127.0.0.1:8090/")
+    assert LiveSettings.from_env().admin.base_url == "http://127.0.0.1:8090"
