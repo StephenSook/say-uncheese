@@ -1,5 +1,6 @@
 import argparse
 import json
+import re
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,14 @@ BASE = "openshell.gateway-interceptor.contract"
 SERVICE = "openshell.v1.OpenShell"
 BLOCK = ledger.Rule("media.example", 443, "GET", "/albums/7/photo")
 ENFORCE = sb.NETWORK_ENFORCEMENT_MODE_ENFORCE
+DECISION_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def annotations(reply):
+    """The reply's annotations after checking and removing the per-decision join id."""
+    found = dict(reply.log_annotations)
+    assert DECISION_ID.fullmatch(found.pop("decision_id", ""))
+    return found
 
 
 def describe(major=1, supported=(BASE,), required=(BASE,)):
@@ -147,7 +156,7 @@ def denied(reply, key):
     assert not reply.allowed
     assert reply.status_code == "PERMISSION_DENIED"
     assert f"withdrawn rule {key}." in reply.reason
-    assert dict(reply.log_annotations) == {"withdrawn_rule_id": key, "decision": "deny"}
+    assert annotations(reply) == {"withdrawn_rule_id": key, "decision": "deny"}
     assert not reply.patches
 
 
@@ -165,7 +174,7 @@ def test_live_ledger_and_log(client, state):
     )
     result = client.Evaluate(response)
     assert result.allowed and not result.reason and not result.patches
-    assert dict(result.log_annotations) == {"decision": "observe"}
+    assert annotations(result) == {"decision": "observe"}
     ledger.change(state, "restore", "owner reversed decision", rule_id=key)
     assert evaluate(client, op).allowed
     log = (state.parent / "decisions.jsonl").read_text()
@@ -178,6 +187,10 @@ def test_live_ledger_and_log(client, state):
         records, ("allow", "deny", "observe", "allow"), (0, 2, 2, 3), strict=True
     ):
         assert datetime.fromisoformat(row.pop("time")).tzinfo
+        assert DECISION_ID.fullmatch(row.pop("decision_id"))
+        # Only binding ids from our own manifest reach the log.
+        expected = None if decision == "observe" else "validate-UpdateConfig"
+        assert row.pop("binding_id") == expected
         assert row == {
             "method": "UpdateConfig",
             "decision": decision,
@@ -411,13 +424,13 @@ def test_uninspectable_cedar_policy(client, withdrawn):
 def test_unknown_chunk_allowed_with_empty_ledger(client, operation, gateway, state):
     reply = evaluate(client, operation, chunk("a", "/safe"))
     assert reply.allowed and not reply.reason
-    assert dict(reply.log_annotations) == {"decision": "allow"}
+    assert annotations(reply) == {"decision": "allow"}
     assert not gateway.calls
     ledger.change(state, "withdraw", "test", rule=BLOCK)
     reply = evaluate(client, operation, chunk("a", "/safe"))
     assert not reply.allowed and reply.status_code == "PERMISSION_DENIED"
     assert operation.DESCRIPTOR.name.removesuffix("Request") in reply.reason
-    assert dict(reply.log_annotations) == {"decision": "deny"}
+    assert annotations(reply) == {"decision": "deny"}
 
 
 def test_empty_ledger_only_parses_bound_requests(client, gateway, monkeypatch):
@@ -490,7 +503,7 @@ def test_listen_addresses():
 def refused(reply, method, fix):
     assert not reply.allowed and reply.status_code == "PERMISSION_DENIED"
     assert method in reply.reason and fix in reply.reason
-    assert dict(reply.log_annotations) == {"decision": "deny"}
+    assert annotations(reply) == {"decision": "deny"}
     assert not reply.patches
 
 
@@ -675,3 +688,66 @@ def test_missing_and_unknown_fields_fail_closed(client, withdrawn):
         refused(client.Evaluate(req), method, "supply")
         req.validate.proposed_operation.update({"unknownGrant": True})
         refused(client.Evaluate(req), method, "v0.1.12")
+
+
+def test_decision_id_joins_gateway_log(client, state):
+    # The gateway logs its own request_id beside our annotations; the decision_id
+    # is the join key between that gateway line and our decisions.jsonl row.
+    op = update(network())
+    replies = [evaluate(client, op), evaluate(client, op)]
+    ledger.change(state, "withdraw", "test", rule=BLOCK)
+    replies.append(evaluate(client, op))
+    observe = pb.InterceptorEvaluation(
+        service=SERVICE, method="UpdateConfig", binding_id="observe-UpdateConfig"
+    )
+    observe.post_commit.committed_response.update(
+        MessageToDict(api.UpdateConfigResponse(version=3))
+    )
+    replies.append(client.Evaluate(observe))
+    ids = [reply.log_annotations["decision_id"] for reply in replies]
+    # Two allows in a row must still get two different ids.
+    assert all(DECISION_ID.fullmatch(i) for i in ids) and len(set(ids)) == 4
+    rows = [
+        json.loads(line) for line in (state.parent / "decisions.jsonl").read_text().splitlines()
+    ]
+    assert [row["decision_id"] for row in rows] == ids
+    assert [row["decision"] for row in rows] == ["allow", "allow", "deny", "observe"]
+    assert [row["binding_id"] for row in rows] == ["validate-UpdateConfig"] * 3 + [None]
+
+
+def test_unknown_binding_id_is_not_logged(client, state):
+    req = pb.InterceptorEvaluation(
+        service=SERVICE,
+        method="UpdateConfig",
+        interceptor_name="withdrawal-guard",
+        binding_id="validate-UpdateConfig token=s3cret",
+    )
+    req.validate.proposed_operation.update(MessageToDict(update(network())))
+    assert client.Evaluate(req).allowed
+    log = (state.parent / "decisions.jsonl").read_text()
+    assert "s3cret" not in log
+    assert json.loads(log)["binding_id"] is None
+
+
+def test_decision_id_failure_aborts_rpc(client, monkeypatch):
+    from services.guard import guard
+
+    def no_entropy(size):
+        raise OSError("entropy unavailable")
+
+    monkeypatch.setattr(guard.secrets, "token_hex", no_entropy)
+    with pytest.raises(grpc.RpcError) as err:
+        evaluate(client, update(network("/safe")))
+    assert err.value.code() == grpc.StatusCode.INTERNAL
+
+
+@pytest.mark.parametrize(
+    "port,ports", [(443, [80]), (80, [443])], ids=["port-withdrawn", "ports-withdrawn"]
+)
+def test_both_port_fields_are_checked(client, withdrawn, port, ports):
+    # The gateway stores both fields on real drafts. Whichever field names the
+    # withdrawn port, the grant overlaps it.
+    rule = network()
+    rule.endpoints[0].port = port
+    rule.endpoints[0].ports.extend(ports)
+    denied(evaluate(client, update(rule)), withdrawn)

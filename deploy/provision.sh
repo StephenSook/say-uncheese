@@ -4,7 +4,7 @@
 # pinned OpenShell (scripts/install_openshell.sh), Node 24 (official tarball,
 # SHA-256 checked) and pinned OpenClaw plus its OpenShell plugin.
 # Run on the worker from a checkout of this repo: sudo -E bash deploy/provision.sh
-# Env: VM_HOST (public TLS hostname, required).
+# Set VM_HOST to the public TLS hostname. SU_RELEASE_DIR selects a prepared release.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 : "${VM_HOST:?set VM_HOST to the public TLS hostname}"
@@ -112,8 +112,18 @@ done
 
 # Asset origins share read-only code. Each owns only its state directory.
 app="$PREFIX/app"
-install -d -o root -g root -m 0755 "$app" "$app/services" /etc/say-uncheese
-install -o root -g root -m 0644 "$root/services/__init__.py" "$app/services/"
+install -d -o root -g root -m 0755 /etc/say-uncheese
+if [ -n "${SU_RELEASE_DIR:-}" ]; then
+  [ -f "$SU_RELEASE_DIR/RELEASE" ] || { echo "provision: missing RELEASE" >&2; exit 1; }
+  if [ ! -L "$app" ] || [ "$(readlink "$app")" != "$SU_RELEASE_DIR" ]; then
+    ln -sfn "$SU_RELEASE_DIR" "$PREFIX/.app.new"
+    mv -T "$PREFIX/.app.new" "$app"
+  fi
+else
+  [ ! -L "$app" ] || { echo "provision: refusing to copy into a release" >&2; exit 1; }
+  install -d -o root -g root -m 0755 "$app" "$app/services"
+  install -o root -g root -m 0644 "$root/services/__init__.py" "$app/services/"
+fi
 for kind in picture background; do
   user="$SVC_USER-$kind"
   id -u "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home \
@@ -127,8 +137,10 @@ for kind in picture background; do
   fi
   install -d -o "$user" -g "$user" -m 0700 "$state/$kind"
   install -d -o "$user" -g "$user" -m 0700 "$state"
-  install -d -o root -g root -m 0755 "$app/services/$kind"
-  install -o root -g root -m 0644 "$root/services/$kind/"*.py "$app/services/$kind/"
+  if [ -z "${SU_RELEASE_DIR:-}" ]; then
+    install -d -o root -g root -m 0755 "$app/services/$kind"
+    install -o root -g root -m 0644 "$root/services/$kind/"*.py "$app/services/$kind/"
+  fi
 
   env_file="/etc/say-uncheese/$kind.env"
   if [ ! -e "$env_file" ]; then
