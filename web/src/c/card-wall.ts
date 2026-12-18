@@ -1,0 +1,221 @@
+import type { WorkshopEvent } from "../api/events";
+import { reducedMotion } from "./motion";
+import { createSweeper } from "./rebuild-sweep";
+import { createStickerLayer } from "./sticker";
+import { createStamp, type Verdict } from "./verdict-stamp";
+import { words } from "./words";
+import "./card-wall.css";
+
+// The wire can report helper failures before the generated event enum catches up.
+type WallEvent = Omit<WorkshopEvent, "name"> & { name: string };
+const facts = new Map<string, Verdict>([
+  ["download.cut", "cut"], ["download.not_cut", "not_cut"], ["download.none_open", "none_open"],
+  ["fetch.denied", "denied"], ["fetch.not_denied", "not_denied"],
+  ["regrant.refused", "refused"], ["regrant.allowed", "allowed"],
+  ["fetch.could_not_check", "unchecked"], ["regrant.could_not_check", "unchecked"],
+]);
+
+type Tile = {
+  id: string; current: string; helper: string; template: string; picture: boolean;
+  state: "queued" | "fetching" | "made" | "sent" | "rebuilt" | "not_rebuilt";
+  photo: boolean; stamps: Verdict[]; reason?: string;
+};
+
+export function wallState(events: readonly WallEvent[]) {
+  const tiles: Tile[] = [];
+  const versions = new Map<string, Tile>();
+  const helpers = new Map<string, Map<string, Verdict>>();
+  const none = new Set<string>();
+  let committed = false, last = 0;
+  for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
+    if (!Number.isSafeInteger(seq) || seq <= last) continue;
+    last = seq;
+    if (name === "takeback.committed") committed = true;
+    const helper = data.helper;
+    if (committed && typeof helper === "string" && helper) {
+      if (name === "card.none_unsent") none.add(helper);
+      const fact = facts.get(name);
+      if (fact) {
+        const row = helpers.get(helper) ?? new Map<string, Verdict>();
+        row.set(name.split(".")[0]!, fact);
+        helpers.set(helper, row);
+      }
+    }
+    const id = data.card ?? data.card_id;
+    if (typeof id !== "string" || !id) continue;
+    if (name === "card.queued" && !versions.has(id)) {
+      if (typeof helper !== "string" || !helper || typeof data.template !== "string" ||
+          typeof data.picture !== "boolean") continue;
+      const tile: Tile = { id, current: id, helper, template: data.template,
+        picture: data.picture, state: "queued", photo: false, stamps: [] };
+      versions.set(id, tile);
+      tiles.push(tile);
+      continue;
+    }
+    // Both rebuild outcomes name the original card in replaces; an older payload without it names the card itself.
+    const rebuild = name === "card.rebuilt" || name === "card.not_rebuilt";
+    const target = rebuild && typeof data.replaces === "string" ? data.replaces : name === "card.rebuilt" ? undefined : id;
+    const tile = typeof target === "string" ? versions.get(target) : undefined;
+    if (!tile || tile.state === "sent") continue;
+    if (name === "card.released") {
+      tile.state = "sent";
+      tile.current = id;
+      delete tile.reason;
+    } else if (target === tile.current && tile.state !== "rebuilt") {
+      if (name === "card.rebuilt" && !versions.has(id)) {
+        tile.state = "rebuilt";
+        tile.current = id;
+        versions.set(id, tile);
+        delete tile.reason;
+      } else if (name === "card.not_rebuilt") {
+        tile.state = "not_rebuilt";
+        if (typeof data.reason === "string") tile.reason = data.reason.replaceAll("_", " ");
+      } else if (tile.state === "queued" || tile.state === "fetching") {
+        if (name === "card.fetching") tile.state = "fetching";
+        if (name === "card.made") {
+          tile.state = "made";
+          tile.photo = tile.picture && !committed;
+        }
+      }
+    }
+  }
+  for (const tile of tiles) {
+    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())];
+    const { state } = tile;
+    if (state === "sent" || state === "rebuilt" || state === "not_rebuilt") tile.stamps.push(state);
+  }
+  return { tiles, noneUnsent: [...none] };
+}
+
+function makeTile(model: Tile, onRetry: () => void) {
+  const item = document.createElement("li");
+  const face = document.createElement("div");
+  face.className = "card-face";
+  const version = document.createElement("strong");
+  const stage = document.createElement("div");
+  face.append(version, stage);
+  const sticker = createStickerLayer(face);
+  const row = document.createElement("div");
+  row.className = "card-stamps";
+  const stamps = new Map<Verdict, ReturnType<typeof createStamp>>();
+  const reason = document.createElement("div");
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = words.common.retry;
+  const owner = document.createElement("small");
+  owner.textContent = model.helper;
+  item.append(face, owner, row);
+  function swap(card: string) {
+    item.dataset.card = card;
+    version.textContent = card;
+  }
+  swap(model.id);
+  return {
+    item, tile: face, swap, hasStamp: true,
+    show({ state, current, photo, id, stamps: next, reason: why }: Tile) {
+      item.dataset.state = state;
+      stage.textContent = state === "queued" || state === "fetching" || state === "made"
+        ? words.wall[state] : "";
+      if (state === "sent") {
+        swap(current);
+        sticker.apply(photo && id === current ? "kept" : "none");
+      } else if (state === "rebuilt") {
+        sticker.apply(reducedMotion()?.matches ? "none" : "peeled");
+      } else if (photo) sticker.apply("placed");
+      for (const [kind, stamp] of stamps) {
+        if (next.includes(kind)) continue;
+        stamp.destroy();
+        stamps.delete(kind);
+      }
+      for (const kind of next) {
+        if (stamps.has(kind)) continue;
+        const stamp = createStamp(kind);
+        stamps.set(kind, stamp);
+        row.append(stamp.el);
+      }
+      if (state === "not_rebuilt") {
+        reason.textContent = why ?? "";
+        retry.onclick = onRetry;
+        if (!retry.parentNode) item.append(reason, retry);
+      } else {
+        retry.onclick = null;
+        reason.remove();
+        retry.remove();
+      }
+    },
+    destroy() {
+      retry.onclick = null;
+      sticker.destroy();
+      for (const stamp of stamps.values()) stamp.destroy();
+      item.remove();
+    },
+  };
+}
+
+export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void }) {
+  const list = document.createElement("ul");
+  list.className = "card-wall";
+  list.setAttribute("aria-label", words.wall.cards);
+  const live = document.createElement("div");
+  live.className = "card-announcements";
+  live.setAttribute("aria-live", "polite");
+  root.append(list, live);
+  const views = new Map<string, ReturnType<typeof makeTile>>();
+  const sweeper = createSweeper(id => views.get(id));
+  const history: WallEvent[] = [];
+  const seen = new Set<number>();
+  const announced = new Set<string>();
+  const empty = new Set<string>();
+  let destroyed = false;
+
+  function apply(event: WallEvent) {
+    // Keep every new sequence number, even a late one: wallState replays the history in order.
+    if (destroyed || !Number.isSafeInteger(event.seq) || event.seq < 1 || seen.has(event.seq)) return;
+    seen.add(event.seq);
+    history.push(event);
+    const { tiles, noneUnsent } = wallState(history);
+    for (const tile of tiles) {
+      let view = views.get(tile.id);
+      if (!view) {
+        view = makeTile(tile, onRetry);
+        views.set(tile.id, view);
+        list.append(view.item);
+      }
+      view.show(tile);
+      for (const kind of tile.stamps) {
+        const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
+        if (announced.has(key)) continue;
+        announced.add(key);
+        const message = document.createElement("div");
+        message.textContent = words.stamp[kind];
+        live.append(message);
+      }
+    }
+    for (const helper of noneUnsent) {
+      if (empty.has(helper)) continue;
+      empty.add(helper);
+      const note = document.createElement("li");
+      note.textContent = helper + " " + words.wall.none_unsent;
+      list.append(note);
+    }
+    const { name, data } = event;
+    const id = data.card ?? data.card_id;
+    if (name === "card.released" && tiles.some(t => t.current === id && t.state === "sent") ||
+        name === "card.rebuilt" && tiles.some(t => t.id === data.replaces && t.current === id && t.state === "rebuilt")) {
+      sweeper.onEvent({ ...event, name });
+    }
+  }
+  return {
+    apply,
+    destroy() {
+      destroyed = true;
+      sweeper.destroy();
+      for (const view of views.values()) view.destroy();
+      views.clear();
+      history.length = 0;
+      seen.clear();
+      list.remove();
+      live.remove();
+    },
+  };
+}

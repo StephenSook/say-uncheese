@@ -190,6 +190,9 @@ def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
     source = copy_project(tmp_path)
     generated = source.parent / "generated"
     shutil.copytree(ROOT / "design/generated", generated)
+    ts = Path("web/src/base/tokens.gen.ts")
+    (tmp_path / ts).parent.mkdir(parents=True)
+    shutil.copy(ROOT / ts, tmp_path / ts)
     (tmp_path / IOS).parent.mkdir(parents=True)
     shutil.copy(ROOT / IOS, tmp_path / IOS)
     before = {file.name: file.read_bytes() for file in generated.iterdir() if file.is_file()}
@@ -198,8 +201,9 @@ def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
     data["durations"]["press"]["ms"] += 1
     source.write_text(json.dumps(data))
     result = check(tmp_path)
-    assert result.returncode == 1
+    assert str(ts) in result.stderr
     assert str(IOS) in result.stderr
+    assert result.returncode == 1
     for name in ("tokens.css", "Tokens.swift", "Tokens.kt"):
         assert f"design/generated/{name}" in result.stderr
         assert (generated / name).read_bytes() == before[name]
@@ -218,3 +222,16 @@ def test_ci_runs_the_check():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     runs = [step.get("run") for step in workflow["jobs"]["python"]["steps"]]
     assert "python -I scripts/gen_tokens.py --check" in runs
+
+
+def test_check_rejects_hand_edited_typescript(tmp_path):
+    copy_project(tmp_path)
+    subprocess.run([sys.executable, "-B", "-I", "scripts/gen_tokens.py"], cwd=tmp_path, check=True)
+    path = tmp_path / "web/src/base/tokens.gen.ts"
+    assert check(tmp_path).returncode == 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("// changed by hand\n")
+    result = check(tmp_path)
+    assert result.returncode == 1
+    assert "stale: web/src/base/tokens.gen.ts" in result.stderr
+    assert path.read_text() == "// changed by hand\n"
