@@ -38,8 +38,16 @@ fun WallScreen(
     decide: (String, Boolean) -> Unit = { _, _ -> },
     load: (suspend (String) -> ByteArray)? = null,
     retry: () -> Unit = {},
+    takeAnnouncements: (WallState) -> List<String> = { emptyList() },
     controls: @Composable () -> Unit = {},
 ) {
+    var message by remember { mutableStateOf("") }
+    LaunchedEffect(state.announcements) {
+        // Publish a change to an existing live region, including on the first visit.
+        withFrameNanos { }
+        val fresh = takeAnnouncements(state)
+        if (fresh.isNotEmpty()) message = fresh.joinToString(". ")
+    }
     val still = reducedMotion()
     val queue = remember(still) { SweepQueue() }
     val waits = mutableMapOf<String, Int>()
@@ -74,12 +82,10 @@ fun WallScreen(
                     if (Words.wall.none_unsent in facts.values) Label("$helper ${Words.wall.none_unsent}")
                 }
             }
-            for (announcement in state.announcements) key(announcement) {
-                Box(Modifier.size(1.dp).semantics {
-                    liveRegion = LiveRegionMode.Polite
-                    contentDescription = announcement.second
-                })
-            }
+            Box(Modifier.size(1.dp).semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = message
+            })
         }
     }
     if (!busy) state.requests.values.firstOrNull()?.let { access ->

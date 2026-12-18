@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 class WorkshopModel : ViewModel() {
     private val api = ApiClient(BuildConfig.API_BASE_URL)
     private var session: Workshop? = null
+    internal var verdicts = VerdictAnnouncements()
+        private set
     var wall by mutableStateOf<WallState?>(null)
         private set
     var busy by mutableStateOf(false)
@@ -52,6 +54,7 @@ class WorkshopModel : ViewModel() {
         api.picture(workshop, png)
         api.grant(workshop)
         session = workshop
+        verdicts = VerdictAnnouncements()
         wall = WallState()
         viewModelScope.launch {
             attempt {

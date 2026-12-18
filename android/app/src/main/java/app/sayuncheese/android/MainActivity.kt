@@ -46,7 +46,8 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             BackHandler { if (!model.busy) model.closeReceipt() }
             ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt)
         }
-        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall) {
+        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall,
+            takeAnnouncements = model.verdicts::take) {
             if (!model.busy) {
                 when {
                     model.canReadReceipt -> Action(Words.app.receipt, onClick = model::showReceipt)
