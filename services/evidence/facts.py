@@ -67,7 +67,7 @@ def _last(row):
 
 
 def _picture(records, helper_id, host, loaded_hash, before, after):
-    """Keep both clocks of a mirrored event on the same side of a policy change."""
+    """Include events that could follow the load. Proof needs stricter ordering."""
     evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
     job = _job(records)
     if not job or not helper_id or job.get("helper_id") != helper_id:
@@ -98,7 +98,7 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
         and r["origin"] == "sandbox"
         and host.lower() in (r.get("host"), r.get("sandbox_host"))
         and r.get("helper_id", helper_id) == helper_id
-        and _first(r) > _last(load)
+        and _last(r) >= _first(load)
     ]
     return evidence, events
 
@@ -151,7 +151,11 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     )
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
     deny = next(
-        (r for r in events if _closure(r) and (not open_before or _last(r) < end)),
+        (
+            r
+            for r in events
+            if _closure(r) and (not open_before or (_first(r) > _last(load) and _last(r) < end))
+        ),
         None,
     )
     if deny:
@@ -201,7 +205,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact
         return Fact("could_not_check", evidence)
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if row.get("path", path) != path or _closure(row):
+        if _first(row) <= _last(evidence["load"]) or row.get("path", path) != path or _closure(row):
             continue
         if str(row.get("unjoined_reason", "")).startswith("mirror conflict:"):
             return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})

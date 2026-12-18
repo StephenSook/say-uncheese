@@ -708,3 +708,19 @@ def test_wrong_helper_load_does_not_end_window(tmp_path):
     records = attempt(tmp_path, LOAD, at(OTHER_LOAD, LOAD_MS + 1), STALE)
     records[2]["helper_id"] = "helper-b"
     assert facts.cut(records, **CUT).status == "cut"
+
+
+@pytest.mark.parametrize("structured,text", [(0, 1), (0, 0), (-1, 0), (0, -1)])
+def test_idle_veto_includes_overlapping_clocks(tmp_path, structured, text):
+    event = NET | {"time": LOAD_MS + structured}
+    records = mirrored(tmp_path, event, LOAD, at(STALE, LOAD_MS + text))
+    result = facts.cut(records, **IDLE)
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "closure conflicts with idle counters"
+    assert facts.cut(records, **CUT).status == "not_cut"
+
+
+def test_idle_uses_first_load_clock(tmp_path):
+    records = mirrored(tmp_path, CONFIG_LOAD, at(LOAD, LOAD_MS - 1), at(STALE, LOAD_MS - 1))
+    assert facts.cut(records, **IDLE).status == "not_cut"
+    assert facts.cut(records, **CUT).status == "not_cut"
