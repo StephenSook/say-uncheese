@@ -35,13 +35,12 @@ struct EventStream: Sendable {
                     if last == start { return }
                     continue
                 }
-                // A long poll can end normally without any new events.
-                failures = 0
+                // Only an advancing cursor resets the reconnect budget.
             } catch {
                 try Task.checkCancellation()
                 if let status = (error as? APIError)?.status, (400..<500).contains(status) { throw error }
                 failures += 1
-                if failures >= 5 { throw error }
+                if failures > 3 { throw error }
             }
             try await Task.sleep(for: .milliseconds(500 << max(0, failures - 1)))
         }

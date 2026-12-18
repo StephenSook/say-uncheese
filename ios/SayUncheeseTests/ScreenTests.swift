@@ -6,7 +6,7 @@ import UIKit
 
 final class ScreenTests: XCTestCase {
     private func event(_ seq: Int, _ name: String, _ data: String) throws -> WorkshopEvent {
-        let line = #"{"seq":\#(seq),"name":"\#(name)","data":\#(data)}"#
+        let line = #"{"seq":\#(seq),"time":"\#(Date().ISO8601Format())","name":"\#(name)","data":\#(data)}"#
         return try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8))
     }
 
@@ -118,15 +118,34 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(wall.receiptStatus, "complete")
     }
 
-    func testOnlySequenceIsRequiredToAdvance() throws {
-        let decoder = JSONDecoder()
-        let line = #"{"seq":1,"time":false,"name":null}"#
-        let item = try decoder.decode(WorkshopEvent.self, from: Data(line.utf8))
-        XCTAssertEqual(item.seq, 1)
-        XCTAssertEqual(item.data, .unknown(""))
-        for invalid in ["{}", #"{"seq":1.5}"#, #"{"seq":"1"}"#] {
-            XCTAssertThrowsError(try decoder.decode(WorkshopEvent.self, from: Data(invalid.utf8)))
+    func testUnreadableEnvelopeFails() throws {
+        let good: [String: Any] = ["seq": 1, "time": Date().ISO8601Format(), "name": "future"]
+        for (field, invalid) in [("seq", [0, -1, 1.5, "1", true] as [Any]),
+                                 ("time", [false, NSNull()]), ("name", [1, NSNull()])] {
+            for value in invalid.map(Optional.some) + [nil] {
+                var fields = good
+                fields[field] = value
+                let data = try JSONSerialization.data(withJSONObject: fields)
+                XCTAssertThrowsError(try JSONDecoder().decode(WorkshopEvent.self, from: data), field)
+            }
         }
+    }
+
+    func testBadTimeAdvancesWithoutApplyingPayload() throws {
+        var wall = WallState()
+        let now = Date().ISO8601Format()
+        let impossible = now.prefix(5) + "02-31" + now.dropFirst(10)
+        let invalid = ["", "invalid", now + "junk", String(impossible)]
+        for time in invalid {
+            let fields: [String: Any] = ["seq": wall.lastSeq + 1, "time": time,
+                "name": "takeback.committed", "data": ["revision": 2]]
+            let data = try JSONSerialization.data(withJSONObject: fields)
+            let item = try JSONDecoder().decode(WorkshopEvent.self, from: data)
+            XCTAssertEqual(item.data, .unknown("takeback.committed"))
+            wall.apply(item)
+        }
+        XCTAssertNil(wall.revision)
+        XCTAssertEqual(wall.lastSeq, invalid.count)
     }
 
     func testUnknownReplacementAndGap() throws {

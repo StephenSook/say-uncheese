@@ -99,18 +99,36 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     }
 
     let seq: Int
-    let time: String?
+    let time: String
     let name: String
     let data: Payload
 
     enum CodingKeys: CodingKey { case seq, time, name, data }
 
+    // The ISO format style normalizes impossible days into the next month.
+    private static let timestamp: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
+        format.isLenient = false
+        return format
+    }()
+
     init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         seq = try row.decode(Int.self, forKey: .seq)
-        time = try? row.decode(String.self, forKey: .time)
-        name = (try? row.decode(String.self, forKey: .name)) ?? ""
-        // A bad payload must still move the stream past this sequence number.
+        guard seq > 0 else {
+            throw DecodingError.dataCorruptedError(forKey: .seq, in: row, debugDescription: "Invalid event sequence")
+        }
+        time = try row.decode(String.self, forKey: .time)
+        name = try row.decode(String.self, forKey: .name)
+        // Keep a readable envelope even if its date or payload is bad.
+        let pattern = #/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})/#
+        guard time.wholeMatch(of: pattern) != nil,
+              Self.timestamp.date(from: time.replacing(#/\.[0-9]+/#, with: "")) != nil else {
+            data = .unknown(name)
+            return
+        }
         data = (try? Self.payload(name, row)) ?? .unknown(name)
     }
 
@@ -137,7 +155,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var row = encoder.container(keyedBy: CodingKeys.self)
         try row.encode(seq, forKey: .seq)
-        try row.encodeIfPresent(time, forKey: .time)
+        try row.encode(time, forKey: .time)
         try row.encode(name, forKey: .name)
         let value: any Encodable = switch data {
         case .ready(let v): v

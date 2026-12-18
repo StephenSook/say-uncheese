@@ -55,7 +55,7 @@ final class RetryTests: XCTestCase {
     func testRetryReceiptUpdatesFailedTileWithoutAnotherRebuildEvent() throws {
         var wall = WallState()
         for item in try events().prefix(29) { wall.apply(item) }
-        let line = #"{"seq":30,"name":"card.not_rebuilt","data":{"card":"c9","replaces":"c2","reason":"failed"}}"#
+        let line = #"{"seq":30,"time":"\#(Date().ISO8601Format())","name":"card.not_rebuilt","data":{"card":"c9","replaces":"c2","reason":"failed"}}"#
         wall.apply(try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8)))
         XCTAssertTrue(wall.needsRetry)
         let receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
@@ -72,7 +72,7 @@ final class RetryTests: XCTestCase {
     func testCardOnlyReceiptUsesTheFailedReplacementAndKeepsSentCards() throws {
         var wall = WallState()
         for item in try events().prefix(29) { wall.apply(item) }
-        let line = #"{"seq":30,"name":"card.not_rebuilt","data":{"card":"c9","replaces":"c2","reason":"failed"}}"#
+        let line = #"{"seq":30,"time":"\#(Date().ISO8601Format())","name":"card.not_rebuilt","data":{"card":"c9","replaces":"c2","reason":"failed"}}"#
         wall.apply(try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8)))
         let json = #"{"state":"done","cards":[{"card":"c1","state":"rebuilt"},{"card":"c2","state":"rebuilt"}]}"#
         wall.reconcile(try JSONDecoder().decode(Receipt.self, from: Data(json.utf8)))

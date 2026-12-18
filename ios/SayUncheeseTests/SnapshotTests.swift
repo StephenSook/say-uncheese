@@ -49,7 +49,8 @@ final class SnapshotTests: XCTestCase {
     private func example(_ index: Int, _ facts: [String]) throws -> WallState {
         var wall = WallState()
         func apply(_ name: String, _ fields: [String: Any]) throws {
-            let line: [String: Any] = ["seq": wall.lastSeq + 1, "name": name, "data": fields]
+            let line: [String: Any] = ["seq": wall.lastSeq + 1, "time": Date().ISO8601Format(),
+                                       "name": name, "data": fields]
             let data = try JSONSerialization.data(withJSONObject: line)
             wall.apply(try JSONDecoder().decode(WorkshopEvent.self, from: data))
         }

@@ -20,9 +20,24 @@ func testEvent(_ seq: Int, _ name: String, _ data: [String: String]) throws -> D
     ])
 }
 
+private final class RequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries = [String]()
+    func record(_ request: URLRequest) {
+        lock.withLock { entries.append((request.httpMethod ?? "") + " " + (request.url?.path ?? "")) }
+    }
+    func take() -> [String] {
+        lock.withLock {
+            defer { entries.removeAll() }
+            return entries
+        }
+    }
+}
+
 private final class Stub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static let requests = RequestLog()
     static let disconnect = Notification.Name("dropAfterTen")
     override func stopLoading() { NotificationCenter.default.removeObserver(self) }
 
@@ -53,6 +68,9 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                         self, selector: #selector(drop), name: Self.disconnect, object: nil
                     )
                     body = Data(lines.prefix(10).joined(separator: [10])) + Data([10]) + lines[10].prefix(8)
+                case "37":
+                    Self.requests.record(request)
+                    body = Data("{".utf8)
                 case "10":
                     // Include the boundary twice and an extra event beyond receipt.ready.
                     let extra = #"{"seq":40,"name":"future","data":{}}"#
@@ -147,7 +165,7 @@ final class APIClientTests: XCTestCase {
     }
 
     func testUnknownEvent() throws {
-        let line = #"{"seq":1,"name":"future","data":{"extra":[0]}}"#
+        let line = #"{"seq":1,"time":"\#(Date().ISO8601Format())","name":"future","data":{"extra":[0]}}"#
         let event = try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8))
         XCTAssertEqual(event.data, .unknown("future"))
     }
@@ -172,6 +190,20 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
         }
+    }
+
+    @MainActor
+    func testBrokenStreamStopsAfterThreeReconnectsAtTrustedCursor() async throws {
+        let api = client()
+        let workshop = try await api.create()
+        do {
+            try await EventStream(api: api, workshop: workshop).follow(after: 37) { _ in
+                XCTFail("An unreadable line must not advance")
+            }
+            XCTFail("Expected a broken stream")
+        } catch is DecodingError {}
+        let path = "GET /v1/workshops/\(workshop.workshop_id)/events"
+        XCTAssertEqual(Stub.requests.take(), Array(repeating: path, count: 4))
     }
 
     @MainActor
