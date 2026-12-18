@@ -21,7 +21,10 @@ class WorkshopService(Protocol):
     """Keep all data scoped to the checked workshop id."""
 
     def create(self, workshop_id: str, sender_name: str | None) -> None:
-        """Keep the name verbatim for the receipt only."""
+        """Keep the name verbatim for the receipt only.
+
+        Raise Busy at capacity. Evict each workshop when its token expires.
+        """
         ...
 
     def put_picture(self, workshop_id: str, png: bytes) -> str: ...

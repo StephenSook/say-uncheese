@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from http import HTTPStatus
 from socketserver import ThreadingMixIn
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from urllib.parse import parse_qs, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
@@ -17,6 +17,8 @@ from .service import Busy, UnknownCard, WorkshopService, WrongState
 from .session import NO_STORE_HEADERS, Sessions
 
 _JSON_LIMIT = 16 * 1024
+_CREATE_BURST = 10
+_CREATES_PER_SECOND = 30 / 60
 _HEADERS = (*NO_STORE_HEADERS, ("X-Content-Type-Options", "nosniff"))
 
 
@@ -150,6 +152,9 @@ class ApiApp:
         self.sessions = sessions
         self.page_origin = page_origin
         self.clock = clock
+        self._create_lock = Lock()
+        self._credits = _CREATE_BURST
+        self._refilled = clock()
 
     def __call__(self, environ, start_response):
         allowed = environ.get("HTTP_ORIGIN") == self.page_origin
@@ -206,6 +211,15 @@ class ApiApp:
         return _error(404, "path", "Use a listed API path.")
 
     def _create(self, env):
+        # All callers share the same budget, including requests through a proxy.
+        with self._create_lock:
+            now = self.clock()
+            earned = (now - self._refilled) * _CREATES_PER_SECOND
+            self._credits = min(_CREATE_BURST, self._credits + earned)
+            self._refilled = now
+            if self._credits < 1:
+                raise Busy
+            self._credits -= 1
         fields = _fields(env, ("sender_name",))
         name = fields.get("sender_name")
         if "sender_name" in fields and (

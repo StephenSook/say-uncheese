@@ -9,6 +9,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from threading import Lock
 from typing import Self
 
 NO_STORE_HEADERS = (("Cache-Control", "private, no-store"),)
@@ -52,7 +53,8 @@ class Sessions:
         self._key = key
         self._ttl = ttl
         self._clock = clock
-        self._closed: set[str] = set()
+        self._closed: dict[str, float] = {}
+        self._lock = Lock()
 
     @classmethod
     def from_env(cls, name: str = "SAY_UNCHEESE_SESSION_KEY") -> Self:
@@ -70,9 +72,22 @@ class Sessions:
             mac.update(part)
         return mac.digest()
 
-    def _issue(self, kind: str, workshop_id: str) -> str:
+    def _prune(self) -> float:
+        """Drop expired closures in insertion order while holding the lock."""
         now = self._clock()
-        fields = [kind, workshop_id, str(now), str(now + self._ttl)]
+        while self._closed:
+            oldest = next(iter(self._closed))
+            if self._closed[oldest] > now:
+                break
+            del self._closed[oldest]
+        return now
+
+    def _issue(self, kind: str, workshop_id: str) -> str:
+        with self._lock:
+            now = self._prune()
+            # A token issued during closure must stay invalid after pruning.
+            expires = now if workshop_id in self._closed else now + self._ttl
+        fields = [kind, workshop_id, str(now), str(expires)]
         raw = _payload(fields) + self._tag(fields)
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -84,7 +99,9 @@ class Sessions:
         return self._issue("owner", workshop_id)
 
     def close(self, workshop_id: str) -> None:
-        self._closed.add(workshop_id)
+        with self._lock:
+            now = self._prune()
+            self._closed.setdefault(workshop_id, now + self._ttl)
 
     def check(self, authorization: str | None, workshop_id: str, need: str = "visitor") -> Verdict:
         if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
@@ -103,8 +120,10 @@ class Sessions:
             start, end = float(issued), float(expires)
         except Exception:
             return _INVALID
-        if bound in self._closed or not start <= self._clock() < end:
-            return _INVALID
+        with self._lock:
+            now = self._prune()
+            if bound in self._closed or not start <= now < end:
+                return _INVALID
         if bound != workshop_id or need not in ("visitor", kind):
             return Verdict(403, "Access denied", None)
         return Verdict(200, "Allowed", kind)

@@ -10,6 +10,7 @@
       "post": {
         "operationId": "create",
         "summary": "Open a workshop",
+        "description": "All callers share a burst of 10 requests. The API adds 30 requests per minute. On 503, wait for Retry-After before trying again.",
         "security": [],
         "requestBody": {
           "required": false,

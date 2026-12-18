@@ -268,3 +268,23 @@ def test_reasons_do_not_disclose_secrets():
         if key in verdict.reason or visitor in verdict.reason:
             pytest.fail("Session secret in verdict")
     assert [v.status for v in verdicts] == [200, 403, 403, 401, 401]
+
+
+def test_prune_closed_after_ttl():
+    now = 0
+    sessions = session.Sessions(secrets.token_bytes(32), ttl=10, clock=lambda: now)
+    first, visitor = sessions.open_workshop()
+    sessions.close(first)
+    now = 9
+    late = sessions.owner_token(first)
+    second, other = sessions.open_workshop()
+    sessions.close(second)
+    assert_status(sessions.check(f"Bearer {visitor}", first), 401)
+    assert len(sessions._closed) == 2
+    now = 10
+    assert_status(sessions.check(f"Bearer {other}", second), 401)
+    assert len(sessions._closed) == 1
+    assert_status(sessions.check(f"Bearer {late}", first), 401)
+    now = 20
+    sessions.close("next")
+    assert len(sessions._closed) == 1

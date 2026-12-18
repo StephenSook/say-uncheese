@@ -459,3 +459,35 @@ def test_request_thread_cap():
         worker.assert_called_once()
         server.process_request(Mock(), address)
         assert start.call_count == 65
+
+
+def test_create_bucket(app):
+    from services.api.app import ApiApp
+
+    now = 0.0
+    api = ApiApp(app.service, app.sessions, ORIGIN, clock=lambda: now)
+    with ThreadPoolExecutor(10) as pool:
+        list(pool.map(lambda i: call(api, "POST", ROOT, 201, REMOTE_ADDR=str(i)), range(10)))
+    headers, error = call(api, "POST", ROOT, 503, REMOTE_ADDR="new")
+    assert error["error"] == "busy"
+    assert headers["Retry-After"] == "2"
+    assert len(app.service.senders) == 10
+    now = 1.99
+    call(api, "POST", ROOT, 503)
+    now = 2.0
+    call(api, "POST", ROOT, 201)
+    call(api, "POST", ROOT, 503)
+    now = 120.0
+    for _ in range(10):
+        call(api, "POST", ROOT, 201)
+    call(api, "POST", ROOT, 503)
+    call(api, "GET", "/health")
+
+
+def test_service_at_capacity(app):
+    from services.api.service import Busy
+
+    app.service.create = Mock(side_effect=Busy)
+    headers, error = call(app, "POST", ROOT, 503)
+    assert error["error"] == "busy"
+    assert int(headers["Retry-After"]) > 0
