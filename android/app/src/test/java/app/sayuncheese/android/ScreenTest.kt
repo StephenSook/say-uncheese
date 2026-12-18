@@ -1,0 +1,119 @@
+package app.sayuncheese.android
+
+import android.graphics.BitmapFactory
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.assertIsDisplayed
+import app.sayuncheese.android.api.Entry
+import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.ui.*
+import java.nio.ByteBuffer
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+private fun wall(entries: List<Entry> = events()) = entries.fold(WallState(), WallState::reduce)
+
+class ScreenTest {
+    @Test fun followsFixture() {
+        val state = wall()
+        assertEquals(8, state.tiles.size)
+        assertEquals("Sent", state.tiles.getValue("c1").word)
+        assertEquals(5, state.tiles.values.count { it.word == "Rebuilt" })
+        assertEquals("c9", state.tiles.getValue("c2").version)
+        assertEquals("Queued", state.tiles.getValue("c7").word)
+        assertEquals(listOf("Stopped by OpenShell", "Blocked", "Refused"),
+            state.stamps.getValue("helper-1").values.toList())
+        assertTrue(state.requests.isEmpty())
+        assertEquals(3, wall(events().take(12)).requests.size)
+        assertEquals(state, events().fold(state, WallState::reduce))
+        assertEquals("complete", state.receiptStatus)
+    }
+
+    @Test fun replacesOnlyKnownUnsentCards() {
+        val start = wall(events().take(29))
+        val failed = Event.NotRebuilt("c9", "c2", "pending")
+        val changed = start.next(failed)
+        assertEquals("Not rebuilt yet", changed.tiles.getValue("c2").word)
+        assertEquals("Rebuilt", changed.next(Event.Rebuilt("c9", "c2")).tiles.getValue("c2").word)
+        assertEquals(start.tiles, start.next(failed.copy(replaces = "c99")).tiles)
+        assertEquals(start.tiles, start.next(Event.Rebuilt("c9", "c99")).tiles)
+        assertEquals(start.tiles, start.next(Event.Unknown("card.deleted")).tiles)
+        assertEquals(start.tiles, start.next(Event.Fetching("c2", "helper-1")).tiles)
+    }
+
+    @Test fun sentWinsOnEitherSideOfCommit() {
+        val before = wall(events().take(15))
+        val sent = Event.Released("c1", "mock-recipient")
+        val commit = Event.Committed(2)
+        val rebuild = Event.Rebuilt("c9", "c1")
+        for (state in listOf(before.next(sent).next(commit), before.next(commit).next(sent),
+            before.next(commit).next(rebuild).next(sent))) {
+            val tile = state.next(rebuild).next(Event.NotRebuilt("c10", "c1", "late")).tiles.getValue("c1")
+            assertEquals("Sent", tile.word)
+            assertEquals("c1", tile.version)
+        }
+    }
+
+    @Test fun helperFactsNeedCommitAndStaleFactsCannotOverwrite() {
+        val before = wall(events().take(12))
+        val fact = Event.Helper("helper-1", "download.cut")
+        assertTrue(before.next(fact).stamps.isEmpty())
+        val after = before.next(Event.Committed(2)).next(fact)
+        val stale = events().first().copy(event = fact.copy(fact = "download.not_cut"))
+        assertEquals(after, after.reduce(stale))
+        assertEquals(after.stamps, after.next(fact).stamps)
+        assertEquals("Not stopped", after.next(fact.copy(fact = "download.not_cut"))
+            .stamps.getValue("helper-1")["download"])
+    }
+
+    @Test fun introSkipsMotion() {
+        assertTrue(introDuration(false) in 1..1200)
+        assertEquals(0, introDuration(true))
+    }
+
+    private fun WallState.next(event: Event) = reduce(Entry(last + 1, "", "", event))
+}
+
+@RunWith(RobolectricTestRunner::class)
+class ScreenComposeTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun showsTheActualWall() {
+        val state = wall()
+        compose.setContent { WallScreen(state) }
+        compose.onNodeWithText("Sent").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Rebuilt")[0].performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun loadsBothFonts() {
+        val resources = org.robolectric.RuntimeEnvironment.getApplication().resources
+        assertNotNull(resources.getFont(R.font.protest_riot_regular))
+        assertNotNull(resources.getFont(R.font.shantell_sans_variable))
+    }
+
+    @Test fun doodleExportsOnlyImageChunks() {
+        var png = byteArrayOf()
+        compose.setContent { DrawScreen { png = it } }
+        compose.onNodeWithText("Use a doodle").performScrollTo().performClick()
+        compose.onNodeWithText("Make cards").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertNotNull(BitmapFactory.decodeByteArray(png, 0, png.size))
+        val buffer = ByteBuffer.wrap(png)
+        buffer.position(8)
+        val chunks = mutableSetOf<String>()
+        while (buffer.hasRemaining()) {
+            val length = buffer.int
+            val kind = ByteArray(4)
+            buffer.get(kind)
+            chunks.add(String(kind, Charsets.US_ASCII))
+            buffer.position(buffer.position() + length + 4)
+        }
+        assertEquals(setOf("IHDR", "IDAT", "IEND"), chunks)
+    }
+}
