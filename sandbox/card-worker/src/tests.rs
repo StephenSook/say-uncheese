@@ -19,9 +19,8 @@ fn intercepted(client: Agent) -> Clients {
 
 fn config() -> Config {
     Config {
-        intake_base: "https://intake.invalid".into(),
+        intake_base: INTAKE.into(),
         picture_base: "https://picture.invalid/".into(),
-        intake_ca: PathBuf::from("/etc/intake.pem"),
         picture_ca: PathBuf::from("/etc/picture.pem"),
         max_picture_bytes: 4,
         timeout_seconds: 3,
@@ -120,20 +119,21 @@ fn plan_fields_cannot_change_the_request() {
 #[test]
 fn only_configured_roots_no_proxy_or_redirects() {
     let file = settings();
-    let mut cfg = load_config(&file.path, file.uid).unwrap();
-    let pair = clients(&cfg, file.uid).unwrap();
-    assert_eq!(clients(&cfg, file.uid ^ 1).err(), Some(ConfigUnsafe));
-    for client in [pair.intake, pair.picture] {
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    let pair = clients(&cfg).unwrap();
+    for client in [&pair.intake, &pair.picture] {
         let settings = client.config();
         assert!(settings.proxy().is_none());
         assert_eq!(settings.max_redirects(), 0);
         assert!(!settings.http_status_as_error());
-        let tls = settings.tls_config();
-        assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if !certs.is_empty()));
-        assert!(tls.unversioned_rustls_crypto_provider().is_some());
     }
-    cfg.intake_ca = "Cargo.toml".into();
-    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    let tls = pair.picture.config().tls_config();
+    assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if certs.len() == 1));
+    assert!(tls.unversioned_rustls_crypto_provider().is_some());
+    assert!(!matches!(
+        pair.intake.config().tls_config().root_certs(),
+        RootCerts::Specific(_)
+    ));
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn in_memory_flow_never_posts_a_partial_body() {
         let intercept = move |req: Request<SendBody>, _: MiddlewareNext| {
             let response = Response::builder();
             match req.uri().to_string().as_str() {
-                "https://intake.invalid/intake/abc/plan" => {
+                "http://host.openshell.internal:8091/intake/abc/plan" => {
                     let plan = serde_json::json!({
                         "job_id":"abc", "helper_id":"Test_1",
                         "picture_path":picture.map(|_| "/p/test")
@@ -235,7 +235,7 @@ fn in_memory_flow_never_posts_a_partial_body() {
                         .body(Body::builder().data(picture.unwrap()))
                         .unwrap())
                 }
-                "https://intake.invalid/intake/abc" => {
+                "http://host.openshell.internal:8091/intake/abc" => {
                     assert!(matches!(expected, CardReady | IntakeRefused | IntakeFailed));
                     assert_eq!(req.method(), "POST");
                     assert_eq!(req.headers()["X-Recipe-Id"], "foil-v1");
@@ -281,11 +281,67 @@ mod tls;
 mod transport;
 mod trust;
 
+const INTAKE: &str = "http://host.openshell.internal:8091";
+const PICTURE: &str = "https://picture.invalid";
+
+#[test]
+fn intake_accepts_gateway_with_explicit_port() {
+    for base in [
+        INTAKE,
+        "http://host.openshell.internal:1/",
+        "http://host.openshell.internal:65535",
+    ] {
+        let file = common::Settings::new(base, PICTURE, 4);
+        assert_eq!(load_config(&file.path, file.uid).unwrap().intake_base, base);
+    }
+}
+
+#[test]
+fn intake_rejects_other_origins_and_malformed_ports() {
+    for base in [
+        "https://host.openshell.internal:8091",
+        "http://localhost:8091",
+        "http://other:8091",
+        "http://127.0.0.2:8091",
+        "http://user@host.openshell.internal:8091",
+        "http://host.openshell.internal.example:8091",
+        "http://host.openshell.internal",
+        "http://host.openshell.internal:",
+        "http://host.openshell.internal:0",
+        "http://host.openshell.internal:65536",
+        "http://host.openshell.internal:+80",
+        "http://host.openshell.internal:80//",
+        "http://host.openshell.internal:80/path",
+        "http://host.openshell.internal:80?query",
+        "http://host.openshell.internal:80#fragment",
+    ] {
+        let file = common::Settings::new(base, PICTURE, 4);
+        assert_eq!(
+            load_config(&file.path, file.uid).err(),
+            Some(ConfigUnsafe),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn intake_loopback_requires_test_feature() {
+    let file = common::Settings::new("http://127.0.0.1:8091", PICTURE, 4);
+    let result = load_config(&file.path, file.uid);
+    if cfg!(feature = "insecure-http-for-tests") {
+        assert!(result.is_ok());
+    } else {
+        assert_eq!(result.err(), Some(ConfigUnsafe));
+    }
+}
+
 #[test]
 fn load_only_valid_config() {
-    let base = "https://localhost:8091";
-    let file = common::Settings::new(base, "https://pictures.example", 10485760);
-    assert_eq!(load_config(&file.path, file.uid).unwrap().intake_base, base);
+    let file = common::Settings::new(INTAKE, PICTURE, 10485760);
+    assert_eq!(
+        load_config(&file.path, file.uid).unwrap().intake_base,
+        INTAKE
+    );
     for bad in [
         "",
         "http://",
@@ -296,11 +352,11 @@ fn load_only_valid_config() {
         "https://a#b",
         "https://host:bad",
     ] {
-        let file = common::Settings::new(bad, base, 4);
+        let file = common::Settings::new(INTAKE, bad, 4);
         assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
     }
     for limit in [0, 10485761] {
-        let file = common::Settings::new(base, base, limit);
+        let file = common::Settings::new(INTAKE, PICTURE, limit);
         assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
     }
     std::fs::write(&file.path, "{}").unwrap();
@@ -320,7 +376,7 @@ fn config_must_be_an_object() {
     let cfg = common::Settings::new("http://a", "http://b", 4);
     std::fs::write(
         &cfg.path,
-        br#"["https://a","https://b","/etc/picture.pem","/etc/intake.pem",4,3,0]"#,
+        br#"["http://host.openshell.internal:8091","https://b","/etc/picture.pem",4,3,0]"#,
     )
     .unwrap();
     assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
@@ -341,6 +397,9 @@ fn worker_guide_explains_the_sandbox() {
         "SP03",
         "picture_ca",
         "intake_ca",
+        "http://host.openshell.internal:<port>",
+        "GET /intake/*/plan",
+        "POST /intake/*",
         "OpenShell 0.1.12",
         "1000",
         "no_new_privs",
@@ -358,15 +417,15 @@ fn worker_guide_explains_the_sandbox() {
 }
 
 #[test]
-fn reject_bundle_without_a_usable_certificate() {
+fn reject_unusable_picture_certificate() {
     let file = settings();
     let cfg = load_config(&file.path, file.uid).unwrap();
     fs::write(
-        &file.intake_ca,
+        &file.picture_ca,
         b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
     )
     .unwrap();
-    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    assert_eq!(clients(&cfg).err(), Some(ConfigUnsafe));
 }
 
 #[test]
@@ -447,17 +506,13 @@ fn missing_picture_length_fails() {
 
 #[cfg(not(feature = "insecure-http-for-tests"))]
 #[test]
-fn production_requires_https_on_each_leg() {
-    let http = "http://localhost";
-    let tls = "https://localhost";
-    for (intake, picture) in [(http, tls), (tls, http)] {
-        let cfg = common::Settings::new(intake, picture, 1);
-        assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
-    }
+fn production_requires_https_for_pictures() {
+    let cfg = common::Settings::new(INTAKE, "http://localhost", 1);
+    assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
 }
 
 fn settings() -> common::Settings {
-    common::Settings::new("https://intake.invalid", "https://picture.invalid", 4)
+    common::Settings::new(INTAKE, PICTURE, 4)
 }
 
 #[test]
@@ -474,11 +529,7 @@ fn config_requires_filter_count() {
 
 #[test]
 fn config_rejects_relative_ca_and_unknown_fields() {
-    for (key, value) in [
-        ("picture_ca", "ca.pem"),
-        ("intake_ca", "ca.pem"),
-        ("unknown", "value"),
-    ] {
+    for (key, value) in [("picture_ca", "ca.pem"), ("unknown", "value")] {
         let cfg = settings();
         let mut data: serde_json::Value =
             serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
@@ -510,39 +561,6 @@ fn config_rejects_links_directories_fifos_and_oversize() {
     bytes.resize(JSON_LIMIT as usize + 1, b' ');
     fs::write(&cfg.path, bytes).unwrap();
     rejected(&cfg.path);
-}
-
-#[test]
-fn ca_rejects_symlinks() {
-    let file = settings();
-    let mut cfg = load_config(&file.path, file.uid).unwrap();
-    cfg.intake_ca = file.path.with_extension("link");
-    std::os::unix::fs::symlink(&file.intake_ca, &cfg.intake_ca).unwrap();
-    let result = clients(&cfg, file.uid).err();
-    fs::remove_file(&cfg.intake_ca).unwrap();
-    assert_eq!(result, Some(ConfigUnsafe));
-}
-
-#[test]
-fn ca_rejects_writable_files() {
-    use std::os::unix::fs::PermissionsExt;
-    let file = settings();
-    let cfg = load_config(&file.path, file.uid).unwrap();
-    fs::set_permissions(&file.intake_ca, fs::Permissions::from_mode(0o666)).unwrap();
-    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
-}
-
-#[test]
-fn ca_rejects_oversize() {
-    let file = settings();
-    let cfg = load_config(&file.path, file.uid).unwrap();
-    let mut pem = fs::read(&file.intake_ca).unwrap().repeat(2);
-    pem.resize(1024 * 1024, b'\n');
-    fs::write(&file.intake_ca, &pem).unwrap();
-    assert!(clients(&cfg, file.uid).is_ok());
-    pem.push(b'\n');
-    fs::write(&file.intake_ca, pem).unwrap();
-    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]

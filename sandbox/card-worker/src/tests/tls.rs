@@ -1,4 +1,4 @@
-//! Exercise the library over TLS, with no changes to the test runner's environment.
+//! Exercise HTTP intake and HTTPS pictures together.
 use super::{common, transport};
 use crate::{Status, Status::*};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
@@ -38,51 +38,66 @@ fn credentials(host: &str) -> (String, Arc<ServerConfig>) {
 
 const PLAN: &str = r#"{"job_id":"abc","helper_id":"h","picture_path":"/p/a"}"#;
 
+const HOST: &str = "127.0.0.1";
+const PHOTO: &str = "200 OK\r\nContent-Length: 4\r\n\r\ndata";
+const REDIRECT: &str =
+    "307 Temporary Redirect\r\nLocation: http://other:8444/\r\nContent-Length: 0\r\n\r\n";
+
 #[derive(Clone, Copy, PartialEq)]
-enum Trust {
+enum Case {
     Correct,
     Untrusted,
-    WrongPlan,
-    WrongPicture,
-    WrongPost,
+    WrongHost,
+    RedirectPlan,
+    RedirectPost,
 }
-use Trust::*;
+use Case::*;
 
-fn exchange(host: &str, trust: Trust, recipe: &'static str, picture_reply: String, want: Status) {
-    let (ca, intake) = credentials(host);
+fn respond(mut stream: impl Write, reply: &str) {
+    let (status, rest) = reply.split_once("\r\n").unwrap();
+    write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n{rest}").unwrap();
+}
+
+fn exchange(case: Case, recipe: &'static str, picture_reply: &'static str, want: Status) {
+    let host = if case == WrongHost {
+        "other.invalid"
+    } else {
+        HOST
+    };
     let (picture_ca, picture) = credentials(host);
     let (sender, server) = mpsc::channel::<UnixStream>();
-    let base = "https://127.0.0.1:8443";
-    let settings = common::Settings::new(base, base, 16);
-    if trust != Untrusted {
-        fs::write(&settings.intake_ca, ca).unwrap();
+    let settings = common::Settings::new(super::INTAKE, "https://127.0.0.1:8443", 16);
+    if case != Untrusted {
         fs::write(&settings.picture_ca, picture_ca).unwrap();
     }
     let handle = thread::spawn(move || {
         let mut paths = Vec::new();
-        for (index, peer) in server.into_iter().enumerate() {
-            // Use the same hostname for all requests so only the issuer changes.
-            let is_picture = recipe == "foil-v1" && index == 1;
-            let wrong = matches!(
-                (trust, index),
-                (WrongPlan, 0) | (WrongPicture, 1) | (WrongPost, 2)
-            );
-            let tls = if is_picture ^ wrong {
-                &picture
-            } else {
-                &intake
-            };
-            let session = ServerConnection::new(tls.clone()).unwrap();
-            let mut stream = StreamOwned::new(session, peer);
-            let mut input = BufReader::new(&mut stream);
-            let mut lines = (&mut input).lines();
-            let first = lines.next().unwrap();
-            if (want == NoPlan && index == 0) || wrong {
-                assert!(first.is_err(), "expected a failed handshake");
-                paths.push("handshake".to_string());
+        for (index, mut peer) in server.into_iter().enumerate() {
+            if recipe == "foil-v1" && index == 1 {
+                let session = ServerConnection::new(picture.clone()).unwrap();
+                let mut stream = StreamOwned::new(session, peer);
+                let mut lines = BufReader::new(&mut stream).lines();
+                let first = lines.next().unwrap();
+                if matches!(case, WrongHost | Untrusted) {
+                    assert!(first.is_err(), "expected a failed handshake");
+                    paths.push("handshake".to_string());
+                    continue;
+                }
+                assert_eq!(first.unwrap(), "GET /p/a HTTP/1.1");
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                paths.push("/p/a".to_string());
+                respond(&mut stream, picture_reply);
+                stream.conn.send_close_notify();
+                let _ = stream.flush();
                 continue;
             }
-            let line = first.unwrap();
+            let mut input = BufReader::new(&mut peer);
+            let mut lines = (&mut input).lines();
+            let line = lines.next().unwrap().unwrap();
             let path = line.split_ascii_whitespace().nth(1).unwrap();
             let mut length = 0;
             let mut photo = None;
@@ -102,10 +117,11 @@ fn exchange(host: &str, trust: Trust, recipe: &'static str, picture_reply: Strin
             input.read_exact(&mut body).unwrap();
             paths.push(path.to_string());
             let reply = match path {
+                "/intake/abc/plan" if case == RedirectPlan => REDIRECT.into(),
                 "/intake/abc/plan" => {
                     format!("200 OK\r\nContent-Length: {}\r\n\r\n{PLAN}", PLAN.len())
                 }
-                "/p/a" => picture_reply.clone(),
+                "/intake/abc" if case == RedirectPost => REDIRECT.into(),
                 "/intake/abc" => {
                     assert_eq!(want, CardReady);
                     if recipe == "foil-v1" {
@@ -119,24 +135,25 @@ fn exchange(host: &str, trust: Trust, recipe: &'static str, picture_reply: Strin
                 }
                 _ => panic!("unexpected path"),
             };
-            let (status, rest) = reply.split_once("\r\n").unwrap();
-            write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n{rest}").unwrap();
-            stream.conn.send_close_notify();
-            let _ = stream.flush();
+            respond(&mut peer, &reply);
         }
         paths
     });
-    let got = transport::run(&settings, "abc", recipe, vec![(8443, sender)]);
+    let got = transport::run(
+        &settings,
+        "abc",
+        recipe,
+        vec![(8091, sender.clone()), (8443, sender)],
+    );
     let paths = handle.join().unwrap();
     assert_eq!(got, want);
     match want {
-        NoPlan => assert_eq!(paths, ["handshake"]),
-        PictureFailed if trust == WrongPicture => {
+        NoPlan => assert_eq!(paths, ["/intake/abc/plan"]),
+        PictureFailed if matches!(case, WrongHost | Untrusted) => {
             assert_eq!(paths, ["/intake/abc/plan", "handshake"])
         }
-        IntakeFailed => assert_eq!(paths, ["/intake/abc/plan", "/p/a", "handshake"]),
         PictureFailed => assert_eq!(paths, ["/intake/abc/plan", "/p/a"]),
-        CardReady if recipe == "foil-v1" => {
+        CardReady | IntakeFailed if recipe == "foil-v1" => {
             assert_eq!(paths, ["/intake/abc/plan", "/p/a", "/intake/abc"])
         }
         CardReady => assert_eq!(paths, ["/intake/abc/plan", "/intake/abc"]),
@@ -144,51 +161,39 @@ fn exchange(host: &str, trust: Trust, recipe: &'static str, picture_reply: Strin
     }
 }
 
-const HOST: &str = "127.0.0.1";
-const PHOTO: &str = "200 OK\r\nContent-Length: 4\r\n\r\ndata";
-
 #[test]
-fn https_happy_path() {
-    exchange(HOST, Correct, "foil-v1", PHOTO.into(), CardReady);
+fn http_intake_with_https_picture() {
+    exchange(Correct, "foil-v1", PHOTO, CardReady);
 }
 
 #[test]
-fn picture_rejects_intake_ca() {
-    exchange(HOST, WrongPicture, "foil-v1", PHOTO.into(), PictureFailed);
-}
-
-#[test]
-fn plan_rejects_picture_ca() {
-    exchange(HOST, WrongPlan, "foil-v1", PHOTO.into(), NoPlan);
-}
-
-#[test]
-fn post_rejects_picture_ca() {
-    exchange(HOST, WrongPost, "foil-v1", PHOTO.into(), IntakeFailed);
+fn intake_refuses_redirects() {
+    exchange(RedirectPlan, "foil-v1", PHOTO, NoPlan);
+    exchange(RedirectPost, "foil-v1", PHOTO, IntakeFailed);
 }
 
 #[test]
 fn wrong_host() {
-    exchange("other.invalid", Correct, "foil-v1", PHOTO.into(), NoPlan);
+    exchange(WrongHost, "foil-v1", PHOTO, PictureFailed);
 }
 
 #[test]
 fn untrusted_ca() {
-    exchange(HOST, Untrusted, "foil-v1", PHOTO.into(), NoPlan);
+    exchange(Untrusted, "foil-v1", PHOTO, PictureFailed);
 }
 
 #[test]
 fn refuses_redirect() {
-    let addr = "127.0.0.1:8444";
-    let reply = format!("302 Found\r\nLocation: https://{addr}/p/b\r\nContent-Length: 0\r\n\r\n");
-    exchange(HOST, Correct, "foil-v1", reply, PictureFailed);
+    exchange(Correct, "foil-v1", REDIRECT, PictureFailed);
 }
 
 #[test]
 fn ignores_proxy_environment() {
     let url = "http://127.0.0.1:8445";
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "tests::tls::https_happy_path"])
+        .args(["--exact", "tests::tls::http_intake_with_https_picture"])
+        .env("http_proxy", url)
+        .env("HTTP_PROXY", url)
         .env("https_proxy", url)
         .env("HTTPS_PROXY", url)
         .env_remove("no_proxy")
@@ -205,18 +210,12 @@ fn ignores_proxy_environment() {
 
 #[test]
 fn close_delimited_picture_is_rejected() {
-    exchange(
-        HOST,
-        Correct,
-        "foil-v1",
-        "200 OK\r\n\r\nda".into(),
-        PictureFailed,
-    );
+    exchange(Correct, "foil-v1", "200 OK\r\n\r\nda", PictureFailed);
 }
 
 #[test]
 fn non_cards_skip_picture() {
     for recipe in ["envelope-v1", "tag-v1"] {
-        exchange(HOST, Correct, recipe, PHOTO.into(), CardReady);
+        exchange(Correct, recipe, PHOTO, CardReady);
     }
 }

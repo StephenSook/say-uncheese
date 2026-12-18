@@ -8,7 +8,6 @@ use std::{
 
 pub struct Settings {
     pub path: PathBuf,
-    pub intake_ca: PathBuf,
     pub picture_ca: PathBuf,
     pub uid: u32,
 }
@@ -23,29 +22,25 @@ impl Settings {
         ));
         let mut file = fs::File::create_new(&path).unwrap();
         let uid = file.metadata().unwrap().uid();
-        let intake_ca = path.with_extension("pem");
         let picture_ca = path.with_extension("picture.pem");
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .unwrap();
-        for path in [&intake_ca, &picture_ca] {
-            let mut f = fs::File::create_new(path).unwrap();
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .unwrap();
-            let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
-                .unwrap()
-                .cert;
-            f.write_all(cert.pem().as_bytes()).unwrap();
-        }
+        let mut f = fs::File::create_new(&picture_ca).unwrap();
+        f.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
+            .unwrap()
+            .cert;
+        f.write_all(cert.pem().as_bytes()).unwrap();
         let settings = Self {
             path,
-            intake_ca,
             picture_ca,
             uid,
         };
         let cfg = serde_json::json!({
             "intake_base":intake, "picture_base":picture,
             "expected_seccomp_filters":filters(),
-            "picture_ca":settings.picture_ca, "intake_ca":settings.intake_ca,
+            "picture_ca":settings.picture_ca,
             "timeout_seconds":3,"max_picture_bytes":limit
         });
         write!(file, "{cfg}").unwrap();
@@ -56,7 +51,6 @@ impl Settings {
 impl Drop for Settings {
     fn drop(&mut self) {
         fs::remove_file(&self.picture_ca).unwrap();
-        fs::remove_file(&self.intake_ca).unwrap();
         fs::remove_file(&self.path).unwrap();
     }
 }

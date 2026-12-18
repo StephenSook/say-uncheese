@@ -8,7 +8,7 @@ use std::{
 
 fn validate(file: &Settings) -> Result<(), Status> {
     let cfg = load_config(&file.path, file.uid)?;
-    clients(&cfg, file.uid).map(|_| ())
+    clients(&cfg).map(|_| ())
 }
 
 fn config_json(file: &Settings) -> serde_json::Value {
@@ -16,23 +16,35 @@ fn config_json(file: &Settings) -> serde_json::Value {
 }
 
 #[test]
+fn legacy_intake_ca_is_unknown() {
+    let file = settings();
+    let mut json = config_json(&file);
+    json["intake_ca"] = serde_json::json!(file.picture_ca);
+    let bytes = json.to_string();
+    assert_eq!(
+        crate::object::<crate::Config>(bytes.as_bytes(), ConfigUnsafe).err(),
+        Some(ConfigUnsafe)
+    );
+    fs::write(&file.path, bytes).unwrap();
+    assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
+}
+
+#[test]
 fn legacy_ca_bundle_is_unknown() {
     let file = settings();
     let mut json = config_json(&file);
-    json["ca_bundle"] = serde_json::json!(file.intake_ca);
+    json["ca_bundle"] = serde_json::json!(file.picture_ca);
     fs::write(&file.path, json.to_string()).unwrap();
     assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
-fn both_ca_paths_are_required() {
-    for field in ["picture_ca", "intake_ca"] {
-        let file = settings();
-        let mut json = config_json(&file);
-        json.as_object_mut().unwrap().remove(field);
-        fs::write(&file.path, json.to_string()).unwrap();
-        assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
-    }
+fn picture_ca_is_required() {
+    let file = settings();
+    let mut json = config_json(&file);
+    json.as_object_mut().unwrap().remove("picture_ca");
+    fs::write(&file.path, json.to_string()).unwrap();
+    assert_eq!(load_config(&file.path, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
@@ -94,9 +106,12 @@ fn picture_ca_rejects_group_or_world_write() {
 fn picture_ca_rejects_symlink() {
     let file = settings();
     assert_eq!(validate(&file), Ok(()));
-    fs::remove_file(&file.picture_ca).unwrap();
-    symlink(&file.intake_ca, &file.picture_ca).unwrap();
-    assert_eq!(validate(&file), Err(ConfigUnsafe));
+    let target = file.path.with_extension("original");
+    fs::rename(&file.picture_ca, &target).unwrap();
+    symlink(&target, &file.picture_ca).unwrap();
+    let result = validate(&file);
+    fs::remove_file(target).unwrap();
+    assert_eq!(result, Err(ConfigUnsafe));
 }
 
 #[test]

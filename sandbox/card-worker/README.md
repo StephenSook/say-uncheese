@@ -16,7 +16,7 @@ A static Rust binary lets the policy grant access to one fixed program.
 It needs no script interpreter or shared libraries from the sandbox.
 The helper can supply only a job ID and a recipe ID. The worker gets both
 server addresses from the root-owned `/etc/say-uncheese/worker.json`.
-It uses HTTPS, ignores proxies and refuses redirects.
+Both clients ignore proxies and refuse redirects.
 
 On Linux the worker sets `PR_SET_DUMPABLE` to zero before it checks the
 arguments. This blocks memory dumps and restricts access to its memory.
@@ -30,32 +30,41 @@ The worker writes no picture to disk. It refuses a picture without a
 its picture buffer with zeros. This is a best effort. The HTTP and TLS
 libraries may hold other copies.
 
-## TLS certificates
+## Intake on the gateway host
 
-The worker requires both paths in the settings file. Each HTTPS client
-uses only the certificates from its own file.
+Set `intake_base` to `http://host.openshell.internal:<port>`.
+Use a decimal port from 1 to 65535. A single trailing slash is optional.
+Remove `intake_ca` from existing settings. The worker rejects unknown fields
+with `CONFIG_UNSAFE`.
 
-| Setting | Used for | File in the sandbox |
-| --- | --- | --- |
-| `picture_ca` | Picture GET through OpenShell inspection | `/run/openshell-supervisor-ca/material/ca.crt` |
-| `intake_ca` | Plan GET and card POST directly to intake | `/etc/say-uncheese/intake-ca.crt` |
+The plan and upload travel over plain HTTP so OpenShell can inspect them.
+On this host and port, allow only the worker binary to make these requests.
 
-Use absolute paths to regular files. The worker rejects symlinks and files
+- `GET /intake/*/plan`
+- `POST /intake/*`
+
+Keep REST inspection on. The worker relies on the sandbox to block raw
+sockets and tracing. An extra seccomp filter changes the count and stops
+the worker before it sends a request.
+
+## Picture server
+
+Set `picture_base` to an HTTPS origin such as `https://pictures.example`.
+Set `picture_ca` to `/run/openshell-supervisor-ca/material/ca.crt` for
+OpenShell inspection. The picture client trusts only this certificate.
+
+Use an absolute path to a regular file. The worker rejects symlinks and files
 that allow group or world writes. Root or the worker's effective user must
 own the picture file. It must contain exactly one PEM certificate, must
 fit in 64 KiB and must contain no `PRIVATE KEY` marker. The sandbox must
 protect the file contents and parent directory from changes by the helper.
 
-Set the intake route to `tls: skip` so TLS ends at intake. The intake file
-must have the same owner as the settings file and contain at least one
-usable PEM certificate. Its size limit is 1 MiB. Replace the old
-`ca_bundle` setting with both paths. The worker rejects unknown fields.
-
 ## Local checks
 
 Run `cargo test --offline` for the default build. The tests use connected
-Unix socket pairs to run TLS handshakes without binding ports. Run
-`cargo test --offline --all-features` to include plain HTTP tests.
+Unix socket pairs to test HTTP intake and HTTPS pictures without binding ports.
+Run `cargo test --offline --all-features` to also test HTTP pictures and
+intake at `http://127.0.0.1:<port>`.
 Keep `insecure-http-for-tests` off in the sandbox image. On systems without
 the Linux seal, the binary returns `SEAL_FAILED`. The flow tests call
 the library with a temporary settings file.

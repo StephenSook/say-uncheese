@@ -9,7 +9,7 @@ use std::{
 use ureq::{
     Agent,
     http::Uri,
-    tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem},
+    tls::{PemItem, RootCerts, TlsConfig, parse_pem},
 };
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -73,14 +73,25 @@ struct Config {
     intake_base: String,
     picture_base: String,
     picture_ca: PathBuf,
-    intake_ca: PathBuf,
     max_picture_bytes: u64,
     timeout_seconds: u32,
     expected_seccomp_filters: u32,
 }
 
+// Match the literal gateway origin before any URL normalization.
+fn valid_intake_base(base: &str) -> bool {
+    let base = base.strip_suffix('/').unwrap_or(base);
+    let Some((origin, port)) = base.rsplit_once(':') else {
+        return false;
+    };
+    (origin == "http://host.openshell.internal"
+        || (cfg!(feature = "insecure-http-for-tests") && origin == "http://127.0.0.1"))
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
 // Only an origin, with an optional trailing slash. The worker owns every path.
-fn valid_base(base: &str) -> bool {
+fn valid_picture_base(base: &str) -> bool {
     let Ok(uri) = base.parse::<Uri>() else {
         return false;
     };
@@ -133,10 +144,9 @@ fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<Vec<u8>, Stat
 
 fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
     let cfg: Config = object(&trusted_file(path, &[owner], JSON_LIMIT)?, ConfigUnsafe)?;
-    if !valid_base(&cfg.intake_base)
-        || !valid_base(&cfg.picture_base)
+    if !valid_intake_base(&cfg.intake_base)
+        || !valid_picture_base(&cfg.picture_base)
         || !cfg.picture_ca.is_absolute()
-        || !cfg.intake_ca.is_absolute()
         || !(1..=10 * 1024 * 1024).contains(&cfg.max_picture_bytes)
         || cfg.timeout_seconds == 0
     {
@@ -154,64 +164,51 @@ struct Clients {
     picture: Agent,
 }
 
-fn clients(config: &Config, owner: u32) -> Result<Clients, Status> {
-    let intake = roots(&trusted_file(&config.intake_ca, &[owner], 1024 * 1024)?)?;
+fn clients(config: &Config) -> Result<Clients, Status> {
+    let agent = || {
+        Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
+    };
+    Ok(Clients {
+        intake: agent().build().into(),
+        picture: agent()
+            .tls_config(picture_tls(&config.picture_ca)?)
+            .build()
+            .into(),
+    })
+}
+
+fn picture_tls(path: &Path) -> Result<TlsConfig, Status> {
     // OpenShell mounts the picture CA under the worker's uid.
     // SAFETY: geteuid takes no arguments and has no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let pem = trusted_file(&config.picture_ca, &[0, uid], 64 * 1024)?;
+    let pem = trusted_file(path, &[0, uid], 64 * 1024)?;
     // The PEM parser skips unrecognized sections and text outside PEM blocks.
     const MARKER: &[u8] = b"PRIVATE KEY";
     if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {
         return Err(ConfigUnsafe);
     }
-    let picture = roots(&pem)?;
-    if picture.len() != 1 {
+    let mut items = parse_pem(&pem);
+    let (Some(Ok(PemItem::Certificate(cert))), None) = (items.next(), items.next()) else {
         return Err(ConfigUnsafe);
-    }
-    Ok(Clients {
-        intake: agent(config, intake),
-        picture: agent(config, picture),
-    })
-}
+    };
+    // ureq ignores unusable roots. Require one rustls can load.
+    rustls::RootCertStore::empty()
+        .add(cert.der().into())
+        .map_err(|_| ConfigUnsafe)?;
 
-fn roots(pem: &[u8]) -> Result<Vec<Certificate<'static>>, Status> {
-    let mut roots = Vec::new();
-    for item in parse_pem(pem) {
-        let Ok(PemItem::Certificate(cert)) = item else {
-            return Err(ConfigUnsafe);
-        };
-        roots.push(cert);
-    }
-    // ureq ignores unusable roots. Require at least one rustls can load.
-    if !roots.iter().any(|cert| {
-        rustls::RootCertStore::empty()
-            .add(cert.der().into())
-            .is_ok()
-    }) {
-        return Err(ConfigUnsafe);
-    }
-    Ok(roots)
-}
-
-fn agent(config: &Config, roots: Vec<Certificate<'static>>) -> Agent {
     #[expect(
         deprecated,
         reason = "The static musl build uses the pinned ring provider"
     )]
     let provider = rustls::crypto::ring::default_provider();
-    let tls = TlsConfig::builder()
+    Ok(TlsConfig::builder()
         .unversioned_rustls_crypto_provider(provider.into())
-        .root_certs(RootCerts::from(roots))
-        .build();
-    Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
-        .tls_config(tls)
-        .build()
-        .into()
+        .root_certs(RootCerts::from(vec![cert]))
+        .build())
 }
 
 #[derive(Deserialize)]
@@ -470,7 +467,7 @@ fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Sta
     if filters != config.expected_seccomp_filters {
         return SealFailed;
     }
-    let Ok(clients) = clients(&config, owner) else {
+    let Ok(clients) = clients(&config) else {
         return ConfigUnsafe;
     };
     make_card(&clients, &config, job, recipe)
