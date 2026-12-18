@@ -40,6 +40,18 @@ fi
 # Binaries live under a root-owned prefix; each user may write only its state dir.
 API_USER="${SVC_USER}-api"
 GW_USER="${SVC_USER}-gw"
+# The first version of this script used one user ($SVC_USER) that owned the whole
+# prefix. Treat anything it could have touched as untrusted: stop its processes,
+# delete the account, and reinstall every binary below from verified downloads.
+if id -u "$SVC_USER" >/dev/null 2>&1; then
+  pkill -KILL -u "$SVC_USER" 2>/dev/null || true
+  crontab -r -u "$SVC_USER" 2>/dev/null || true
+  loginctl disable-linger "$SVC_USER" 2>/dev/null || true
+  userdel --remove "$SVC_USER" 2>/dev/null || userdel "$SVC_USER"
+  for d in node openclaw openshell state; do
+    [ -e "$PREFIX/$d" ] && rm -rf --one-file-system "${PREFIX:?}/$d"
+  done
+fi
 for u in "$API_USER" "$GW_USER"; do
   id -u "$u" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$u"
 done
@@ -52,30 +64,33 @@ chown root:root "$PREFIX" "$PREFIX/state"
 chmod 0755 "$PREFIX" "$PREFIX/state"
 install -d -o "$API_USER" -g "$API_USER" -m 0750 "$PREFIX/state/api"
 install -d -o "$GW_USER" -g "$GW_USER" -m 0750 "$PREFIX/state/gw"
-# Undo the single-user layout of the first version of this script, if present.
-if id -u "$SVC_USER" >/dev/null 2>&1; then
-  if id -nG "$SVC_USER" | tr ' ' '\n' | grep -qx docker; then gpasswd -d "$SVC_USER" docker; fi
-  usermod --lock --shell /usr/sbin/nologin "$SVC_USER"
-fi
 
-# Pinned OpenShell.
+# Pinned OpenShell (every tarball checked against scripts/openshell.lock).
 PREFIX="$PREFIX/openshell" bash "$root/scripts/install_openshell.sh"
 
-# Node 24, verified against the release's SHASUMS256.txt.
-if ! "$PREFIX/node/bin/node" --version 2>/dev/null | grep -q "v$NODE_VERSION"; then
-  work="$(mktemp -d)"
-  tarball="node-v$NODE_VERSION-linux-x64.tar.xz"
-  curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VERSION/$tarball"
-  curl -fsSL -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
-  (cd "$work" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -)
-  install -d "$PREFIX/node"
-  tar -xJf "$work/$tarball" -C "$PREFIX/node" --strip-components 1
-fi
+# Node 24, verified against the release's SHASUMS256.txt. Always reinstalled into a
+# fresh directory and swapped in, so the skip decision never runs a binary from disk.
+work="$(mktemp -d)"
+tarball="node-v$NODE_VERSION-linux-x64.tar.xz"
+curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VERSION/$tarball"
+curl -fsSL -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+(cd "$work" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -)
+install -d -o root -g root -m 0755 "$work/node"
+tar --no-same-owner -xJf "$work/$tarball" -C "$work/node" --strip-components 1
+[ -e "$PREFIX/node" ] && rm -rf --one-file-system "${PREFIX:?}/node"
+mv "$work/node" "$PREFIX/node"
+rm -rf "$work"
 "$PREFIX/node/bin/node" --version
 
 # Pinned OpenClaw.
 PATH="$PREFIX/node/bin:$PATH" npm install -g --prefix "$PREFIX/openclaw" "openclaw@$OPENCLAW_VERSION"
 PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version
+
+# Every binary file is root-owned and writable by root only.
+for d in node openclaw openshell; do
+  chown -R --no-dereference root:root "$PREFIX/$d"
+  chmod -R go-w "$PREFIX/$d"
+done
 
 # Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
 cat > /etc/caddy/Caddyfile <<CADDY
