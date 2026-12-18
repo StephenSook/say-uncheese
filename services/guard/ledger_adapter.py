@@ -14,15 +14,7 @@ from pathlib import Path
 from services.ledger import Denied, Ledger, withdrawn_rules
 
 DEFAULT_LEDGER = Path(".run/ledger.db")
-
-
-def concrete_binary(path):
-    return (
-        isinstance(path, str)
-        and path.startswith("/")
-        and all(part not in ("", ".", "..") for part in path.split("/")[1:])
-        and not any(c.isspace() or c in "*?[]{}\\\0" for c in path)
-    )
+concrete_binary = withdrawn_rules.concrete_binary
 
 
 @dataclass(frozen=True)
@@ -34,27 +26,19 @@ class Rule:
     binary: str | None = None
 
     def __post_init__(self):
-        if self.binary is not None and not concrete_binary(self.binary):
-            raise ValueError("use a concrete absolute binary path")
-        if not all(
-            isinstance(s, str) and s and not any(c.isspace() for c in s)
-            for s in (self.host, self.method, self.path)
-        ):
-            raise ValueError("expected a host, method and path")
-        if type(self.port) is not int or not 1 <= self.port <= 65535:
-            raise ValueError("port must be between 1 and 65535")
-        if (
-            not self.path.startswith("/")
-            or "#" in self.path
-            or any(c in s for s in (self.host, self.method, self.path) for c in "*?[")
-        ):
-            raise ValueError("use a concrete endpoint and absolute path without a query")
+        (row,) = withdrawn_rules.validate(rule=vars(self))
+        object.__setattr__(self, "host", row["host"])
+
+
+@dataclass(frozen=True)
+class InvalidRule:
+    repair: str
 
 
 @dataclass
 class Snapshot:
     revision: int
-    rules: dict[str, list[Rule]]
+    rules: dict[str, list[Rule | InvalidRule]]
     owners: dict[str, tuple[str, int]]
     history: list[dict]
 
@@ -62,8 +46,9 @@ class Snapshot:
 def _owner_history(db):
     history = []
     labels = {}
+    invalid = {}
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='guard_history'").fetchone():
-        return history, labels
+        return history, labels, invalid
     rows = db.execute("SELECT revision,event FROM guard_history ORDER BY revision")
     for number, (rev, data) in enumerate(rows, 1):
         event = json.loads(data)
@@ -75,31 +60,38 @@ def _owner_history(db):
             raise ValueError("invalid owner history")
         key = event["id"]
         if event["action"] == "withdraw" and key == f"w-{number}":
-            event["rule"] = asdict(Rule(**event["rule"]))
+            try:
+                (event["rule"],) = withdrawn_rules.validate(rule=event.get("rule"))
+            except ValueError as error:
+                invalid[key] = InvalidRule(f"Repair guard_history row {number} ({key}). {error}")
             labels[rev] = key
         elif event["action"] != "restore" or not re.fullmatch(r"[wp]-[1-9][0-9]*", key):
             raise ValueError("invalid owner history")
         history.append(event)
-    return history, labels
+    return history, labels, invalid
 
 
 def _snapshot(db):
     revision = db.execute(
         "SELECT COALESCE(MAX(revision),0) FROM events WHERE asset IS NOT NULL"
     ).fetchone()[0]
-    history, labels = _owner_history(db)
+    history, labels, invalid = _owner_history(db)
 
     rules, owners = {}, {}
     # Only product rows decide what is active. One take-back can cover several paths.
-    for row in withdrawn_rules.list_withdrawn(db):
+    for index, row in enumerate(withdrawn_rules.list_withdrawn(db), 1):
         rev = row.pop("withdrawal_revision")
         asset = row.pop("asset_id")
         key = labels.get(rev, f"p-{rev}")
         if owners.setdefault(key, (asset, rev)) != (asset, rev):
             raise ValueError("ambiguous withdrawal")
-        if row["binary"] == "":
-            row["binary"] = None
-        rules.setdefault(key, []).append(Rule(**row))
+        try:
+            rule = Rule(**row)
+        except ValueError as error:
+            rule = InvalidRule(f"Repair withdrawn_rules row {index} ({key}). {error}")
+        rules.setdefault(key, []).append(rule)
+    for key in invalid.keys() & rules.keys():
+        rules[key].append(invalid[key])
     return Snapshot(revision, rules, owners, history)
 
 
@@ -163,8 +155,7 @@ def change(path, action, reason, *, rule=None, rule_id=None, asset_id=None):
                 # Each standalone CLI rule has its own asset, even for identical grants.
                 asset_id = sha256(os.urandom(32)).hexdigest()
                 owner.grant(asset_id)
-            row = dict(asdict(rule), binary=rule.binary or "")
-            result = owner.take_back(asset_id, rule=row)
+            result = owner.take_back(asset_id, rule=asdict(rule))
             if result.revision <= before.revision:
                 raise ValueError("asset already withdrawn")
             event.update(id=f"w-{number}", asset_id=asset_id, rule=asdict(rule))

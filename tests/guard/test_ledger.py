@@ -62,7 +62,7 @@ def test_owner_uses_product_ledger(tmp_path):
                 path="/photo",
                 asset_id=asset,
                 withdrawal_revision=workshop.revision,
-                binary="",
+                binary=None,
             )
         ]
         assert subprocess.run([*cli, *args], check=False).returncode != 0
@@ -77,7 +77,7 @@ def test_restore_tracks_product_revision(tmp_path):
 
     path = tmp_path / "ledger.db"
     asset = "b" * 64
-    rule = dict(host="photos.invalid", port=443, method="GET", path="/photo", binary="")
+    rule = dict(host="photos.invalid", port=443, method="GET", path="/photo")
     with closing(Ledger(path)) as workshop:
         workshop.grant(asset)
         first = workshop.take_back(asset, rules=[rule, dict(rule, path="/small")])
