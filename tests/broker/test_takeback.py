@@ -1933,6 +1933,13 @@ def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkey
     assert any(e.get("reason") == "out of time" for e in report.events)
 
 
+def saved_evidence(tmp_path, event):
+    """The evidence the run wrote to disk for each event of this name."""
+    rows = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+    found = [json.loads(r) for r in rows]
+    return [r.get("evidence") for r in found if r["event"] == event]
+
+
 class IdleFacts(FakeFacts):
     """Nothing was downloading when the picture was taken back."""
 
@@ -1954,16 +1961,18 @@ def test_nothing_open_to_cut_counts_when_its_evidence_is_saved(tmp_path, ledger)
     assert "download.none_open" in names(report)
     assert "download.cut" not in names(report)
     assert tb.check_order(report.events, [h.helper_id for h in hs]) == []
+    assert saved_evidence(tmp_path, "download.none_open") == [idle]
 
 
 def test_nothing_open_without_evidence_does_not_count(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
-    run, _, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], {}))
+    run, log, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], {}))
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "incomplete"
     final = report.events[-1]
     assert "download.none_open (no evidence)" in final["facts"]
     assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
 
 
 def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path, ledger):
@@ -2005,11 +2014,14 @@ def test_no_unsent_card_counts_when_the_sent_cards_are_saved(tmp_path, ledger):
     assert report.status == "complete"
     assert "card.none_unsent" in names(report)
     assert "card.rebuilt" not in names(report)
+    assert saved_evidence(tmp_path, "card.none_unsent") == [{"already_sent": [7]}]
 
 
 def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
-    run, _, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {}))
+    run, log, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {}))
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "incomplete"
     assert "card.none_unsent (no evidence)" in report.events[-1]["facts"]
+    assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
