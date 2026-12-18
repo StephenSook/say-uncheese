@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: Install pinned OpenShell (SHA-256 checked)
         run: PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+      - name: Prover boundary check (our policies within no-photo, picture-host control exceeds)
+        run: OPENSHELL_PREFIX="$HOME/.local/opt/openshell" bash scripts/check_boundaries.sh
       - name: Boot a gateway and run the smoke test
         env:
           SMOKE_OUT: ${{ runner.temp }}/smoke

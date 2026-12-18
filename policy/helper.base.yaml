@@ -1,0 +1,13 @@
+# Every AI helper sandbox starts from this policy: no network at all.
+# Access to one picture is added later as one narrow rule (one host, one exact
+# path, GET only, the card worker's binary only), after a human approves it.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc, /var/log]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
