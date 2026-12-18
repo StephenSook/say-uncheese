@@ -133,7 +133,13 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   return { tiles, noneUnsent: [...none] };
 }
 
-function makeTile(model: Tile, onRetry: () => void) {
+type Options = { onRetry(): void; art?(rebuilt: boolean, index: number): Element };
+export type WallTile = Omit<Tile, "stamps"> & {
+  stamps: (Verdict | "photo")[];
+  sticker?: Parameters<ReturnType<typeof createStickerLayer>["apply"]>[0];
+};
+
+function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
   const item = document.createElement("li");
   const face = document.createElement("div");
   face.className = "card-face";
@@ -143,29 +149,34 @@ function makeTile(model: Tile, onRetry: () => void) {
   const sticker = createStickerLayer(face);
   const row = document.createElement("div");
   row.className = "card-stamps";
-  const stamps = new Map<Verdict, ReturnType<typeof createStamp>>();
+  const stamps = new Map<Verdict | "photo", ReturnType<typeof createStamp>>();
   const reason = document.createElement("div");
   const retry = document.createElement("button");
   retry.type = "button";
   retry.textContent = words.common.retry;
   const owner = document.createElement("small");
-  owner.textContent = model.helper;
+  owner.textContent = model.sticker ? words.wall.card + " " + (index + 1) : model.helper;
   item.append(face, owner, row);
   let currentVersion = model.id;
   function swap(card: string) {
     if (card !== currentVersion) return;
     item.dataset.card = card;
-    version.textContent = card;
+    if (art) version.replaceChildren(art(item.dataset.state === "rebuilt", index));
+    else version.textContent = card;
   }
   swap(model.id);
   return {
     item, tile: face, swap, hasStamp: true,
-    show({ state, current, photo, id, stamps: next, reason: why }: Tile) {
+    show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
       currentVersion = current;
       item.dataset.state = state;
       stage.textContent = state === "queued" || state === "fetching" || state === "made"
         ? words.wall[state] : "";
-      if (state === "sent") {
+      if (plan) {
+        if ((state === "sent" && item.dataset.card !== current) || (restore && state === "rebuilt")) swap(current);
+        sticker.apply(plan);
+        if (restore) face.querySelector(".placing")?.classList.remove("placing");
+      } else if (state === "sent") {
         swap(current);
         sticker.apply(photo && id === current ? "kept" : "none");
       } else if (state === "rebuilt") {
@@ -178,12 +189,13 @@ function makeTile(model: Tile, onRetry: () => void) {
       }
       for (const kind of next) {
         if (stamps.has(kind)) continue;
-        const stamp = createStamp(kind);
+        const stamp = createStamp(kind, !!plan);
+        if (restore) stamp.el.classList.remove("landing");
         stamps.set(kind, stamp);
         row.append(stamp.el);
       }
       if (state === "not_rebuilt") {
-        reason.textContent = why ?? "";
+        reason.textContent = plan ? "" : why ?? "";
         retry.onclick = onRetry;
         if (!retry.parentNode) item.append(reason, retry);
       } else {
@@ -201,7 +213,7 @@ function makeTile(model: Tile, onRetry: () => void) {
   };
 }
 
-export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void }) {
+export function createCardWall(root: HTMLElement, options: Options) {
   const list = document.createElement("ul");
   list.className = "card-wall";
   list.setAttribute("aria-label", words.wall.cards);
@@ -226,17 +238,17 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
     render(event);
   }
 
-  function render(event?: WallEvent) {
-    const { tiles, noneUnsent } = wallState(history, receipt);
+  function render(event?: WallEvent, model: { tiles: WallTile[]; noneUnsent: string[] } = wallState(history, receipt)) {
+    const { tiles, noneUnsent } = model;
     const current = new Set<string>();
     for (const tile of tiles) {
       let view = views.get(tile.id);
       if (!view) {
-        view = makeTile(tile, onRetry);
+        view = makeTile(tile, options, views.size);
         views.set(tile.id, view);
         list.append(view.item);
       }
-      view.show(tile);
+      view.show(tile, !event);
       if (receipt && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
         const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
@@ -244,7 +256,7 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
         if (announced.has(key)) continue;
         const message = document.createElement("div");
         announced.set(key, message);
-        message.textContent = words.stamp[kind];
+        message.textContent = kind === "photo" ? words.wall.photo : words.stamp[kind];
         live.append(message);
       }
     }
@@ -275,6 +287,10 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
   }
   return {
     apply,
+    // A restored snapshot has no new event to animate.
+    show(tiles: WallTile[], event?: WorkshopEvent) {
+      if (!destroyed) render(event, { tiles, noneUnsent: [] });
+    },
     reconcile(latest: Receipt) {
       if (destroyed) return;
       receipt = latest;

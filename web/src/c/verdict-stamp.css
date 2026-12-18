@@ -23,9 +23,11 @@
 }
 .verdict-stamp path + path { fill: none; stroke-width: 3; }
 .verdict-stamp[data-shape="circle"] { border-radius: 2rem; }
-.verdict-stamp:is([data-stamp="sent"], [data-stamp="none_open"]) { background: var(--c-blue-frost); }
-.verdict-stamp:is([data-stamp="unchecked"], [data-stamp="not_rebuilt"]) { background: var(--c-gold-tinsel); }
-.verdict-stamp:is([data-stamp="cut"], [data-stamp="denied"], [data-stamp="refused"], [data-stamp="rebuilt"]) {
+.verdict-stamp:is([data-verdict="sent"], [data-verdict="none_open"]) { background: var(--c-blue-frost); }
+.verdict-stamp:is([data-verdict="unchecked"], [data-verdict="not_rebuilt"], [data-verdict="photo"]) {
+  background: var(--c-gold-tinsel);
+}
+.verdict-stamp:is([data-verdict="cut"], [data-verdict="denied"], [data-verdict="refused"], [data-verdict="rebuilt"]) {
   background: var(--c-green-pine);
 }
 .verdict-stamp.landing { animation: stamp-press var(--t-press) var(--ease-snap); }

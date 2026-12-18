@@ -3,14 +3,14 @@ import { reducedMotion } from "./motion";
 import { words } from "./words";
 import "./hold-button.css";
 
-type Options = { holdMs?: number; onConfirm(): void };
+type Options = { holdMs?: number; label?: string; onConfirm(): void };
 
 // These are input limits, independent of the animation and of a custom hold time.
 const tapLimit = 150;
 const confirmWindow = 5000;
 
 export function createHoldButton(button: HTMLButtonElement, {
-  holdMs = durations.holdConfirm, onConfirm,
+  holdMs = durations.holdConfirm, label = words.hold.label, onConfirm,
 }: Options) {
   const events = new AbortController();
   const { signal } = events;
@@ -20,7 +20,7 @@ export function createHoldButton(button: HTMLButtonElement, {
   button.type = "button";
   button.classList.add("hold", "hold-button");
   button.innerHTML = '<svg aria-hidden="true"><rect width="100%" height="100%" rx="11" pathLength="1"/></svg>';
-  button.append(words.hold.label);
+  button.append(label);
   const ring = button.querySelector("rect")!;
   const confirm = document.createElement("button");
   confirm.type = "button";
