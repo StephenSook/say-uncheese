@@ -2,6 +2,7 @@ package app.sayuncheese.android.ui
 
 import app.sayuncheese.android.api.Entry
 import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.api.Receipt
 import app.sayuncheese.android.ui.Words.stamp
 import app.sayuncheese.android.ui.Words.wall
 
@@ -22,6 +23,18 @@ data class WallState(
     fun reduce(entry: Entry): WallState {
         if (entry.seq != last + 1 || receiptStatus != null) return this
         return applyEvent(entry.event).copy(last = entry.seq)
+    }
+
+    fun withReceipt(receipt: Receipt): WallState {
+        val sent = receipt.cards.filter { it.state == "already_sent" }.map { it.card }.toSet()
+        return copy(tiles = tiles.mapValues { (id, tile) ->
+            when {
+                tile.word == stamp.sent -> tile
+                id in sent -> tile.copy(version = id, word = stamp.sent)
+                tile.version in sent -> tile.copy(word = stamp.sent)
+                else -> tile
+            }
+        })
     }
 
     private fun applyEvent(event: Event): WallState = when (event) {

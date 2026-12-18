@@ -1,6 +1,7 @@
 package app.sayuncheese.android
 
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -25,9 +26,22 @@ internal val Ink = Tokens.Palette.inkChimney
 fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
     var intro by rememberSaveable { mutableStateOf(true) }
     val wall = model.wall
+    val receipt = model.receipt
     when {
         intro -> IntroScreen { intro = false }
         wall == null -> DrawScreen(model.busy, model.error, model::start)
-        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card)
+        receipt != null -> {
+            BackHandler { if (!model.busy) model.closeReceipt() }
+            ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt)
+        }
+        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card) {
+            if (!model.busy) {
+                when {
+                    model.canReadReceipt -> Action("View receipt", onClick = model::showReceipt)
+                    wall.committed -> Label(Words.loader.loading)
+                    else -> HoldButton(model::withdraw)
+                }
+            }
+        }
     }
 }

@@ -17,6 +17,10 @@ class WorkshopModel : ViewModel() {
         private set
     var error by mutableStateOf<String?>(null)
         private set
+    var receipt by mutableStateOf<Receipt?>(null)
+        private set
+    var canReadReceipt by mutableStateOf(false)
+        private set
 
     private suspend fun attempt(run: suspend () -> Unit) {
         try {
@@ -53,6 +57,7 @@ class WorkshopModel : ViewModel() {
             attempt {
                 EventStream(api).follow(workshop).collect { entry ->
                     wall = wall?.reduce(entry)
+                    if (entry.event is Event.ReceiptReady) canReadReceipt = true
                 }
             }
         }
@@ -69,4 +74,27 @@ class WorkshopModel : ViewModel() {
     }
 
     suspend fun card(id: String) = api.card(checkNotNull(session), id)
+
+    fun withdraw() = action {
+        api.takeback(checkNotNull(session))
+        canReadReceipt = true
+    }
+
+    fun showReceipt() = action { readReceipt() }
+
+    fun retry() = action {
+        if (receipt?.takeback != "incomplete") return@action
+        api.takeback(checkNotNull(session))
+        readReceipt()
+    }
+
+    private suspend fun readReceipt() {
+        val result = api.receipt(checkNotNull(session))
+        wall = wall?.withReceipt(result)
+        receipt = result
+    }
+
+    fun closeReceipt() {
+        receipt = null
+    }
 }
