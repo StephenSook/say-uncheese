@@ -107,7 +107,8 @@ test("peel once on rebuild, swap under cover and cancel a running sweep on relea
 
 test("show a plain reason, clear retry on success and detach its listener", () => {
   const s = setup();
-  [first, made, back, event("card.not_rebuilt", { card_id: "c1", reason: "render_failed" }, 7)]
+  // The server's payload: the failed replacement's own ID, and the original card in replaces.
+  [first, made, back, event("card.not_rebuilt", { card: "c4", replaces: "c1", reason: "render_failed" }, 7)]
     .forEach(s.apply);
   expect(s.root.textContent).toContain("Not rebuilt yet");
   expect(s.root.textContent).toContain("render failed");
@@ -119,4 +120,17 @@ test("show a plain reason, clear retry on success and detach its listener", () =
   s.destroy();
   button.click();
   expect(s.onRetry).toHaveBeenCalledOnce();
+});
+
+
+test("a failed rebuild that names a sent card leaves it Sent", () => {
+  const state = wallState([first, made, event("card.released", { card: "c1" }, 4), back,
+    event("card.not_rebuilt", { card: "c4", replaces: "c1", reason: "failed" }, 7)]);
+  expect(state.tiles[0]).toMatchObject({ id: "c1", state: "sent" });
+  expect(state.tiles[0]!.stamps).not.toContain("not_rebuilt");
+});
+
+test("a failed rebuild without replaces still marks the card it names", () => {
+  const state = wallState([first, made, back, event("card.not_rebuilt", { card: "c1", reason: "failed" }, 7)]);
+  expect(state.tiles[0]).toMatchObject({ id: "c1", state: "not_rebuilt" });
 });

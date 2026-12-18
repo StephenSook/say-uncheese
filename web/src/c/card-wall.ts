@@ -52,7 +52,9 @@ export function wallState(events: readonly WallEvent[]) {
       tiles.push(tile);
       continue;
     }
-    const target = name === "card.rebuilt" ? data.replaces : id;
+    // Both rebuild outcomes name the original card in replaces; an older payload without it names the card itself.
+    const rebuild = name === "card.rebuilt" || name === "card.not_rebuilt";
+    const target = rebuild && typeof data.replaces === "string" ? data.replaces : name === "card.rebuilt" ? undefined : id;
     const tile = typeof target === "string" ? versions.get(target) : undefined;
     if (!tile || tile.state === "sent") continue;
     if (name === "card.released") {
