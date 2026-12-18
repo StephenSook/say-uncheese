@@ -10,33 +10,96 @@ case "$target" in both|vercel|netlify) ;; *) echo "usage: $0 [both|vercel|netlif
 
 fail() { echo "deploy_front: $*" >&2; exit 1; }
 
-# Release the commit at HEAD, which must already be on origin/main. Everything below runs in a
-# clean export of that commit, so untracked or ignored files here can never reach the build.
-git fetch -q origin main
+umask 077
+tmp="${TMPDIR:-/tmp}"
+lock="$tmp/say-uncheese-front.lock"
+# Serialize stale PID checks so two contenders cannot both replace a dead owner.
+python3 -B -I - "$lock" "$$" <<'PY'
+import fcntl, os, sys
+from pathlib import Path
+
+lock = Path(sys.argv[1])
+pid = lock / "pid"
+try:
+    lock.mkdir()
+except FileExistsError:
+    if lock.is_symlink() or pid.is_symlink():
+        sys.exit("Unsafe release lock")
+    with pid.open() as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        if not os.path.samefile(pid, owner.fileno()):
+            sys.exit("Release lock changed")
+        try:
+            os.kill(int(owner.read()), 0)
+        except ProcessLookupError:
+            pid.unlink()
+            lock.rmdir()
+            lock.mkdir()
+        else:
+            sys.exit("Another release holds the lock")
+pid.write_text(sys.argv[2])
+PY
+
+work=""
+cleanup() {
+  python3 -B -I - "$work" "$lock" "$$" <<'PY'
+import shutil, sys
+from pathlib import Path
+
+work, lock, owner = sys.argv[1:]
+if work:
+    shutil.rmtree(work, ignore_errors=True)
+pid = Path(lock) / "pid"
+if pid.read_text() == owner:
+    pid.unlink()
+    pid.parent.rmdir()
+PY
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+work=$(mktemp -d "$tmp/front.XXXXXXXX")
+
+# Keep raw responses and diagnostics private, including on failure.
+cli() {
+  "$@" 2>"$work/error" || { echo "deploy_front: $1 $2 failed" >&2; return 1; }
+}
+
+cli git fetch -q origin main
 sha=$(git rev-parse HEAD)
-git merge-base --is-ancestor "$sha" origin/main || fail "HEAD $sha is not on origin/main"
-work=$(mktemp -d)
-trap 'python3 -I -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$work"' EXIT
+git merge-base --is-ancestor "$sha" FETCH_HEAD || fail "HEAD $sha is not on fetched main"
 mkdir "$work/src"
 git archive "$sha" | tar -x -C "$work/src"
 cd "$work/src"
 
-# The local CLIs must match the pins in versions.lock.
-pin() { sed -n "s/^$1=//p" versions.lock; }
-have_vercel=$(vercel --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-have_netlify=$(netlify --version 2>/dev/null | grep -oE 'netlify-cli/[0-9]+\.[0-9]+\.[0-9]+' | cut -d/ -f2 || true)
-[ "$have_vercel" = "$(pin vercel)" ] || fail "vercel CLI ${have_vercel:-missing}, want $(pin vercel)"
-[ "$have_netlify" = "$(pin netlify-cli)" ] || fail "netlify CLI ${have_netlify:-missing}, want $(pin netlify-cli)"
+cli vercel --version >"$work/vercel.version"
+cli netlify --version >"$work/netlify.version"
+python3 -B -I - "$work" <<'PY'
+import re, sys
+from pathlib import Path
 
-setting() { python3 -I -c 'import sys, tomllib; print(tomllib.load(open("deploy/front.toml", "rb"))[sys.argv[1]])' "$1"; }
+pins = dict(line.split("=", 1) for line in Path("versions.lock").read_text().splitlines())
+for name, pin, prefix in [("vercel", "vercel", r"(?:Vercel CLI )?"),
+                          ("netlify", "netlify-cli", "netlify-cli/")]:
+    version = (Path(sys.argv[1]) / (name + ".version")).read_text().strip()
+    suffix = r"(?:[ \t]+[^\n]+)?" if name == "netlify" else ""
+    if not re.fullmatch(prefix + re.escape(pins[pin]) + suffix, version):
+        sys.exit(f"Expected {name} CLI {pins[pin]}")
+PY
+
+setting() { python3 -B -I -c 'import sys, tomllib; print(tomllib.load(open("deploy/front.toml", "rb"))[sys.argv[1]])' "$1"; }
 api=$(setting api_origin); team=$(setting vercel_team); project=$(setting vercel_project)
 main_url=$(setting vercel_url); mirror_url=$(setting netlify_url); site_name=$(setting netlify_site); cap=$(setting monthly_cap)
 python3 -B -I scripts/gen_front_config.py --check
 
 # Build once, stamped with the release SHA.
-(cd web && npm ci --no-audit --no-fund >/dev/null && \
-  VITE_SAY_UNCHEESE_API_ORIGIN="$api" SAY_UNCHEESE_BUILD_SHA="$sha" npm run build >/dev/null)
-python3 -I -c 'import json, re, sys; d = json.load(open("web/dist/front.json")); sys.exit(not (d["sha"] == sys.argv[1] and re.fullmatch(r"[A-Za-z0-9._-]+", d["build"])))' "$sha" \
+build_env=(env -i PATH="$PATH" HOME="$HOME" VITE_SAY_UNCHEESE_API_ORIGIN="$api"
+           SAY_UNCHEESE_BUILD_SHA="$sha")
+(
+  cd web
+  cli "${build_env[@]}" npm ci --no-audit --no-fund >/dev/null
+  cli "${build_env[@]}" npm run build >/dev/null
+)
+python3 -B -I -c 'import json, re, sys; d = json.load(open("web/dist/front.json")); sys.exit(not (d["sha"] == sys.argv[1] and re.fullmatch(r"[A-Za-z0-9._-]+", d["build"])))' "$sha" \
   || fail "web/dist/front.json does not name $sha"
 
 python3 -B -I scripts/check_front.py --write-manifest
@@ -46,33 +109,40 @@ if [ "$target" != both ]; then
   healthy=$([ "$target" = vercel ] && echo "$mirror_url" || echo "$main_url")
   python3 -B -I scripts/check_front.py "$healthy" --sha "$sha" --repair web/dist
 fi
-build=$(python3 -I -c 'import json; print(json.load(open("web/dist/front.json"))["build"])')
+build=$(python3 -B -I -c 'import json; print(json.load(open("web/dist/front.json"))["build"])')
 
 site_id=""; old_netlify=""; old_vercel=""
 if [ "$target" != vercel ]; then
-  netlify api getSite --data "{\"site_id\": \"$site_name.netlify.app\"}" > "$work/site.json"
-  site_id=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["name"] == sys.argv[2]; print(d["id"])' "$work/site.json" "$site_name")
-  old_netlify=$(python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("published_deploy") or {}).get("id", ""))' "$work/site.json")
-  netlify api listSiteDeploys --data "{\"site_id\": \"$site_id\", \"per_page\": 100}" > "$work/deploys.json"
-  python3 -B -I scripts/netlify_deploy_budget.py --month "$(date -u +%Y-%m)" --cap "$cap" < "$work/deploys.json" \
-    || fail "the Netlify mirror has used its $cap production deploys this month"
+  cli netlify api getSite --data "{\"site_id\": \"$site_name.netlify.app\"}" > "$work/site.json"
+  site_id=$(python3 -B -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["name"] == sys.argv[2]; print(d["id"])' "$work/site.json" "$site_name")
+  old_netlify=$(python3 -B -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("published_deploy") or {}).get("id", ""))' "$work/site.json")
+  python3 -B -I scripts/netlify_deploy_budget.py --site-id "$site_id" \
+    --month "$(date -u +%Y-%m)" --cap "$cap" || fail "cannot confirm room under the Netlify cap"
 fi
 
 if [ "$target" != netlify ]; then
   stage="$work/vercel"; mkdir -p "$stage/.vercel/output"
-  (cd "$stage" && vercel link --yes --project "$project" --scope "$team" >/dev/null 2>&1) || fail "vercel link failed"
-  # Deploy only from a folder whose link names this project (never another project in the team).
-  linked=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["projectId"])' "$stage/.vercel/project.json")
-  want=$(vercel project inspect "$project" --scope "$team" 2>&1 | awk '$1 == "ID" {print $2; exit}')
-  [ -n "$want" ] && [ "$linked" = "$want" ] || fail "staging is linked to ${linked:-nothing}, not $project (${want:-unknown})"
-  echo "deploy_front: vercel staging linked to $project ($linked)"
+  (cd "$stage" && cli vercel link --yes --project "$project" --scope "$team" >/dev/null)
+  cli vercel project inspect "$project" --scope "$team" --json >"$work/project.json"
+  python3 -B -I - "$stage/.vercel/project.json" "$work/project.json" <<'PY'
+import json, sys, tomllib
+from pathlib import Path
+
+config = tomllib.loads(Path("deploy/front.toml").read_text())
+link, project = [json.loads(Path(path).read_bytes()) for path in sys.argv[1:]]
+if not (link["orgId"] == config["vercel_org_id"]
+        and link["projectId"] == project["id"] == config["vercel_project_id"]
+        and project["name"] == config["vercel_project"]
+        and project["owner"]["slug"] == config["vercel_team"]):
+    sys.exit("Vercel link or project does not match the pinned project and team")
+PY
   old_vercel=$(cd "$stage" && vercel ls "$project" --scope "$team" --prod 2>/dev/null | grep -oE 'https://[a-z0-9.-]+\.vercel\.app' | head -1 || true)
   python3 -B -I scripts/gen_front_config.py --prebuilt "$stage/.vercel/output/config.json"
   cp -R web/dist "$stage/.vercel/output/static"
-  (cd "$stage" && vercel deploy --prebuilt --prod --yes --scope "$team" >/dev/null) || fail "vercel deploy failed"
+  (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team" >/dev/null) || fail "vercel deploy failed"
 fi
 if [ "$target" != vercel ]; then
-  netlify deploy --prod --no-build --dir web/dist --site "$site_id" > "$work/netlify.log" 2>&1 || { cat "$work/netlify.log" >&2; fail "netlify deploy failed"; }
+  cli netlify deploy --prod --no-build --dir web/dist --site "$site_id" > "$work/netlify.log"
 fi
 
 if python3 -B -I scripts/check_front.py "$main_url" "$mirror_url" --sha "$sha" --build "$build"; then
@@ -81,9 +151,9 @@ if python3 -B -I scripts/check_front.py "$main_url" "$mirror_url" --sha "$sha" -
 fi
 echo "deploy_front: the public check failed; restoring the previous releases" >&2
 if [ -n "$old_netlify" ]; then
-  netlify api restoreSiteDeploy --data "{\"site_id\": \"$site_id\", \"deploy_id\": \"$old_netlify\"}" >/dev/null || echo "deploy_front: Netlify restore failed" >&2
+  cli netlify api restoreSiteDeploy --data "{\"site_id\": \"$site_id\", \"deploy_id\": \"$old_netlify\"}" >/dev/null || echo "deploy_front: Netlify restore failed" >&2
 fi
 if [ -n "$old_vercel" ]; then
-  (cd "$stage" && vercel rollback "$old_vercel" --yes --scope "$team" >/dev/null) || echo "deploy_front: Vercel rollback failed" >&2
+  (cd "$stage" && cli vercel rollback "$old_vercel" --yes --scope "$team" >/dev/null) || echo "deploy_front: Vercel rollback failed" >&2
 fi
 exit 1

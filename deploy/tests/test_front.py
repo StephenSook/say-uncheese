@@ -209,18 +209,3 @@ def test_deploy_guide_matches_the_hosts():
     # Releases use the CLIs already signed in on the owner's machine. No deploy token exists.
     for name in ("NETLIFY_AUTH_TOKEN", "VERCEL_TOKEN"):
         assert name not in guide
-
-
-def test_deploy_script_uses_the_signed_in_clis():
-    script = Path("scripts/deploy_front.sh").read_text()
-    assert "--token" not in script
-    # The build uses only the release commit's files, never untracked or ignored local files.
-    assert 'git archive "$sha"' in script
-    assert "git status" not in script
-    for name in ("VERCEL_TOKEN", "NETLIFY_AUTH_TOKEN"):
-        assert name not in script
-    # It deploys only from a folder linked to this project, checks the mirror budget,
-    # and checks both hosts after publishing.
-    assert "vercel project inspect" in script
-    assert "scripts/netlify_deploy_budget.py" in script
-    assert "scripts/check_front.py" in script

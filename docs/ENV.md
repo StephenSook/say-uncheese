@@ -72,6 +72,7 @@ The deployment scripts set their own installation prefix.
 | `SU_RELEASE_DIR` | Deployment script | no | empty |
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |
 | `TEST_SESSION_KEY` | Unit tests | yes | empty |
+| `TMPDIR` | Web release lock and private build directory | no | /tmp |
 | `VITE_SAY_UNCHEESE_API_ORIGIN` | Web build | no | page origin when unset |
 | `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
 | `VM_HOST` | Deployment operator | no | empty |

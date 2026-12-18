@@ -14,12 +14,14 @@ The release runs on the owner's machine with the `vercel` and `netlify` CLIs alr
 1. Check out the commit to release. It must already be on `origin/main`. The script builds from a clean export of that commit (`git archive`), so untracked or ignored local files never reach the build.
 2. Run `scripts/deploy_front.sh` (the same as `scripts/deploy_front.sh both`).
 
-The script:
+The script holds a local PID lock in `${TMPDIR:-/tmp}/say-uncheese-front.lock`. Use one machine and temporary directory for all releases. A dead owner allows a new release. The script compares HEAD with the freshly fetched `FETCH_HEAD`.
+
+The release follows these steps.
 
 1. Checks that the local CLIs match the pins in `versions.lock` and that the generated hosting files match `deploy/front.toml`.
-2. Builds `web/dist` once with `VITE_SAY_UNCHEESE_API_ORIGIN` from `deploy/front.toml` and `SAY_UNCHEESE_BUILD_SHA` set to the commit. The build writes `front.json` and a matching `say-uncheese-build` meta tag.
-3. Counts this UTC month's ready production deploys on the mirror. The mirror allows at most 12 production deploys per UTC calendar month; the script stops at the cap. Netlify's Free plan has a hard limit of 300 credits a month, and a production deploy costs 15.
-4. Links a temporary folder to `say-uncheese-web`, checks that the link names that project's ID, and deploys the files as Vercel prebuilt output.
+2. Builds `web/dist` once with `VITE_SAY_UNCHEESE_API_ORIGIN` from `deploy/front.toml` and `SAY_UNCHEESE_BUILD_SHA` set to the commit. Both npm commands inherit only PATH and HOME plus these two settings. The build writes `front.json` and a matching `say-uncheese-build` meta tag.
+3. Reads mirror deploys in pages of 100 until a short page or a record before this UTC month. A failed page stops publication. The mirror allows at most 12 production deploys per UTC calendar month; the script stops at the cap. Netlify's Free plan has a hard limit of 300 credits a month, and a production deploy costs 15.
+4. Links a temporary folder to `say-uncheese-web`, checks the linked project and team IDs against the pins and verifies the project with JSON inspection, and deploys the files as Vercel prebuilt output.
 5. Deploys the same files to the mirror with `--no-build`.
 6. Runs `scripts/check_front.py` on both hosts: the SHA, one shared build id, the meta tag, the CSP header and the framing rule.
 
