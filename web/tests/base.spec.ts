@@ -1,4 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
+
+// Reduced motion keeps a 0.01 ms transition on every property, so a focus change finishes on
+// the next frame. Read the ring only after the element's transitions settle.
+async function settled(element: Locator) {
+  await element.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+}
 
 test("the drawing screen loads its body font and shows keyboard focus", async ({ page }) => {
   await page.goto("/");
@@ -22,6 +28,7 @@ test("the drawing screen loads its body font and shows keyboard focus", async ({
     await page.keyboard.press("Tab");
     const focused = controls.nth(index);
     await expect(focused).toBeFocused();
+    await settled(focused);
     const { width, height, ring } = await focused.evaluate(element => {
       const { width, height } = element.getBoundingClientRect();
       const style = getComputedStyle(element);
@@ -57,6 +64,7 @@ test("on a dark surface the focus ring is tinsel", async ({ page }) => {
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");
   await expect(probe).toBeFocused();
+  await settled(probe);
   const style = await probe.evaluate(element => {
     const s = getComputedStyle(element);
     return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} ${s.boxShadow}`;
