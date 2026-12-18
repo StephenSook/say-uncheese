@@ -129,7 +129,7 @@ def test_batch_rollback_retries_and_cascading_rebuilds(ledger):
         ledger.render(v, draw)
         ledger.collect(v)
         fence = ledger.authorize(v, ledger.revision)
-        assert ledger.send(v, fence, checked_digest=ledger.version_digest(v)) == draw([])
+        assert ledger.send(v, fence, host_checked_digest=ledger.version_digest(v)) == draw([])
     assert rows(ledger, "SELECT version FROM jobs") == []
 
 

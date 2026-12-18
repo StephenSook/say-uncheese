@@ -22,5 +22,6 @@ def rows(ledger, sql, *args):
 def legacy_send(ledger, version):
     """Recreate a replacement sent before the ledger recorded checks atomically."""
     fence = ledger.authorize(version, ledger.revision)
-    ledger.send(version, fence, checked_digest=sha256(draw(ledger.manifest(version))).hexdigest())
+    digest = sha256(draw(ledger.manifest(version))).hexdigest()
+    ledger.send(version, fence, host_checked_digest=digest)
     ledger.db.execute("UPDATE versions SET release_check=NULL WHERE id=?", (version,))

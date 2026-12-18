@@ -384,8 +384,13 @@ class Ledger:
             is not None
         )
 
-    def send(self, version_id, fence: Fence, *, checked_digest=None) -> bytes:
-        """Commit local release once. Return bytes only after the commit."""
+    def send(self, version_id, fence: Fence, *, host_checked_digest=None) -> bytes:
+        """Commit local release once. Return bytes only after the commit.
+
+        Only services/broker/rebuild.py may pass host_checked_digest, after it
+        renders the pinned recipe on the host and checks the pixels. The ledger
+        only checks that this value equals the stored digest.
+        """
         _version_id(version_id)
         _version_id(fence.version_id)
         if fence.version_id != version_id:
@@ -396,10 +401,10 @@ class Ledger:
                 raise Denied("No authorization for this version and revision")
             row = self._check(version_id, "deliver")
             _, digest, replaces = row
-            matched = type(checked_digest) is str and checked_digest == digest
+            matched = type(host_checked_digest) is str and host_checked_digest == digest
             if replaces is not None and not matched:
                 raise Denied("Unverified replacement")
-            if checked_digest is not None and not matched:
+            if host_checked_digest is not None and not matched:
                 raise Denied("Card digest mismatch")
             data = self._verified(row)
             self.db.execute(
@@ -463,15 +468,17 @@ class Ledger:
         return "has_picture" if has_picture else "untouched"
 
     def record_release_check(self, version_id, passed: bool):
-        """Save the caller's verdict once. A matching retry is harmless."""
+        """Record a failed check on an unchecked legacy send. A retry is harmless."""
         _version_id(version_id)
         if type(passed) is not bool:
             raise ValueError("Expected a boolean release check")
+        if passed:
+            raise Denied("Only send can record a passed check")
         with self._write():
             updated = self.db.execute(
-                """UPDATE versions SET release_check=? WHERE id=? AND state='sent'
-                   AND (release_check IS NULL OR release_check=?)""",
-                (passed, version_id, passed),
+                """UPDATE versions SET release_check=0 WHERE id=? AND state='sent'
+                   AND (release_check IS NULL OR release_check=0)""",
+                (version_id,),
             )
             if not updated.rowcount:
                 raise Denied("Expected a sent version without a conflicting check")

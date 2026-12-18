@@ -120,7 +120,7 @@ class Model:
                     self.db.send(v, fence or Fence(v, self.rev))
                 return
             digest = self.db.version_digest(v) if v in self.replaced.values() else None
-            assert self.db.send(v, fence, checked_digest=digest) == draw(sorted(inputs))
+            assert self.db.send(v, fence, host_checked_digest=digest) == draw(sorted(inputs))
             self.stage[v] = "sent"
             self.releases.append((v, "send", self.rev))
 

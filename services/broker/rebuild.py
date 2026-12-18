@@ -73,7 +73,7 @@ def _rebuild(ledger, job, asset, renderer, expected_revision):
     if job.stage != "deliver":
         ledger.collect(version)
     fence = ledger.authorize(version, expected_revision)
-    ledger.send(version, fence, checked_digest=digest)
+    ledger.send(version, fence, host_checked_digest=digest)
 
 
 def _failed(ledger, version):

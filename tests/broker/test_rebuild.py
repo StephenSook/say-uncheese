@@ -48,7 +48,7 @@ def test_rebuild_uses_public_ledger_and_checked_host_digest(ledger):
     api.revision = batch.revision
     receipt(ledger, batch.revision, rebuild_after(api, A, batch.revision), 1, 0)
     png = cards.render(cards.approved_recipe("globe-v1"))
-    assert api.send.call_args.kwargs == {"checked_digest": cards.digest(png)}
+    assert api.send.call_args.kwargs == {"host_checked_digest": cards.digest(png)}
     api.record_release_check.assert_not_called()
 
 

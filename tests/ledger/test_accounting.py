@@ -14,10 +14,14 @@ def ledger(tmp_path):
         yield workshop
 
 
-def release(ledger, version):
+def release(ledger, version, *, legacy=False):
     ledger.render(version, draw)
     ledger.collect(version)
-    legacy_send(ledger, version)
+    if legacy:
+        legacy_send(ledger, version)
+    else:
+        fence = ledger.authorize(version, ledger.revision)
+        ledger.send(version, fence, host_checked_digest=ledger.version_digest(version))
 
 
 def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
@@ -34,12 +38,12 @@ def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
         (rev, old, new) for old, new in pairs
     ]
     passed, failed, unchecked = result.replacements
-    for version in result.replacements:
-        release(ledger, version)
+    for version in (failed, unchecked):
+        release(ledger, version, legacy=True)
     before = ledger.accounting(A, rev)
     assert before["N"] == before["pending"] == len(pairs)
     assert before["K"] == before["F"] == before["failed"] == 0
-    ledger.record_release_check(passed, passed=True)
+    release(ledger, passed)
     ledger.record_release_check(failed, passed=False)
     with closing(Ledger(tmp_path / "work.sqlite")) as reader:
         report = reader.accounting(asset_id=A, withdrawal_revision=rev)
@@ -68,8 +72,8 @@ def test_check_requires_a_release_and_cannot_be_rewritten(ledger):
     ready(ledger)
     [new] = ledger.take_back(A).replacements
     with pytest.raises(Denied):
-        ledger.record_release_check(new, True)
-    release(ledger, new)
+        ledger.record_release_check(new, False)
+    release(ledger, new, legacy=True)
     with pytest.raises(ValueError):
         ledger.record_release_check(new, "false")
     ledger.record_release_check(new, False)
@@ -232,7 +236,6 @@ def test_cascade_keeps_each_withdrawal_separate(ledger):
     second = ledger.take_back(B)
     [last] = second.replacements
     release(ledger, last)
-    ledger.record_release_check(last, True)
     assert ledger.card_state(old) == "rebuilt"
     assert ledger.accounting(A, first.revision)["F"] == 1
     assert ledger.accounting(B, second.revision)["K"] == 1

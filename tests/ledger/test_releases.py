@@ -8,7 +8,7 @@ from hashlib import sha256
 import pytest
 
 from services.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, ready, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows
 
 
 @pytest.fixture
@@ -26,7 +26,30 @@ def replacement(db):
     return old, new, db.authorize(new, db.revision)
 
 
-@pytest.mark.parametrize("kwargs", [{}, {"checked_digest": A}])
+def test_legacy_send_cannot_be_certified_after_release(ledger):
+    _, new, fence = replacement(ledger)
+    legacy_send(ledger, new)
+    with pytest.raises(Denied):
+        ledger.record_release_check(new, passed=True)
+    report = ledger.accounting(A, fence.revision)
+    assert report["K"] == 0
+    assert report["rows"][0]["status"] == "pending"
+    assert report["rows"][0]["release_check"] is None
+    ledger.record_release_check(new, passed=False)
+    assert ledger.accounting(A, fence.revision)["rows"][0]["status"] == "failed"
+
+
+def test_replacement_send_requires_only_the_stored_digest(ledger):
+    _, new, fence = replacement(ledger)
+    with pytest.raises(Denied):
+        ledger.send(new, fence)
+    with pytest.raises(Denied):
+        ledger.send(new, fence, host_checked_digest=A)
+    digest = ledger.version_digest(new)
+    assert ledger.send(new, fence, host_checked_digest=digest) == draw([])
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"host_checked_digest": A}])
 def test_unverified_replacement_commits_nothing(ledger, kwargs):
     _, new, fence = replacement(ledger)
     before = list(ledger.db.iterdump())
@@ -41,7 +64,7 @@ def test_original_rejects_wrong_digest(ledger):
     version = ready(ledger, [])
     fence = ledger.authorize(version, ledger.revision)
     with pytest.raises(Denied, match="digest"):
-        ledger.send(version, fence, checked_digest=A)
+        ledger.send(version, fence, host_checked_digest=A)
     assert ledger.releases() == []
     assert ledger.send(version, fence) == draw([])
 
@@ -53,7 +76,7 @@ def test_send_checks_and_clears_failure_atomically(ledger):
     assert ledger.accounting(A, fence.revision)["F"] == 1
     assert ledger.release_state(old) == ledger.release_state(new) == "not rebuilt"
     digest = sha256(draw([])).hexdigest()
-    assert ledger.send(new, fence, checked_digest=digest) == draw([])
+    assert ledger.send(new, fence, host_checked_digest=digest) == draw([])
     report = ledger.accounting(A, fence.revision)
     assert report["rows"][0]["release_check"] is True
     assert report["K"] == 1 and report["F"] == 0
@@ -72,7 +95,7 @@ def test_failed_evidence_write_restores_job_and_failure(ledger):
     """)
     before = list(ledger.db.iterdump())
     with pytest.raises(sqlite3.IntegrityError, match="evidence failed"):
-        ledger.send(new, fence, checked_digest=sha256(draw([])).hexdigest())
+        ledger.send(new, fence, host_checked_digest=sha256(draw([])).hexdigest())
     assert list(ledger.db.iterdump()) == before
 
 
@@ -82,7 +105,8 @@ def test_releases_in_send_order_across_reopen(ledger, tmp_path):
     initial = ledger.revision
     ledger.send(second, ledger.authorize(second, initial))
     later = ledger.grant(B)
-    ledger.send(first, ledger.authorize(first, later), checked_digest=sha256(draw([])).hexdigest())
+    fence = ledger.authorize(first, later)
+    ledger.send(first, fence, host_checked_digest=sha256(draw([])).hexdigest())
     end = datetime.now(UTC)
     with closing(Ledger(tmp_path / "work.sqlite")) as reader:
         evidence = reader.releases()
@@ -143,6 +167,6 @@ def test_recheck_staged_replacement_only(ledger):
         ledger.check_staged(new, "deliver", lambda _: b"other")
     digest = ledger.check_staged(new, "deliver", lambda data: data)
     assert digest == sha256(draw([])).hexdigest()
-    ledger.send(new, fence, checked_digest=digest)
+    ledger.send(new, fence, host_checked_digest=digest)
     with pytest.raises(Denied):
         ledger.check_staged(new, "sent", pytest.fail)
