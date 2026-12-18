@@ -9,7 +9,7 @@ use std::{
 use ureq::{
     Agent,
     http::Uri,
-    tls::{PemItem, RootCerts, TlsConfig, parse_pem},
+    tls::{Certificate, PemItem, RootCerts, TlsConfig, parse_pem},
 };
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -72,7 +72,8 @@ fn parse_args<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), Status> {
 struct Config {
     intake_base: String,
     picture_base: String,
-    ca_bundle: PathBuf,
+    picture_ca: PathBuf,
+    intake_ca: PathBuf,
     max_picture_bytes: u64,
     timeout_seconds: u32,
     expected_seccomp_filters: u32,
@@ -103,7 +104,7 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8], error: Status) -> Result
     serde_json::from_slice(bytes).map_err(|_| error)
 }
 
-fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> {
+fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<Vec<u8>, Status> {
     if !path.is_absolute() {
         return Err(ConfigUnsafe);
     }
@@ -113,7 +114,11 @@ fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> 
         .open(path)
         .map_err(|_| ConfigUnsafe)?;
     let meta = file.metadata().map_err(|_| ConfigUnsafe)?;
-    if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o022 != 0 || meta.len() > limit {
+    if !meta.is_file()
+        || !owners.contains(&meta.uid())
+        || meta.mode() & 0o022 != 0
+        || meta.len() > limit
+    {
         return Err(ConfigUnsafe);
     }
     let mut bytes = Vec::new();
@@ -127,10 +132,11 @@ fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> 
 }
 
 fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
-    let cfg: Config = object(&trusted_file(path, owner, JSON_LIMIT)?, ConfigUnsafe)?;
+    let cfg: Config = object(&trusted_file(path, &[owner], JSON_LIMIT)?, ConfigUnsafe)?;
     if !valid_base(&cfg.intake_base)
         || !valid_base(&cfg.picture_base)
-        || !cfg.ca_bundle.is_absolute()
+        || !cfg.picture_ca.is_absolute()
+        || !cfg.intake_ca.is_absolute()
         || !(1..=10 * 1024 * 1024).contains(&cfg.max_picture_bytes)
         || cfg.timeout_seconds == 0
     {
@@ -143,10 +149,35 @@ fn join(base: &str, path: &str) -> String {
     format!("{}{path}", base.trim_end_matches('/'))
 }
 
-fn agent(config: &Config, owner: u32) -> Result<Agent, Status> {
-    let pem = trusted_file(&config.ca_bundle, owner, 1024 * 1024)?;
+struct Clients {
+    intake: Agent,
+    picture: Agent,
+}
+
+fn clients(config: &Config, owner: u32) -> Result<Clients, Status> {
+    let intake = roots(&trusted_file(&config.intake_ca, &[owner], 1024 * 1024)?)?;
+    // OpenShell mounts the picture CA under the worker's uid.
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let pem = trusted_file(&config.picture_ca, &[0, uid], 64 * 1024)?;
+    // The PEM parser skips unrecognized sections and text outside PEM blocks.
+    const MARKER: &[u8] = b"PRIVATE KEY";
+    if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {
+        return Err(ConfigUnsafe);
+    }
+    let picture = roots(&pem)?;
+    if picture.len() != 1 {
+        return Err(ConfigUnsafe);
+    }
+    Ok(Clients {
+        intake: agent(config, intake),
+        picture: agent(config, picture),
+    })
+}
+
+fn roots(pem: &[u8]) -> Result<Vec<Certificate<'static>>, Status> {
     let mut roots = Vec::new();
-    for item in parse_pem(&pem) {
+    for item in parse_pem(pem) {
         let Ok(PemItem::Certificate(cert)) = item else {
             return Err(ConfigUnsafe);
         };
@@ -160,6 +191,10 @@ fn agent(config: &Config, owner: u32) -> Result<Agent, Status> {
     }) {
         return Err(ConfigUnsafe);
     }
+    Ok(roots)
+}
+
+fn agent(config: &Config, roots: Vec<Certificate<'static>>) -> Agent {
     #[expect(
         deprecated,
         reason = "The static musl build uses the pinned ring provider"
@@ -169,14 +204,14 @@ fn agent(config: &Config, owner: u32) -> Result<Agent, Status> {
         .unversioned_rustls_crypto_provider(provider.into())
         .root_certs(RootCerts::from(roots))
         .build();
-    Ok(Agent::config_builder()
+    Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
         .tls_config(tls)
         .build()
-        .into())
+        .into()
 }
 
 #[derive(Deserialize)]
@@ -339,12 +374,13 @@ fn sandbox_id() -> Result<String, Status> {
     Ok(name.to_owned())
 }
 
-fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status {
+fn make_card(clients: &Clients, config: &Config, job: &str, recipe: &str) -> Status {
     let Ok(sandbox) = sandbox_id() else {
         return SealFailed;
     };
     let url = join(&config.intake_base, &format!("/intake/{job}"));
-    let Ok(mut response) = client
+    let Ok(mut response) = clients
+        .intake
         .get(format!("{url}/plan"))
         .header("X-Sandbox-Id", &sandbox)
         .call()
@@ -368,11 +404,12 @@ fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status
     if !matches!(recipe, "globe-v1" | "foil-v1" | "post-v1") {
         plan.picture_path = None;
     }
-    let picture = match fetch_picture(client, config, &plan) {
+    let picture = match fetch_picture(&clients.picture, config, &plan) {
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
-    let result = client
+    let result = clients
+        .intake
         .post(url)
         .header("X-Sandbox-Id", &sandbox)
         .header("X-Recipe-Id", recipe)
@@ -433,10 +470,10 @@ fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Sta
     if filters != config.expected_seccomp_filters {
         return SealFailed;
     }
-    let Ok(client) = agent(&config, owner) else {
+    let Ok(clients) = clients(&config, owner) else {
         return ConfigUnsafe;
     };
-    make_card(&client, &config, job, recipe)
+    make_card(&clients, &config, job, recipe)
 }
 
 /// Called only after the binary seals its memory.

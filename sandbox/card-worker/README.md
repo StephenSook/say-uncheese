@@ -15,9 +15,8 @@ could start that binary with any arguments and environment it chose.
 A static Rust binary lets the policy grant access to one fixed program.
 It needs no script interpreter or shared libraries from the sandbox.
 The helper can supply only a job ID and a recipe ID. The worker gets both
-server addresses from a root-owned file. It uses HTTPS and trusts only
-the certificates in the root-owned `ca_bundle`. It ignores proxies and
-refuses redirects.
+server addresses from the root-owned `/etc/say-uncheese/worker.json`.
+It uses HTTPS, ignores proxies and refuses redirects.
 
 On Linux the worker sets `PR_SET_DUMPABLE` to zero before it checks the
 arguments. This blocks memory dumps and restricts access to its memory.
@@ -31,10 +30,31 @@ The worker writes no picture to disk. It refuses a picture without a
 its picture buffer with zeros. This is a best effort. The HTTP and TLS
 libraries may hold other copies.
 
+## TLS certificates
+
+The worker requires both paths in the settings file. Each HTTPS client
+uses only the certificates from its own file.
+
+| Setting | Used for | File in the sandbox |
+| --- | --- | --- |
+| `picture_ca` | Picture GET through OpenShell inspection | `/run/openshell-supervisor-ca/material/ca.crt` |
+| `intake_ca` | Plan GET and card POST directly to intake | `/etc/say-uncheese/intake-ca.crt` |
+
+Use absolute paths to regular files. The worker rejects symlinks and files
+that allow group or world writes. Root or the worker's effective user must
+own the picture file. It must contain exactly one PEM certificate, must
+fit in 64 KiB and must contain no `PRIVATE KEY` marker. The sandbox must
+protect the file contents and parent directory from changes by the helper.
+
+Set the intake route to `tls: skip` so TLS ends at intake. The intake file
+must have the same owner as the settings file and contain at least one
+usable PEM certificate. Its size limit is 1 MiB. Replace the old
+`ca_bundle` setting with both paths. The worker rejects unknown fields.
+
 ## Local checks
 
-Run `cargo test --offline` on a machine that permits loopback listeners.
-The HTTPS tests use temporary ports on `127.0.0.1`. Run
+Run `cargo test --offline` for the default build. The tests use connected
+Unix socket pairs to run TLS handshakes without binding ports. Run
 `cargo test --offline --all-features` to include plain HTTP tests.
 Keep `insecure-http-for-tests` off in the sandbox image. On systems without
 the Linux seal, the binary returns `SEAL_FAILED`. The flow tests call

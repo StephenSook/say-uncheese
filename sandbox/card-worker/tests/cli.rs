@@ -84,7 +84,8 @@ fn wrong_filter_count_fails_before_loading_ca() {
     let mut data: serde_json::Value =
         serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
     data["expected_seccomp_filters"] = (common::filters() + 1).into();
-    data["ca_bundle"] = "/missing-bundle".into();
+    data["intake_ca"] = "/missing-intake".into();
+    data["picture_ca"] = "/missing-picture".into();
     fs::write(&cfg.path, data.to_string()).unwrap();
     assert_eq!(run(&["abc", "foil-v1"], &cfg.path, cfg.uid), SealFailed);
 }

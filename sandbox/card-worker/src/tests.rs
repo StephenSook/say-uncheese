@@ -10,11 +10,19 @@ use ureq::{
     tls::RootCerts,
 };
 
+fn intercepted(client: Agent) -> Clients {
+    Clients {
+        intake: client.clone(),
+        picture: client,
+    }
+}
+
 fn config() -> Config {
     Config {
         intake_base: "https://intake.invalid".into(),
         picture_base: "https://picture.invalid/".into(),
-        ca_bundle: PathBuf::from("/etc/ssl/cert.pem"),
+        intake_ca: PathBuf::from("/etc/intake.pem"),
+        picture_ca: PathBuf::from("/etc/picture.pem"),
         max_picture_bytes: 4,
         timeout_seconds: 3,
         expected_seccomp_filters: common::filters(),
@@ -113,17 +121,19 @@ fn plan_fields_cannot_change_the_request() {
 fn only_configured_roots_no_proxy_or_redirects() {
     let file = settings();
     let mut cfg = load_config(&file.path, file.uid).unwrap();
-    let client = agent(&cfg, file.uid).unwrap();
-    assert_eq!(agent(&cfg, file.uid ^ 1).err(), Some(ConfigUnsafe));
-    let settings = client.config();
-    assert!(settings.proxy().is_none());
-    assert_eq!(settings.max_redirects(), 0);
-    assert!(!settings.http_status_as_error());
-    let tls = settings.tls_config();
-    assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if !certs.is_empty()));
-    assert!(tls.unversioned_rustls_crypto_provider().is_some());
-    cfg.ca_bundle = "Cargo.toml".into();
-    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    let pair = clients(&cfg, file.uid).unwrap();
+    assert_eq!(clients(&cfg, file.uid ^ 1).err(), Some(ConfigUnsafe));
+    for client in [pair.intake, pair.picture] {
+        let settings = client.config();
+        assert!(settings.proxy().is_none());
+        assert_eq!(settings.max_redirects(), 0);
+        assert!(!settings.http_status_as_error());
+        let tls = settings.tls_config();
+        assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if !certs.is_empty()));
+        assert!(tls.unversioned_rustls_crypto_provider().is_some());
+    }
+    cfg.intake_ca = "Cargo.toml".into();
+    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
@@ -256,12 +266,20 @@ fn in_memory_flow_never_posts_a_partial_body() {
             .middleware(intercept)
             .build()
             .into();
-        assert_eq!(make_card(&client, &config(), "abc", "foil-v1"), expected);
+        assert_eq!(
+            make_card(&intercepted(client), &config(), "abc", "foil-v1"),
+            expected
+        );
     }
 }
 
 #[path = "../tests/common/mod.rs"]
 mod common;
+#[cfg(feature = "insecure-http-for-tests")]
+mod flow;
+mod tls;
+mod transport;
+mod trust;
 
 #[test]
 fn load_only_valid_config() {
@@ -302,7 +320,7 @@ fn config_must_be_an_object() {
     let cfg = common::Settings::new("http://a", "http://b", 4);
     std::fs::write(
         &cfg.path,
-        br#"["https://a","https://b","/etc/ssl/cert.pem",4,3,0]"#,
+        br#"["https://a","https://b","/etc/picture.pem","/etc/intake.pem",4,3,0]"#,
     )
     .unwrap();
     assert_eq!(load_config(&cfg.path, cfg.uid).err(), Some(ConfigUnsafe));
@@ -321,6 +339,8 @@ fn worker_guide_explains_the_sandbox() {
     let guide = std::fs::read_to_string("README.md").unwrap();
     for term in [
         "SP03",
+        "picture_ca",
+        "intake_ca",
         "OpenShell 0.1.12",
         "1000",
         "no_new_privs",
@@ -339,15 +359,14 @@ fn worker_guide_explains_the_sandbox() {
 
 #[test]
 fn reject_bundle_without_a_usable_certificate() {
-    let file = common::Settings::new("http://a", "http://b", 1);
+    let file = settings();
+    let cfg = load_config(&file.path, file.uid).unwrap();
     fs::write(
-        &file.path,
+        &file.intake_ca,
         b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
     )
     .unwrap();
-    let mut cfg = config();
-    cfg.ca_bundle = file.path.clone();
-    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
@@ -388,7 +407,10 @@ fn intake_receives_kernel_hostname_on_both_requests() {
             .unwrap())
     };
     let client = Agent::config_builder().middleware(intercept).build().into();
-    assert_eq!(make_card(&client, &config(), "abc", "foil-v1"), CardReady);
+    assert_eq!(
+        make_card(&intercepted(client), &config(), "abc", "foil-v1"),
+        CardReady
+    );
 }
 
 #[test]
@@ -412,8 +434,9 @@ fn non_cards_do_not_request_a_picture() {
             .unwrap())
     };
     let client = Agent::config_builder().middleware(intercept).build().into();
+    let clients = intercepted(client);
     for recipe in ["envelope-v1", "tag-v1"] {
-        assert_eq!(make_card(&client, &config(), "abc", recipe), CardReady);
+        assert_eq!(make_card(&clients, &config(), "abc", recipe), CardReady);
     }
 }
 
@@ -451,7 +474,11 @@ fn config_requires_filter_count() {
 
 #[test]
 fn config_rejects_relative_ca_and_unknown_fields() {
-    for (key, value) in [("ca_bundle", "ca.pem"), ("unknown", "value")] {
+    for (key, value) in [
+        ("picture_ca", "ca.pem"),
+        ("intake_ca", "ca.pem"),
+        ("unknown", "value"),
+    ] {
         let cfg = settings();
         let mut data: serde_json::Value =
             serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
@@ -489,10 +516,10 @@ fn config_rejects_links_directories_fifos_and_oversize() {
 fn ca_rejects_symlinks() {
     let file = settings();
     let mut cfg = load_config(&file.path, file.uid).unwrap();
-    cfg.ca_bundle = file.path.with_extension("link");
-    std::os::unix::fs::symlink(&file.ca, &cfg.ca_bundle).unwrap();
-    let result = agent(&cfg, file.uid).err();
-    fs::remove_file(&cfg.ca_bundle).unwrap();
+    cfg.intake_ca = file.path.with_extension("link");
+    std::os::unix::fs::symlink(&file.intake_ca, &cfg.intake_ca).unwrap();
+    let result = clients(&cfg, file.uid).err();
+    fs::remove_file(&cfg.intake_ca).unwrap();
     assert_eq!(result, Some(ConfigUnsafe));
 }
 
@@ -501,18 +528,21 @@ fn ca_rejects_writable_files() {
     use std::os::unix::fs::PermissionsExt;
     let file = settings();
     let cfg = load_config(&file.path, file.uid).unwrap();
-    fs::set_permissions(&file.ca, fs::Permissions::from_mode(0o666)).unwrap();
-    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    fs::set_permissions(&file.intake_ca, fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
 fn ca_rejects_oversize() {
     let file = settings();
     let cfg = load_config(&file.path, file.uid).unwrap();
-    let mut pem = fs::read(&file.ca).unwrap();
-    pem.resize(1024 * 1024 + 1, b'\n');
-    fs::write(&file.ca, pem).unwrap();
-    assert_eq!(agent(&cfg, file.uid).err(), Some(ConfigUnsafe));
+    let mut pem = fs::read(&file.intake_ca).unwrap().repeat(2);
+    pem.resize(1024 * 1024, b'\n');
+    fs::write(&file.intake_ca, &pem).unwrap();
+    assert!(clients(&cfg, file.uid).is_ok());
+    pem.push(b'\n');
+    fs::write(&file.intake_ca, pem).unwrap();
+    assert_eq!(clients(&cfg, file.uid).err(), Some(ConfigUnsafe));
 }
 
 #[test]
