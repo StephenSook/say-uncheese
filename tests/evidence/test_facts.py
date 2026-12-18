@@ -26,7 +26,7 @@ SIZE = DONE["bytes_sent"] // DONE["requests"]
 OPEN = DONE | {"completed": DONE["completed"] - 1, "bytes_sent": DONE["bytes_sent"] - 2}
 SHORT = OPEN | {"closed_first": "client", "closed_client": 1, "bytes_sent": OPEN["bytes_sent"] + 1}
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
-TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH)
+TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH, prior_load_ms=0)
 CUT = dict(**TARGET, size=SIZE, before=OPEN, after=SHORT)
 FETCH = dict(**TARGET, path=PATH, before=DONE, after=DONE)
 
@@ -966,3 +966,79 @@ def test_unreadable_conflict_reason(tmp_path):
     records = attempt(tmp_path, LOAD, DENY)
     records[2]["unjoined_reason"] = 10**5000
     assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+# OpenShell logs the starting policy as loaded with its hash. The take-back pushes the
+# helper's policy without the picture grant, which can be byte-identical to that starting
+# policy, so the same hash appears twice (OS04 live run, 2026-12-18).
+INITIAL = (
+    "[1797582910.261] [sandbox] [OCSF ] [ocsf] CONFIG:LOADED [INFO] Acknowledged initial "
+    f"policy revision as loaded [version:1] [hash:{HASH}]"
+)
+INITIAL_MS = 1797582910261
+
+
+def test_the_same_hash_on_the_starting_load_is_ambiguous_without_a_bound(tmp_path):
+    result = facts.cut(attempt(tmp_path, INITIAL, LOAD, STALE), **CUT)
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "missing or ambiguous policy hash"
+
+
+def test_the_withdrawal_load_is_the_first_after_the_newest_load_seen_before_the_push(tmp_path):
+    (tmp_path / "before").mkdir()
+    prior = facts.latest_load_ms(attempt(tmp_path / "before", INITIAL), HELPER)
+    assert prior == INITIAL_MS
+    records = attempt(tmp_path, INITIAL, LOAD, STALE)
+    result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
+    assert result.status == "cut"
+    assert result.evidence["load"]["time_ms"] == LOAD_MS
+    fresh = attempt(tmp_path, INITIAL, LOAD, STALE, DENY)
+    assert facts.fetch(fresh, **(FETCH | {"prior_load_ms": prior})).status == "denied"
+
+
+def test_a_load_at_or_before_the_bound_is_never_the_withdrawal(tmp_path):
+    records = attempt(tmp_path, LOAD, STALE, DENY)
+    for prior in (LOAD_MS, LOAD_MS + 1):
+        result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
+        assert result.evidence["reason"] == "missing or ambiguous policy hash"
+        assert facts.fetch(records, **(FETCH | {"prior_load_ms": prior})).status == (
+            "could_not_check"
+        )
+
+
+def test_two_identical_loads_after_the_bound_prove_nothing(tmp_path):
+    again = at(LOAD, LOAD_MS + 5)
+    records = attempt(tmp_path, INITIAL, LOAD, again, at(STALE, LOAD_MS + 7), DENY)
+    params = {"prior_load_ms": INITIAL_MS}
+    assert facts.cut(records, **(CUT | params)).status == "not_cut"
+    assert facts.fetch(records, **(FETCH | params)).status == "could_not_check"
+
+
+def test_a_denial_under_a_later_policy_is_not_the_withdrawal_refusing(tmp_path):
+    # DENY is at 1797604645178 on the sandbox clock.
+    after_deny = at(OTHER_LOAD, 1797604646000)
+    assert facts.fetch(attempt(tmp_path, LOAD, DENY, after_deny), **FETCH).status == "denied"
+    before_deny = at(OTHER_LOAD, 1797604640000)
+    records = attempt(tmp_path, LOAD, before_deny, DENY)
+    result = facts.fetch(records, **FETCH)
+    assert result.status == "could_not_check" and "deny" not in result.evidence
+
+
+def test_the_newest_load_is_read_on_the_sandbox_clock(tmp_path):
+    assert facts.latest_load_ms(attempt(tmp_path, INITIAL, LOAD), HELPER) == LOAD_MS
+    assert facts.latest_load_ms(attempt(tmp_path, STALE), HELPER) is None
+    assert facts.latest_load_ms([None], HELPER) is None
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [None, True, 1.5, float("nan"), float("inf"), -1, "0", 2**63, 10**5000],
+    ids=["none", "bool", "float", "nan", "inf", "negative", "text", "int64-overflow", "huge"],
+)
+def test_an_invalid_bound_proves_nothing_before_any_record_is_read(prior):
+    for records in ([None], "not records"):
+        result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
+        assert result.evidence["reason"] == "invalid prior load time"
+        fetched = facts.fetch(records, **(FETCH | {"prior_load_ms": prior}))
+        assert fetched.status == "could_not_check"
+        assert fetched.evidence["reason"] == "invalid prior load time"
