@@ -491,3 +491,12 @@ def test_service_at_capacity(app):
     headers, error = call(app, "POST", ROOT, 503)
     assert error["error"] == "busy"
     assert int(headers["Retry-After"]) > 0
+
+
+def test_sender_raw_limit(app):
+    name = " " * 79 + "x"
+    base, auth = workshop(app, sender_name=name)
+    assert call(app, "GET", base + "/receipt", auth=auth)[1]["sender_name"] == name
+    body = json.dumps({"sender_name": name + " "}).encode()
+    assert call(app, "POST", ROOT, 400, body=body)[1]["error"] == "sender_name"
+    assert len(app.service.senders) == 1

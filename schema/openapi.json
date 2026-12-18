@@ -726,8 +726,9 @@
           "sender_name": {
             "type": "string",
             "minLength": 1,
-            "description": "Use printable text with 1 to 40 characters after trimming spaces. The receipt keeps the original spaces.",
-            "pattern": "^ *\\S(?:.{0,38}\\S)? *$"
+            "maxLength": 80,
+            "description": "Use up to 80 printable characters, with 1 to 40 after trimming spaces. The receipt keeps the original spaces.",
+            "pattern": "^(?=.{1,80}$) *\\S(?:.{0,38}\\S)? *$"
           }
         },
         "additionalProperties": false

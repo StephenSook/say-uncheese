@@ -76,3 +76,13 @@ def test_event_and_error_schema():
     assert event["properties"]["time"]["format"] == "date-time"
     assert event["properties"]["data"]["type"] == "object"
     assert set(schemas["Error"]["required"]) == {"error", "fix"}
+
+
+def test_sender_schema():
+    sender = contract()["components"]["schemas"]["Create"]["properties"]["sender_name"]
+    pattern = sender["pattern"]
+    assert re.fullmatch(pattern, " " * 40 + "x" * 40)
+    assert not re.fullmatch(pattern, " " * 41 + "x" * 40)
+    assert not re.fullmatch(pattern, "x" * 41)
+    assert not re.fullmatch(pattern, " ")
+    assert sender["maxLength"] == 80

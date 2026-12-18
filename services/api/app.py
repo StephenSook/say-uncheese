@@ -223,9 +223,15 @@ class ApiApp:
         fields = _fields(env, ("sender_name",))
         name = fields.get("sender_name")
         if "sender_name" in fields and (
-            not isinstance(name, str) or not name.isprintable() or not 1 <= len(name.strip()) <= 40
+            not isinstance(name, str)
+            or len(name) > 80
+            or not name.isprintable()
+            or not 1 <= len(name.strip()) <= 40
         ):
-            raise _BadRequest("sender_name", "Use a printable name of 1 to 40 characters.")
+            raise _BadRequest(
+                "sender_name",
+                "Use up to 80 printable characters, with 1 to 40 after trimming spaces.",
+            )
         workshop_id, token = self.sessions.open_workshop()
         self.service.create(workshop_id, name)
         return _json({"workshop_id": workshop_id, "token": token}, 201)
