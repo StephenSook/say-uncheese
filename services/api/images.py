@@ -3,14 +3,12 @@
 import struct
 import zlib
 from io import BytesIO
-from threading import Lock
 
 from PIL import Image
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PIXELS = 2048 * 2048
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_DECODE_LOCK = Lock()
 # Start column, start row, column step and row step for each Adam7 pass.
 _ADAM7 = (
     (0, 0, 8, 8),
@@ -106,15 +104,9 @@ def _inspect(data: bytes) -> None:
 def validate_png(data: bytes) -> bytes:
     """Raise ValueError with a public reason code for an invalid picture."""
     _inspect(data)
-    # Pillow's limit is process-wide. Serialize intake and restore the prior limit.
-    with _DECODE_LOCK:
-        previous = Image.MAX_IMAGE_PIXELS
-        try:
-            Image.MAX_IMAGE_PIXELS = MAX_PIXELS
-            with Image.open(BytesIO(data), formats=("PNG",)) as image:
-                image.load()
-        except Exception:
-            raise ValueError("decode") from None
-        finally:
-            Image.MAX_IMAGE_PIXELS = previous
+    try:
+        with Image.open(BytesIO(data), formats=("PNG",)) as image:
+            image.load()
+    except Exception:
+        raise ValueError("decode") from None
     return data

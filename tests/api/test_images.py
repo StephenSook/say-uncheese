@@ -42,7 +42,7 @@ def test_original_picture(mode):
     assert check(data) is data
 
 
-def test_at_pixel_limit_and_pillow_cap():
+def test_pixel_limit_before_pillow():
     out = BytesIO()
     Image.new("1", (2048, 2048)).save(out, format="PNG")
     caps = []
@@ -55,8 +55,9 @@ def test_at_pixel_limit_and_pillow_cap():
 
     with patch.object(Image, "open", observe):
         check(out.getvalue())
-    assert caps == [4194304]
-    assert Image.MAX_IMAGE_PIXELS == previous
+        with pytest.raises(ValueError, match="^dimensions$"):
+            check(SIGNATURE + header(2048, 2049) + PIXEL + END)
+    assert caps == [previous]
 
 
 def test_interlaced_and_split():
