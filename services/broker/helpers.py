@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -286,6 +287,10 @@ class HelperRunner:
     decide: Callable[[Any], Decision]
     turn_timeout: int = 600
     approve_interval: float = 1.0
+    # The gateway's copy of the sandbox log lags the sandbox by a moment. When a card came
+    # back, keep reading (bounded) until the picture's allow line has arrived.
+    log_settle: float = 20.0
+    log_poll: float = 1.0
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -321,6 +326,18 @@ class HelperRunner:
                 rows.append({"session_id": sid, "transcript_error": f"{type(exc).__name__}: {exc}"})
         attempt.save("transcript.jsonl", "".join(json.dumps(r, default=str) + "\n" for r in rows))
 
+    def settled_logs(self, sandbox: str, picture_path: str, wait: bool) -> tuple[str, dict]:
+        """Read the sandbox log, waiting up to log_settle for the picture's allow line."""
+        deadline = time.monotonic() + (self.log_settle if wait else 0.0)
+        reads = 0
+        while True:
+            logs = self.gateway.logs(sandbox)
+            reads += 1
+            allows = picture_allow_lines(logs, self.picture_host, picture_path)
+            if allows or time.monotonic() >= deadline:
+                return logs, {"waited": wait, "reads": reads, "allow_lines": len(allows)}
+            time.sleep(self.log_poll)
+
     def _ledger_digest(self, version: int, card: dict, errors: list[str]) -> bool:
         data = Path(card["path"]).read_bytes()
         if sha256(data).hexdigest() != card["card_sha256"]:
@@ -355,7 +372,9 @@ class HelperRunner:
         errors: list[str] = []
         cards = self.intake.cards(job.job_id)
         attempt.save("intake-cards.json", cards)
-        logs = self.gateway.logs(sandbox)
+        fetched = any(c.get("photo_sha256") for c in cards)
+        logs, settle = self.settled_logs(sandbox, job.picture_path, wait=fetched)
+        attempt.save("log-settle.json", settle)
         attempt.save("sandbox-logs.txt", logs)
         attempt.save("ocsf-events.json", self.gateway.supervisor_ocsf_events(sandbox))
         origin = self.counters(job.asset_id)

@@ -439,3 +439,59 @@ def test_watcher_and_runner_have_no_default_decider(tmp_path, ledger):
             picture_host=HOST,
             evidence_root=tmp_path,
         )
+
+
+class LaggingGateway(FakeGateway):
+    """The gateway's copy of the sandbox log catches up a few reads after the fetch."""
+
+    def __init__(self, log, ready_after):
+        super().__init__(log="")
+        self.full = log
+        self.ready_after = ready_after
+        self.reads = 0
+
+    def logs(self, name, n=2000):
+        self.reads += 1
+        return self.full if self.reads > self.ready_after else "x NET:OPEN pictures"
+
+
+def test_make_card_waits_for_the_picture_allow_line(tmp_path, ledger):
+    intake = FakeIntake(tmp_path)
+
+    def card_turn():
+        intake.store()
+        return reply("CARD_READY")
+
+    allow = f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1 [policy:p]"
+    gw = LaggingGateway(allow, ready_after=2)
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), intake, gateway=gw)
+    r.log_poll = 0.01
+    result = r.make_card(job(), stamp="S1")
+    assert result.picture_allow_lines == 1 and gw.reads == 3
+    assert allow in (Path(result.attempt) / "sandbox-logs.txt").read_text()
+    settle = json.loads((Path(result.attempt) / "log-settle.json").read_text())
+    assert settle["reads"] == 3 and settle["allow_lines"] == 1
+
+
+def test_make_card_stops_waiting_at_the_settle_deadline(tmp_path, ledger):
+    intake = FakeIntake(tmp_path)
+
+    def card_turn():
+        intake.store()
+        return reply("CARD_READY")
+
+    gw = LaggingGateway("never", ready_after=10**6)
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), intake, gateway=gw)
+    r.log_poll, r.log_settle = 0.01, 0.05
+    result = r.make_card(job(), stamp="S1")
+    assert result.picture_allow_lines == 0 and 2 <= gw.reads < 50
+
+
+def test_make_card_does_not_wait_when_no_card_arrived(tmp_path, ledger):
+    gw = LaggingGateway("never", ready_after=10**6)
+    r = runner(
+        tmp_path, ledger, FakeProfile(lambda: reply("NO_ACCESS")), FakeIntake(tmp_path), gateway=gw
+    )
+    r.log_poll, r.log_settle = 0.01, 5.0
+    result = r.make_card(job(), stamp="S1")
+    assert "the intake holds no card for this job" in result.errors and gw.reads == 1
