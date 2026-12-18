@@ -27,7 +27,8 @@ test("paper, ink and both typefaces come from the shared base", () => {
 });
 
 test("both bundled font licenses are present in full", () => {
-  const licenses = read("src/base/OFL.txt");
+  // Vite copies public/ into the built site as-is, so the licence ships beside the fonts.
+  const licenses = read("public/OFL.txt");
   for (const [name, pkg] of [
     ["Protest Riot", "@fontsource/protest-riot"],
     ["Shantell Sans Variable", "@fontsource-variable/shantell-sans"],
