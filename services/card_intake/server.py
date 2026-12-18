@@ -31,6 +31,7 @@ from services.renderer_py.render import (
 
 _JOB = re.compile(r"[a-z0-9][a-z0-9-]{2,62}")
 _HELPER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_SANDBOX = re.compile(r"[0-9a-f]{12}")
 _PICTURE = re.compile(r"/p/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
 
@@ -63,6 +64,7 @@ class _Job:
     helper_id: str
     picture_path: str | None
     recipes: frozenset[str]
+    sandbox_id: str
 
 
 class IntakeApp:
@@ -78,7 +80,12 @@ class IntakeApp:
         self.jobs: dict[str, _Job] = {}
 
     def register(
-        self, job_id: str, helper_id: str, picture_path: str | None, recipes: Iterable[str]
+        self,
+        job_id: str,
+        helper_id: str,
+        picture_path: str | None,
+        recipes: Iterable[str],
+        sandbox_id: str,
     ):
         if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
             raise ValueError("Invalid job_id.")
@@ -88,7 +95,9 @@ class IntakeApp:
             not isinstance(picture_path, str) or not _PICTURE.fullmatch(picture_path)
         ):
             raise ValueError("Invalid picture_path.")
-        job = _Job(helper_id, picture_path, frozenset(recipes))
+        if not isinstance(sandbox_id, str) or not _SANDBOX.fullmatch(sandbox_id):
+            raise ValueError("Invalid sandbox_id.")
+        job = _Job(helper_id, picture_path, frozenset(recipes), sandbox_id)
         if not job.recipes.issubset(TEMPLATES):
             raise ValueError("Use only approved recipe ids.")
         with self.lock:
@@ -226,7 +235,8 @@ class IntakeApp:
             return _error(start_response, "job_id", "Use a registered job id.")
         with self.lock:
             job = self.jobs.get(job_id)
-        if job is None:
+        sandbox = environ.get("HTTP_X_SANDBOX_ID", "")
+        if job is None or not sandbox.isascii() or not hmac.compare_digest(sandbox, job.sandbox_id):
             return _response(start_response, "404 Not Found")
         if plan:
             data = {"job_id": job_id, "helper_id": job.helper_id, "picture_path": job.picture_path}

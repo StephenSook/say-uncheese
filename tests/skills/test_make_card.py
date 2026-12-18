@@ -1,0 +1,141 @@
+"""Exercise the skill without a gateway or a worker installation."""
+
+import json
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from services.renderer_py.render import TEMPLATES
+
+SKILL = Path(__file__).resolve().parents[2] / "openclaw/skills/make-card"
+SCRIPT = SKILL / "make_card.py"
+ARGS = ["--job", "job-1", "--recipe", "foil-v1"]
+WORDS = {
+    "CARD_READY": 0,
+    "BAD_INPUT": 2,
+    "SEAL_FAILED": 3,
+    "CONFIG_UNSAFE": 4,
+    "NO_PLAN": 5,
+    "NO_ACCESS": 6,
+    "PICTURE_GONE": 7,
+    "CUT": 8,
+    "PICTURE_FAILED": 9,
+    "INTAKE_REFUSED": 10,
+    "INTAKE_FAILED": 11,
+}
+
+
+@pytest.fixture
+def main():
+    return runpy.run_path(str(SCRIPT))["main"]
+
+
+@pytest.mark.parametrize("option", ["--url", "--picture", "--path", "--host", "--other", "-x"])
+def test_reject_options_by_name(option):
+    result = subprocess.run(
+        [sys.executable, "-B", SCRIPT, *ARGS, option, "https://example.invalid"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert option in result.stderr
+    assert "--job" in result.stderr and "--recipe" in result.stderr
+    assert "example.invalid" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "field"),
+    [
+        ([], "--job"),
+        (ARGS[:2], "--recipe"),
+        (ARGS + ARGS[:2], "--job"),
+        (["--job", "--host=x", *ARGS[2:]], "--host"),
+        (["--job", "ab", *ARGS[2:]], "--job"),
+        (["--job", "a" * 64, *ARGS[2:]], "--job"),
+        (["--job", "A-b", *ARGS[2:]], "--job"),
+        (["--job", "-ab", *ARGS[2:]], "--job"),
+        (["--job", "job\n", *ARGS[2:]], "--job"),
+        ([*ARGS[:3], "foil-v2"], "--recipe"),
+        ([*ARGS[:3], "foil-v1; echo bad"], "--recipe"),
+    ],
+)
+def test_bad_input(main, capsys, monkeypatch, args, field):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("worker called"))
+    assert main(args) == 2
+    assert field in capsys.readouterr().err
+
+
+def test_command_text_stays_data(main, tmp_path, capsys):
+    marker = tmp_path / "unexpected"
+    assert main(["--job", f"job$(touch {marker})", *ARGS[2:]]) == 2
+    assert not marker.exists()
+    assert "touch" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("word", "code"), WORDS.items())
+def test_worker_argv_and_status(main, monkeypatch, tmp_path, capsys, word, code):
+    worker = tmp_path / "stub worker"
+    record = tmp_path / "args"
+    worker.write_text(
+        f"#!{sys.executable} -B\n"
+        "import json, sys, pathlib\n"
+        f"pathlib.Path({str(record)!r}).write_text(json.dumps(sys.argv))\n"
+        f"print({word!r})\n"
+        f"sys.exit({code})\n"
+    )
+    worker.chmod(0o700)
+    assert str(main.__globals__["WORKER"]) == "/usr/local/libexec/say-uncheese/card-worker"
+    monkeypatch.setitem(main.__globals__, "WORKER", str(worker))
+    assert main(ARGS) == code
+    assert json.loads(record.read_text()) == [str(worker), "job-1", "foil-v1"]
+    assert capsys.readouterr() == (word + "\n", "")
+
+
+@pytest.mark.parametrize("recipe", TEMPLATES)
+@pytest.mark.parametrize("job", ["0-a", "a" * 63])
+def test_missing_worker(main, monkeypatch, tmp_path, capsys, job, recipe):
+    monkeypatch.setitem(main.__globals__, "WORKER", str(tmp_path / "absent"))
+    assert main(["--recipe", recipe, "--job", job]) != 0
+    assert capsys.readouterr() == ("WORKER_MISSING\n", "")
+
+
+def test_skill_explains_results():
+    guide = (SKILL / "SKILL.md").read_text()
+    for word in [*WORDS, "WORKER_MISSING", "WORKER_FAILED", "openshell-request-access", *TEMPLATES]:
+        assert word in guide
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        PermissionError(),
+        OSError(),
+        subprocess.TimeoutExpired("worker", 120),
+        subprocess.CompletedProcess([], 0, ""),
+        subprocess.CompletedProcess([], 0, "  \n"),
+        subprocess.CompletedProcess([], -9, "CARD_READY\n"),
+    ],
+    ids=["permission", "os-error", "timeout", "empty", "blank", "signal"],
+)
+def test_worker_failed(main, monkeypatch, capsys, outcome):
+    def run(*args, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) != 0
+    assert capsys.readouterr() == ("WORKER_FAILED\n", "")
+
+
+def test_worker_timeout(main, monkeypatch):
+    def run(*args, **kwargs):
+        assert kwargs.get("timeout") == 120
+        return subprocess.CompletedProcess([], 0, "CARD_READY\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) == 0

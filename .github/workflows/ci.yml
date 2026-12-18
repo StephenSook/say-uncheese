@@ -92,6 +92,30 @@ jobs:
       - name: Exercise the rendered Caddyfile (downloads the pinned release and checks its SHA-256)
         run: python3 -I deploy/tests/caddy_behaviour.py
 
+  rust:
+    name: rust (card worker fmt, clippy, tests on Linux)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: sandbox/card-worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pinned toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.100.1
+          rustc --version
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Tests with the test-only HTTP feature (includes the Linux seal tests)
+        run: cargo test --locked --all-features
+      - name: Tests with production features
+        run: cargo test --locked
+
   pr-body:
     name: pr body (no "Generated with" lines)
     if: github.event_name == 'pull_request'
