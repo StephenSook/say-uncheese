@@ -1,0 +1,221 @@
+"""Take-back refuses new picture requests and leaves admitted downloads running.
+An OpenShell policy push cuts an open transfer, which can finish without the push.
+"""
+
+import hmac
+import json
+import math
+import os
+import re
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from socketserver import ThreadingMixIn
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+
+_ASSET = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+_HELPER = r"[A-Za-z0-9_-]{1,64}"
+_HELP = b"Set X-Helper-Id to 1-64 ASCII letters, digits, underscores or hyphens."
+
+
+def _headers(size, content_type):
+    return [
+        ("Cache-Control", "private, no-store"),
+        ("Content-Type", content_type),
+        ("Content-Length", str(size)),
+    ]
+
+
+def _response(start_response, status, data=b"", content_type="text/plain"):
+    start_response(status, _headers(len(data), content_type))
+    return [data] if data else []
+
+
+@dataclass
+class _Counts:
+    requests: int = 0
+    bytes_sent: int = 0
+    completed: int = 0
+    closed_first: str = "none"
+
+
+class _Download:
+    """Keep an immutable snapshot. Never check withdrawal after admission."""
+
+    def __init__(self, origin, data, counts):
+        self.origin = origin
+        self.data = data
+        self.counts = counts
+        self.offset = 0
+        counts.requests += 1
+        if not data:
+            counts.completed += 1
+
+    def _deliver(self, write):
+        if self.offset and self.origin.delay:
+            time.sleep(self.origin.delay)
+        chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
+        write(chunk)
+        self.offset += len(chunk)
+        with self.origin.lock:
+            self.counts.bytes_sent += len(chunk)
+            if self.offset == len(self.data):
+                self.counts.completed += 1
+
+    def write_to(self, write):
+        # wsgiref can fail on the last write. Count only writes that returned.
+        try:
+            while self.offset < len(self.data):
+                self._deliver(write)
+        except ConnectionError:
+            self.close()
+            raise
+        except Exception:
+            self.close("server")
+            raise
+
+    def close(self, reason="client"):
+        if self.offset < len(self.data):
+            with self.origin.lock:
+                if self.counts.closed_first == "none":
+                    self.counts.closed_first = reason
+        self.data = b""
+        self.offset = 0
+
+
+class Origin:
+    """Use one instance per origin. Counters live for the life of this process."""
+
+    def __init__(self, root, *, max_bytes=10 * 1024 * 1024, chunk_size=65536, delay=0.0):
+        if not isinstance(chunk_size, int) or chunk_size <= 0:
+            raise ValueError("Use a positive chunk_size in bytes.")
+        if delay < 0 or not math.isfinite(delay):
+            raise ValueError("Use a finite, nonnegative delay in seconds.")
+        self.directory = Path(root) / self.kind
+        self.max_bytes = max_bytes
+        self.chunk_size = chunk_size
+        self.delay = delay
+        self.lock = Lock()
+        self.counts = {}
+
+    def _path(self, asset_id):
+        # Hex keeps IDs distinct even on case-insensitive disks.
+        return self.directory / asset_id.encode().hex()
+
+    def put(self, asset_id: str, data: bytes):
+        """Place a new asset. A withdrawn ID cannot be reused."""
+        if not re.fullmatch(_ASSET, asset_id):
+            raise ValueError("Use a short filename for asset_id, starting with a letter or digit.")
+        if len(data) > self.max_bytes:
+            raise ValueError("Reduce the asset to max_bytes or fewer bytes.")
+        path = self._path(asset_id)
+        with self.lock:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            marker = path.with_suffix(".gone")
+            if marker.exists() or path.exists():
+                raise FileExistsError("Use a new asset_id.")
+            with NamedTemporaryFile(dir=self.directory, delete_on_close=False) as file:
+                if file.write(data) != len(data):
+                    raise OSError("Incomplete asset write.")
+                file.flush()
+                os.fsync(file.fileno())
+                file.close()
+                if marker.exists():
+                    raise FileExistsError("Use a new asset_id.")
+                os.link(file.name, path)
+
+    def _admin(self, environ, start_response, asset_id, action):
+        token = os.environ.get(self.token_env, "")
+        supplied = environ.get("HTTP_AUTHORIZATION", "")
+        if not token or not hmac.compare_digest(supplied.encode(), f"Bearer {token}".encode()):
+            return _response(start_response, "401 Unauthorized")
+        method = "GET" if action == "counters" else "POST"
+        if environ["REQUEST_METHOD"] != method:
+            return _response(start_response, "405 Method Not Allowed")
+        path = self._path(asset_id)
+        marker = path.with_suffix(".gone")
+        with self.lock:
+            if not marker.exists() and not path.is_file():
+                return _response(start_response, "404 Not Found")
+            if action == "counters":
+                helpers = self.counts.get(asset_id, {})
+                report = {
+                    "chunk_size": self.chunk_size,
+                    "delay": self.delay,
+                    "helpers": {key: asdict(row) for key, row in helpers.items()},
+                }
+                data = json.dumps(report).encode()
+                return _response(start_response, "200 OK", data, "application/json")
+            with marker.open("ab") as file:
+                os.fsync(file.fileno())
+            if action == "purge":
+                path.unlink(missing_ok=True)
+            directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return _response(start_response, "200 OK")
+
+    def __call__(self, environ, start_response):
+        method = environ["REQUEST_METHOD"]
+        path = environ["PATH_INFO"]
+        if method == "GET" and path == "/health":
+            return _response(start_response, "200 OK", b"ok")
+        admin = re.fullmatch(rf"/admin/({_ASSET})/([^/]+)", path)
+        if admin and admin[2] in self.actions:
+            return self._admin(environ, start_response, admin[1], admin[2])
+        match = re.fullmatch(rf"{self.prefix}({_ASSET})", path)
+        if not match:
+            return _response(start_response, "404 Not Found")
+        if method != "GET":
+            return _response(start_response, "405 Method Not Allowed")
+        helper = environ.get("HTTP_X_HELPER_ID", "")
+        token = os.environ.get(self.token_env, "")
+        if not re.fullmatch(_HELPER, helper) or hmac.compare_digest(
+            helper.encode(), token.encode()
+        ):
+            return _response(start_response, "400 Bad Request", _HELP)
+
+        asset_id = match[1]
+        source = self._path(asset_id)
+        with self.lock:
+            if source.with_suffix(".gone").exists():
+                return _response(start_response, "410 Gone")
+            try:
+                data = source.read_bytes()
+            except FileNotFoundError:
+                return _response(start_response, "404 Not Found")
+            helpers = self.counts.setdefault(asset_id, {})
+            stream = _Download(self, data, helpers.setdefault(helper, _Counts()))
+        write = start_response("200 OK", _headers(len(data), "application/octet-stream"))
+        stream.write_to(write)
+        return []
+
+    def serve(self, host, port):
+        with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:
+            server.serve_forever()
+
+
+class _ThreadedServer(ThreadingMixIn, WSGIServer):
+    pass
+
+
+class _QuietHandler(WSGIRequestHandler):
+    def log_message(self, format, *args):
+        # Request lines can contain credentials sent in the wrong place.
+        pass
+
+
+class PictureApp(Origin):
+    kind = "picture"
+    prefix = "/p/"
+    token_env = "PICTURE_ADMIN_TOKEN"
+    actions = {"counters", "takeback", "purge"}
+
+
+app = PictureApp(".run")
+put = app.put
+serve = app.serve
