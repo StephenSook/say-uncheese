@@ -1063,14 +1063,16 @@ def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
 def test_a_restore_right_after_the_purge_is_reported_superseded(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, log, _ = make(tmp_path, ledger, hs)
-    real = run.picture.purge
+    real = run._event
 
-    def purge_then_restore(origin_id):
-        real(origin_id)
-        (row,) = ledger.list_withdrawn()
-        ledger.restore(ASSET, row["withdrawal_revision"])
+    def restore_after_purge(name, **fields):
+        row = real(name, **fields)
+        if name == "picture.purged":  # the fence is released by now
+            (kept,) = ledger.list_withdrawn()
+            ledger.restore(ASSET, kept["withdrawal_revision"])
+        return row
 
-    run.picture.purge = purge_then_restore
+    run._event = restore_after_purge
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "superseded"
 
@@ -1110,7 +1112,7 @@ def test_the_purge_step_checks_the_order_as_if_it_had_happened(tmp_path, ledger)
     run.attempt_start = 0
     bound = run._snapshot(hs)
     with pytest.raises(tb.OrderError, match="three facts"):
-        run._purge(ORIGIN, bound)
+        run._purge(ORIGIN, bound, [RULE])
     assert ("origin.purge", ORIGIN) not in log
 
 
@@ -1160,3 +1162,138 @@ def test_a_repeat_checks_every_withdrawn_rule_live(tmp_path, ledger):
     assert again.changed
     (start,) = [e for e in again.events if e["event"] == "takeback.resumed"][-1:]
     assert start["reason"] == "helper-0: live policy still grants the picture"
+
+
+# --- Claude review round 4 on PR 21 -------------------------------------------------
+
+
+def test_a_one_shot_iterable_of_helpers_is_read_once(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    report = run.run(ASSET, ORIGIN, RULE, (h for h in hs))
+    assert report.status == "complete"
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert sorted(receipt["helpers"]) == ["helper-0", "helper-1"]
+    assert len(policies.pushes) == 2
+
+
+def test_two_helpers_in_one_sandbox_are_refused(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    same = [hs[0], rebind(hs[1], sandbox=hs[0].sandbox)]
+    run, log, _ = make(tmp_path, ledger, same)
+    with pytest.raises(ValueError, match="own sandbox"):
+        run.run(ASSET, ORIGIN, RULE, same)
+    assert log == []
+
+
+def test_a_hidden_start_row_still_holds_its_helpers(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[1].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    record = tmp_path / "takeback/events.jsonl"
+    lines = record.read_text().splitlines()
+    record.write_text(
+        "\n".join("{torn" if '"takeback.committed"' in x else x for x in lines) + "\n"
+    )
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):
+        run.run(ASSET, ORIGIN, RULE, hs[:1])
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_an_unreadable_bindings_record_stops_the_run(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    run.run(ASSET, ORIGIN, RULE, hs)
+    (kept,) = (tmp_path / "takeback/bindings").iterdir()
+    kept.write_text("{")
+    with pytest.raises(ValueError, match="cannot be read"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+
+
+def test_a_restore_cannot_land_while_the_bytes_are_deleted(tmp_path, ledger):
+    import sqlite3
+
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    seen = []
+    real = run.picture.purge
+
+    def purge(origin_id):
+        with closing(Ledger(tmp_path / "work.sqlite")) as other:
+            other.db.execute("PRAGMA busy_timeout=100")
+            (kept,) = other.list_withdrawn()
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.restore(ASSET, kept["withdrawal_revision"])
+            seen.append("refused")
+        real(origin_id)
+
+    run.picture.purge = purge
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    assert seen == ["refused"]
+
+
+def test_a_rule_added_during_the_run_holds_the_deletion(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Adding(FakeFacts):
+        def rebuild(self, helper):
+            ledger.take_back(ASSET, rule=dict(RULE, path="/p/drawing-2"))
+            return super().rebuild(helper)
+
+    run, log, _ = make(tmp_path, ledger, hs, facts=Adding([]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "takeback.rules_changed" in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_a_revision_that_only_looks_fresh_still_reads_the_record(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[1].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+
+    class Racing:
+        """Another caller's take-back landed between our revision read and our own call."""
+
+        revision = 0
+
+        def __getattr__(self, name):
+            return getattr(ledger, name)
+
+    late, _, _ = make(tmp_path, Racing(), hs, policies=policies)
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):
+        late.run(ASSET, ORIGIN, RULE, hs[:1])
+
+
+def test_the_row_after_a_torn_fragment_stays_readable(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.fail_push = RuntimeError("gateway went away")
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write('{"event":"takeback.comm')  # a crash mid-write, no newline
+    policies.fail_push = None
+    run.run(ASSET, ORIGIN, RULE, hs)
+    assert [e["event"] for e in saved(tmp_path)].count("takeback.resumed") == 1
+
+
+def test_a_fresh_looking_revision_keeps_the_earlier_attempts_in_the_report(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    first = run.run(ASSET, ORIGIN, RULE, hs)
+
+    class Racing:
+        revision = 0
+
+        def __getattr__(self, name):
+            return getattr(ledger, name)
+
+    late, _, _ = make(tmp_path, Racing(), hs, policies=policies)
+    again = late.run(ASSET, ORIGIN, RULE, hs)
+    assert again.events[: len(first.events)] == first.events

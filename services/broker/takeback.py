@@ -20,10 +20,16 @@ so no other caller can write between its steps.
    only while the guard is alive; otherwise it is `could_not_check`. A confirming fact
    with no evidence is recorded as unsupported and does not count toward `complete`.
 6. Quarantine is LP14b.
-7. Delete. Origin bytes are purged only while the ledger still holds this withdrawal and
-   after every helper, since its latest load in this attempt, had a clean readback and all
-   of its facts. A restore since the commit ends the run as `superseded`, with nothing
-   deleted. Sandboxes go at workshop end, under the same rule.
+7. Delete. Origin bytes are purged only after every helper, since its latest load in this
+   attempt, had a clean readback and all of its facts, and only while the ledger's writer
+   slot is held and it still holds exactly the rules this run checked: a restore (or a new rule)
+   cannot land between that check and the deletion. A restore since the commit ends the
+   run as `superseded`, with nothing deleted; a rule added mid-run ends it `incomplete`.
+   Sandboxes go at workshop end, under the same rule.
+
+Every helper (id and sandbox) an attempt names is also kept in a bindings file per
+withdrawal, replaced atomically before the attempt starts, so a torn or unreadable record
+line can never shrink the set a retry must cover.
 
 Every step appends one event to `events.jsonl`, naming its workshop, asset and withdrawal
 revision. The record can only save work, never stand in for the live state: a repeat is
@@ -90,6 +96,7 @@ KNOWN_EVENTS = {
     "takeback.repeat",
     "receipt.ready",
     "takeback.superseded",
+    "takeback.rules_changed",
 }
 # Fields every event row owns. Callers cannot set them; observation evidence is nested.
 RESERVED = frozenset({"event", "workshop", "asset", "revision", "time"})
@@ -397,13 +404,17 @@ class TakeBack:
             raise ValueError("Give every helper that may hold the grant.")
         if len(set(ids)) != len(ids):
             raise ValueError("Give each helper once.")
+        sandboxes = [h.sandbox for h in helpers]
+        if len(set(sandboxes)) != len(sandboxes):
+            raise ValueError("Give each helper its own sandbox.")
         return ids
 
     def _keep_policy(self, source: Path) -> tuple[Path, bytes]:
         """A private copy of a replacement policy, named by its content."""
         data = Path(source).read_bytes()
         folder = self.evidence / "policies" / hashlib.sha256(data).hexdigest()
-        target = folder / (Path(source).name or "policy.yaml")
+        name = Path(source).name
+        target = folder / (name if name not in ("", ".", "..") else "policy.yaml")
         if not target.is_file() or target.read_bytes() != data:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(dir=folder)
@@ -422,7 +433,7 @@ class TakeBack:
         """Fix the helpers for this run, so a caller changing its list or a policy file
         mid-run cannot change what is pushed, checked or written in the receipt."""
         bound = []
-        for h in list(helpers):
+        for h in helpers:
             policy, data = self._keep_policy(h.replacement_policy)
             print_ = _digest(h.helper_id.encode(), h.sandbox.encode(), data)
             bound.append(_Bound(h.helper_id, h.sandbox, policy, print_))
@@ -469,16 +480,60 @@ class TakeBack:
                 positions.append(i)
         return rows, positions, bad
 
+    def _bindings_file(self) -> Path:
+        key = _digest(
+            self.workshop_id.encode(), str(self.asset).encode(), str(self.revision).encode()
+        )
+        return self.evidence / "bindings" / f"{key[:32]}.json"
+
+    def _kept_bindings(self) -> set[tuple[str, str]]:
+        """The helpers every earlier attempt of this withdrawal named, from the bindings
+        file. A file that exists but cannot be read stops the run: it may hide a helper."""
+        path = self._bindings_file()
+        if not path.exists():
+            return set()
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            pairs = {(str(h), str(s)) for h, s in kept["bindings"]}
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise ValueError(
+                f"The bindings record {path.name} cannot be read. Check it before retrying."
+            ) from None
+        return pairs
+
+    def _keep_bindings(self, pairs: set[tuple[str, str]]) -> None:
+        path = self._bindings_file()
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        body = {
+            "workshop": self.workshop_id,
+            "asset": self.asset,
+            "revision": self.revision,
+            "bindings": sorted([h, s] for h, s in pairs),
+        }
+        fd, temporary = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(body, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
     def _required(self, binds: tuple[_Bound, ...]) -> None:
-        """A retry names every helper an earlier attempt of this withdrawal named."""
-        named: set[tuple[str, str]] = set()
+        """A retry names every helper an earlier attempt of this withdrawal named, then the
+        bindings file grows to hold this run's helpers too."""
+        named = self._kept_bindings()
         for e in self.events:
             if e.get("event") in STARTS and isinstance(e.get("bindings"), dict):
                 named |= {(str(k), str(v)) for k, v in e["bindings"].items()}
-        missing = named - {(b.helper_id, b.sandbox) for b in binds}
+        now = {(b.helper_id, b.sandbox) for b in binds}
+        missing = named - now
         if missing:
             listed = ", ".join(f"{h} in {s}" for h, s in sorted(missing))
             raise ValueError(f"This take-back already covers {listed}. Give every one again.")
+        self._keep_bindings(named | now)
 
     def _finished(self, binds: tuple[_Bound, ...], inputs: str) -> bool:
         """True only if the latest attempt ended in a complete receipt for these inputs,
@@ -536,10 +591,9 @@ class TakeBack:
         # Close the origin before reading or writing the record, so an unreadable or
         # unwritable record never leaves the picture served. Idempotent at the origin.
         self.picture.takeback(origin_id)
-        if fresh:
-            self.events, self.positions, self.bad = [], [], []
-        else:
-            self.events, self.positions, self.bad = self._saved(result.revision)
+        # Always read the record: two callers can both see a revision change, so `fresh`
+        # only names the start event and never skips the record.
+        self.events, self.positions, self.bad = self._saved(result.revision)
         return result, fresh
 
     def _cut(self, helper: _Bound, rules: list[dict]) -> bool:
@@ -576,18 +630,28 @@ class TakeBack:
         got.append(self._fact("rebuild", helper, self.facts.rebuild(binding)))
         return got
 
-    def _purge(self, origin_id: str, binds: tuple[_Bound, ...]) -> bool:
-        """Delete the origin bytes if this attempt's order allows it and the withdrawal is
-        still current. Returns False, deleting nothing, when it was restored."""
+    def _rules_now(self, rules: list[dict]) -> str:
+        """ "same", "restored" (the ledger holds no rule for this withdrawal) or "changed"."""
+        now = self._withdrawn()
+        if not now:
+            return "restored"
+        return "same" if now == rules else "changed"
+
+    def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
+        """Delete the origin bytes if this attempt's order allows it, while holding the
+        ledger's writer slot, and only while the ledger holds exactly `rules` for this withdrawal.
+        Returns "purged", or why nothing was deleted ("restored" or "changed")."""
         attempt = [*self.events[self.attempt_start :], {"event": "picture.purged"}]
         problems = order_problems(attempt, [b.helper_id for b in binds], finished=False)
         if problems:
             raise OrderError("; ".join(problems))
-        if not self._withdrawn():
-            return False
-        self.picture.purge(origin_id)
+        with self.ledger.holding_writes():
+            state = self._rules_now(rules)
+            if state != "same":
+                return state
+            self.picture.purge(origin_id)
         self._event("picture.purged", origin_id=origin_id)
-        return True
+        return "purged"
 
     def _steps(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]):
         if not rules:
@@ -596,9 +660,14 @@ class TakeBack:
         clean = [self._cut(b, rules) for b in binds]
         facts = [f for b in binds for f in self._gather(b)]
         names = [n if backed or n not in CONFIRMED else f"{n} (no evidence)" for n, backed in facts]
-        if (all(clean) and not self._purge(origin_id, binds)) or not self._withdrawn():
+        outcome = self._purge(origin_id, binds, rules) if all(clean) else "not_clean"
+        after = self._rules_now(rules)
+        if "restored" in (outcome, after):
             self._event("takeback.superseded")
             return "superseded", names
+        if "changed" in (outcome, after):
+            self._event("takeback.rules_changed")
+            return "incomplete", names
         complete = all(clean) and all(n in CONFIRMED and backed for n, backed in facts)
         return ("complete" if complete else "incomplete"), names
 
@@ -606,6 +675,7 @@ class TakeBack:
     def run(
         self, asset_id: str, origin_id: str, rule: dict, helpers: list[HelperBinding]
     ) -> Report:
+        helpers = list(helpers)  # read once: a one-shot iterable or a later change has no say
         ids = self._check_helpers(helpers)
         with self._locked():
             result, fresh = self._commit(asset_id, origin_id, rule)
@@ -614,7 +684,7 @@ class TakeBack:
             rules = self._withdrawn()
             inputs = inputs_print(origin_id, rules)
             reason = None
-            if not fresh and rules and self._finished(binds, inputs):
+            if rules and self._finished(binds, inputs):
                 reason = self._live_clean(binds, rules)
                 if reason is None:
                     row = self._event("takeback.repeat", helpers=sorted(ids), live="clean")
