@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import time
 from collections import Counter
 
@@ -56,6 +57,9 @@ def run_workshop(app, *, timeout=1500):
     receipt = get("/receipt")
     if result.get("status") != "complete":
         tail = [json.loads(line) for line in get("/events?wait=0")][before:]
+        # Teardown deletes the evidence of an incomplete take-back; keep a copy for diagnosis.
+        if diag := os.environ.get("SAY_UNCHEESE_LIVE_DIAG"):
+            shutil.copytree(app.service.config.evidence_root, diag, dirs_exist_ok=True)
         pytest.fail(json.dumps({"takeback": result, "receipt": receipt, "events": tail}, indent=1))
     assert receipt["state"] == "done" and receipt["takeback"] == "complete"
     assert receipt["K"] + receipt["F"] + receipt["pending"] + receipt["unverified"] == receipt["N"]
