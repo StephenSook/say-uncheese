@@ -13,9 +13,8 @@ class Route:
 
     def match(self, path: str) -> re.Match | None:
         pattern = re.escape(self.path)
-        for field in ("id", "card"):
-            slot = re.escape("{" + field + "}")
-            pattern = pattern.replace(slot, rf"(?P<{field}>[^/]+)")
+        pattern = pattern.replace(re.escape("{id}"), r"(?P<id>[A-Za-z0-9_-]{16,64})")
+        pattern = pattern.replace(re.escape("{card}"), r"(?P<card>[A-Za-z0-9_-]{1,64})")
         return re.fullmatch(pattern, path)
 
 

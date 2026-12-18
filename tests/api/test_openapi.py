@@ -86,3 +86,12 @@ def test_sender_schema():
     assert not re.fullmatch(pattern, "x" * 41)
     assert not re.fullmatch(pattern, " ")
     assert sender["maxLength"] == 80
+
+
+def test_path_schema():
+    paths = contract()["paths"]
+    for route in ROUTES:
+        for param in paths[route.path][route.method.lower()].get("parameters", []):
+            if param["in"] == "path":
+                low = 16 if param["name"] == "id" else 1
+                assert param["schema"]["pattern"] == rf"^[A-Za-z0-9_-]{{{low},64}}$"

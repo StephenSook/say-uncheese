@@ -302,11 +302,12 @@ def test_third_decode_busy(app):
     ],
 )
 def test_cors(app, origin):
+    base = ROOT + "/" + "x" * 16
     allowed = origin == ORIGIN
     headers, _ = call(
         app,
         "OPTIONS",
-        ROOT + "/x/grant",
+        base + "/grant",
         204 if allowed else 403,
         HTTP_ORIGIN=origin,
         HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
@@ -318,7 +319,7 @@ def test_cors(app, origin):
         assert headers["Access-Control-Allow-Headers"] == "Authorization, Content-Type"
     else:
         assert not any(k.startswith("Access-Control-") for k in headers)
-    for path, code in [("/health", 200), (ROOT + "/x/receipt", 401)]:
+    for path, code in [("/health", 200), (base + "/receipt", 401)]:
         headers, _ = call(app, "GET", path, code, HTTP_ORIGIN=origin)
         assert headers.get("Access-Control-Allow-Origin") == (ORIGIN if allowed else None)
 
@@ -500,3 +501,20 @@ def test_sender_raw_limit(app):
     body = json.dumps({"sender_name": name + " "}).encode()
     assert call(app, "POST", ROOT, 400, body=body)[1]["error"] == "sender_name"
     assert len(app.service.senders) == 1
+
+
+@pytest.mark.parametrize("bad", ["..", "%2e%2e", "x" * 16 + "\0", "a%2Fb", "a/b", "x" * 65])
+def test_bad_path_before_auth(app, bad):
+    with patch.object(app.sessions, "check", wraps=app.sessions.check) as check:
+        call(app, "GET", f"{ROOT}/{bad}/receipt", 404)
+        call(app, "GET", f"{ROOT}/{'x' * 16}/cards/{bad}", 404)
+        check.assert_not_called()
+
+
+def test_path_bounds(app):
+    call(app, "GET", f"{ROOT}/{'x' * 15}/receipt", 404)
+    for size in (16, 64):
+        path = f"{ROOT}/{'aZ_-' * (size // 4)}/cards/"
+        call(app, "GET", path + "0", 401)
+        call(app, "GET", path + "aZ_-" * 16, 401)
+        call(app, "GET", path, 404)
