@@ -13,6 +13,10 @@ test("scale pointer strokes to the backing store, clear and export a PNG", async
   }
   expect(ctx.lineTo).toHaveBeenCalledWith(200, 120);
   expect(ctx.stroke).toHaveBeenCalledTimes(2);
+  expect(canvas.tabIndex).toBe(0);
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+  canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true }));
+  expect(ctx.stroke).toHaveBeenCalledTimes(3);
   clear.click();
   expect(ctx.fillRect).toHaveBeenCalledTimes(2);
   canvas.toBlob = (cb, type) => cb(new Blob([], { type }));
