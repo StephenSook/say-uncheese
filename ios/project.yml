@@ -32,6 +32,19 @@ targets:
   SayUncheeseTests:
     type: bundle.unit-test
     platform: iOS
+    preBuildScripts:
+      - name: Check component words and motion
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          cd "$SRCROOT/.."
+          python3 -I -B scripts/check_words_parity.py
+        inputFiles:
+          - $(SRCROOT)/../scripts/check_words_parity.py
+          - $(SRCROOT)/SayUncheese
+          - $(SRCROOT)/gen_web_timing.py
+          - $(SRCROOT)/../design/tokens.json
+          - $(SRCROOT)/../web/src
     sources:
       - path: SayUncheeseTests
         excludes: [Fixtures]
@@ -50,4 +63,6 @@ schemes:
       targets:
         SayUncheese: all
     test:
+      environmentVariables:
+        UNCHEESE_SNAPSHOT_DIR: $(UNCHEESE_SNAPSHOT_DIR)
       targets: [SayUncheeseTests]

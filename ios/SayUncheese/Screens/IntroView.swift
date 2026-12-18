@@ -49,7 +49,7 @@ struct WindowDive<Portal: View, Main: View>: View {
                     .allowsHitTesting(!playing).accessibilityHidden(playing)
                 if playing {
                     Button(Words.loader.skip, action: finish)
-                        .frame(maxHeight: .infinity, alignment: .bottom).padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding()
                         .keyboardShortcut(.cancelAction)
                         .accessibilityAction(.escape, finish)
                         .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: finish))
@@ -89,7 +89,7 @@ struct IntroView: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "envelope.fill").accessibilityHidden(true)
-            Text("Say Uncheese").multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            Text(Words.native.title).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
             BoilMark(kind: .snowflake).frame(width: 48)
         }
         .font(.display)
@@ -118,7 +118,7 @@ struct CardDetail: View {
                 Text(card.id).font(.display).accessibilityAddTraits(.isHeader)
                 Image(uiImage: card.image).resizable().scaledToFit().accessibilityLabel(card.id)
                 Button(action: close) { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel("Close")
+                    .accessibilityLabel(Words.native.close)
                     .keyboardShortcut(.cancelAction)
             }
             .padding()

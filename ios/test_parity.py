@@ -1,0 +1,43 @@
+"""Exercise the parity guard with deliberate mistakes in memory."""
+
+import pytest
+
+from scripts.check_words_parity import APP, compare, screen_errors, timing_errors
+
+
+def test_changed_or_missing_words():
+    web = 'export const words = {\n  wall: {\n    cards: "Cards",\n  },\n} as const;'
+    native = 'enum Words {\n    enum wall {\n        static let cards = "Cards"\n    }\n}'
+    assert not compare(web, native)
+    assert compare(web, native.replace("Cards", "Changed"))
+    assert compare(web, native.replace("cards", "other"))
+
+
+@pytest.mark.parametrize("sample", ['Text("Oops")', 'Button("Oops")', '.accessibilityHint("Oops")'])
+def test_extra_copy(sample):
+    assert not screen_errors("Screen.swift", "Text(Words.wall.cards)")
+    assert screen_errors("Screen.swift", sample)
+
+
+@pytest.mark.parametrize(
+    ("component", "timing"),
+    [
+        ("Design/VerdictStamp", "Tokens.Duration.press"),
+        ("Design/Sticker", "Tokens.Duration.peelOff"),
+        ("Design/RebuildSweep", "Tokens.Duration.rebuildWave"),
+        ("Screens/CardWall", "Verdict.press(reduced)"),
+        ("Screens/ReceiptView", "Tokens.Duration.counterRoll"),
+        ("Screens/HoldButton", "Tokens.Duration.holdConfirm"),
+        ("Design/BoilMark", "Tokens.Duration.marksBoil"),
+        ("Screens/PostmarkLoader", "Tokens.Duration.counterRoll"),
+        ("Screens/IntroView", "Tokens.Duration.introDive"),
+        ("Design/SnowButton", "Tokens.Duration.fillRise"),
+        ("Design/PillBar", "Tokens.Duration.headerPill"),
+    ],
+)
+def test_typed_duration(component, timing):
+    path = APP / (component + ".swift")
+    source = path.read_text()
+    assert timing in source
+    assert not timing_errors(path.name, source)
+    assert timing_errors(path.name, source.replace(timing, "0.123", 1))

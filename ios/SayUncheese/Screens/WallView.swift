@@ -24,12 +24,12 @@ struct WallView: View {
                     ReceiptView(summary: receipt, retry: withdraw).disabled(sending)
                 }
                 if receiptFailed {
-                    Text("Could not load the receipt.")
+                    Text(Words.native.receiptFailed)
                     Button(Words.common.retry) { receiptRequest += 1 }
                 }
-                if sendFailed { Text("Could not withdraw. Try again.") }
+                if sendFailed { Text(Words.native.sendFailed) }
                 if failed {
-                    Text("Could not load cards.")
+                    Text(Words.native.wallFailed)
                     Button(Words.common.retry) { attempt += 1 }
                 } else if wall.tiles.isEmpty {
                     Text(Words.loader.loading)
@@ -144,11 +144,11 @@ private struct ApprovalSheet: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                Text("Allow \(request.helper) to use your drawing for this draft?")
+                Text(Words.native.approval(request.helper))
                     .font(.display).accessibilityAddTraits(.isHeader)
-                if failed { Text("Could not approve.") }
-                Button("Allow") { decide(true) }
-                Button("Don't allow") { decide(false) }
+                if failed { Text(Words.native.approvalFailed) }
+                Button(Words.native.allow) { decide(true) }
+                Button(Words.native.decline) { decide(false) }
             }
             .frame(maxWidth: .infinity)
             .padding(24)

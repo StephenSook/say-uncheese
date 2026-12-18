@@ -16,7 +16,7 @@ struct SayUncheeseApp: App {
                     if let baseURL {
                         WorkshopView(api: APIClient(baseURL: baseURL))
                     } else {
-                        Text("API address missing.")
+                        Text(Words.native.apiMissing)
                     }
                 }
                 .font(.script)

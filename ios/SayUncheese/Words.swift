@@ -64,4 +64,25 @@ enum Words {
         static let retry = "Try again"
         static let guide = "Counts do not add up"
     }
+
+    // App navigation, permissions and errors have no component keys on the web.
+    enum native {
+        static let apiMissing = "API address missing."
+        static let blank = "Blank"
+        static let drawing = "Drawing"
+        static let startFailed = "Could not start the workshop."
+        static let make = "Make cards"
+        static let doodle = "Use a doodle"
+        static let title = "Say Uncheese"
+        static let close = "Close"
+        static let receiptFailed = "Could not load the receipt."
+        static let sendFailed = "Could not withdraw. Try again."
+        static let wallFailed = "Could not load cards."
+        static let approvalFailed = "Could not approve."
+        static let allow = "Allow"
+        static let decline = "Don't allow"
+
+        static func approval(_ helper: String) -> String { "Allow \(helper) to use your drawing for this draft?" }
+        static func position(_ x: Int, _ y: Int) -> String { draw.position + " \(x), \(y). " + draw.guide }
+    }
 }

@@ -18,6 +18,12 @@ struct HoldButton: View {
     @FocusState private var focus: Control?
     @AccessibilityFocusState private var voice: Control?
 
+    init(asking: Bool = false, confirm: @escaping () -> Void) {
+        self.confirm = confirm
+        _hold = ViewState(initialValue: asking ? .asking : .idle)
+        _offered = ViewState(initialValue: asking ? .now : nil)
+    }
+
     var body: some View {
         VStack {
             TimelineView(.animation(paused: hold != .holding)) { _ in

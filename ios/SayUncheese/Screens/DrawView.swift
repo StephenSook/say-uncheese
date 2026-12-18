@@ -31,7 +31,7 @@ struct Drawing {
     }
 
     var hint: String {
-        Words.draw.position + " \(Int(position.x)), \(Int(position.y)). " + Words.draw.guide
+        Words.native.position(Int(position.x), Int(position.y))
     }
 
     func path(side: CGFloat) -> Path {
@@ -122,7 +122,7 @@ struct DrawView: View {
                     }
                     .accessibilityLabel(Words.draw.label)
                     .accessibilityHint(drawing.hint)
-                    .accessibilityValue(drawing.strokes.isEmpty ? "Blank" : "Drawing")
+                    .accessibilityValue(drawing.strokes.isEmpty ? Words.native.blank : Words.native.drawing)
                 }
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 440)
@@ -130,8 +130,8 @@ struct DrawView: View {
                     HStack { tools }
                     VStack { tools }
                 }
-                if failed { Text("Could not start the workshop.") }
-                Button(busy ? Words.loader.loading : failed ? Words.common.retry : "Make cards") {
+                if failed { Text(Words.native.startFailed) }
+                Button(busy ? Words.loader.loading : failed ? Words.common.retry : Words.native.make) {
                     busy = true
                     Task {
                         defer { busy = false }
@@ -150,6 +150,6 @@ struct DrawView: View {
 
     @ViewBuilder private var tools: some View {
         Button(Words.draw.clear) { active = false; drawing = Drawing() }
-        Button("Use a doodle") { active = false; drawing = .doodle }
+        Button(Words.native.doodle) { active = false; drawing = .doodle }
     }
 }
