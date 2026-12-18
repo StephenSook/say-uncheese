@@ -58,3 +58,26 @@ def test_reject_non_json_numbers():
 
     with pytest.raises(ValueError):
         build_chain([{"n": float("nan")}])
+
+
+@pytest.mark.parametrize(("field", "reason"), [("previous", "order"), ("hash", "changed")])
+def test_tampered_link(field, reason):
+    chain = make_chain()
+    chain[1][field] = "0" * 64
+    assert verify(chain) == (1, reason)
+
+
+def test_appended_record_with_stored_head():
+    chain = make_chain()
+    head = chain[-1]["hash"]
+    extended = build_chain([entry["record"] for entry in chain] + [{"n": 4}])
+    assert verify(extended) is None
+    assert verify(extended, head) == (len(extended), "order")
+
+
+@pytest.mark.parametrize(("index", "failure"), [(0, 0), (-1, 2)])
+def test_removed_edge_with_stored_head(index, failure):
+    chain = make_chain()
+    head = chain[-1]["hash"]
+    del chain[index]
+    assert verify(chain, head) == (failure, "order")
