@@ -84,6 +84,21 @@ def typescript(data):
     return "\n".join([*lines, ""])
 
 
+def swiftui(data):
+    lines = [f"// {HEADER}", "import SwiftUI", "", "enum Tokens {", "    enum Palette {"]
+    for name, color in members(data, "palette"):
+        r, g, b = bytes.fromhex(color["hex"][1:])
+        values = f"red: {r}/255, green: {g}/255, blue: {b}/255"
+        lines.append(f"        static let {name} = Color({values})")
+    lines.extend(["    }", "    enum TimingCurve {"])
+    for name, points in members(data, "curves"):
+        values = ", ".join(map(str, points))
+        lines.append(f"        static func {name}(_ duration: Double) -> Animation {{")
+        lines.append(f"            .timingCurve({values}, duration: duration)")
+        lines.append("        }")
+    return swift_durations(data, lines)
+
+
 def swift(data):
     lines = [f"// {HEADER}", "enum Tokens {", "    enum Color {"]
     for name, color in members(data, "palette"):
@@ -98,6 +113,10 @@ def swift(data):
         response, damping = spring(**params)
         values = f"response: {response:.3f}, dampingFraction: {damping:.3f}"
         lines.append(f"        static let {name} = ({values})")
+    return swift_durations(data, lines)
+
+
+def swift_durations(data, lines):
     for group, field in [("Duration", "ms"), ("ReducedDuration", "reduced")]:
         lines.extend(["    }", f"    enum {group} {{"])
         for name, time in members(data, "durations"):
@@ -173,6 +192,7 @@ def main():
             generated / "Tokens.swift": swift(data),
             generated / "Tokens.kt": kotlin(data),
             ROOT / "web/src/base/tokens.gen.ts": typescript(data),
+            ROOT / "ios/SayUncheese/Design/Tokens.swift": swiftui(data),
         }
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"design/tokens.json: {error}", file=sys.stderr)

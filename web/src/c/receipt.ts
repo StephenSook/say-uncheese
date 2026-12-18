@@ -1,4 +1,5 @@
-import type { Receipt } from "../api/client";
+import type { Api, Receipt } from "../api/client";
+import { createCardWall } from "./card-wall";
 import { durations } from "../base/tokens.gen";
 import { watchMotion } from "./motion";
 import { createStamp } from "./verdict-stamp";
@@ -8,15 +9,16 @@ import "./receipt.css";
 const labels = words.receipt;
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
-// Absent extra totals count as zero; present ones must be counts.
-const extra = (n: unknown) => (n === undefined ? 0 : n);
-
-function counters(panel: HTMLElement, receipt: Receipt) {
-  const { N, K, F } = receipt;
-  const pending = extra(receipt.pending), unverified = extra(receipt.unverified);
+function totals(receipt: Receipt) {
+  const { N, K, F, pending, unverified } = receipt;
   // The ledger's own invariant: every replacement is passed, failed, pending or unverified.
   if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified)
-    || K + F + pending + unverified !== N) {
+    || K + F + pending + unverified !== N) return;
+  return { N, K, F, pending, unverified };
+}
+
+function counters(panel: HTMLElement, receipt: Receipt, values: ReturnType<typeof totals>) {
+  if (!values) {
     const warning = document.createElement("p");
     warning.role = "alert";
     warning.textContent = words.common.guide;
@@ -24,6 +26,7 @@ function counters(panel: HTMLElement, receipt: Receipt) {
     return;
   }
 
+  const { N, K, F, pending, unverified } = values;
   const list = document.createElement("dl");
   const numbers: { el: HTMLElement; value: number }[] = [];
   // Zero pending, unverified, changed or unchecked is noise; zero U or D is the proof, so show it.
@@ -79,12 +82,16 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   panel.append(headline);
   const retry = document.createElement("button");
   const detail = document.createElement("p");
-  switch (receipt.takeback) {
+  const values = totals(receipt);
+  const settled = values && values.pending === 0 && values.unverified === 0;
+  const reportedDone = receipt.takeback === "complete" || receipt.takeback === "already_taken_back"
+    || receipt.takeback === "no_helpers";
+  if (receipt.takeback === "no_helpers") detail.textContent = labels.guide;
+  switch (!values || (reportedDone && !settled) ? "incomplete" : receipt.takeback) {
     case "complete":
     case "already_taken_back":
     case "no_helpers":
       headline.textContent = words.common.takenBack;
-      if (receipt.takeback === "no_helpers") detail.textContent = labels.guide;
       break;
     case "incomplete":
       headline.textContent = labels.incomplete;
@@ -105,7 +112,7 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
       detail.textContent = String(receipt.takeback ?? "");
   }
   if (detail.textContent) panel.append(detail);
-  const stop = counters(panel, receipt);
+  const stop = counters(panel, receipt, values);
   const list = document.createElement("ul");
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {
@@ -131,6 +138,100 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
       retry.onclick = null;
       for (const stamp of stamps) stamp.destroy();
       panel.remove();
+    },
+  };
+}
+
+// Both retry buttons belong to the same workshop and use the same event cursor.
+export function createTakebackWall(root: HTMLElement, api: Api) {
+  const wall = createCardWall(root, { onRetry });
+  const error = document.createElement("p");
+  error.role = "alert";
+  let receipt: ReturnType<typeof createReceipt> | undefined;
+  let last = 0;
+  let active: AbortController | undefined;
+  let destroyed = false;
+
+  function apply(event: Parameters<typeof wall.apply>[0]) {
+    if (destroyed || !Number.isSafeInteger(event.seq) || event.seq < 1) return;
+    last = Math.max(last, event.seq);
+    wall.apply(event);
+  }
+
+  function show(latest: Receipt) {
+    if (destroyed) return;
+    wall.reconcile(latest);
+    receipt?.destroy();
+    receipt = createReceipt(root, latest, { onRetry });
+  }
+
+  // The POST publishes its receipt before returning. Drain that attempt,
+  // including helper failures outside the generated event name list.
+  async function resume(signal: AbortSignal) {
+    const body = await api.events(last, signal);
+    const reader = body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read();
+        const lines = (buffer + decoder.decode(value, { stream: !done })).split("\n");
+        buffer = done ? "" : lines.pop()!;
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const item = JSON.parse(line);
+          if (!Number.isSafeInteger(item?.seq) || item.seq <= 0 || item.seq > last + 1 ||
+              typeof item.name !== "string" || typeof item.time !== "string") throw new Error();
+          if (item.seq <= last) continue;
+          if (!item.data || typeof item.data !== "object" || Array.isArray(item.data) ||
+              !Number.isFinite(Date.parse(item.time))) {
+            last = item.seq;
+            continue;
+          }
+          apply(item);
+          if (item.name === "receipt.ready" && typeof item.data.status === "string") return;
+        }
+        if (done) throw new Error();
+      }
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  }
+
+  async function onRetry() {
+    if (active || destroyed) return;
+    const controller = new AbortController();
+    active = controller;
+    error.remove();
+    try {
+      const current = await api.receipt();
+      if (destroyed) return;
+      if (current.state !== "ready" && current.state !== "failed") {
+        show(current);
+        return;
+      }
+      await api.takeBack();
+      if (destroyed) return;
+      await resume(controller.signal);
+      if (!destroyed) show(await api.receipt());
+    } catch {
+      if (!destroyed) {
+        error.textContent = words.wall.broken;
+        root.append(error);
+      }
+    } finally {
+      active = undefined;
+    }
+  }
+
+  return {
+    apply, show,
+    destroy() {
+      destroyed = true;
+      active?.abort();
+      error.remove();
+      wall.destroy();
+      receipt?.destroy();
     },
   };
 }

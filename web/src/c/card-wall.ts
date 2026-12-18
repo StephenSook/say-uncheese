@@ -1,3 +1,4 @@
+import type { Receipt } from "../api/client";
 import type { WorkshopEvent } from "../api/events";
 import { reducedMotion } from "./motion";
 import { createSweeper } from "./rebuild-sweep";
@@ -18,21 +19,64 @@ const facts = new Map<string, Verdict>([
 type Tile = {
   id: string; current: string; helper: string; template: string; picture: boolean;
   state: "queued" | "fetching" | "made" | "sent" | "rebuilt" | "not_rebuilt";
-  photo: boolean; stamps: Verdict[]; reason?: string;
+  photo: boolean; stamps: Verdict[]; reason?: string; failedVersion?: string;
 };
 
-export function wallState(events: readonly WallEvent[]) {
+function validID(id: unknown): id is string {
+  return typeof id === "string" && /^c[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id.slice(1)));
+}
+
+function reconcile(tiles: Tile[], receipt: Receipt, versions: Map<string, Tile>) {
+  if (!Array.isArray(receipt.cards)) return;
+  const states = new Map<string, string>();
+  for (const card of receipt.cards) {
+    const id = card?.card ?? card?.card_id;
+    if (!validID(id) || states.has(id) || typeof card.state !== "string") return;
+    states.set(id, card.state);
+  }
+  const rows = receipt.rows ?? [];
+  if (!Array.isArray(rows)) return;
+  const ids = new Set<number>();
+  const replacements = new Map<string, string>();
+  for (const row of rows) {
+    if (!row) return;
+    const { old_version_id: old, replacement_version_id: next } = row;
+    for (const id of [old, next]) {
+      if (!Number.isSafeInteger(id) || id <= 0 || ids.has(id)) return;
+      ids.add(id);
+    }
+    replacements.set("c" + old, "c" + next);
+  }
+  for (const tile of tiles) {
+    if (!tile.picture || tile.state === "sent") continue;
+    const next = replacements.get(tile.id) ?? tile.failedVersion;
+    if (!next || versions.has(next) || (states.get(next) ?? states.get(tile.id)) !== "rebuilt") continue;
+    tile.current = next;
+    tile.state = "rebuilt";
+    versions.set(next, tile);
+    delete tile.reason;
+    delete tile.failedVersion;
+  }
+}
+
+export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   const tiles: Tile[] = [];
   const versions = new Map<string, Tile>();
   const helpers = new Map<string, Map<string, Verdict>>();
   const none = new Set<string>();
-  let committed = false, last = 0;
+  let committed = false, finished = false, last = 0;
   for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (!Number.isSafeInteger(seq) || seq <= last) continue;
     last = seq;
     if (name === "takeback.committed") committed = true;
+    if (name === "receipt.ready") finished = true;
     const helper = data.helper;
     if (committed && typeof helper === "string" && helper) {
+      if (finished && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name))) {
+        helpers.clear();
+        none.clear();
+        finished = false;
+      }
       if (name === "card.none_unsent") none.add(helper);
       const fact = facts.get(name);
       if (fact) {
@@ -42,7 +86,7 @@ export function wallState(events: readonly WallEvent[]) {
       }
     }
     const id = data.card ?? data.card_id;
-    if (typeof id !== "string" || !id) continue;
+    if (!validID(id)) continue;
     if (name === "card.queued" && !versions.has(id)) {
       if (typeof helper !== "string" || !helper || typeof data.template !== "string" ||
           typeof data.picture !== "boolean") continue;
@@ -56,7 +100,7 @@ export function wallState(events: readonly WallEvent[]) {
     const rebuild = name === "card.rebuilt" || name === "card.not_rebuilt";
     const target = rebuild && typeof data.replaces === "string" ? data.replaces : name === "card.rebuilt" ? undefined : id;
     const tile = typeof target === "string" ? versions.get(target) : undefined;
-    if (!tile || tile.state === "sent") continue;
+    if (!tile || tile.state === "sent" || (rebuild && !tile.picture)) continue;
     if (name === "card.released") {
       tile.state = "sent";
       tile.current = id;
@@ -69,6 +113,7 @@ export function wallState(events: readonly WallEvent[]) {
         delete tile.reason;
       } else if (name === "card.not_rebuilt") {
         tile.state = "not_rebuilt";
+        if (!versions.has(id)) tile.failedVersion = id;
         if (typeof data.reason === "string") tile.reason = data.reason.replaceAll("_", " ");
       } else if (tile.state === "queued" || tile.state === "fetching") {
         if (name === "card.fetching") tile.state = "fetching";
@@ -79,6 +124,7 @@ export function wallState(events: readonly WallEvent[]) {
       }
     }
   }
+  if (receipt) reconcile(tiles, receipt, versions);
   for (const tile of tiles) {
     tile.stamps = [...new Set(helpers.get(tile.helper)?.values())];
     const { state } = tile;
@@ -105,7 +151,9 @@ function makeTile(model: Tile, onRetry: () => void) {
   const owner = document.createElement("small");
   owner.textContent = model.helper;
   item.append(face, owner, row);
+  let currentVersion = model.id;
   function swap(card: string) {
+    if (card !== currentVersion) return;
     item.dataset.card = card;
     version.textContent = card;
   }
@@ -113,6 +161,7 @@ function makeTile(model: Tile, onRetry: () => void) {
   return {
     item, tile: face, swap, hasStamp: true,
     show({ state, current, photo, id, stamps: next, reason: why }: Tile) {
+      currentVersion = current;
       item.dataset.state = state;
       stage.textContent = state === "queued" || state === "fetching" || state === "made"
         ? words.wall[state] : "";
@@ -164,16 +213,22 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
   const sweeper = createSweeper(id => views.get(id));
   const history: WallEvent[] = [];
   const seen = new Set<number>();
-  const announced = new Set<string>();
-  const empty = new Set<string>();
+  const announced = new Map<string, HTMLElement>();
+  const empty = new Map<string, HTMLElement>();
   let destroyed = false;
+  let receipt: Receipt | undefined;
 
   function apply(event: WallEvent) {
     // Keep every new sequence number, even a late one: wallState replays the history in order.
     if (destroyed || !Number.isSafeInteger(event.seq) || event.seq < 1 || seen.has(event.seq)) return;
     seen.add(event.seq);
     history.push(event);
-    const { tiles, noneUnsent } = wallState(history);
+    render(event);
+  }
+
+  function render(event?: WallEvent) {
+    const { tiles, noneUnsent } = wallState(history, receipt);
+    const current = new Set<string>();
     for (const tile of tiles) {
       let view = views.get(tile.id);
       if (!view) {
@@ -182,22 +237,35 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
         list.append(view.item);
       }
       view.show(tile);
+      if (receipt && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
         const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
+        current.add(key);
         if (announced.has(key)) continue;
-        announced.add(key);
         const message = document.createElement("div");
+        announced.set(key, message);
         message.textContent = words.stamp[kind];
         live.append(message);
       }
     }
+    for (const [key, message] of announced) {
+      if (current.has(key)) continue;
+      message.remove();
+      announced.delete(key);
+    }
+    for (const [helper, note] of empty) {
+      if (noneUnsent.includes(helper)) continue;
+      note.remove();
+      empty.delete(helper);
+    }
     for (const helper of noneUnsent) {
       if (empty.has(helper)) continue;
-      empty.add(helper);
       const note = document.createElement("li");
+      empty.set(helper, note);
       note.textContent = helper + " " + words.wall.none_unsent;
       list.append(note);
     }
+    if (!event) return;
     const { name, data } = event;
     const id = data.card ?? data.card_id;
     if (name === "card.released" && tiles.some(t => t.current === id && t.state === "sent") ||
@@ -207,6 +275,11 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
   }
   return {
     apply,
+    reconcile(latest: Receipt) {
+      if (destroyed) return;
+      receipt = latest;
+      render();
+    },
     destroy() {
       destroyed = true;
       sweeper.destroy();
