@@ -82,6 +82,16 @@ jobs:
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
 
+  caddy:
+    name: caddy (public origin routes, real Caddy against a recording upstream)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Exercise the rendered Caddyfile (downloads the pinned release and checks its SHA-256)
+        run: python3 -I deploy/tests/caddy_behaviour.py
+
   pr-body:
     name: pr body (no "Generated with" lines)
     if: github.event_name == 'pull_request'
