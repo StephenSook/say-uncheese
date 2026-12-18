@@ -15,7 +15,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { Shell(workshop) }
+        setContent {
+            CompositionLocalProvider(LocalReducedMotion provides reducedMotion()) { Shell(workshop) }
+        }
     }
 }
 
@@ -34,7 +36,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             BackHandler { if (!model.busy) model.closeReceipt() }
             ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt)
         }
-        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card) {
+        else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall) {
             if (!model.busy) {
                 when {
                     model.canReadReceipt -> Action("View receipt", onClick = model::showReceipt)

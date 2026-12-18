@@ -35,3 +35,7 @@ class StickerTimingTest {
 class RebuildSweepTimingTest {
     @Test fun timings() = checkTiming("RebuildSweep", "D.rebuildWave:4 D.rebuildHold:2 D.rebuildReveal:3 D.rebuildStagger easeWipe easeExit")
 }
+
+class WallScreenTimingTest {
+    @Test fun timings() = checkTiming("WallScreen", "rebuildFrame reducedMotion Sticker( Stamp(")
+}

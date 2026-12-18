@@ -82,6 +82,13 @@ class WorkshopModel : ViewModel() {
 
     fun showReceipt() = action { readReceipt() }
 
+    fun retryWall() = action {
+        val current = wall ?: return@action
+        if (!current.committed || current.tiles.values.none { it.word == Words.stamp.not_rebuilt }) return@action
+        api.takeback(checkNotNull(session))
+        readReceipt()
+    }
+
     fun retry() = action {
         if (receipt?.takeback != "incomplete") return@action
         api.takeback(checkNotNull(session))
