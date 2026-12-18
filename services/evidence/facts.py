@@ -129,6 +129,12 @@ def _stale(row):
     )
 
 
+def _valid_bytes(row, size):
+    complete = row["completed"] * size
+    unfinished = row["requests"] - row["completed"]
+    return complete <= row["bytes_sent"] <= complete + unfinished * (size - 1)
+
+
 def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     """Require a policy closure and a short transfer at the origin."""
     evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
@@ -162,10 +168,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         type(size) is not int
         or size <= 0
         or before["requests"] != after["requests"]
-        or any(
-            not r["completed"] * size <= r["bytes_sent"] <= r["requests"] * size
-            for r in (before, after)
-        )
+        or not _valid_bytes(before, size)
+        or not _valid_bytes(after, size)
     ):
         reason = "inconsistent size or counters"
     elif open_before > 1:
@@ -195,8 +199,6 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         reason = "the origin closed a download"
     elif client != 1:
         reason = "a download is still open"
-    elif after["bytes_sent"] >= after["requests"] * size:
-        reason = "the origin sent all bytes"
     else:
         return Fact("cut", evidence)
     return Fact("not_cut", evidence | {"reason": reason})

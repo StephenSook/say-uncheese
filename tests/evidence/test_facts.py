@@ -763,3 +763,26 @@ def test_exactly_one_deduplicated_closure(tmp_path, offset, status):
     assert result.status == status
     if status == "not_cut":
         assert result.evidence["reason"]
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_byte_bounds_for_two_short_downloads(tmp_path, side):
+    before = OPEN | {"requests": 2, "completed": 0, "bytes_sent": 0}
+    after = before | {"bytes_sent": 199, "closed_first": "client", "closed_client": 2}
+    if side == "before":
+        before["bytes_sent"] = 199
+        after.update(completed=1, closed_client=1)
+    result = facts.cut(
+        attempt(tmp_path, LOAD, STALE), **(CUT | dict(size=100, before=before, after=after))
+    )
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "inconsistent size or counters"
+
+
+@pytest.mark.parametrize("sent,valid", [(99, False), (100, True), (298, True), (299, False)])
+def test_idle_byte_boundaries(tmp_path, sent, valid):
+    row = SHORT | dict(requests=3, completed=1, closed_client=2, bytes_sent=sent)
+    result = facts.cut(attempt(tmp_path, LOAD), **(CUT | dict(size=100, before=row, after=row)))
+    assert result.status == ("none_open" if valid else "not_cut")
+    if not valid:
+        assert result.evidence["reason"] == "inconsistent size or counters"
