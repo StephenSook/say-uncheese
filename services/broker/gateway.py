@@ -69,6 +69,11 @@ _CHILD_SETTINGS = {
     "LC_NAME",
     "LC_PAPER",
     "LC_TELEPHONE",
+    "DOCKER_CONTEXT",
+    "DOCKER_HOST",
+    "DOCKER_TLS_VERIFY",
+    "DOCKER_CERT_PATH",
+    "DOCKER_API_VERSION",
     "OPENSHELL_PREFIX",
     "OPENCLAW_BIN",
     "SAY_UNCHEESE_OPENCLAW_EXTENSIONS",
@@ -79,9 +84,7 @@ def child_env() -> dict[str, str]:
     """Inherit only runtime settings. The gateway supplies its own home and TLS paths."""
     private = os.environ.get("SAY_UNCHEESE_PICTURE_TOKEN_ENV")
     return {
-        name: os.environ[name]
-        for name in os.environ
-        if name != private and (name in _CHILD_SETTINGS or name.startswith("DOCKER_"))
+        name: os.environ[name] for name in os.environ if name != private and name in _CHILD_SETTINGS
     }
 
 

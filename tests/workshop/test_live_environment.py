@@ -627,6 +627,8 @@ def test_child_environment_is_allowlisted(monkeypatch, tmp_path, child):
     monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
     monkeypatch.setenv("LC_PRIVATE", "present")
     monkeypatch.setenv("DOCKER_CONTEXT", "test")
+    monkeypatch.setenv("DOCKER_PASSWORD", "synthetic")
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", "synthetic")
     monkeypatch.setenv("LC_TIME", "C")
     monkeypatch.setenv("OPENCLAW_BIN", str(tmp_path / "openclaw"))
     monkeypatch.setenv("OPENSHELL_GATEWAY", "unrelated")
@@ -659,6 +661,8 @@ def test_child_environment_is_allowlisted(monkeypatch, tmp_path, child):
         forbidden = {
             "SOME_DEPLOY_SECRET",
             "LC_PRIVATE",
+            "DOCKER_PASSWORD",
+            "DOCKER_AUTH_CONFIG",
             "PRIVATE_ADMIN",
             "SAY_UNCHEESE_SESSION_KEY",
             "OPENSHELL_GATEWAY",
