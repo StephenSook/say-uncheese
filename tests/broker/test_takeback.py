@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -282,3 +283,70 @@ def test_an_endpoint_the_matcher_cannot_inspect_counts_as_still_granted():
     policy.network_policies["odd"].CopyFrom(odd)
     assert tb.still_granted(policy, RULE) == ["odd"]
     assert tb.still_granted(sb.SandboxPolicy(version=2), RULE) == []
+
+
+# The two lines `openshell policy set --wait` printed in the SP02 spike
+# (research/bringup/two-policies/policy-set-a.txt).
+SET_OUTPUT = (
+    "\u2713 Policy version 2 submitted (hash: edceea09edc6)\n"
+    "\u2713 Policy version 2 loaded (active version: 2)\n"
+)
+
+
+class FakeGateway:
+    def __init__(self, stdout, version=3):
+        self.stdout, self.calls, self.requests = stdout, [], []
+        self.version = version
+
+    def run(self, *args, timeout=120.0, **kw):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 0, self.stdout, "")
+
+    def channel(self):
+        gateway = self
+
+        class Channel:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def unary_unary(self, path, request_serializer=None, response_deserializer=None, **kw):
+                def call(request, timeout=None, **kw):
+                    gateway.requests.append((path, request))
+                    reply = sb.GetSandboxConfigResponse(version=gateway.version)
+                    reply.policy.network_policies["picture"].CopyFrom(picture_rule())
+                    return reply
+
+                return call
+
+            def unary_stream(self, *a, **kw):
+                return lambda *a, **kw: iter(())
+
+            stream_unary = stream_stream = unary_stream
+
+        return Channel()
+
+
+def test_push_returns_the_loaded_version(tmp_path):
+    gw = FakeGateway(SET_OUTPUT)
+    assert tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml") == 2
+    assert gw.calls == [
+        ("policy", "set", "sb-0", "--policy", str(tmp_path / "p.yaml"), "--yes", "--wait")
+    ]
+
+
+def test_push_without_a_loaded_line_is_an_error(tmp_path):
+    gw = FakeGateway("\u2713 Policy version 2 submitted (hash: edceea09edc6)\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
+
+
+def test_effective_reads_the_version_and_policy_of_the_named_sandbox():
+    gw = FakeGateway(SET_OUTPUT, version=4)
+    version, policy = tb.GatewayPolicies(gw, workspace="w1").effective("sb-0")
+    assert version == 4 and tb.still_granted(policy, RULE) == ["picture"]
+    ((path, request),) = gw.requests
+    assert path.endswith("/GetSandboxConfig")
+    assert (request.name, request.workspace_scope.workspace) == ("sb-0", "w1")

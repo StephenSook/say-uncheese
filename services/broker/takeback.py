@@ -21,6 +21,8 @@ events, so the receipt and the tests read the same record.
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -278,3 +280,35 @@ def still_granted(policy, rule: dict) -> list[str]:
                 names.append(name)
                 break
     return sorted(names)
+
+
+class GatewayPolicies:
+    """Push and read back helper policies through a running gateway."""
+
+    def __init__(self, gateway, workspace: str = "default"):
+        self.gateway = gateway
+        self.workspace = workspace
+
+    def push(self, sandbox: str, policy_path: Path) -> int:
+        out = self.gateway.run(
+            "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
+            timeout=120.0,
+        )  # fmt: skip
+        loaded = re.search(r"Policy version (\d+) loaded", out.stdout + out.stderr)
+        if not loaded:
+            raise subprocess.CalledProcessError(
+                out.returncode, "openshell policy set", "no 'loaded' confirmation"
+            )
+        return int(loaded[1])
+
+    def effective(self, sandbox: str):
+        from services.guard.gen import datamodel_pb2 as dm
+        from services.guard.gen import openshell_pb2_grpc as rpc
+        from services.guard.gen import sandbox_pb2 as sb
+
+        query = sb.GetSandboxConfigRequest(
+            name=sandbox, workspace_scope=dm.WorkspaceSelector(workspace=self.workspace)
+        )
+        with self.gateway.channel() as channel:
+            got = rpc.OpenShellStub(channel).GetSandboxConfig(query, timeout=20)
+        return got.version, got.policy
