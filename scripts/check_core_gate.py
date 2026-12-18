@@ -20,8 +20,14 @@ from pathlib import Path
 GATED = ("web/src/c/", "web/src/base/", "design/", "art/", "ios/", "android/", "crates/")
 GATE = Path("evidence/core-scene/GATE.json")
 VERIFIER = Path("eval/core_scene.py")
-GATE_FILES = {"scripts/core_gate.sh", "scripts/check_core_gate.py", str(VERIFIER)}
-GATE_DIRS = ("evidence/core-scene/", ".github/workflows/")
+# ci.yml runs this gate. Platform workflows (ios.yml, android.yml) ship with their own code.
+GATE_FILES = {
+    "scripts/core_gate.sh",
+    "scripts/check_core_gate.py",
+    str(VERIFIER),
+    ".github/workflows/ci.yml",
+}
+GATE_DIRS = ("evidence/core-scene/",)
 
 
 def gated(paths: list[str]) -> list[str]:

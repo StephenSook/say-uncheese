@@ -88,13 +88,23 @@ def test_separation_even_after_pass(repo):
         WRAPPER: Path(WRAPPER).read_text() + "\n",
         VERIFY: PROOF[VERIFY] + "\n",
         FACT + ".extra": "changed",
-        ".github/workflows/example.yml": "",
+        ".github/workflows/ci.yml": "",
         "ios/x": "",
     }
     revision(repo, changes, "HEAD")
     code, output = run(repo)
     assert code == 1, output
     assert all(path in output for path in changes), output
+
+
+def test_platform_workflow_ships_with_its_code(repo):
+    # Only ci.yml runs the gate. A platform's own workflow belongs with that platform's code.
+    base = revision(repo, {GATE: PASS}, "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    revision(repo, {".github/workflows/ios.yml": "", "ios/x": ""}, "HEAD")
+    code, output = run(repo)
+    assert code == 0, output
+    assert "1 gated" in output
 
 
 @pytest.mark.parametrize("path", [CHECKER, GATE, FACT, VERIFY])
