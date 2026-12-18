@@ -29,7 +29,8 @@ The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 
 After take-back, the receipt adds the ledger counts and rows, a `cards` list
 with each version's `card` and `state`, and the broker's `takeback` status.
-Check that status even when you receive `receipt.ready`. A receipt can be incomplete.
+`receipt.ready` gives the same status. Only `complete` and `already_taken_back`
+confirm completion. Show `incomplete` or `superseded` as reported.
 
 `/status.json` reports `workshops_open`. `/numbers.json` also reports
 `cards_made` and `takebacks_completed` since process start. Only picture cards
@@ -66,12 +67,17 @@ Read one JSON object per line from `GET /v1/workshops/{id}/events`. Use
 | `policy.loaded` | `{helper: ID}` |
 | `download.cut` | `{helper: ID}` |
 | `download.none_open` | `{helper: ID}` |
+| `download.not_cut` | `{helper: ID}` |
+| `fetch.not_denied` | `{helper: ID}` |
+| `fetch.could_not_check` | `{helper: ID}` |
+| `regrant.allowed` | `{helper: ID}` |
+| `regrant.could_not_check` | `{helper: ID}` |
 | `fetch.denied` | `{helper: ID}` |
 | `regrant.refused` | `{helper: ID}` |
 | `card.rebuilt` | `{card: ID, replaces: ID}` |
 | `card.not_rebuilt` | `{card: ID, reason: string}` |
 | `card.none_unsent` | `{helper: ID}` |
-| `receipt.ready` | `{}` |
+| `receipt.ready` | `{status: string}` |
 
 Card IDs are `c` followed by the ledger version number. Helpers are
 `helper-1`, `helper-2` and `helper-3`. The request names one draft.

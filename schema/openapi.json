@@ -1147,10 +1147,15 @@
               "card.released",
               "download.cut",
               "download.none_open",
+              "download.not_cut",
+              "fetch.could_not_check",
               "fetch.denied",
+              "fetch.not_denied",
               "grant.loaded",
               "policy.loaded",
               "receipt.ready",
+              "regrant.allowed",
+              "regrant.could_not_check",
               "regrant.refused",
               "takeback.committed",
               "workshop.ready"
@@ -1171,7 +1176,67 @@
           "time",
           "data"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "name": {
+              "const": "receipt.ready"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "complete",
+                    "incomplete",
+                    "superseded",
+                    "already_taken_back"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "else": {
+          "if": {
+            "properties": {
+              "name": {
+                "enum": [
+                  "download.not_cut",
+                  "fetch.not_denied",
+                  "fetch.could_not_check",
+                  "regrant.allowed",
+                  "regrant.could_not_check"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "helper": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "helper"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
       },
       "Error": {
         "type": "object",

@@ -135,6 +135,7 @@ def test_full_workshop(service, env, tmp_path):
     assert names.count("card.queued") == 8
     assert names.count("card.rebuilt") == 5
     assert names.count("receipt.ready") == 1
+    assert events[-1]["data"] == {"status": "complete"}
     assert names[0] == "workshop.ready" and names[-1] == "receipt.ready"
     assert "download.cut" not in names and "download.none_open" in names
     queued = {row["data"]["card"]: row["data"] for row in events if row["name"] == "card.queued"}
@@ -532,3 +533,45 @@ def test_slow_worker_does_not_strand_cleanup(tmp_path, env, caplog):
             finally:
                 finish.set()
         assert env.stopped.wait(2)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "download.not_cut",
+        "fetch.not_denied",
+        "fetch.could_not_check",
+        "regrant.allowed",
+        "regrant.could_not_check",
+    ],
+)
+def test_negative_facts(service, env, name):
+    env.events.extend(
+        [
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": name, "helper": HELPERS[1], "evidence": {"detail": "private"}},
+        ]
+    )
+    env.status = "incomplete"
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == name] == [{"helper": HELPERS[1]}]
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded", "already_taken_back"])
+def test_receipt_status(service, env, status):
+    env.status = status
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == "receipt.ready"] == [{"status": status}]
+
+
+def test_invalid_status_is_private(service, env):
+    env.status = "gateway detail"
+    ready(service)
+    with pytest.raises(ValueError):
+        service.take_back("one")
+    assert "takeback" not in service.receipt("one")
+    assert not any(b"receipt.ready" in line for line in service.events("one").stream(0, 0))

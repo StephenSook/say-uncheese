@@ -35,6 +35,11 @@ _HELPER_EVENTS = {
     "policy.loaded",
     "download.cut",
     "download.none_open",
+    "download.not_cut",
+    "fetch.not_denied",
+    "fetch.could_not_check",
+    "regrant.allowed",
+    "regrant.could_not_check",
     "fetch.denied",
     "regrant.refused",
     "card.none_unsent",
@@ -237,6 +242,8 @@ class _Workshop:
             self.state = "taking_back"
         try:
             outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
+            if outcome.status not in ("complete", "incomplete", "superseded", "already_taken_back"):
+                raise ValueError("Unknown take-back status.")
             outcomes = self.env.rebuild(self.digest, outcome.revision)
             with closing(Ledger(self.path)) as ledger, self.changed:
                 # Require the withdrawal on this ledger before publishing broker facts.
@@ -265,7 +272,7 @@ class _Workshop:
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
                 self.completed = outcome.status in ("complete", "already_taken_back")
                 self.state = "done"
-                self.log.append("receipt.ready", {})
+                self.log.append("receipt.ready", {"status": outcome.status})
                 return {"status": outcome.status, "revision": outcome.revision}
         except Exception:
             with self.changed:
