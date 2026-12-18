@@ -36,7 +36,8 @@ if [ "$tool" = mktemp ]; then echo mktemp >> "$OPENSHELL_PREFIX/allocations"; fi
 if [ "$tool" != "${BROKEN:-}" ]; then exec "$tool" "$@"; fi
 # Only fail the inline fixture writer, never the lint itself.
 if [[ "$tool" = python3 && " $* " != *" - "* ]]; then exec "$tool" "$@"; fi
-"$tool" "$@" || exit 1
+# A failing mktemp creates nothing (macOS mktemp ignores TMPDIR, so a real call would leak).
+if [ "$tool" != mktemp ]; then "$tool" "$@" || exit 1; fi
 echo "$tool" >> "$OPENSHELL_PREFIX/failed"
 exit 1
 TOOL
