@@ -21,6 +21,17 @@ def record(*args):
 def fetch(base, path, mirror, **kwargs):
     host = "netlify" if mirror else "vercel"
     record("GET", host, path)
+    if CASE == "repair" and not mirror:
+        return (Path("web/dist") / (path[1:] or "index.html")).read_bytes()
+    if (
+        mirror
+        and path == "/app.js"
+        and CASE
+        in {"check", "moved-vercel", "moved-netlify", "rollback-noop", "restore-error", "repair"}
+    ):
+        if CASE.startswith("moved-"):
+            (ROOT / (CASE.removeprefix("moved-") + ".current")).write_text("other")
+        return b"changed"
     return (ROOT / (host + "-files") / (path[1:] or "index.html")).read_bytes()
 
 
@@ -68,6 +79,8 @@ def cli(tool, args):
             version += "-beta.1"
         print(version + (" linux-x64 node-v24" if tool == "netlify" else ""))
         sys.exit(int(CASE == tool + "-exit"))
+    pointer = ROOT / (tool + ".current")
+    current = pointer.read_text() if pointer.exists() else tool[0] + "-old"
     if args[0] == "link":
         linked = {"projectId": PROJECT, "orgId": "other" if CASE == "org" else ORG}
         Path(".vercel/project.json").write_text(json.dumps(linked))
@@ -79,14 +92,33 @@ def cli(tool, args):
             print(json.dumps({"id": project, "name": args[2], "owner": {"slug": args[4]}}))
     elif args[0] == "ls":
         print("https://latest.vercel.app")
+    elif args[0] == "inspect":
+        assert "--json" in args
+        if CASE == "alias-error":
+            sys.exit(2)
+        if CASE == "no-vercel" and not pointer.exists():
+            print("null")
+        elif CASE == "bad-id":
+            print('{"id":"","uid":7,"url":"old.vercel.app"}')
+        elif args[1] == "https://new.vercel.app":
+            print('{"id":"v-new","url":"new.vercel.app"}')
+        else:
+            print(json.dumps({"id": "", "uid": current, "url": current + ".vercel.app"}))
+    elif args[0] == "rollback":
+        pointer.write_text(args[1])
     elif args[0] == "api":
         data = json.loads(args[args.index("--data") + 1])
         if args[1] == "getSite":
-            print(
-                json.dumps(
-                    {"name": "say-uncheese", "id": "site", "published_deploy": {"id": "n-old"}}
-                )
-            )
+            if CASE == "site-error":
+                sys.exit(2)
+            published = None if CASE == "no-netlify" and not pointer.exists() else {"id": current}
+            print(json.dumps({"name": "say-uncheese", "id": "site", "published_deploy": published}))
+        elif args[1] == "restoreSiteDeploy":
+            record("restore", data["site_id"], data["deploy_id"])
+            if CASE != "rollback-noop":
+                pointer.write_text(data["deploy_id"])
+            if CASE == "restore-error":
+                sys.exit(1)
         elif args[1] == "listSiteDeploys":
             record("page", str(data.get("page")), str(data.get("per_page")))
             print(json.dumps(page(data)))
@@ -99,7 +131,15 @@ def cli(tool, args):
             sys.exit(2)
         src = ".vercel/output/static" if tool == "vercel" else "web/dist"
         shutil.copytree(src, ROOT / (tool + "-files"))
-        print("https://new.vercel.app" if tool == "vercel" else '{"deploy_id":"n-new"}')
+        pointer.write_text(tool[0] + "-new")
+        if CASE == "unknown-" + tool:
+            print("{}")
+            return
+        if tool == "vercel":
+            print("https://new.vercel.app")
+            sys.exit(int(CASE == "failed-vercel"))
+        print('{"deploy_id":"n-new"}' if "--json" in args else "Published")
+        sys.exit(int(CASE == "late-failure"))
     else:
         sys.exit(3)
 

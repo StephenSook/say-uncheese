@@ -2,16 +2,24 @@
 # Publish the web front from this machine: Vercel (main site) and the Netlify mirror (DEV embed).
 # It uses the vercel and netlify CLIs that are already signed in here. It creates no tokens and
 # stores none. One build goes to both hosts; both must then serve the same SHA and build id.
-# usage: scripts/deploy_front.sh [both|vercel|netlify]
+# usage: scripts/deploy_front.sh [both|vercel|netlify] [--first-release]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-target="${1:-both}"
-case "$target" in both|vercel|netlify) ;; *) echo "usage: $0 [both|vercel|netlify]" >&2; exit 2 ;; esac
-
 fail() { echo "deploy_front: $*" >&2; exit 1; }
 
+target=""
+first=no
+for arg in "$@"; do
+  case "$arg" in
+    --first-release) first=yes ;;
+    both|vercel|netlify) [ -z "$target" ] || fail "choose one target"; target=$arg ;;
+    *) fail "usage: $0 [both|vercel|netlify] [--first-release]" ;;
+  esac
+done
+target="${target:-both}"
+
 umask 077
-tmp="${TMPDIR:-/tmp}"
+tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 lock="$tmp/say-uncheese-front.lock"
 # Serialize stale PID checks so two contenders cannot both replace a dead owner.
 python3 -B -I - "$lock" "$$" <<'PY'
@@ -111,11 +119,67 @@ if [ "$target" != both ]; then
 fi
 build=$(python3 -B -I -c 'import json; print(json.load(open("web/dist/front.json"))["build"])')
 
-site_id=""; old_netlify=""; old_vercel=""
+# Only an explicit null means a successful lookup found no prior deployment.
+inspect_vercel() {
+  cli vercel inspect "$1" --scope "$team" --json >"$work/inspect.json" || return 1
+  python3 -B -I - "$work/inspect.json" "$1" "$main_url" <<'PY'
+import json, sys
+from pathlib import Path
+
+data = json.loads(Path(sys.argv[1]).read_bytes())
+alias = sys.argv[2] == sys.argv[3]
+if data is None and alias:
+    sys.exit(0)
+if not isinstance(data, dict):
+    sys.exit("Invalid Vercel deployment response")
+for field in ("id", "uid"):
+    value = data.get(field)
+    if isinstance(value, str) and value.strip():
+        break
+else:
+    sys.exit("Vercel inspect needs a non-empty deployment id or uid")
+url = data.get("url")
+if not isinstance(url, str) or not url.strip():
+    sys.exit("Vercel inspect lacks a deployment url")
+requested = sys.argv[2].removeprefix("https://").rstrip("/")
+if not alias and url.removeprefix("https://").rstrip("/") != requested:
+    sys.exit("Vercel inspect returned a different deployment URL")
+print(value)
+PY
+}
+
+get_site() {
+  cli netlify api getSite --data "{\"site_id\":\"$site_name.netlify.app\"}" \
+    >"$work/site.json" || return 1
+  python3 -B -I - "$work/site.json" "$site_name" "$site_id" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+site = json.loads(Path(sys.argv[1]).read_bytes())
+if site["name"] != sys.argv[2] or not re.fullmatch(r"[\w-]+", site["id"]):
+    sys.exit("Unexpected Netlify site")
+if sys.argv[3] and sys.argv[3] != site["id"]:
+    sys.exit("Netlify site ID changed")
+published = site["published_deploy"]
+deployment = "" if published is None else published["id"]
+if published is not None and not re.fullmatch(r"[\w-]+", deployment):
+    sys.exit("Invalid Netlify published deploy id")
+print(site["id"], deployment)
+PY
+}
+
+require_prior() {
+  if [ -z "$2" ]; then
+    [ "$first" = yes ] || fail "$1 has no prior deployment. Use --first-release to proceed."
+    echo "deploy_front: $1 has nothing to restore if this release fails" >&2
+  fi
+}
+
+site_id=""
+site=$(get_site)
+read -r site_id old_netlify <<<"$site"
+require_prior Netlify "$old_netlify"
 if [ "$target" != vercel ]; then
-  cli netlify api getSite --data "{\"site_id\": \"$site_name.netlify.app\"}" > "$work/site.json"
-  site_id=$(python3 -B -I -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["name"] == sys.argv[2]; print(d["id"])' "$work/site.json" "$site_name")
-  old_netlify=$(python3 -B -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("published_deploy") or {}).get("id", ""))' "$work/site.json")
   python3 -B -I scripts/netlify_deploy_budget.py --site-id "$site_id" \
     --month "$(date -u +%Y-%m)" --cap "$cap" || fail "cannot confirm room under the Netlify cap"
 fi
@@ -136,24 +200,101 @@ if not (link["orgId"] == config["vercel_org_id"]
         and project["owner"]["slug"] == config["vercel_team"]):
     sys.exit("Vercel link or project does not match the pinned project and team")
 PY
-  old_vercel=$(cd "$stage" && vercel ls "$project" --scope "$team" --prod 2>/dev/null | grep -oE 'https://[a-z0-9.-]+\.vercel\.app' | head -1 || true)
   python3 -B -I scripts/gen_front_config.py --prebuilt "$stage/.vercel/output/config.json"
   cp -R web/dist "$stage/.vercel/output/static"
-  (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team" >/dev/null) || fail "vercel deploy failed"
+fi
+old_vercel=$(inspect_vercel "$main_url")
+require_prior Vercel "$old_vercel"
+
+current_id() {
+  local site
+  if [ "$1" = Vercel ]; then
+    inspect_vercel "$main_url"
+  else
+    site=$(get_site) || return 1
+    echo "${site#* }"
+  fi
+}
+
+rollback() {
+  if [ "$1" = Vercel ]; then
+    (cd "$stage" && cli vercel rollback "$2" --yes --scope "$team") >/dev/null
+  else
+    cli netlify api restoreSiteDeploy \
+      --data "{\"site_id\":\"$site_id\",\"deploy_id\":\"$2\"}" >/dev/null
+  fi
+}
+
+restore() {
+  local host=$1 prior=$2 ours=$3 current reason
+  if [ ! -f "$work/$host.receipt" ]; then
+    reason="publish not attempted"
+  elif [ -z "$prior" ]; then
+    reason="no prior deployment"
+  elif [ -z "$ours" ]; then
+    reason="cannot identify this run's deployment"
+  elif [ "$prior" = "$ours" ]; then
+    reason="deployment unchanged"
+  elif ! current=$(current_id "$host" 2>/dev/null); then
+    reason="cannot confirm current deployment"
+  elif [ "$current" != "$ours" ]; then
+    reason="production moved to another deployment"
+  else
+    local note=""
+    rollback "$host" "$prior" 2>/dev/null || note=" (restore command failed)"
+    if current=$(current_id "$host" 2>/dev/null) && [ "$current" = "$prior" ]; then
+      echo "deploy_front: $host restored and verified$note"
+      return
+    fi
+    reason="could not verify previous deployment$note"
+  fi
+  echo "deploy_front: $host not restored ($reason)"
+}
+
+finish() {
+  local status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [ "$status" -ne 0 ]; then
+    restore Netlify "$old_netlify" "$new_netlify" >&2
+    restore Vercel "$old_vercel" "$new_vercel" >&2
+  fi
+  cleanup
+  exit "$status"
+}
+
+# Keep the receipt even on a nonzero exit. A publish may already have taken effect.
+new_vercel=""
+new_netlify=""
+trap finish EXIT
+if [ "$target" != netlify ]; then
+  status=0
+  (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team") \
+    >"$work/Vercel.receipt" || status=$?
+  url=$(<"$work/Vercel.receipt")
+  [[ "$url" =~ ^https://[a-zA-Z0-9.-]+/?$ ]] && [ "${url%/}" != "$main_url" ] \
+    || fail "expected a unique Vercel deployment URL"
+  new_vercel=$(inspect_vercel "$url")
+  [ "$status" = 0 ] || fail "Vercel deploy failed"
 fi
 if [ "$target" != vercel ]; then
-  cli netlify deploy --prod --no-build --dir web/dist --site "$site_id" > "$work/netlify.log"
-fi
+  status=0
+  cli netlify deploy --prod --no-build --dir web/dist --site "$site_id" --json \
+    >"$work/Netlify.receipt" || status=$?
+  [ -s "$work/Netlify.receipt" ] || fail "missing Netlify deployment receipt"
+  new_netlify=$(python3 -B -I - "$work/Netlify.receipt" <<'PY'
+import json, re, sys
+from pathlib import Path
 
-if python3 -B -I scripts/check_front.py "$main_url" "$mirror_url" --sha "$sha" --build "$build"; then
-  echo "deploy_front: $sha ($build) is live on $main_url and $mirror_url"
-  exit 0
+data = json.loads(Path(sys.argv[1]).read_bytes())
+value = data.get("deploy_id")
+if not isinstance(value, str) or not re.fullmatch(r"[\w-]+", value):
+    sys.exit("Missing Netlify deploy_id")
+print(value)
+PY
+  )
+  [ "$status" = 0 ] || fail "Netlify deploy failed"
 fi
-echo "deploy_front: the public check failed; restoring the previous releases" >&2
-if [ -n "$old_netlify" ]; then
-  cli netlify api restoreSiteDeploy --data "{\"site_id\": \"$site_id\", \"deploy_id\": \"$old_netlify\"}" >/dev/null || echo "deploy_front: Netlify restore failed" >&2
-fi
-if [ -n "$old_vercel" ]; then
-  (cd "$stage" && cli vercel rollback "$old_vercel" --yes --scope "$team" >/dev/null) || echo "deploy_front: Vercel rollback failed" >&2
-fi
-exit 1
+python3 -B -I scripts/check_front.py "$main_url" "$mirror_url" --sha "$sha" --build "$build" \
+  || fail "public check failed"
+echo "deploy_front: $sha ($build) is live on $main_url and $mirror_url"

@@ -68,6 +68,8 @@ def release(tmp_path):
 
     def run(case="normal", *args):
         (tools / "case").write_text(case)
+        if case == "relative":
+            env["TMPDIR"] = ".."
         result = subprocess.run(
             ["bash", "scripts/deploy_front.sh", *args],
             cwd=repo,
@@ -156,3 +158,116 @@ def test_failed_command_has_limited_output(release):
     result, calls = release("noisy")
     assert result.returncode != 0 and "netlify deploy" in calls
     assert (result.stdout + result.stderr).count("diagnostic") <= 20
+
+
+ALIAS = "vercel inspect https://say-uncheese-web.vercel.app"
+SITE = "netlify api getSite"
+V_BACK = "vercel rollback v-old --yes --scope ssookra-7703s-projects"
+N_BACK = "netlify api restoreSiteDeploy"
+
+
+def test_release(release, tmp_path):
+    result, calls = release()
+    assert result.returncode == 0, result.stderr
+    assert ALIAS in calls and SITE in calls
+    assert max(calls.index(ALIAS), calls.index(SITE)) < calls.index("vercel deploy")
+    assert calls.index("vercel deploy") < calls.index("netlify deploy") < calls.index("GET ")
+    for host in ["vercel", "netlify"]:
+        assert f"GET {host} /front-manifest.json" in calls
+        assert f"GET {host} /app.js" in calls
+    assert "rollback" not in calls and N_BACK not in calls
+    assert not (tmp_path / "say-uncheese-front.lock").exists()
+
+
+@pytest.mark.parametrize("case", ["no-vercel", "no-netlify", "bad-id", "alias-error", "site-error"])
+def test_prior_state_required(release, case):
+    args = () if case.startswith("no-") else ("both", "--first-release")
+    result, calls = release(case, *args)
+    assert result.returncode != 0 and " deploy " not in calls
+    assert "usage:" not in result.stderr
+    assert (SITE if case in {"no-netlify", "site-error"} else ALIAS) in calls
+    if case == "bad-id":
+        assert "id" in result.stderr and "uid" in result.stderr
+
+
+def test_first_release(release):
+    result, calls = release("no-vercel", "--first-release")
+    assert result.returncode == 0, result.stderr
+    assert "Vercel" in result.stderr and "nothing to restore" in result.stderr
+    assert "netlify deploy" in calls
+
+
+def test_failed_second_publish(release, tmp_path):
+    result, calls = release("noisy")
+    assert result.returncode != 0
+    assert V_BACK in calls and N_BACK not in calls
+    assert ALIAS in calls.split(V_BACK)[1]
+    assert "Vercel restored" in result.stderr and "Netlify not restored" in result.stderr
+    assert not (tmp_path / "say-uncheese-front.lock").exists()
+
+
+@pytest.mark.parametrize("case", ["check", "late-failure", "rollback-noop"])
+def test_restore_and_verify(release, case):
+    result, calls = release(case)
+    assert result.returncode != 0
+    boundary = "netlify deploy" if case == "late-failure" else "GET netlify /app.js"
+    assert boundary in calls
+    recovery = calls.split(boundary)[1]
+    for lookup, action in [(ALIAS, V_BACK), (SITE, N_BACK)]:
+        assert action in recovery
+        before, after = recovery.split(action)
+        assert lookup in before and lookup in after
+    assert "restore site n-old" in calls
+    assert "Vercel restored" in result.stderr
+    if case == "rollback-noop":
+        assert "Netlify not restored" in result.stderr and "verify" in result.stderr
+    else:
+        assert "Netlify restored" in result.stderr
+
+
+@pytest.mark.parametrize("host", ["vercel", "netlify"])
+def test_moved_host(release, host):
+    result, calls = release("moved-" + host)
+    assert result.returncode != 0 and "GET netlify /app.js" in calls
+    assert ("vercel rollback" in calls) == (host == "netlify")
+    assert (N_BACK in calls) == (host == "vercel")
+    assert host.capitalize() + " not restored" in result.stderr and "moved" in result.stderr
+
+
+def test_failed_first_publish_with_receipt(release):
+    result, calls = release("failed-vercel")
+    assert result.returncode != 0 and "netlify deploy" not in calls
+    assert V_BACK in calls and N_BACK not in calls
+
+
+def test_failed_repair(release):
+    result, calls = release("repair", "netlify")
+    assert result.returncode != 0 and "netlify deploy" in calls and "vercel deploy" not in calls
+    assert "vercel rollback" not in calls and N_BACK in calls
+    assert SITE in calls.split(N_BACK)[1]
+
+
+@pytest.mark.parametrize("host", ["vercel", "netlify"])
+def test_unknown_receipt(release, host):
+    result, calls = release("unknown-" + host)
+    assert result.returncode != 0
+    assert host.capitalize() + " not restored" in result.stderr
+    assert N_BACK not in calls
+    if host == "vercel":
+        assert "netlify deploy" not in calls and "vercel rollback" not in calls
+    else:
+        assert V_BACK in calls
+
+
+def test_restore_error_after_change(release):
+    result, calls = release("restore-error")
+    assert result.returncode != 0 and N_BACK in calls
+    assert SITE in calls.split(N_BACK)[1]
+    assert "Netlify restored" in result.stderr and "Vercel restored" in result.stderr
+
+
+def test_relative_tmpdir_cleanup(release, tmp_path):
+    result, _ = release("relative")
+    assert result.returncode == 0, result.stderr
+    assert not list(tmp_path.glob("front.*"))
+    assert not (tmp_path / "say-uncheese-front.lock").exists()

@@ -1,42 +1,51 @@
 # Publish the web front
 
-The web front is one static build served from two hosts:
+One static build serves both hosts.
 
-- Main site: Vercel project `say-uncheese-web` on team `ssookra-7703s-projects`, served at `https://say-uncheese-web.vercel.app`.
-- Mirror: Netlify site `say-uncheese` at `https://say-uncheese.netlify.app`. It exists so the DEV post can embed the live app with `{% netlify https://say-uncheese.netlify.app %}`. Only the mirror allows framing by `https://dev.to`.
+- Vercel serves the main site at `https://say-uncheese-web.vercel.app`. The project is `say-uncheese-web` on team `ssookra-7703s-projects`.
+- Netlify serves the mirror at `https://say-uncheese.netlify.app`. Only the mirror allows framing by `https://dev.to`. Use `{% netlify https://say-uncheese.netlify.app %}` in the DEV post.
 
-`deploy/front.toml` holds the hosts, the API origin and the mirror's monthly deploy cap. After a change, run `python -B -I scripts/gen_front_config.py` and commit `vercel.json` and `netlify.toml` with it. The page loads a local stylesheet and keeps the session token in memory.
-
-## Release
-
-The release runs on the owner's machine with the `vercel` and `netlify` CLIs already signed in. No deploy token is created or stored, in the repository or in GitHub.
-
-1. Check out the commit to release. It must already be on `origin/main`. The script builds from a clean export of that commit (`git archive`), so untracked or ignored local files never reach the build.
-2. Run `scripts/deploy_front.sh` (the same as `scripts/deploy_front.sh both`).
-
-The script holds a local PID lock in `${TMPDIR:-/tmp}/say-uncheese-front.lock`. Use one machine and temporary directory for all releases. A dead owner allows a new release. The script compares HEAD with the freshly fetched `FETCH_HEAD`.
-
-The release follows these steps.
-
-1. Checks that the local CLIs match the pins in `versions.lock` and that the generated hosting files match `deploy/front.toml`.
-2. Builds `web/dist` once with `VITE_SAY_UNCHEESE_API_ORIGIN` from `deploy/front.toml` and `SAY_UNCHEESE_BUILD_SHA` set to the commit. Both npm commands inherit only PATH and HOME plus these two settings. The build writes `front.json` and a matching `say-uncheese-build` meta tag.
-3. Reads mirror deploys in pages of 100 until a short page or a record before this UTC month. A failed page stops publication. The mirror allows at most 12 production deploys per UTC calendar month; the script stops at the cap. Netlify's Free plan has a hard limit of 300 credits a month, and a production deploy costs 15.
-4. Links a temporary folder to `say-uncheese-web`, checks the linked project and team IDs against the pins and verifies the project with JSON inspection, and deploys the files as Vercel prebuilt output.
-5. Deploys the same files to the mirror with `--no-build`.
-6. Runs `scripts/check_front.py` on both hosts: the SHA, one shared build id, the meta tag, the CSP header and the framing rule.
-
-The release writes `web/dist/front-manifest.json` after the build. It lists the SHA-256 digest of every file except itself, sorted by relative path. Both hosts serve the manifest and `front.json` with `Cache-Control: no-store`. Run the checker from the repository root with the matching local build in `web/dist`. It compares each manifest with the local one and checks each file, including the page at both `/` and `/index.html`.
-
-## Repair one host
-
-Run `scripts/deploy_front.sh vercel` or `scripts/deploy_front.sh netlify` only when the other host already serves the commit. The script allows only the build id to change in the two stamped files. It checks both file lists and all digests before it copies the healthy stamps and updates the local manifest.
-
-## Roll back
-
-If the final check fails, the script restores the previous Netlify deploy and rolls Vercel back to its previous production deployment. Publication across the two hosts is not atomic: if a restore fails or no earlier release exists, inspect both origins.
-
-To roll back by hand, check out the earlier commit on `main` and run the script again. Each mirror deploy counts against the monthly cap; at the cap, wait for the next UTC month.
+`deploy/front.toml` holds the host names, Vercel IDs, API origin and mirror cap. After a change, run `python -B -I scripts/gen_front_config.py`. Commit the generated `vercel.json` and `netlify.toml` with the change.
 
 ## Before the first release
 
-Check that the API allows requests from both page origins. Start a workshop from each host and from the DEV preview.
+Use the signed-in CLIs pinned in `versions.lock`. Check that the API allows both page origins.
+
+**NOT VERIFIED on live deployments.** Confirm these assumptions on the first release.
+
+- `vercel inspect <alias-or-url> --scope <team> --json` returns a non-empty string in `id` or, as a fallback, `uid`. It returns the deployment URL in `url`.
+- Vercel deploy prints a unique HTTPS deployment URL. The script inspects that URL to get this run's ID. Netlify deploy with `--json` returns `deploy_id`.
+- A successful lookup returns JSON `null` for an empty Vercel alias or `published_deploy: null` for an empty Netlify site.
+
+If a host has no previous deployment, use `scripts/deploy_front.sh both --first-release`. The script warns that it cannot restore that host. A failed lookup or malformed reply still stops publication. If an empty alias produces a CLI error, stop and confirm the provider's response before changing the check.
+
+After publication, start a workshop from each host and from the DEV preview.
+
+## Release
+
+1. Check out the commit to release. It must be on the freshly fetched main branch.
+2. Run `scripts/deploy_front.sh` or `scripts/deploy_front.sh both`.
+
+Use the same machine and temporary directory for all releases. The script holds a PID lock in `${TMPDIR:-/tmp}/say-uncheese-front.lock`. It removes a dead owner's lock and releases its own lock on exit. Temporary files stay in a private directory.
+
+The script checks HEAD against `FETCH_HEAD` and exports that commit with `git archive`. It checks CLI versions and generated files. It runs both npm commands with only PATH, HOME, `VITE_SAY_UNCHEESE_API_ORIGIN` from the config and `SAY_UNCHEESE_BUILD_SHA`. The approval timeout uses the build default.
+
+Before publishing, the script reads Netlify's `published_deploy.id` and inspects the Vercel production alias. For a mirror publish it counts ready production deploys in the current UTC month. It reads pages of 100 until a short page or a record before this month. A failed page stops publication. The cap is 12 production deploys per UTC calendar month.
+
+For a Vercel publish, the script checks the linked project and organization IDs against the pins. It also checks the project ID, name and owner from JSON inspection. It sends prebuilt output to Vercel and the same files to Netlify with `--no-build`.
+
+## Check the files
+
+The release writes `web/dist/front-manifest.json` after the build. It lists the SHA-256 digest of every file except itself, sorted by relative path. Both hosting configs set `Cache-Control: no-store` for the manifest and `front.json`.
+
+`scripts/check_front.py` needs the matching local build in `web/dist`. It compares each manifest with the local one and checks each file, including the page at both `/` and `/index.html`. It checks the commit, shared build ID, HTML meta tag and framing policy.
+
+## Repair one host
+
+Run `scripts/deploy_front.sh vercel` or `scripts/deploy_front.sh netlify` only when the other host already serves the commit. Only the build ID may differ in the two stamped files. The script checks both file lists and all digests before copying the healthy stamps and updating the local manifest.
+
+## Roll back
+
+A failed publish or public check triggers recovery and a nonzero exit. The script checks each attempted host against this run's deployment ID. It leaves a host alone if the ID is unknown, the host moved or there is nothing to restore. It checks the production pointer again after each restore and reports a result for each host.
+
+Publication across hosts is not atomic. An outside release can still change a pointer between a lookup and a restore. Inspect both origins after a failure. To republish an earlier commit on main, check it out and run the script again. The mirror cap still applies.
