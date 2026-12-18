@@ -145,6 +145,10 @@ EVIDENCE_LIMIT = 16 * 1024  # bytes of JSON per observation; larger evidence is 
 LOCK_TIMEOUT = 120.0
 
 
+class PolicyChanged(RuntimeError):
+    """Our saved copy of a helper's policy changed after it was fingerprinted."""
+
+
 class OrderError(RuntimeError):
     """A step would run before the steps it depends on."""
 
@@ -804,6 +808,10 @@ class TakeBack:
             return "superseded", []
         for b in binds:
             self.facts.before_push(b.binding)
+        # The hook saw our saved copy. What is pushed must be what the receipt names.
+        for b in binds:
+            if binding_print(b.binding) != b.print:
+                raise PolicyChanged(f"{b.helper_id}: saved policy changed before the push")
         clean = [self._cut(b, rules) for b in binds]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()

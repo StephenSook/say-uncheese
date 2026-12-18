@@ -2025,3 +2025,20 @@ def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
     assert "card.none_unsent (no evidence)" in report.events[-1]["facts"]
     assert "picture.purged" not in names(report)
     assert ("origin.purge", ORIGIN) not in log
+
+
+def test_a_policy_changed_before_the_push_stops_the_run(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+
+    class Meddling(FakeFacts):
+        def before_push(self, helper):
+            Path(helper.replacement_policy).write_text("version: 2\n")
+
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=Meddling([]))
+    with pytest.raises(tb.PolicyChanged, match="helper-0"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert policies.pushes == []
+    assert ("origin.purge", ORIGIN) not in log
+    events = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
+    assert events[-1]["event"] == "takeback.interrupted"
