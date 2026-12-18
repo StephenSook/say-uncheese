@@ -72,7 +72,7 @@ def test_another_requests_answer_does_not_count(tmp_path):
 @pytest.mark.parametrize(
     "row",
     [
-        decision("a1", 2),  # validated after the withdrawal: the guard checked it
+        decision("a1", 3),  # decided at a later revision: the guard checked the rule
         decision("a1", 1, decision="deny"),
         decision("a1", 1, decision="observe", phase="post_commit"),
     ],
@@ -399,3 +399,59 @@ def test_the_final_check_sees_a_write_in_flight_and_a_read_error():
     assert settle.final_check("sb-0", RULES, 2) == "OSError"
     settle, _, _ = make(Gateway([Got(5, "clean")]))
     assert settle.final_check("sb-0", RULES, 2) is None
+
+
+def test_a_decision_at_the_cutoff_revision_counts(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 2)], [])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_the_floor_keeps_a_readback_older_than_the_verified_version_out():
+    gw = Gateway([Got(1, "clean")])
+    settle, events, _ = make(gw, deadline=6.0)
+    got = settle.settle(
+        "sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)), floor=2
+    )
+    assert got == st.NOT_SETTLED
+    assert (
+        "quarantine.readback_unusable",
+        {"reason": "older than the newest version seen"},
+    ) in events
+
+
+def test_the_final_check_refuses_a_version_below_its_floor():
+    settle, _, _ = make(Gateway([Got(4, "clean")]))
+    assert settle.final_check("sb-0", RULES, 2, floor=5) == "older than the newest version seen"
+    assert settle.final_check("sb-0", RULES, 2, floor=4) is None
+
+
+def test_a_slow_readback_cannot_settle_past_the_deadline():
+    gw = Gateway([Got(5, "clean")])
+    # The second readback starts at 7 s, before the 8 s deadline, and ends at 12 s.
+    settle, events, now = make(gw, deadline=8.0)
+    real = gw.effective
+
+    def slow(sandbox):
+        now[0] += 5.0
+        return real(sandbox)
+
+    gw.effective = slow
+    assert run(settle, events) == st.NOT_SETTLED
+    assert "quarantine.settled" not in names(events)
+
+
+def test_sleeps_never_run_past_the_deadline():
+    gw = Gateway([Got(5, "clean")])
+    slept = []
+    now = [0.0]
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    settle = st.Settle(
+        policies=gw, drafts=gw, in_flight=lambda rev: ["a1"], grants=grants,
+        interval=2.0, deadline=3.0, sleep=sleep, clock=lambda: now[0],
+    )  # fmt: skip
+    assert settle.settle("sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: None) == st.NOT_SETTLED
+    assert slept == [2.0, 1.0]

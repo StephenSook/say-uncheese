@@ -58,8 +58,13 @@ class Drafts(Protocol):
 
 
 def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[str]:
-    """Decision ids of guarded writes the guard allowed before `revision` whose request
-    has not answered yet, as far as the two logs show.
+    """Decision ids of guarded writes the guard allowed at or below ledger `revision`
+    whose request has not answered yet, as far as the two logs show.
+
+    `revision` is the ledger revision read right after this run's withdrawal committed.
+    A retry can add a withdrawn rule without a new revision, so a decision made at that
+    same revision may predate the rule: it counts too. A decision at a later revision
+    was checked against the rule.
 
     Every guarded method counts, not only UpdateConfig: approving, editing or undoing a
     draft, and the sandbox and provider calls, can all bring a grant back. The guard
@@ -85,7 +90,7 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
             continue
         if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
             rev = row.get("ledger_revision")
-            if not isinstance(rev, int) or rev < revision:
+            if not isinstance(rev, int) or rev <= revision:
                 allowed.append(str(row.get("decision_id")))
     if not allowed:
         return []
@@ -130,7 +135,9 @@ class Settle:
             self.drafts.reject(sandbox, chunk_id, REJECT_REASON)
             record("quarantine.draft_rejected", chunk_id=chunk_id)
 
-    def final_check(self, sandbox: str, rules: list[dict], revision: int) -> str | None:
+    def final_check(
+        self, sandbox: str, rules: list[dict], revision: int, floor: int = 0
+    ) -> str | None:
         """One last look right before a purge: why the helper is not settled, or None.
         No waiting and no push here; the caller holds the ledger's writer slot."""
         try:
@@ -143,6 +150,8 @@ class Settle:
             return type(error).__name__
         if got.problem:
             return got.problem
+        if got.version < floor:
+            return "older than the newest version seen"
         if self.grants(got.policy, rules):
             return "the grant came back"
         return None
@@ -157,12 +166,19 @@ class Settle:
         rules: list[dict],
         revision: int,
         record: Callable[..., Any],
+        floor: int = 0,
     ) -> str:
         """Hold one helper until it is settled, repushing on a late grant. Returns
-        `settled` or `could_not_settle`; every step is written through `record`."""
+        `settled` or `could_not_settle`; every step is written through `record`.
+
+        `floor` is the version the take-back already verified for this helper: no
+        readback older than it, or than any newer version seen here, counts."""
         end = self.clock() + self.deadline
         pushes = 0
-        floor = 0  # no readback older than the newest version seen counts
+
+        def pause() -> None:
+            self.sleep(min(self.interval, max(0.0, end - self.clock())))
+
         agreed: int | None = None  # the version the previous clean readback showed
         while self.clock() < end:
             try:
@@ -172,12 +188,12 @@ class Settle:
             except UNAVAILABLE as error:
                 record("quarantine.readback_unusable", reason=type(error).__name__)
                 agreed = None
-                self.sleep(self.interval)
+                pause()
                 continue
             if busy:
                 record("quarantine.write_in_flight", decisions=sorted(busy))
                 agreed = None
-                self.sleep(self.interval)
+                pause()
                 continue
             left = self.grants(got.policy, rules)
             if left:
@@ -197,7 +213,7 @@ class Settle:
             if problem:
                 record("quarantine.readback_unusable", reason=problem)
                 agreed = None
-                self.sleep(self.interval)
+                pause()
                 continue
             floor = got.version
             if agreed is not None and agreed == got.version:
@@ -206,11 +222,11 @@ class Settle:
                 except UNAVAILABLE as error:
                     record("quarantine.readback_unusable", reason=type(error).__name__)
                     quiet = False
-                if quiet:
+                if quiet and self.clock() < end:
                     record("quarantine.settled", version=got.version, repushes=pushes)
                     return SETTLED
             agreed = got.version
-            self.sleep(self.interval)
+            pause()
         record("quarantine.could_not_settle", reason="deadline passed")
         return NOT_SETTLED
 
