@@ -1083,6 +1083,25 @@ def test_a_teardown_record_with_a_bad_origin_is_refused(service, env, tmp_path, 
         Workshops(config, env.factory)
 
 
+def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_path):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    result = service.take_back("one")
+    assert result["status"] == "complete"
+    config = crash_copy(service, tmp_path)
+    [record] = config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["keep_ledger"] is True
+    ledger = record.parent / "ledger.db"
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+    assert ledger.is_file() and not record.exists()
+    with closing(Ledger(ledger)) as kept:
+        assert kept.accounting(DIGEST, result["revision"])["N"] == 0
+
+
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
     from pathlib import Path
 

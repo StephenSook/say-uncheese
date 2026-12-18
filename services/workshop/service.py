@@ -364,6 +364,9 @@ class _Workshop:
                     self.log.append(name, data)
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
                 self.completed = outcome.status in ("complete", "already_taken_back")
+                if self.completed:
+                    # Keep the proof of this take-back even if the process stops before retire.
+                    self.save_teardown()
                 self.state = "done" if self.completed else previous
                 self.log.append("receipt.ready", {"status": outcome.status})
                 return {"status": outcome.status, "revision": outcome.revision}
