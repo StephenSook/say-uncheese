@@ -74,7 +74,6 @@ def test_another_requests_answer_does_not_count(tmp_path):
     [
         decision("a1", 2),  # validated after the withdrawal: the guard checked it
         decision("a1", 1, decision="deny"),
-        decision("a1", 1, method="CreateSandbox"),
         decision("a1", 1, decision="observe", phase="post_commit"),
     ],
 )
@@ -331,3 +330,72 @@ def test_a_decision_with_no_revision_counts_as_in_flight(tmp_path):
     row = json.dumps({"decision_id": "a1", "method": "UpdateConfig", "decision": "allow"})
     d, g = logs(tmp_path, [row], [])
     assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+@pytest.mark.parametrize(
+    "method", ["ApproveDraftChunk", "UndoDraftChunk", "UpdateSandbox", "CreateSandbox"]
+)
+def test_every_guarded_write_counts_not_only_update_config(tmp_path, method):
+    d, g = logs(tmp_path, [decision("a1", 1, method=method)], [])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_a_response_before_the_evaluation_does_not_count(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 1)], [answered("r1"), evaluated("r1", "a1")])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_a_response_on_another_path_does_not_count(tmp_path):
+    other = answered("r1").replace("/UpdateConfig", "/GetSandboxConfig")
+    d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), other])
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_a_request_id_seen_twice_stays_in_flight(tmp_path):
+    rows = [decision("a1", 1), decision("a2", 1)]
+    lines = [evaluated("r1", "a1"), evaluated("r1", "a2"), answered("r1")]
+    d, g = logs(tmp_path, rows, lines)
+    assert st.writes_in_flight(d, g, 2) == ["a1", "a2"]
+
+
+def test_two_responses_for_one_request_stay_in_flight(tmp_path):
+    lines = [evaluated("r1", "a1"), answered("r1"), answered("r1")]
+    d, g = logs(tmp_path, [decision("a1", 1)], lines)
+    assert st.writes_in_flight(d, g, 2) == ["a1"]
+
+
+def test_the_evaluation_line_names_any_guarded_method(tmp_path):
+    line = evaluated("r1", "a1").replace("validate-UpdateConfig", "validate-ApproveDraftChunk")
+    line = line.replace("/UpdateConfig", "/ApproveDraftChunk")
+    reply = answered("r1").replace("/UpdateConfig", "/ApproveDraftChunk")
+    d, g = logs(tmp_path, [decision("a1", 1, method="ApproveDraftChunk")], [line, reply])
+    assert st.writes_in_flight(d, g, 2) == []
+
+
+@pytest.mark.parametrize(
+    "setup, reason",
+    [
+        (lambda gw: gw.drafts.append("c1"), "a draft is pending"),
+        (lambda gw: setattr(gw, "states", [Got(5, "grant")]), "the grant came back"),
+        (lambda gw: setattr(gw, "states", [Got(5, "clean", "no policy")]), "no policy"),
+    ],
+)
+def test_the_final_check_names_what_is_not_settled(setup, reason):
+    gw = Gateway([Got(5, "clean")])
+    setup(gw)
+    settle, _, _ = make(gw)
+    assert settle.final_check("sb-0", RULES, 2) == reason
+
+
+def test_the_final_check_sees_a_write_in_flight_and_a_read_error():
+    gw = Gateway([Got(5, "clean")])
+    settle, _, _ = make(gw, in_flight=lambda rev: ["a1"])
+    assert settle.final_check("sb-0", RULES, 2) == "a write is in flight"
+
+    def broken(rev):
+        raise OSError("gone")
+
+    settle, _, _ = make(gw, in_flight=broken)
+    assert settle.final_check("sb-0", RULES, 2) == "OSError"
+    settle, _, _ = make(Gateway([Got(5, "clean")]))
+    assert settle.final_check("sb-0", RULES, 2) is None

@@ -37,10 +37,11 @@ SETTLED = "settled"
 NOT_SETTLED = "could_not_settle"
 REJECT_REASON = "The picture was taken back."
 
-# One gateway log line belongs to one request span: `request{... request_id="..." ...}`.
-_REQUEST = re.compile(r'request\{[^}]*\brequest_id="(?P<rid>[^"]+)"')
+# One gateway log line belongs to one request span:
+# `request{method=POST path="/openshell.v1.OpenShell/UpdateConfig" request_id="..." ...}`.
+_REQUEST = re.compile(r'request\{[^}]*\bpath="(?P<path>[^"]+)"[^}]*\brequest_id="(?P<rid>[^"]+)"')
 _EVALUATED = re.compile(
-    r"gateway interceptor evaluated .*binding_id=validate-UpdateConfig .*"
+    r"gateway interceptor evaluated .*binding_id=validate-(?P<method>[A-Za-z]+) .*"
     r'log_annotations=\{[^}]*"decision_id": "(?P<did>[0-9a-f]+)"'
 )
 _RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
@@ -57,11 +58,18 @@ class Drafts(Protocol):
 
 
 def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[str]:
-    """Decision ids of UpdateConfig writes the guard allowed before `revision` whose
-    request has not answered yet, as far as the two logs show.
+    """Decision ids of guarded writes the guard allowed before `revision` whose request
+    has not answered yet, as far as the two logs show.
 
-    A decision the gateway has not logged yet counts as in flight. A row that cannot be
-    read counts as in flight too: the quarantine waits rather than guess.
+    Every guarded method counts, not only UpdateConfig: approving, editing or undoing a
+    draft, and the sandbox and provider calls, can all bring a grant back. The guard
+    writes each decision row while it holds the ledger's writer slot, so once the
+    withdrawal has committed, every decision made before it is already in the file.
+
+    A decision counts as answered only when its request's response line comes after its
+    own evaluation line, on the same path. A decision the gateway has not logged yet, a
+    request id seen on more than one evaluation or response, and a row that cannot be
+    read all count as in flight: the quarantine waits rather than guess.
     """
     allowed: list[str] = []
     for line in Path(decisions).read_text(encoding="utf-8", errors="replace").splitlines():
@@ -75,30 +83,34 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
         if not isinstance(row, dict):
             allowed.append("(unreadable decision row)")
             continue
-        if (
-            row.get("method") == "UpdateConfig"
-            and row.get("phase", "validate") == "validate"
-            and row.get("decision") == "allow"
-        ):
+        if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
             rev = row.get("ledger_revision")
             if not isinstance(rev, int) or rev < revision:
                 allowed.append(str(row.get("decision_id")))
     if not allowed:
         return []
-    request_of: dict[str, str] = {}
-    answered: set[str] = set()
-    path = Path(gateway_log)
-    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
-    for line in text.splitlines():
+    evaluations: dict[str, list[tuple[int, str, str]]] = {}  # rid -> (line, path, did)
+    responses: dict[str, list[tuple[int, str]]] = {}  # rid -> (line, path)
+    log = Path(gateway_log)
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+    for number, line in enumerate(text.splitlines()):
         span = _REQUEST.search(line)
         if not span:
             continue
         evaluated = _EVALUATED.search(line)
         if evaluated:
-            request_of[evaluated["did"]] = span["rid"]
+            evaluations.setdefault(span["rid"], []).append((number, span["path"], evaluated["did"]))
         elif _RESPONSE.search(line):
-            answered.add(span["rid"])
-    return [d for d in allowed if request_of.get(d) not in answered]
+            responses.setdefault(span["rid"], []).append((number, span["path"]))
+    answered: set[str] = set()
+    for rid, seen in evaluations.items():
+        got = responses.get(rid, [])
+        if len(seen) != 1 or len(got) != 1:
+            continue  # ambiguous: every decision under this id stays in flight
+        (at, path, did), (reply, reply_path) = seen[0], got[0]
+        if reply > at and reply_path == path:
+            answered.add(did)
+    return [d for d in allowed if d not in answered]
 
 
 @dataclass
@@ -117,6 +129,23 @@ class Settle:
         for chunk_id in self.drafts.pending(sandbox):
             self.drafts.reject(sandbox, chunk_id, REJECT_REASON)
             record("quarantine.draft_rejected", chunk_id=chunk_id)
+
+    def final_check(self, sandbox: str, rules: list[dict], revision: int) -> str | None:
+        """One last look right before a purge: why the helper is not settled, or None.
+        No waiting and no push here; the caller holds the ledger's writer slot."""
+        try:
+            if self.drafts.pending(sandbox):
+                return "a draft is pending"
+            if self.in_flight(revision):
+                return "a write is in flight"
+            got = self.policies.effective(sandbox)
+        except UNAVAILABLE as error:
+            return type(error).__name__
+        if got.problem:
+            return got.problem
+        if self.grants(got.policy, rules):
+            return "the grant came back"
+        return None
 
     def _quiet(self, sandbox: str, revision: int) -> bool:
         return not self.drafts.pending(sandbox) and not self.in_flight(revision)
