@@ -80,18 +80,27 @@ UPDATE_REQUEST = re.compile(
 
 def assert_refusal(evidence: Path, offset: int, status: grpc.StatusCode, rule_id: str | None):
     # The gateway assigns a request ID even when the client sends no replay ID.
-    log = (evidence / "gateway.log").read_bytes()[offset:].decode()
+    assert status == grpc.StatusCode.PERMISSION_DENIED
+    lines = ocsf_records((evidence / "gateway.log").read_bytes()[offset:].decode())
     responses = [
         match[1]
-        for line in ocsf_records(log)
+        for line in lines
         if "}: openshell_server::multiplex: response " in line
         and re.search(rf"\brpc\.grpc\.status_code={status.value[0]}\b", line)
         and (match := UPDATE_REQUEST.search(line))
     ]
     assert len(responses) == 1, "expected one failed UpdateConfig response from the gateway"
-    if rule_id is not None:
+    if rule_id is None:
+        assert any(
+            "openshell_gateway_interceptors::runtime:" in line
+            and "gateway interceptor failed closed" in line
+            and (request := UPDATE_REQUEST.search(line))
+            and request[1] == responses[0]
+            for line in lines
+        ), "missing fail-closed warning for the denied UpdateConfig request"
+    else:
         denial = assert_denial(evidence, rule_id)
-        assert denial in ocsf_records(log)
+        assert denial in lines
         assert "openshell_gateway_interceptors::runtime:" in denial
         assert "interceptor=withdrawal-guard binding_id=validate-UpdateConfig " in denial
         request = UPDATE_REQUEST.search(denial)
@@ -173,15 +182,8 @@ def test_withdraw_blocks_regrant_until_restore(tmp_path, stop_guard):
             assert_decision(decisions, before, None if stop_guard else "deny")
             current = stub.GetSandboxConfig(query, timeout=20)
             assert "picture" not in current.policy.network_policies
-            if stop_guard:
-                assert status in {
-                    grpc.StatusCode.UNAVAILABLE,
-                    grpc.StatusCode.INTERNAL,
-                    grpc.StatusCode.FAILED_PRECONDITION,
-                    grpc.StatusCode.PERMISSION_DENIED,
-                }
-            else:
-                assert status == grpc.StatusCode.PERMISSION_DENIED
+            assert status == grpc.StatusCode.PERMISSION_DENIED
+            if not stop_guard:
                 assert gw.restore(rule_id, reason="allow picture again") == rule_id
                 before = decisions.read_bytes()
                 assert stub.UpdateConfig(push, timeout=20).version > removed.version

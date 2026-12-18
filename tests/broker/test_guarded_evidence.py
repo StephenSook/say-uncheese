@@ -17,6 +17,11 @@ RESPONSE = (
     REQUEST + ' rpc.grpc.status_code=7 otel.status_code="ERROR"}: openshell_server::multiplex: '
     "response status=200\n"
 )
+# The gateway's own warning when the guard cannot answer (format from a live gateway.log).
+FAILED_CLOSED = (
+    REQUEST + "}: openshell_gateway_interceptors::runtime: gateway interceptor failed closed "
+    "interceptor=withdrawal-guard binding_id=validate-UpdateConfig\n"
+)
 
 
 def decision(result, identifier):
@@ -75,7 +80,12 @@ def test_stopped_guard_needs_a_gateway_refusal_without_a_decision(tmp_path):
     with pytest.raises(AssertionError):
         live.assert_decision(path, before, None)
     log = tmp_path / "gateway.log"
+    # A refusal alone does not prove the guard was down: the gateway must also say it
+    # failed closed for that same request.
     log.write_text(RESPONSE)
+    with pytest.raises(AssertionError, match="fail-closed warning"):
+        live.assert_refusal(tmp_path, 0, grpc.StatusCode.PERMISSION_DENIED, None)
+    log.write_text(FAILED_CLOSED + RESPONSE)
     live.assert_refusal(tmp_path, 0, grpc.StatusCode.PERMISSION_DENIED, None)
     with pytest.raises(AssertionError):
         live.assert_refusal(tmp_path, log.stat().st_size, grpc.StatusCode.PERMISSION_DENIED, None)
