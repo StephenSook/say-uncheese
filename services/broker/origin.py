@@ -14,6 +14,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import urllib.error
@@ -69,6 +70,27 @@ def _check_base(url: str) -> str:
     raise ValueError("Use https, or http to a loopback address, for the origin admin URL.")
 
 
+def _valid_counters(data: object) -> bool:
+    # JSON booleans must not pass as integer counts.
+    if not isinstance(data, dict) or type(data.get("chunk_size")) is not int:
+        return False
+    for name in ("delay", "max_transfer_seconds"):
+        value = data.get(name)
+        if type(value) not in (int, float) or not 0 <= value < math.inf:
+            return False
+    helpers = data.get("helpers")
+    if not isinstance(helpers, dict):
+        return False
+    for row in helpers.values():
+        if not isinstance(row, dict) or row.get("closed_first") not in ("none", "client", "server"):
+            return False
+        for name in ("requests", "bytes_sent", "completed", "closed_client", "closed_server"):
+            value = row.get(name)
+            if type(value) is not int or value < 0:
+                return False
+    return True
+
+
 @dataclass(frozen=True)
 class OriginAdmin:
     base_url: str
@@ -97,30 +119,35 @@ class OriginAdmin:
         wait = self.timeout if timeout is None else min(timeout, self.timeout)
         if wait <= 0:
             raise OriginTimeout(f"{action}: no time left")
-        request = urllib.request.Request(
-            f"{self.base_url}/admin/{asset_id}/{action}",
-            method=method,
-            data=b"" if method == "POST" else None,
-            headers={"Authorization": f"Bearer {self.token}"},
-        )
         # Every failure becomes OriginError naming only the action and an error type or
         # status, never the token or any of the response's own text.
         try:
+            request = urllib.request.Request(
+                f"{self.base_url}/admin/{asset_id}/{action}",
+                method=method,
+                data=b"" if method == "POST" else None,
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
             with _OPENER.open(request, timeout=wait) as got:
+                if got.status != 200:
+                    raise OriginError(f"{action}: HTTP {got.status}")
                 body = got.read(_LIMIT + 1)
+                if len(body) > _LIMIT:
+                    raise OriginError(f"{action}: response too large")
+                length = got.headers.get("Content-Length")
+                if length is not None and len(body) != int(length):
+                    raise OriginError(f"{action}: short response")
+                return body
         except urllib.error.HTTPError as error:
             error.close()
             raise OriginError(f"{action}: HTTP {error.code}") from None
-        except http.client.HTTPException as error:
+        except (http.client.HTTPException, ValueError) as error:
             raise OriginError(f"{action}: bad response ({type(error).__name__})") from None
         except OSError as error:
             cause = error.reason if isinstance(error, urllib.error.URLError) else error
             if isinstance(cause, TimeoutError):
                 raise OriginTimeout(f"{action}: timed out") from None
             raise OriginError(f"{action}: unreachable ({type(error).__name__})") from None
-        if len(body) > _LIMIT:
-            raise OriginError(f"{action}: response too large")
-        return body
 
     def takeback(self, asset_id: str, timeout: float | None = None) -> None:
         """Close the origin to new requests for this asset. Idempotent at the origin."""
@@ -139,6 +166,6 @@ class OriginAdmin:
             data = json.loads(body)
         except ValueError as error:
             raise OriginError(f"counters: bad response ({type(error).__name__})") from None
-        if not isinstance(data, dict):
-            raise OriginError("counters: not a JSON object")
+        if not _valid_counters(data):
+            raise OriginError("counters: unexpected shape")
         return data

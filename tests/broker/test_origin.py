@@ -1,5 +1,6 @@
 """The picture origin's admin API over HTTP on connected socket pairs."""
 
+import json
 import secrets
 import socket
 import traceback
@@ -14,6 +15,7 @@ import pytest
 
 from services.broker.origin import OriginAdmin, OriginError
 from services.picture.server import PictureApp
+from tests.picture.wsgi import request
 
 ASSET = "fixture-asset-00000001"
 TOKEN = secrets.token_urlsafe()
@@ -91,10 +93,19 @@ def test_purge_deletes_bytes_and_is_idempotent(origin):
 
 def test_counters_are_read(origin):
     app, url = origin
-    picture_status(app, url)
+    request(app, f"/p/{ASSET}", helper="helper-a")
     got = OriginAdmin(url, TOKEN).counters(ASSET)
     assert got["chunk_size"] == app.chunk_size
-    assert isinstance(got, dict)
+    assert got["delay"] == app.delay
+    assert got["max_transfer_seconds"] == app.max_transfer_seconds
+    assert got["helpers"]["helper-a"] == {
+        "requests": 1,
+        "bytes_sent": len(b"picture bytes"),
+        "completed": 1,
+        "closed_client": 0,
+        "closed_server": 0,
+        "closed_first": "none",
+    }
 
 
 def test_wrong_token_is_an_error_with_the_status(origin):
@@ -286,6 +297,44 @@ def raw_reply(reply: bytes):
 
 def ok(body: bytes) -> bytes:
     return b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+
+
+@pytest.mark.parametrize("action", ["takeback", "purge", "counters"])
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        (b"HTTP/1.0 302 Found\r\nLocation: http://[bad\r\n\r\n", "bad response (ValueError)"),
+        (b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\n{}", "short response"),
+        (b"HTTP/1.0 202 Accepted\r\nContent-Length: 2\r\n\r\n{}", "HTTP 202"),
+    ],
+    ids=["bad-location", "short", "accepted"],
+)
+def test_invalid_admin_response(action, reply, message):
+    with raw_reply(reply) as admin:
+        with pytest.raises(OriginError) as caught:
+            getattr(admin, action)(ASSET)
+    assert str(caught.value) == f"{action}: {message}"
+
+
+@pytest.mark.parametrize(
+    "change", [{"closed_client": -1}, {"completed": True}, {"closed_first": []}]
+)
+def test_bad_counter_row(origin, change):
+    app, url = origin
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    admin = OriginAdmin(url, TOKEN)
+    data = admin.counters(ASSET)
+    data["helpers"]["helper-a"].update(change)
+    with raw_reply(ok(json.dumps(data).encode())) as reader:
+        with pytest.raises(OriginError, match="^counters: unexpected shape$"):
+            reader.counters(ASSET)
+
+
+@pytest.mark.parametrize("body", [b"[]", b"{}", b'{"chunk_size":1,"delay":0,"helpers":{}}'])
+def test_bad_counter_report(body):
+    with raw_reply(ok(body)) as admin:
+        with pytest.raises(OriginError, match="^counters: unexpected shape$"):
+            admin.counters(ASSET)
 
 
 def test_a_garbled_reply_is_an_origin_error_without_its_content():
