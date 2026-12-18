@@ -43,6 +43,8 @@ def verify(chain: list[dict], stored_head: str | None = None) -> Failure | None:
     A valid prefix with the wrong head fails at its end. Without a trusted
     head, a prefix or a fully recomputed chain can pass.
     """
+    if not isinstance(chain, list):
+        return Failure(0, "changed")
     previous = DOMAIN
     for index, entry in enumerate(chain):
         if not isinstance(entry, dict):

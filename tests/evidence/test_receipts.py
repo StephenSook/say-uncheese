@@ -87,3 +87,8 @@ def test_removed_edge_with_stored_head(index, failure):
 def test_malformed_entry(entry):
     assert verify([entry]) == (0, "changed")
     assert verify([make_chain()[0], entry]) == (1, "changed")
+
+
+@pytest.mark.parametrize("chain", [None, {}, "", {"record": {}}, "invalid"])
+def test_non_list_chain(chain):
+    assert verify(chain) == (0, "changed")
