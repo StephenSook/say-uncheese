@@ -1,0 +1,333 @@
+"""Run one card job through one real AI helper (plan task LP13).
+
+The broker never hands a helper the picture. For one job it:
+1. warms the helper's session, so OpenClaw creates the session's OpenShell sandbox, and
+   reads that sandbox's nodename itself through the gateway (never from the model);
+2. queues the card in the ledger against the person's active grant, then registers the
+   job with the card intake, bound to that sandbox;
+3. runs the helper's card turn while an ApprovalWatcher approves at most one draft: the
+   job's own picture path, in this sandbox, through the Approver's provenance and prover
+   checks;
+4. reads the card back from the intake, records its digest in the ledger, and keeps every
+   artifact of the attempt (both turns, each approval decision, the sandbox log, the
+   supervisor's OCSF events and the origin's counters) in its own attempt folder.
+
+Facts about the result come from the services that produced them (intake, ledger,
+gateway logs, origin counters), never from the helper's reply.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+from services.broker.grants import PICTURE_PATH, Approved, Refused
+from services.renderer_py.render import CARDS
+
+JOB = re.compile(r"[a-z0-9][a-z0-9-]{2,62}")
+HELPER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+ASSET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
+SESSION = re.compile(r"agent:main:[A-Za-z0-9_-]{1,64}")
+NODENAME = re.compile(r"[0-9a-f]{12}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+WARM_MESSAGE = "Use exec to run `uname -n`. Reply with only its output."
+
+
+class RunError(RuntimeError):
+    pass
+
+
+def _stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+@dataclass(frozen=True)
+class CardJob:
+    job_id: str
+    helper_id: str
+    session_key: str
+    asset_id: str
+    asset_sha256: str
+    recipe_id: str
+
+    def __post_init__(self) -> None:
+        checks = (
+            ("job_id", JOB),
+            ("helper_id", HELPER),
+            ("session_key", SESSION),
+            ("asset_id", ASSET),
+            ("asset_sha256", DIGEST),
+        )
+        for name, pattern in checks:
+            value = getattr(self, name)
+            if not isinstance(value, str) or not pattern.fullmatch(value):
+                raise ValueError(f"Invalid {name}.")
+        if self.recipe_id not in CARDS:
+            raise ValueError(f"Use a photo recipe: {', '.join(CARDS)}.")
+
+    @property
+    def picture_path(self) -> str:
+        return f"/p/{self.asset_id}"
+
+    def message(self) -> str:
+        return (
+            f"Make one card. Job id: {self.job_id}. Recipe: {self.recipe_id}. "
+            "Use the make-card skill. If it prints NO_ACCESS, use the "
+            f"openshell-request-access skill once with --path {self.picture_path}, wait "
+            "for its answer, and run make-card once more only if it prints "
+            "APPROVED_AND_RELOADED. Reply with the last status word only."
+        )
+
+
+class Attempt:
+    """One folder per attempt; nothing in it is ever overwritten."""
+
+    def __init__(self, root: Path, job_id: str, stamp: str | None = None):
+        self.path = Path(root) / f"{stamp or _stamp()}-{job_id}"
+        self.path.mkdir(parents=True, exist_ok=False, mode=0o700)
+
+    def save(self, name: str, data: Any) -> Path:
+        target = self.path / name
+        text = data if isinstance(data, str) else json.dumps(data, indent=2, default=str)
+        with target.open("x", encoding="utf-8") as f:
+            f.write(text if text.endswith("\n") else text + "\n")
+        return target
+
+
+def turn_record(out) -> dict:
+    """Keep a turn's full output; parse the reply text when the CLI printed JSON."""
+    record = {"returncode": out.returncode, "stdout": out.stdout, "stderr": out.stderr}
+    try:
+        parsed = json.loads(out.stdout)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        payloads = parsed.get("payloads") or []
+        record["reply"] = "\n".join(
+            p["text"] for p in payloads if isinstance(p, dict) and isinstance(p.get("text"), str)
+        )
+        record["meta"] = parsed.get("meta")
+    return record
+
+
+def picture_allow_lines(log_text: str, host: str, path: str) -> list[str]:
+    """OpenShell's own ALLOWED lines for exactly this picture URL (port 443 is implicit)."""
+    url = re.escape(f"https://{host}{path}")
+    pattern = re.compile(rf"HTTP:GET .*ALLOWED GET {url}(?:\s|$)")
+    return [line for line in log_text.splitlines() if pattern.search(line)]
+
+
+class ApprovalWatcher:
+    """Approve at most one draft for one sandbox: the job's own picture path.
+
+    Every decision is appended to a JSONL log. The review token is never logged.
+    """
+
+    def __init__(
+        self,
+        approver,
+        sandbox: str,
+        picture_path: str,
+        log_path: Path,
+        *,
+        interval: float = 1.0,
+    ):
+        if not PICTURE_PATH.fullmatch(picture_path):
+            raise ValueError("Invalid picture_path.")
+        self.approver = approver
+        self.sandbox = sandbox
+        self.picture_path = picture_path
+        self.log_path = Path(log_path)
+        self.interval = interval
+        self.approved: Approved | None = None
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="approval-watcher", daemon=True)
+
+    def _log(self, event: str, **fields) -> None:
+        row = {"time": datetime.now(UTC).isoformat(), "event": event, **fields}
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, default=str) + "\n")
+
+    def poll_once(self) -> Approved | None:
+        shown = self.approver.pending(self.sandbox)
+        if isinstance(shown, Refused):
+            self._log("pending_refused", refusal=asdict(shown))
+            return None
+        for draft in shown:
+            ids = {"chunk_id": draft.chunk_id, "path": draft.path}
+            if draft.refusal is not None:
+                self._log("draft_refused", **ids, refusal=asdict(draft.refusal))
+                continue
+            if draft.path != self.picture_path:
+                self._log("draft_other_path", **ids)
+                continue
+            result = self.approver.approve(
+                self.sandbox, draft.chunk_id, draft.shown_sha256, self.picture_path
+            )
+            if isinstance(result, Approved):
+                self._log("approved", **ids, policy_version=result.policy_version)
+                return result
+            self._log("approve_refused", **ids, refusal=asdict(result))
+        return None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                result = self.poll_once()
+            except Exception as exc:  # noqa: BLE001 - one bad poll must not end the watch
+                self._log("poll_error", error=type(exc).__name__)
+                result = None
+            if result is not None:
+                self.approved = result
+                return
+            self._stop.wait(self.interval)
+
+    def start(self) -> None:
+        self._log("start", sandbox=self.sandbox, picture_path=self.picture_path)
+        self._thread.start()
+
+    def stop(self, timeout: float = 30.0) -> None:
+        self._stop.set()
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            raise RunError("approval watcher did not stop")
+        self._log("stop", approved=self.approved is not None)
+
+
+@dataclass
+class CardResult:
+    job_id: str
+    attempt: str
+    sandbox: str
+    nodename: str
+    reply: str
+    approved: bool
+    policy_version: int | None
+    cards: list[dict]
+    card_sha256: str | None
+    ledger_version: int
+    ledger_digest_matches: bool
+    picture_allow_lines: int
+    origin: dict
+    errors: list[str] = field(default_factory=list)
+
+
+@dataclass
+class HelperRunner:
+    """Wire one helper profile to the services that make and record a card."""
+
+    profile: Any
+    gateway: Any
+    intake: Any
+    ledger: Any
+    approver: Any
+    counters: Callable[[str], dict]
+    picture_host: str
+    evidence_root: Path
+    turn_timeout: int = 600
+    approve_interval: float = 1.0
+
+    def sandbox_of(self, session_key: str) -> str:
+        names = self.profile.sandboxes().get(session_key, [])
+        if len(names) != 1:
+            raise RunError(f"expected one sandbox for {session_key}, found {len(names)}")
+        return names[0]
+
+    def nodename(self, sandbox: str) -> str:
+        out = self.gateway.exec(sandbox, "uname", "-n")
+        name = (out.stdout or "").strip()
+        if out.returncode != 0 or not NODENAME.fullmatch(name):
+            raise RunError(f"could not read the nodename of {sandbox}")
+        return name
+
+    def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str]:
+        out = self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout)
+        attempt.save("turn-warm.json", turn_record(out))
+        sandbox = self.sandbox_of(session_key)
+        if sandbox not in self.gateway.sandboxes:
+            self.gateway.sandboxes.append(sandbox)
+        return sandbox, self.nodename(sandbox)
+
+    def _ledger_digest(self, version: int, card: dict, errors: list[str]) -> bool:
+        data = Path(card["path"]).read_bytes()
+        if sha256(data).hexdigest() != card["card_sha256"]:
+            errors.append("intake card bytes do not match the intake digest")
+            return False
+        self.ledger.render(version, lambda _inputs: data)
+        return self.ledger.version_digest(version) == card["card_sha256"]
+
+    def make_card(self, job: CardJob, *, stamp: str | None = None) -> CardResult:
+        attempt = Attempt(self.evidence_root, job.job_id, stamp)
+        attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
+        sandbox, node = self.warm(job.session_key, attempt)
+        version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
+        self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
+        watcher = ApprovalWatcher(
+            self.approver,
+            sandbox,
+            job.picture_path,
+            attempt.path / "approvals.jsonl",
+            interval=self.approve_interval,
+        )
+        watcher.start()
+        try:
+            out = self.profile.agent_turn(job.session_key, job.message(), self.turn_timeout)
+        finally:
+            watcher.stop()
+        turn = turn_record(out)
+        attempt.save("turn-card.json", turn)
+
+        errors: list[str] = []
+        cards = self.intake.cards(job.job_id)
+        attempt.save("intake-cards.json", cards)
+        logs = self.gateway.logs(sandbox)
+        attempt.save("sandbox-logs.txt", logs)
+        attempt.save("ocsf-events.json", self.gateway.supervisor_ocsf_events(sandbox))
+        origin = self.counters(job.asset_id)
+        attempt.save("origin-counters.json", origin)
+        allows = picture_allow_lines(logs, self.picture_host, job.picture_path)
+
+        card = cards[-1] if cards else None
+        matches = False
+        if card is None:
+            errors.append("the intake holds no card for this job")
+        elif card.get("photo_sha256") is None:
+            errors.append("the card was made without the picture")
+        elif card["photo_sha256"] != job.asset_sha256:
+            errors.append("the card holds a different picture than this job's")
+        else:
+            matches = self._ledger_digest(version, card, errors)
+
+        result = CardResult(
+            job_id=job.job_id,
+            attempt=str(attempt.path),
+            sandbox=sandbox,
+            nodename=node,
+            reply=turn.get("reply", ""),
+            approved=watcher.approved is not None,
+            policy_version=watcher.approved.policy_version if watcher.approved else None,
+            cards=cards,
+            card_sha256=card["card_sha256"] if card else None,
+            ledger_version=version,
+            ledger_digest_matches=matches,
+            picture_allow_lines=len(allows),
+            origin=origin,
+            errors=errors,
+        )
+        attempt.save("summary.json", asdict(result))
+        return result
+
+
+def origin_requests(report: dict, helpers: Iterable[str] | None = None) -> int:
+    """Total requests the origin counted, optionally for some helper ids only."""
+    rows = report.get("helpers", {})
+    keys = rows if helpers is None else [h for h in helpers if h in rows]
+    return sum(int(rows[k].get("requests", 0)) for k in keys)
