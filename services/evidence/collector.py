@@ -104,12 +104,12 @@ def _read(path, parser, *, array=False):
     except _Invalid as exc:
         records.append(_gap(path.name, str(exc)))
 
-    # Anchor gaps before merging away mirrored lines or tool results.
-    first = next((row["time_ms"] for row in records if row["time_ms"] is not None), None)
+    # Keep a reference so a gap follows its anchor when a mirror shifts the time.
+    first = next((row for row in records if row["time_ms"] is not None), None)
     previous = None
     for row in records:
         if row["time_ms"] is not None:
-            previous = row["time_ms"]
+            previous = row
         elif first is not None:
             row["_position"] = (first, -1) if previous is None else (previous, 0)
     return records
@@ -137,7 +137,7 @@ def _transcript(source, row):
         raise _Invalid("invalid_session")
 
     def entry(event, key, **details):
-        if not isinstance(key, str) or not key:
+        if not isinstance(key, str) or not key.strip():
             raise _Invalid("invalid_call_id")
         return _record(
             "agent",
@@ -151,37 +151,47 @@ def _transcript(source, row):
             **details,
         )
 
-    if msg["role"] == "toolResult":
-        result = entry(
-            "result",
-            msg["toolCallId"],
-            result="\n".join(b["text"] for b in msg["content"] if b["type"] == "text"),
-            result_source=source,
-            end_ms=time,
-            exit_code=msg.get("details", {}).get("exitCode"),
-        )
-        return [
-            result,
-            *(
-                _gap(source, "non_text_block", time)
-                for block in msg["content"]
-                if block["type"] != "text"
-            ),
-        ]
-    if msg["role"] != "assistant":
+    role = msg["role"]
+    if role not in {"assistant", "toolResult"}:
         raise _Invalid("unhandled_role")
-    calls = []
-    for block in msg["content"]:
-        if block["type"] != "toolCall":
-            calls.append(_gap(source, "non_call_block", time))
-            continue
-        command = block.get("arguments", {}).get("command")
-        if not isinstance(block["name"], str) or (
-            command is not None and not isinstance(command, str)
-        ):
-            raise _Invalid("invalid_call")
-        calls.append(entry("call", block["id"], tool=block["name"], command=command, result=None))
-    return calls or [_gap(source, "empty_message", time)]
+    records, texts = [], []
+    for index, block in enumerate(msg["content"]):
+        try:
+            if role == "toolResult":
+                if block["type"] != "text" or not isinstance(block["text"], str):
+                    raise _Invalid("non_text_block")
+                texts.append(block["text"])
+            else:
+                if block["type"] != "toolCall":
+                    raise _Invalid("non_call_block")
+                command = block.get("arguments", {}).get("command")
+                name = block["name"]
+                if (
+                    not isinstance(name, str)
+                    or not name.strip()
+                    or (command is not None and not isinstance(command, str))
+                ):
+                    raise _Invalid("invalid_call")
+                records.append(entry("call", block["id"], tool=name, command=command, result=None))
+        except (_Invalid, KeyError, TypeError, AttributeError) as exc:
+            reason = str(exc) if isinstance(exc, _Invalid) else "invalid_block"
+            records.append(_gap(source, reason, time) | {"block_index": index})
+    if role == "toolResult":
+        details = msg.get("details")
+        if not isinstance(details, dict):
+            details = {}
+        records.append(
+            entry(
+                "result",
+                msg["toolCallId"],
+                result="\n".join(texts),
+                result_source=source,
+                result_tool=msg.get("toolName"),
+                status=details.get("status"),
+                exit_code=details.get("exitCode"),
+            )
+        )
+    return records or [_gap(source, "empty_message", time)]
 
 
 def _calls(rows):
@@ -194,13 +204,29 @@ def _calls(rows):
             yield row
             continue
         key = row.pop("session"), row["tool_call_id"]
-        if counts[*key, "call"] == counts[*key, "result"] == 1:
-            if row["event"] == "call":
-                pending[key] = row
-            elif key in pending:
-                pending[key].update(_pick(row, "result result_source end_ms exit_code"))
-                continue
+        if not key[0] or not key[0].strip():
+            reason = "missing_session"
+        elif row["event"] == "result" and (
+            row["status"] != "completed" or type(row["exit_code"]) is not int
+        ):
+            reason = "incomplete_result"
+        elif counts[*key, "call"] != 1 or counts[*key, "result"] != 1:
+            row["unjoined_reason"] = "missing_or_ambiguous_partner"
+            yield row
+            continue
+        elif row["event"] == "call":
+            pending[key] = row
+            yield row
+            continue
+        elif key not in pending or row["time_ms"] < pending[key]["time_ms"]:
+            reason = "result_before_call"
+        elif row["result_tool"] != pending[key]["tool"]:
+            reason = "tool_mismatch"
+        else:
+            pending[key].update(_pick(row, "result result_source exit_code"), end_ms=row["time_ms"])
+            continue
         yield row
+        yield _gap(row["source"], reason, row["time_ms"])
 
 
 def _link(event, call, rule):
@@ -222,6 +248,7 @@ def _access(events, asks, path):
     """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
     proposals = [r for r in events if r["event"] == "PROPOSED"]
     counts = Counter(r["chunk_id"] for r in proposals)
+    by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
     claims = Counter()
     for call in asks:
         for line in call["result"].split("\n"):
@@ -231,7 +258,7 @@ def _access(events, asks, path):
     links = {}
     for proposal in proposals:
         chunk = proposal["chunk_id"]
-        if not chunk or counts[chunk] != 1 or claims[chunk] > 1:
+        if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1 or claims[chunk] > 1:
             continue
         if proposal.get("process") != WORKER or proposal.get("path") != path:
             continue
@@ -252,14 +279,27 @@ def _access(events, asks, path):
             rule, source = "agent_output_window", proposal["source"]
         links[chunk] = call, rule, source, time
 
+    problems = []
     counts = Counter(id(link[0]) for link in links.values())
     for event in events:
-        link = links.get(event.get("chunk_id"))
-        if link and event["event"] in {"PROPOSED", "APPROVED", "REJECTED"}:
-            call, rule, source, time = link
-            if counts[id(call)] == 1 and (event["event"] == "PROPOSED" or event["time_ms"] >= time):
-                _link(event, call, rule)
-                event["proposal_source"] = source
+        if event["event"] not in {"PROPOSED", "APPROVED", "REJECTED"} or "unjoined_reason" in event:
+            continue
+        chunk = event["chunk_id"]
+        proposal = by_chunk.get(chunk)
+        if not chunk or not proposal or "unjoined_reason" in proposal:
+            continue
+        for name in ("path", "method", "host", "port", "process"):
+            if name in event and name in proposal and event[name] != proposal[name]:
+                values = [event[name], proposal[name]]
+                problems.append(_problem(event, "conflicting_" + name, values=values))
+                break
+        if chunk not in links or "unjoined_reason" in event:
+            continue
+        call, rule, source, time = links[chunk]
+        if counts[id(call)] == 1 and (event["event"] == "PROPOSED" or event["time_ms"] >= time):
+            _link(event, call, rule)
+            event["proposal_source"] = source
+    events.extend(problems)
 
 
 def _join(events, calls, job):
@@ -277,6 +317,8 @@ def _join(events, calls, job):
     windows = [c for c in complete if c["command"] in commands]
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
     for event in events:
+        if "unjoined_reason" in event:
+            continue
         if event["layer"] == NETWORK and event.get("process") == WORKER:
             rule = "unique_window"
         elif event["layer"] == HTTP and event["path"] in paths:
@@ -291,39 +333,86 @@ _LOG = re.compile(
     r"\[([0-9]+)\.([0-9]{3})\] \[(sandbox|gateway)\] \[OCSF *\] \[ocsf\] "
     r"(NET|HTTP|CONFIG):(\w+) \[(\w+)\] (.*)"
 )
-_PROPOSAL = (
-    r"agent_authored proposal chunk:([\w-]+) on ([\w.-]+):([0-9]+) "
-    r"\[GET (\S+)\] by (\S+)"
-)
+_TARGET = r" on ([\w.-]+):([0-9]+) \[GET (\S+)\] by (\S+)"
+_PROPOSAL = r"agent_authored proposal chunk:([\w-]+)"
+_APPROVAL = r"chunk:([\w-]+) approved"
+
+
+def _problem(row, reason, **details):
+    row["unjoined_reason"] = reason
+    row.pop("refused_by", None)
+    return _gap(row["source"], reason, row["time_ms"]) | details
+
+
+def _rejection(row, text, sandbox_log):
+    if sandbox_log:
+        if actor := re.search(r" actor:([^\s\]]+)\]$", text):
+            row["actor"] = actor[1]
+        if reason := re.search(r" rejection_reason:([^\]]+?) actor:[^\s\]]+\]$", text):
+            row["rejection_reason"] = reason[1].replace(r"\u{20}", " ")
+    elif text.startswith("already covered by approved chunk "):
+        # Coverage in the message can explain a duplicate, even without a reason field.
+        row.setdefault("rejection_reason", text)
+    missing = [
+        name
+        for name in ("chunk_id", "rejection_reason", "actor")
+        if not isinstance(row.get(name), str) or not row[name].strip()
+    ]
+    if missing:
+        return [row, _problem(row, "incomplete_rejection", missing=missing)]
+    reason = row["rejection_reason"].replace(r"\u{20}", " ")
+    if reason.startswith("already covered by approved chunk "):
+        row["outcome"] = "duplicate"
+    else:
+        row["refused_by"] = CONFIG
+    return row
 
 
 def _policy(row, chunk, *, sandbox_log=False, info=True):
     action, text = row["event"], row["message"] or ""
     if action not in POLICY:
         raise _Invalid("unknown_state")
-    if action == "PROPOSED":
-        if sandbox_log:
-            prefix = re.match(r"agent_authored proposal chunk:([\w-]+)", text)
-            chunk = prefix[1] if prefix else None
-        pattern = _PROPOSAL + (r" \[chunk_id:\1\]" if sandbox_log else "")
-        match = re.fullmatch(pattern, text)
-        if row["origin"] == "sandbox" and info and match and match[1] == chunk:
-            row.update(host=match[2].lower(), port=int(match[3]), path=match[4], process=match[5])
-            if sandbox_log:
-                row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
-    elif sandbox_log and action in {"APPROVED", "REJECTED"}:
-        draft = re.match(rf"gateway {action.lower()} draft chunk ([\w-]+):", text)
-        if draft:
-            chunk = draft[1]
     row["chunk_id"] = chunk
+    if action == "LOADED":
+        return row
+
+    prefix = _PROPOSAL if action == "PROPOSED" else _APPROVAL
+    target = re.match(prefix, text) if action != "REJECTED" else None
+    draft = re.match(rf"gateway {action.lower()} draft chunk ([\w-]+):", text)
+    leading = target or draft
+    if sandbox_log and leading:
+        row["chunk_id"] = leading[1]
+    ids = re.findall(r"\[chunk_id:([^\s\]]+)", text)
+    if leading:
+        ids.insert(0, leading[1])
+    if chunk:
+        ids.append(chunk)
+    if len(set(ids)) > 1:
+        return [row, _problem(row, "conflicting_chunk_id", values=list(dict.fromkeys(ids)))]
+
+    if target:
+        pattern = prefix + _TARGET + (r" \[chunk_id:\1\]" if sandbox_log else "")
+        match = re.fullmatch(pattern, text)
+        if row["origin"] != "sandbox" or not info or not match or match[1] != row["chunk_id"]:
+            return [row, _problem(row, "invalid_policy_target")]
+        row.update(
+            host=match[2].lower(), port=int(match[3]), method="GET", path=match[4], process=match[5]
+        )
+        if sandbox_log and action == "PROPOSED":
+            row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
+    elif draft:
+        allows = re.findall(r"allow=\[(\S+) ([^\s\]]+)\]", text)
+        for method, path in allows:
+            for name, value in (("method", method), ("path", path)):
+                if name in row and row[name] != value:
+                    return [row, _problem(row, "conflicting_" + name, values=[row[name], value])]
+                row[name] = value
+        if endpoint := re.search(r"endpoints=\[([\w.-]+):([0-9]+) ", text):
+            row.update(host=endpoint[1].lower(), port=int(endpoint[2]))
+        if binary := re.search(r"binaries=\[([^\]]+)\]", text):
+            row["process"] = binary[1]
     if action == "REJECTED":
-        if actor := re.search(r" actor:([^\s\]]+)\]$", text):
-            row["actor"] = actor[1]
-        reason = row.get("rejection_reason") or text.split("rejection_reason:", 1)[-1]
-        if reason.replace(r"\u{20}", " ").startswith("already covered by approved chunk "):
-            row["outcome"] = "duplicate"
-        else:
-            row["refused_by"] = CONFIG
+        return _rejection(row, text, sandbox_log)
     return row
 
 
@@ -443,6 +532,34 @@ def _sandbox(source, line):
         raise _Invalid("invalid_http") from exc
 
 
+def _deduplicate(rows, field):
+    """Count a source decision once. Conflicting copies cannot prove a refusal."""
+    first = {}
+    result = []
+    for row in rows:
+        key = row.get(field)
+        if not key:
+            result.append(row)
+            continue
+        if key not in first:
+            first[key] = row
+            result.append(row)
+            continue
+        original = first[key]
+        if row == original | {"source": row["source"]}:
+            reason = "duplicate_" + field
+            result.append(
+                _gap(row["source"], reason, row["time_ms"]) | {"first": original["source"]}
+            )
+        else:
+            reason = "conflicting_" + field
+            result.append(row)
+            result.append(_problem(original, reason, other=row["source"]))
+            row.pop("refused_by", None)
+            row["unjoined_reason"] = reason
+    return result
+
+
 def _events(structured, sandbox):
     # A single text line can mirror one structured event, allowing for ms rounding.
     fields = (
@@ -462,18 +579,19 @@ def _events(structured, sandbox):
         return tuple(row.get(k) for k in fields)
 
     mirrors = defaultdict(deque)
-    for event in structured:
-        if event["event"] != "gap":
+    for event in _deduplicate(structured, "uid"):
+        if event["event"] != "gap" and "unjoined_reason" not in event:
             mirrors[signature(event), event["time_ms"]].append(event)
         yield event
     for row in sandbox:
-        if row["event"] == "gap":
+        if row["event"] == "gap" or "unjoined_reason" in row:
             yield row
             continue
         for delta in (0, -1, 1):
             key = signature(row), row["time_ms"] + delta
             if mirrors.get(key):
                 event = mirrors[key].popleft()
+                row["time_ms"] = event["time_ms"]
                 event["sandbox_source"] = row["source"]
                 event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
                 if event.get("outcome") == "duplicate":
@@ -529,11 +647,12 @@ def _guards(gateway, events):
         by_id[log.get("decision_id")].append(log)
     decisions = _read(gateway / "decisions.jsonl", _decision)
     counts = Counter(row.get("decision_id") for row in decisions)
-    for row in decisions:
+    for row in _deduplicate(decisions, "decision_id"):
         key = row.get("decision_id")
         matches = by_id[key]
         if key and counts[key] == len(matches) == 1 and matches[0]["event"] == row["event"]:
             log = matches[0]
+            log["time_ms"] = row["time_ms"]
             logs.remove(log)
             row.update(joined=True, join_rule="decision_id", gateway_source=log["source"])
             row.update(
@@ -550,6 +669,53 @@ def _guards(gateway, events):
         yield _gap(diagnostic.name, "unreadable")
     else:
         yield _record("guard", "diagnostic", diagnostic.name, sha256=sha256(data).hexdigest())
+
+
+# The watcher logs draft validation failures at either stage. Only approve()
+# sends the reviewed draft to the gateway and can see a changed live policy.
+_DRAFT_REFUSALS = {
+    ("proposed_rule", "Unknown rule fields."),
+    ("endpoints", "Expected one endpoint."),
+    ("host", "Unexpected host."),
+    ("port", "Unexpected ports."),
+    ("protocol", "Method checks need REST."),
+    ("enforcement", "Traffic can pass unchecked."),
+    ("rules", "Expected one allow rule."),
+    ("method", "Only reads are allowed."),
+    ("path", "Wrong picture path."),
+    ("path", "Wrong path."),  # Also accepted by the existing path refusal test.
+    ("allow", "Unexpected matchers."),
+    ("binaries", "Wrong binary list."),
+    ("chunk_id", "Expected one pending draft."),
+    ("review_token", "Missing review token."),
+    ("chunk", "Unknown draft fields."),
+    ("candidate_effective_policy", "Cannot prove the reviewed rule in this policy."),
+    ("provenance", "Cannot confirm a single supervisor proposal for this draft."),
+}
+_APPROVAL_REFUSALS = {
+    ("shown_sha256", "The draft changed."),
+    ("boundary_base", "Invalid boundary."),
+    ("prover", "Check could not run."),
+    ("prover", "Policy did not pass."),
+}
+
+
+def _refusal_layer(action, field, reason):
+    if action == "pending_refused" or not isinstance(field, str) or not field.strip():
+        return None
+    if not isinstance(reason, str):
+        return None
+    pair = field, reason
+    if pair == ("application_error", "Gateway cannot apply this rule."):
+        return "gateway"
+    if pair in _DRAFT_REFUSALS or reason == "Unexpected endpoint option.":
+        return "approver"
+    if action == "approve_refused":
+        if pair == ("review_token", "The live policy changed."):
+            return "gateway"
+        if pair in _APPROVAL_REFUSALS:
+            return "approver"
+    return None
 
 
 def _approval(source, obj):
@@ -580,10 +746,14 @@ def _approval(source, obj):
     if action.endswith("_refused"):
         refusal = _pick(obj["refusal"], "field reason fix")
         row["refusal"] = refusal
-        if refusal["field"] == "gateway":
+        field, reason = refusal.get("field"), refusal.get("reason")
+        if field == "gateway" and reason == "Gateway request failed.":
             row["outcome"] = "gateway_error"
-        elif action != "pending_refused":
-            row["refused_by"] = "approver"
+        elif layer := _refusal_layer(action, field, reason):
+            row["refused_by"] = layer
+        else:
+            row["joined"] = False
+            return [row, _problem(row, "unknown_refusal")]
     elif action == "declined":
         row["refused_by"] = "approver"
     return row
@@ -622,7 +792,8 @@ def _snapshot(source, obj):
 
 
 def _order(row):
-    time, offset = row.pop("_position", (row["time_ms"], 0))
+    anchor, offset = row.pop("_position", (row, 0))
+    time = anchor["time_ms"]
     return time is None, time, offset
 
 

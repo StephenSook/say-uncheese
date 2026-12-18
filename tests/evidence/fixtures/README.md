@@ -14,9 +14,17 @@ from the original checked-in excerpts. The raw run is not part of this fixture.
 | approvals.jsonl | 2 |
 | job.json | 4, 7 |
 | ocsf-events.json | 16, 52, 101, 154, 193, 217, 239, 276, 285, 286, 291, 299 |
+| sandbox-approval.txt | 1 |
 | sandbox-logs.txt | 1-4, 6-7 |
 | transcript.jsonl | 5 |
 
 All other lines are verbatim, including all of `gateway/`, `intake-cards.json`,
 `origin-counters.json` and `summary.json`. Tests rename `gateway.log.txt` to
 `gateway.log` in a temporary copy.
+
+The mirror test adds the sandbox approval from capture line 309 separately.
+It has the same host and asset substitutions as the proposal.
+
+```text
+[1797604649.502] [sandbox] [OCSF ] [ocsf] CONFIG:APPROVED [INFO] chunk:bc305f93-c509-4876-8cec-178ed5051ebf approved on pictures.example.test:443 [GET /p/fixture_000000000000000000000000] by /usr/local/libexec/say-uncheese/card-worker [chunk_id:bc305f93-c509-4876-8cec-178ed5051ebf]
+```
