@@ -234,6 +234,7 @@ class _Workshop:
             for r in accounting["rows"]
         }
         releases = {}
+        states = {}
         events = []
         for item in outcomes:
             status = pairs.pop((item.version, item.replaces))
@@ -247,13 +248,20 @@ class _Workshop:
                 and sha256(data).hexdigest() == ledger.version_digest(item.version)
             ):
                 releases[card] = data
+                state = dict(state="rebuilt")
                 events.append(("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}")))
             else:
-                reason = item.reason if item.reason in ("failed", "pending") else "unverified"
+                reason = status if status in ("failed", "pending") else "unverified"
                 events.append(("card.not_rebuilt", dict(card=card, reason=reason)))
+                state = dict(state="not_rebuilt", reason=reason)
+            states[item.replaces] = states[item.version] = state
         if pairs:
             raise ValueError("Missing replacement outcomes.")
-        return accounting, releases, events
+        cards = []
+        for version in self.versions + [r["replacement_version_id"] for r in accounting["rows"]]:
+            state = states.get(version) or dict(state=ledger.card_state(version))
+            cards.append(dict(card=f"c{version}", **state))
+        return accounting, releases, events, cards
 
     def publish(self, outcome, accounting):
         rows = [
@@ -335,12 +343,9 @@ class _Workshop:
             outcomes = self.env.rebuild(self.digest, outcome.revision)
             with closing(Ledger(self.path)) as ledger, self.changed:
                 # Require the withdrawal on this ledger before publishing broker facts.
-                accounting, releases, events = self.rebuild(ledger, outcome.revision, outcomes)
-                versions = self.versions + [r["replacement_version_id"] for r in accounting["rows"]]
-                cards = [
-                    dict(card=f"c{version}", state=ledger.card_state(version))
-                    for version in versions
-                ]
+                accounting, releases, events, cards = self.rebuild(
+                    ledger, outcome.revision, outcomes
+                )
                 self.publish(outcome, accounting)
                 self.released.update(releases)
                 for name, data in events:

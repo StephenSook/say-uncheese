@@ -290,6 +290,8 @@ def test_broker_scope_and_incomplete_rebuild(service, env):
     events = [json.loads(line) for line in service.events("one").stream(0, 0)]
     [failed] = [e["data"] for e in events if e["name"] == "card.not_rebuilt"]
     assert failed["reason"] == "unverified"
+    cards = {item["card"]: item for item in receipt["cards"]}
+    assert cards[failed["card"]] == dict(**failed, state="not_rebuilt")
     with pytest.raises(UnknownCard):
         service.card("one", failed["card"])
     assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
@@ -1106,3 +1108,38 @@ def test_recovery_keeps_completed_evidence_without_counting_again(service, env):
         assert env.path.is_file() and not record.exists()
         with closing(Ledger(env.path)) as ledger:
             assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_receipt_requires_verified_replacements(service, env, status):
+    from services.workshop.environment import RebuildOutcome
+
+    def staged(asset, revision):
+        results = []
+        with closing(Ledger(env.path)) as ledger:
+            for job in ledger.pending():
+                ledger.render(job.version, lambda _: b"unverified")
+                ledger.collect(job.version)
+                if status == "failed":
+                    ledger.mark_failed(job.version)
+                results.append(RebuildOutcome(job.version, job.replaces, None, status))
+        return results
+
+    ready(service)
+    env.rebuild = staged
+    env.status = "incomplete"
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["K"] == 0 and receipt[status] == receipt["N"] > 0
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    reasons = {
+        e["data"]["card"]: e["data"]["reason"] for e in events if e["name"] == "card.not_rebuilt"
+    }
+    cards = {item["card"]: item for item in receipt["cards"]}
+    for row in receipt["rows"]:
+        replacement = f"c{row['replacement_version_id']}"
+        assert reasons[replacement] == status
+        for card in (replacement, f"c{row['old_version_id']}"):
+            assert cards[card] == dict(card=card, state="not_rebuilt", reason=status)
+            with pytest.raises(UnknownCard):
+                service.card("one", card)
