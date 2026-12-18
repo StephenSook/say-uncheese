@@ -35,6 +35,78 @@ def _valid(row):
     )
 
 
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _timestamp(value):
+    return type(value) is int and -(2**63) <= value < 2**63
+
+
+def _record_valid(row):
+    """Only gaps, snapshots and diagnostics can lack a clock."""
+    if not isinstance(row, dict) or not all(
+        _text(row.get(k)) for k in ("layer", "event", "source")
+    ):
+        return False
+    layer, event = row["layer"], row["event"]
+    if "unjoined_reason" in row and not _text(row["unjoined_reason"]):
+        return False
+    if "sandbox_time_ms" in row:
+        mirror = row["sandbox_time_ms"]
+        if (
+            not _timestamp(mirror)
+            or not _timestamp(row.get("time_ms"))
+            or abs(mirror - row["time_ms"]) > 1
+        ):
+            return False
+    if not _timestamp(row.get("time_ms")):
+        untimed = (
+            event == "gap"
+            or layer in ("app", "origin")
+            or (layer, event) == ("guard", "diagnostic")
+        )
+        if not untimed or "time_ms" not in row or row["time_ms"] is not None:
+            return False
+    if layer == "app" and event == "job":
+        return _text(row.get("job_id")) and _text(row.get("picture_path"))
+    if layer == "gateway" and event == "request":
+        return _text(row.get("status")) and _text(row.get("request_id"))
+    if layer not in (NETWORK, HTTP, CONFIG):
+        return True
+    if row.get("origin") not in ("sandbox", "gateway"):
+        return False
+    if any(
+        k in row and not _text(row[k]) for k in ("helper_id", "sandbox_host", "policy_hash", "hash")
+    ):
+        return False
+    if any(
+        row.get(k) is not None and not isinstance(row[k], str)
+        for k in ("message", "sandbox_message", "process")
+    ):
+        return False
+    if layer == CONFIG:
+        hashes = policy_hashes(row)
+        return all(_text(tag) and tag == hashes[0] for tag in hashes)
+    port = row.get("port")
+    if port is not None and (type(port) is not int or not 0 < port <= 65535):
+        return False
+    if not _text(row.get("host")) or event not in ("allow", "deny"):
+        return False
+    if layer == HTTP:
+        return _text(row.get("method")) and _text(row.get("path"))
+    if row.get("pid") is not None and type(row["pid"]) is not int:
+        return False
+    return type(row.get("stale", False)) is bool and all(
+        k not in row or (type(row[k]) is int and row[k] >= 0)
+        for k in ("captured_generation", "current_generation")
+    )
+
+
+def _valid_records(records):
+    return isinstance(records, list) and all(_record_valid(r) for r in records)
+
+
 def _job(records):
     jobs = [r for r in records if r["layer"] == "app" and r["event"] == "job"]
     return jobs[0] if len(jobs) == 1 else None
@@ -69,10 +141,12 @@ def _last(row):
 def _picture(records, helper_id, host, loaded_hash, before, after):
     """Include events that could follow the load. Proof needs stricter ordering."""
     evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
+    if not _valid_records(records):
+        return evidence | {"reason": "invalid evidence records"}, []
     job = _job(records)
-    if not job or not helper_id or job.get("helper_id") != helper_id:
+    if not job or not _text(helper_id) or job.get("helper_id") != helper_id:
         return evidence | {"reason": "no helper binding"}, []
-    if not host:
+    if not _text(host):
         return evidence | {"reason": "missing host"}, []
     loads = _loads(records, helper_id)
     hits = [r for r in loads if _hash_matches(r, loaded_hash)]
@@ -111,7 +185,12 @@ def _closure_message(row):
 
 
 def _closure(row):
-    return row.get("stale") is True or _closure_message(row)
+    return (
+        row.get("stale") is True
+        or "captured_generation" in row
+        or "current_generation" in row
+        or _closure_message(row)
+    )
 
 
 def _stale(row):
@@ -210,11 +289,13 @@ def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact
     evidence["path"] = path
     if "reason" in evidence:
         return Fact("could_not_check", evidence)
+    if not _text(path):
+        return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
         if _first(row) <= _last(evidence["load"]) or row.get("path", path) != path or _closure(row):
             continue
-        if str(row.get("unjoined_reason", "")).startswith("mirror conflict:"):
+        if row.get("unjoined_reason", "").startswith("mirror conflict:"):
             return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})
         if row["event"] == "allow":
             return Fact(
@@ -259,7 +340,7 @@ def _allowed(records, job, evidence):
     guard = evidence["guard"]
     if guard.get("gateway_status", "Success") != "Success":
         return Fact("could_not_check", evidence | {"reason": "gateway did not apply the write"})
-    if not job or not job.get("helper_id"):
+    if not job or not _text(job.get("helper_id")):
         return Fact("could_not_check", evidence | {"reason": "missing picture job"})
     loads = [r for r in _loads(records, job.get("helper_id")) if _first(r) > guard["time_ms"]]
     if not loads:
@@ -295,8 +376,12 @@ def _bound(row, job, sandbox):
 
 def regrant(records, *, sandbox, host, since_ms) -> Fact:
     """Decisions without a sandbox need the broker's own binding for this attempt."""
-    job = _job(records)
     evidence = {"sandbox": sandbox, "host": host, "since_ms": since_ms}
+    if not _valid_records(records):
+        return Fact("could_not_check", evidence | {"reason": "invalid evidence records"})
+    if not _text(host) or not _text(sandbox) or not _timestamp(since_ms):
+        return Fact("could_not_check", evidence | {"reason": "invalid sandbox, host or time"})
+    job = _job(records)
     attempts = [
         r
         for r in records
@@ -306,7 +391,7 @@ def regrant(records, *, sandbox, host, since_ms) -> Fact:
         and r["time_ms"] > since_ms
         and r.get("sandbox", sandbox) == sandbox
     ]
-    if not sandbox or not attempts:
+    if not attempts:
         return Fact("could_not_check", evidence | {"reason": "no policy write for this sandbox"})
     if any("sandbox" not in r for r in attempts):
         bindings = [

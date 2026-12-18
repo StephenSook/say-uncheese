@@ -786,3 +786,183 @@ def test_idle_byte_boundaries(tmp_path, sent, valid):
     assert result.status == ("none_open" if valid else "not_cut")
     if not valid:
         assert result.evidence["reason"] == "inconsistent size or counters"
+
+
+@pytest.mark.parametrize("records", [None, [{}], [None], {"layer": "guard"}])
+def test_malformed_record_list(records):
+    for result, status in (
+        (facts.cut(records, **CUT), "not_cut"),
+        (facts.fetch(records, **FETCH), "could_not_check"),
+        (grant(records), "could_not_check"),
+    ):
+        assert result.status == status and result.evidence["reason"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"time_ms": None},
+        {"time_ms": True},
+        {"sandbox_time_ms": None},
+        {"source": []},
+        {"host": 1},
+        {"origin": None},
+        {"process": []},
+    ],
+)
+def test_malformed_closure(tmp_path, change):
+    records = attempt(tmp_path, LOAD, STALE, DENY)
+    records[2].update(change)
+    result = facts.cut(records, **CUT)
+    assert result.status == "not_cut" and result.evidence["reason"]
+    assert facts.cut(records, **IDLE).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+@pytest.mark.parametrize("host", [1, True, {}, [], " "])
+def test_bad_host(examples, host):
+    (base, allowed), *_ = examples
+    for result, status in (
+        (facts.cut(base, **(CUT | {"host": host})), "not_cut"),
+        (facts.fetch(base, **(FETCH | {"host": host})), "could_not_check"),
+        (facts.regrant(allowed, sandbox=BOX, host=host, since_ms=SINCE), "could_not_check"),
+    ):
+        assert result.status == status and result.evidence["reason"]
+
+
+@pytest.mark.parametrize("size", [None, True, "100", [], {}, -1, 0])
+def test_bad_size(tmp_path, size):
+    result = facts.cut(attempt(tmp_path, LOAD, STALE), **(CUT | {"size": size}))
+    assert result.status == "not_cut" and result.evidence["reason"]
+
+
+@pytest.mark.parametrize(
+    "event,field",
+    [
+        ("job", "picture_path"),
+        ("allow", "host"),
+        ("allow", "method"),
+        ("LOADED", "origin"),
+        ("request", "request_id"),
+        ("request", "status"),
+    ],
+)
+def test_incomplete_regrant_row(examples, event, field):
+    (base, allowed), *_ = examples
+    records = base if event == "request" else allowed
+    broken = [
+        {k: v for k, v in r.items() if k != field} if r["event"] == event else r for r in records
+    ]
+    result = grant(broken)
+    assert result.status == "could_not_check" and result.evidence["reason"]
+
+
+JSON_VALUE = st.recursive(
+    st.none()
+    | st.booleans()
+    | st.integers()
+    | st.floats(allow_nan=False, allow_infinity=False)
+    | st.text(),
+    lambda children: st.lists(children) | st.dictionaries(st.text(), children),
+    max_leaves=10,
+)
+
+
+@given(JSON_VALUE, st.lists(JSON_VALUE, max_size=4))
+def test_arbitrary_json_returns_facts(value, rows):
+    for records in (value, rows):
+        for result, statuses in (
+            (facts.cut(records, **CUT), ("cut", "none_open", "not_cut")),
+            (facts.fetch(records, **FETCH), ("denied", "not_denied", "could_not_check")),
+            (grant(records), ("allowed", "refused", "could_not_check")),
+            (facts.rebuild(records), ("rebuilt", "none_unsent", "not_rebuilt")),
+        ):
+            assert isinstance(result, facts.Fact) and result.status in statuses
+
+
+def test_bad_scope_parameters(examples):
+    (base, _), *_ = examples
+    result = facts.regrant(base, sandbox=BOX, host=HOST, since_ms=None)
+    assert result.status == "could_not_check" and result.evidence["reason"]
+    result = facts.fetch(base, **(FETCH | {"path": []}))
+    assert result.status == "could_not_check" and result.evidence["reason"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("time_ms", 2**63),
+        ("sandbox_time_ms", False),
+        ("message", []),
+        ("helper_id", {}),
+        ("stale", "true"),
+        ("captured_generation", -1),
+    ],
+)
+def test_bad_decision_field(tmp_path, field, value):
+    records = attempt(tmp_path, LOAD, DENY)
+    records[2][field] = value
+    result = facts.fetch(records, **FETCH)
+    assert result.status == "could_not_check" and result.evidence["reason"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"unmapped": {"captured_generation": 4, "current_generation": 5}},
+        {"message": "policy generation is stale [captured_generation:4 current_generation:5bad]"},
+        {"unmapped": {"stale": True, "captured_generation": 4}},
+    ],
+)
+def test_incomplete_structured_closure(tmp_path, extra):
+    records = mirrored(tmp_path, NET | extra, LOAD)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+    assert facts.cut(records, **IDLE).status == "not_cut"
+
+
+@pytest.mark.parametrize("text", ["[policy_hash:", "[hash:"])
+def test_unfinished_hash_tag(tmp_path, text):
+    records = attempt(tmp_path, LOAD.partition("[policy_hash:")[0] + text + HASH, STALE, DENY)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"port": True},
+        {"port": []},
+        {"pid": {}},
+        {"sandbox_time_ms": LOAD_MS + 100},
+    ],
+)
+def test_invalid_network_details(tmp_path, change):
+    records = attempt(tmp_path, LOAD, STALE)
+    records[2].update(change)
+    result = facts.cut(records, **CUT)
+    assert result.status == "not_cut" and result.evidence["reason"]
+
+
+def test_regrant_rejects_conflicting_load_hashes(examples):
+    (_, allowed), *_ = examples
+    records = [r | {"policy_hash": "other"} if r["time_ms"] == SINCE + 4 else r for r in allowed]
+    assert grant(records).status == "could_not_check"
+
+
+@pytest.mark.parametrize(
+    "event,lines",
+    [
+        (CONFIG_LOAD | {"policy_hash": "other"}, [LOAD, STALE]),
+        (NET | {"current_generation": 6}, [LOAD, STALE]),
+    ],
+)
+def test_conflicting_structured_fields(tmp_path, event, lines):
+    records = mirrored(tmp_path, event, *lines)
+    assert facts.cut(records, **CUT).status == "not_cut"
+
+
+def test_unreadable_conflict_reason(tmp_path):
+    records = attempt(tmp_path, LOAD, DENY)
+    records[2]["unjoined_reason"] = 10**5000
+    assert facts.fetch(records, **FETCH).status == "could_not_check"

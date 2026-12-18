@@ -560,10 +560,12 @@ def _event(layer, action, source, time, origin, message, **fields):
 
 
 def policy_hashes(row):
-    hashes = [row[k] for k in ("policy_hash", "hash") if k in row]
+    fields = ("policy_hash", "hash", "top_level_policy_hash", "top_level_hash")
+    hashes = [row[k] for k in fields if k in row]
     for key in ("message", "sandbox_message"):
         if isinstance(text := row.get(key), str):
-            hashes.extend(re.findall(r"(?:\[|\s)(?:policy_)?hash:([^\s\]]+)", text))
+            # Keep an empty value for a broken tag so another hash cannot hide it.
+            hashes.extend(re.findall(r"(?:\[|\s)(?:policy_)?hash:(?:([^\s\]]+)\])?", text))
     return hashes
 
 
@@ -585,10 +587,15 @@ def _structured(source, obj):
             status_detail=obj.get("status_detail"),
             operation=obj.get("api", {}).get("operation"),
         )
-    fields = {"uid": meta.get("uid"), **_pick(extra, "policy_hash hash helper_id")}
-    if "helper_id" in obj:
-        if fields.setdefault("helper_id", obj["helper_id"]) != obj["helper_id"]:
-            fields["unjoined_reason"] = "conflicting_helper_id"
+    names = "policy_hash hash helper_id"
+    if kind == "Network Activity":
+        names += " stale captured_generation current_generation"
+    fields = {"uid": meta.get("uid"), **_pick(extra, names)}
+    for name, value in _pick(obj, names).items():
+        native = fields.setdefault(name, value)
+        if type(native) is not type(value) or native != value:
+            fields["top_level_" + name] = value
+            fields["unjoined_reason"] = "conflicting_" + name
     if kind == "Device Config State Change":
         fields.update(_pick(extra, "chunk_id actor rejection_reason"))
         row = _event(
@@ -604,15 +611,15 @@ def _structured(source, obj):
     fields.update(host=(dst.get("domain") or "").lower(), port=dst.get("port"))
     if kind == "Network Activity":
         layer = NETWORK
-        fields.update(_pick(extra, "stale captured_generation current_generation"))
         message = obj.get("message")
         if isinstance(message, str) and "policy generation is stale" in message:
             fields["stale"] = True
-            for name, value in re.findall(
-                r"(captured_generation|current_generation):(\d+)", message
-            ):
-                if fields.setdefault(name, int(value)) != int(value):
-                    fields["unjoined_reason"] = "conflicting_" + name
+            for name in ("captured_generation", "current_generation"):
+                for value in re.findall(rf"(?:\[|\s){name}:([^\s\]]*)", message):
+                    if not re.fullmatch("[0-9]+", value):
+                        fields["unjoined_reason"] = "invalid_" + name
+                    elif fields.setdefault(name, int(value)) != int(value):
+                        fields["unjoined_reason"] = "conflicting_" + name
         process = obj.get("actor", {}).get("process", {})
         fields.update(process=process.get("name", ""), pid=process.get("pid"))
     else:
