@@ -1,14 +1,41 @@
 """Save one withdrawal and the scenario's attempt history in a new folder."""
 
+import ctypes
 import json
+import os
+import shutil
+import sys
 from hashlib import sha256
 from pathlib import Path
+from tempfile import mkdtemp
 
 from .receipts import build_chain
 
 
 def _line(value):
     return (json.dumps(value, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
+def _publish(source, target):
+    """Refuse even an empty destination created during the write."""
+    if os.name == "nt":
+        source.rename(target)
+        return
+    # Ordinary POSIX rename can replace an empty directory. Ask the kernel
+    # to check and rename in one operation, or fail on unsupported systems.
+    libc = ctypes.CDLL(None, use_errno=True)
+    old, new = os.fsencode(source), os.fsencode(target)
+    if sys.platform == "darwin":
+        rename_excl = 0x4
+        result = libc.renamex_np(old, new, rename_excl)
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        at_fdcwd, rename_noreplace = -100, 1
+        result = libc.renameat2(at_fdcwd, old, at_fdcwd, new, rename_noreplace)
+    else:
+        raise OSError("Exclusive directory rename unavailable")
+    if result:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
 
 
 def write_run(
@@ -48,9 +75,14 @@ def write_run(
         inputs=inputs,
         files={name: sha256(body).hexdigest() for name, body in data.items()},
     )
-    # Encode everything first. A partial write leaves no manifest to verify.
     data["run.json"] = _line(manifest)
-    folder.mkdir(parents=True, exist_ok=False)
-    for name, body in data.items():
-        with (folder / name).open("xb") as out:
-            out.write(body)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(mkdtemp(dir=folder.parent, prefix=".run-"))
+    try:
+        for name, body in data.items():
+            with (staging / name).open("xb") as out:
+                out.write(body)
+        _publish(staging, folder)
+    except BaseException:
+        shutil.rmtree(staging)
+        raise

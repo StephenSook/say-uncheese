@@ -545,6 +545,39 @@ def test_selftest_detects_regression(monkeypatch, result):
     assert verifier.selftest() == 1
 
 
+def test_head_failure_cleans_sibling(tmp_path, run, monkeypatch):
+    folder = tmp_path / "runs/run"
+    original = Path.open
+
+    def fail_head(path, *args, **kwargs):
+        if path.name == "HEAD":
+            assert (path.parent / "records.json").is_file()
+            raise OSError("HEAD write failed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_head)
+    with pytest.raises(OSError, match="HEAD write failed"):
+        write_run(folder, **run)
+    assert not folder.exists()
+    assert list(folder.parent.iterdir()) == []
+
+
+def test_publish_refuses_racing_directory(tmp_path, run, monkeypatch):
+    folder = tmp_path / "runs/run"
+    original = Path.open
+
+    def race(path, *args, **kwargs):
+        if path.name == "HEAD":
+            folder.mkdir(exist_ok=True)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", race)
+    with pytest.raises(FileExistsError):
+        write_run(folder, **run)
+    assert list(folder.iterdir()) == []
+    assert list(folder.parent.iterdir()) == [folder]
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
