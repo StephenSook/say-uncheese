@@ -40,6 +40,19 @@ struct WallView: View {
             }
             .padding(18)
         }
+        .onAppear { announceVerdicts() }
+        .onDisappear { workshop.announcements.leave() }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.announcementDidFinishNotification)) { note in
+            guard let info = note.userInfo,
+                  let message = info[UIAccessibility.announcementStringValueUserInfoKey] as? String,
+                  let success = info[UIAccessibility.announcementWasSuccessfulUserInfoKey] as? Bool else { return }
+            workshop.announcements.finish(message, success: success)
+            announceVerdicts()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            if UIAccessibility.isVoiceOverRunning { announceVerdicts() }
+            else { workshop.announcements.leave() }
+        }
         .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
             if receipt == nil && failure != .receipt && failure != .broken {
@@ -116,7 +129,8 @@ struct WallView: View {
     }
 
     private func announceVerdicts() {
-        for message in workshop.announcements.consume(wall) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        workshop.announcements.publish(wall) { message in
             var announcement = AttributedString(message)
             announcement.accessibilitySpeechAnnouncementPriority = .low
             AccessibilityNotification.Announcement(announcement).post()

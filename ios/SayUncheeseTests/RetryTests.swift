@@ -7,13 +7,13 @@ final class RetryTests: XCTestCase {
         var wall = WallState()
         let live = WallAnnouncements()
         for item in try events().prefix(29) { wall.apply(item) }
-        _ = live.consume(wall)
+        _ = live.deliver(wall)
         let receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         wall.reconcile(receipt)
         XCTAssertEqual(wall.tiles[1].version, "c9")
-        XCTAssertTrue(live.consume(wall).contains("c9, " + Words.stamp.rebuilt))
+        XCTAssertTrue(live.deliver(wall).contains("c9, " + Words.stamp.rebuilt))
         wall.reconcile(receipt)
-        XCTAssertTrue(live.consume(wall).isEmpty)
+        XCTAssertTrue(live.deliver(wall).isEmpty)
     }
 
     func testNewestRowsReplaceOnlyKnownUnsentVersions() throws {

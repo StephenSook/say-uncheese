@@ -1,7 +1,48 @@
 import XCTest
 @testable import SayUncheese
 
+extension WallAnnouncements {
+    func deliver(_ wall: WallState) -> [String] {
+        var messages = [String]()
+        publish(wall) { message in
+            messages.append(message)
+            finish(message, success: true)
+        }
+        return messages
+    }
+}
+
 final class CardWallTests: XCTestCase {
+    @MainActor
+    func testInterruptedSpeechRetriesOnReturn() throws {
+        var wall = WallState()
+        for item in try events().prefix(16) { wall.apply(item) }
+        let live = WallAnnouncements()
+        var messages = [String]()
+        let sent = "c1, " + Words.stamp.sent
+        func show() { live.publish(wall) { messages.append($0) } }
+        show()
+        show()
+        XCTAssertEqual(messages, [sent])
+        live.finish("unrelated", success: true)
+        show()
+        XCTAssertEqual(messages, [sent])
+        live.leave()
+        live.finish(sent, success: true)
+        show()
+        XCTAssertEqual(messages, [sent, sent])
+        live.finish(sent, success: false)
+        show()
+        XCTAssertEqual(messages, [sent, sent])
+        live.leave()
+        show()
+        XCTAssertEqual(messages, [sent, sent, sent])
+        live.finish(sent, success: true)
+        live.leave()
+        show()
+        XCTAssertEqual(messages, [sent, sent, sent])
+    }
+
     @MainActor
     func testStampsAndLiveDeduplication() throws {
         var wall = WallState()
@@ -9,7 +50,7 @@ final class CardWallTests: XCTestCase {
         var messages = [String]()
         for item in try events() {
             wall.apply(item)
-            messages += live.consume(wall)
+            messages += live.deliver(wall)
         }
         let cuts = messages.filter { $0.contains(Words.stamp.cut) }
         XCTAssertEqual(cuts, ["c1, " + Words.stamp.cut, "c2, " + Words.stamp.cut, "c7, " + Words.stamp.cut])
@@ -19,7 +60,7 @@ final class CardWallTests: XCTestCase {
         var returning = WallState()
         for item in try events() {
             returning.apply(item)
-            XCTAssertTrue(live.consume(returning).isEmpty)
+            XCTAssertTrue(live.deliver(returning).isEmpty)
         }
         XCTAssertEqual(CardWall.press(false), Tokens.Duration.press)
     }
@@ -42,9 +83,9 @@ final class CardWallTests: XCTestCase {
         let firstVisit = workshop.announcements
         let secondVisit = workshop.announcements
         for item in try events().prefix(16) { wall.apply(item) }
-        XCTAssertEqual(firstVisit.consume(wall), ["c1, " + Words.stamp.sent])
-        XCTAssertTrue(secondVisit.consume(wall).isEmpty)
+        XCTAssertEqual(firstVisit.deliver(wall), ["c1, " + Words.stamp.sent])
+        XCTAssertTrue(secondVisit.deliver(wall).isEmpty)
         let otherWorkshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json")).announcements
-        XCTAssertEqual(otherWorkshop.consume(wall), ["c1, " + Words.stamp.sent])
+        XCTAssertEqual(otherWorkshop.deliver(wall), ["c1, " + Words.stamp.sent])
     }
 }

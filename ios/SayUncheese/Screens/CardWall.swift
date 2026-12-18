@@ -38,20 +38,43 @@ extension WallState {
 
 @MainActor
 final class WallAnnouncements {
-    private var announced = [Verdict: Set<String>]()
+    private struct Key: Hashable {
+        let card: String
+        let kind: Verdict
+    }
+
+    private var delivered = Set<Key>()
+    private var interrupted = Set<Key>()
+    private var pending: (key: Key, message: String)?
 
     nonisolated init() {}
 
-    func consume(_ wall: WallState) -> [String] {
-        var messages = [String]()
+    // Send one at a time. Read the current stamps again after each completion
+    // so a queued verdict cannot outlive the attempt that produced it.
+    func publish(_ wall: WallState, send: (String) -> Void) {
+        guard pending == nil else { return }
         for tile in wall.tiles {
             for kind in wall.stamps(for: tile) {
-                if announced[kind, default: []].insert(tile.id).inserted {
-                    messages.append(Words.native.verdict(tile.version, kind.word))
-                }
+                let key = Key(card: kind == .rebuilt ? tile.version : tile.id, kind: kind)
+                guard !delivered.contains(key), !interrupted.contains(key) else { continue }
+                let message = Words.native.verdict(tile.version, kind.word)
+                pending = (key, message)
+                send(message)
+                if pending != nil { return }
             }
         }
-        return messages
+    }
+
+    func finish(_ message: String, success: Bool) {
+        guard let pending, pending.message == message else { return }
+        if success { delivered.insert(pending.key) }
+        else { interrupted.insert(pending.key) }
+        self.pending = nil
+    }
+
+    func leave() {
+        pending = nil
+        interrupted.removeAll()
     }
 }
 

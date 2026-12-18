@@ -85,3 +85,10 @@ def test_broken_wall_uses_shared_words_and_reads_the_receipt():
     assert "Text(Words.wall.broken)" in wall
     assert "Button(Words.common.retry) { retry(.recover) }" in wall
     assert "retry(.card)" in wall and "retry(.receipt)" in wall
+
+
+def test_wall_listens_for_speech_completion():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    assert "UIAccessibility.announcementDidFinishNotification" in wall
+    assert "UIAccessibility.announcementWasSuccessfulUserInfoKey" in wall
+    assert "UIAccessibility.announcementStringValueUserInfoKey" in wall
