@@ -38,6 +38,11 @@ echo "== versions"
 "$OS" --version | tee "$out/version.txt"
 "$GW" generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR" \
   --server-san host.openshell.internal > "$out/certs.txt" 2>&1
+# On Linux a bridge-networked supervisor cannot reach a gateway bound to loopback
+# (OpenShell: ControlSupervisorStartFailed), so use host networking there. Docker
+# Desktop on macOS reaches the host through its bridge.
+if [ "$(uname -s)" = "Linux" ]; then net_mode="host"; else net_mode="bridge"; fi
+echo "supervisor_network_mode=$net_mode" > "$out/network-mode.txt"
 cat > "$state/gateway.toml" <<TOML
 [openshell]
 version = 2
@@ -47,7 +52,7 @@ compute_driver = "docker"
 
 [openshell.drivers.docker]
 socket_path = "/var/run/docker.sock"
-supervisor_network_mode = "bridge"
+supervisor_network_mode = "$net_mode"
 TOML
 
 "$GW" --config "$state/gateway.toml" --port "$port" > "$out/gateway.log" 2>&1 &
