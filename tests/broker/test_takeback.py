@@ -117,12 +117,13 @@ def make(tmp_path, ledger, hs, **kw):
     log = []
     policies = kw.pop("policies", None) or FakePolicies([h.sandbox for h in hs])
     run = tb.TakeBack(
+        workshop_id=kw.pop("workshop", "w-test"),
         ledger=ledger,
         picture=FakePicture(log),
         policies=policies,
         facts=kw.pop("facts", None) or FakeFacts(log),
         guard_alive=kw.pop("guard_alive", lambda: True),
-        evidence=tmp_path / "takeback",
+        evidence=kw.pop("evidence", tmp_path / "takeback"),
     )
     return run, log, policies
 
@@ -445,3 +446,198 @@ def test_an_old_complete_receipt_never_finishes_a_new_withdrawal(tmp_path, ledge
     retry = run.run(ASSET, ORIGIN, RULE, hs)
     assert retry.changed and retry.status == "complete"
     assert len(policies.pushes) == 2
+
+
+# --- Codex review round 1 on PR 21 -------------------------------------------------
+
+
+def test_a_receipt_for_fewer_helpers_never_finishes_a_larger_retry(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[1].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "incomplete"
+    assert [e["helper"] for e in again.events if e["event"] == "policy.still_grants"][-1] == (
+        "helper-1"
+    )
+
+
+def test_another_assets_receipt_in_the_same_folder_never_finishes_this_one(tmp_path, ledger):
+    folder = tmp_path / "shared"
+    hs = helpers(tmp_path, 1)
+    first, _, _ = make(tmp_path, ledger, hs, evidence=folder)
+    assert first.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    other_asset = "cd" * 32
+    with closing(Ledger(tmp_path / "other.sqlite")) as other:
+        other.grant(other_asset)
+        policies = FakePolicies([h.sandbox for h in hs])
+        policies.fail_push = RuntimeError("gateway went away")
+        second, log, _ = make(tmp_path, other, hs, policies=policies, evidence=folder)
+        with pytest.raises(RuntimeError):
+            second.run(other_asset, "other-origin", RULE, hs)
+        policies.fail_push = None
+        retry = second.run(other_asset, "other-origin", RULE, hs)
+    assert retry.changed and retry.status == "complete"
+    assert log.count(("origin.takeback", "other-origin")) == 2
+
+
+def test_another_workshops_receipt_in_the_same_folder_never_finishes_this_one(tmp_path, ledger):
+    folder = tmp_path / "shared"
+    hs = helpers(tmp_path, 1)
+    first, _, _ = make(tmp_path, ledger, hs, evidence=folder, workshop="w-a")
+    assert first.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    second, log, _ = make(tmp_path, ledger, hs, evidence=folder, workshop="w-b")
+    again = second.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+
+
+def test_observation_evidence_cannot_forge_a_receipt(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Forging(FakeFacts):
+        def cut(self, helper):
+            forged = {"event": "receipt.ready", "status": "complete", "revision": 999}
+            return tb.Observation("cut", forged)
+
+        def denial(self, helper):
+            raise RuntimeError("helper went away")
+
+    run, log, policies = make(tmp_path, ledger, hs, facts=Forging([]))
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    cut = [e for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cut[0]["evidence"]["event"] == "receipt.ready"  # kept, but only as evidence
+    run.facts = FakeFacts([])
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert len(policies.pushes) == 2
+
+
+def test_reserved_fields_are_refused(tmp_path, ledger):
+    run, _, _ = make(tmp_path, ledger, helpers(tmp_path, 1))
+    with pytest.raises(ValueError, match="reserved"):
+        run._event("policy.loaded", revision=999)
+
+
+def test_two_runs_on_one_record_take_turns(tmp_path, ledger):
+    import threading
+
+    hs = helpers(tmp_path, 1)
+    entered, release = threading.Event(), threading.Event()
+    policies = FakePolicies([h.sandbox for h in hs])
+    results, errors = {}, []
+
+    class Slow(FakeFacts):
+        def cut(self, helper):
+            entered.set()
+            assert release.wait(10)
+            return super().cut(helper)
+
+    def attempt(key, facts):
+        # SQLite connections stay in their own thread: each run opens the same file.
+        try:
+            with closing(Ledger(tmp_path / "work.sqlite")) as own:
+                run, _, _ = make(tmp_path, own, hs, policies=policies, facts=facts)
+                results[key] = run.run(ASSET, ORIGIN, RULE, hs)
+        except Exception as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(exc)
+
+    a = threading.Thread(target=attempt, args=("a", Slow([])))
+    a.start()
+    assert entered.wait(10), errors
+    b = threading.Thread(target=attempt, args=("b", FakeFacts([])))
+    b.start()
+    b.join(0.5)
+    assert b.is_alive()  # waiting for the first run's lock
+    assert len(policies.pushes) == 1
+    release.set()
+    a.join(10)
+    b.join(10)
+    assert not errors
+    assert results["a"].status == "complete"
+    assert results["b"].status == "already_taken_back"
+
+
+def test_an_unreadable_line_never_blocks_a_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.fail_push = RuntimeError("gateway went away")
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write('{"event":"takeback.committed","revision":\n[1, 2]\n')
+    policies.fail_push = None
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    (bad,) = [e for e in report.events if e["event"] == "record.unreadable_lines"]
+    assert bad["count"] == 2
+
+
+def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+
+    def broken(name, **fields):
+        raise OSError("disk full")
+
+    run._event = broken
+    with pytest.raises(OSError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert log == [("origin.takeback", ORIGIN)]
+
+
+@pytest.mark.parametrize(
+    "stdout,stderr",
+    [
+        ("Expected Policy version 7 loaded but timed out\n", ""),
+        ("Policy version 7 ", "loaded (active version: 7)"),
+        ("\u2713 Policy version 7 loaded (active version: 6)\n", ""),
+        ("", SET_OUTPUT),
+    ],
+)
+def test_push_accepts_only_a_whole_loaded_line_on_stdout(tmp_path, stdout, stderr):
+    gw = FakeGateway(stdout)
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout, stderr)
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
+
+
+def test_a_rule_without_endpoints_counts_as_still_granted():
+    policy = sb.SandboxPolicy(version=2)
+    policy.network_policies["odd"].CopyFrom(sb.NetworkPolicyRule(name="odd"))
+    assert tb.still_granted(policy, RULE) == ["odd"]
+
+
+def test_a_policy_level_feature_counts_as_still_granted():
+    policy = sb.SandboxPolicy(version=2)
+    policy.cedar_policy.SetInParent()
+    assert tb.still_granted(policy, RULE) == [tb.WHOLE_POLICY]
+
+
+def test_invented_fact_names_do_not_count():
+    events = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "A"},
+        {"event": "download.unknown", "helper": "A"},
+        {"event": "fetch.unknown", "helper": "A"},
+        {"event": "regrant.unknown", "helper": "A"},
+        {"event": "card.unknown", "helper": "A"},
+        {"event": "picture.purged"},
+        {"event": "receipt.ready"},
+    ]
+    problems = tb.check_order(events, ["A"])
+    assert any("unknown event 'download.unknown'" in p for p in problems)
+    assert any("missing a fact" in p for p in problems)
+    assert any("picture.purged" in p for p in problems)
+
+
+def test_purge_cannot_be_unlocked_by_a_helper_named_like_an_event(tmp_path, ledger):
+    hs = [tb.HelperBinding("receipt.ready", "sb-0", tmp_path / "p.yaml")]
+    run, log, _ = make(tmp_path, ledger, hs)
+    run.commit(ASSET, ORIGIN, RULE)
+    with pytest.raises(tb.OrderError):
+        run.purge(ORIGIN, hs)
+    assert ("origin.purge", ORIGIN) not in log
