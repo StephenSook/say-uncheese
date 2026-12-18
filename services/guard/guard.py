@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -73,6 +74,9 @@ class Guard(rpc.GatewayInterceptorServicer):
         ):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "unsupported evaluation")
 
+        # The gateway logs its request_id beside our annotations, so this id joins the
+        # gateway's line to our decisions.jsonl row.
+        decision_id = secrets.token_hex(16)
         try:
             reason, key = "", ""
             decision = "observe"
@@ -90,6 +94,8 @@ class Guard(rpc.GatewayInterceptorServicer):
                     decision = "deny" if reason else "allow"
                 record = {
                     "time": datetime.now(UTC).isoformat(),
+                    "decision_id": decision_id,
+                    "binding_id": request.binding_id or None,
                     "method": method,
                     "phase": phase,
                     "decision": decision,
@@ -103,7 +109,7 @@ class Guard(rpc.GatewayInterceptorServicer):
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             context.abort(grpc.StatusCode.INTERNAL, "withdrawal state or decision log unavailable")
 
-        annotations = {"decision": decision}
+        annotations = {"decision": decision, "decision_id": decision_id}
         if key:
             annotations["withdrawn_rule_id"] = key
         return pb.InterceptorResult(
