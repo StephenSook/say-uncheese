@@ -1,0 +1,110 @@
+"""Sign workshop tokens and check access to private responses."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Self
+
+NO_STORE_HEADERS = (("Cache-Control", "private, no-store"),)
+_DOMAIN = "say-uncheese/session/v1"
+_TAG_SIZE = hashlib.sha256().digest_size
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    status: int
+    reason: str
+    kind: str | None
+
+
+_INVALID = Verdict(401, "Invalid session", None)
+
+
+def with_no_store(headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    kept = [pair for pair in headers if pair[0].lower() != "cache-control"]
+    return [*kept, *NO_STORE_HEADERS]
+
+
+def _decode(value: str, *, allow_padding: bool = False) -> bytes:
+    raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    canonical = base64.urlsafe_b64encode(raw).decode("ascii")
+    if value != canonical.rstrip("=") and not (allow_padding and value == canonical):
+        raise ValueError("Invalid base64url")
+    return raw
+
+
+def _payload(fields: list[str]) -> bytes:
+    return json.dumps(fields, separators=(",", ":")).encode("ascii")
+
+
+class Sessions:
+    def __init__(
+        self, key: bytes, ttl: float = 1800.0, clock: Callable[[], float] = time.time
+    ) -> None:
+        if not isinstance(key, bytes) or len(key) < 32:
+            raise ValueError("Use a session key of at least 32 bytes")
+        self._key = key
+        self._ttl = ttl
+        self._clock = clock
+        self._closed: set[str] = set()
+
+    @classmethod
+    def from_env(cls, name: str = "SAY_UNCHEESE_SESSION_KEY") -> Self:
+        try:
+            key = _decode(os.environ.get(name, ""), allow_padding=True)
+            return cls(key)
+        except ValueError:
+            raise ValueError(f"Set {name} to at least 32 bytes encoded as base64url") from None
+
+    def _tag(self, fields: list[str]) -> bytes:
+        mac = hmac.new(self._key, digestmod=hashlib.sha256)
+        for field in (_DOMAIN, *fields):
+            part = field.encode("utf-8")
+            mac.update(len(part).to_bytes(8, "big"))
+            mac.update(part)
+        return mac.digest()
+
+    def _issue(self, kind: str, workshop_id: str) -> str:
+        now = self._clock()
+        fields = [kind, workshop_id, str(now), str(now + self._ttl)]
+        raw = _payload(fields) + self._tag(fields)
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    def open_workshop(self) -> tuple[str, str]:
+        workshop_id = secrets.token_urlsafe(16)
+        return workshop_id, self._issue("visitor", workshop_id)
+
+    def owner_token(self, workshop_id: str) -> str:
+        return self._issue("owner", workshop_id)
+
+    def close(self, workshop_id: str) -> None:
+        self._closed.add(workshop_id)
+
+    def check(self, authorization: str | None, workshop_id: str, need: str = "visitor") -> Verdict:
+        if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+            return _INVALID
+        try:
+            raw = _decode(authorization[7:])
+            payload, tag = raw[:-_TAG_SIZE], raw[-_TAG_SIZE:]
+            fields = json.loads(payload.decode("ascii"))
+            if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+                return _INVALID
+            kind, bound, issued, expires = fields
+            if kind not in ("visitor", "owner") or payload != _payload(fields):
+                return _INVALID
+            if not hmac.compare_digest(tag, self._tag(fields)):
+                return _INVALID
+            start, end = float(issued), float(expires)
+        except Exception:
+            return _INVALID
+        if bound in self._closed or not start <= self._clock() < end:
+            return _INVALID
+        if bound != workshop_id or need not in ("visitor", kind):
+            return Verdict(403, "Access denied", None)
+        return Verdict(200, "Allowed", kind)
