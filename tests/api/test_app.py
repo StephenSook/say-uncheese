@@ -1,0 +1,369 @@
+"""Call the WSGI app with real sessions and an in-memory workshop service."""
+
+import json
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from socketserver import ThreadingMixIn
+from unittest.mock import Mock, patch
+
+import pytest
+
+from services.api.events import EventLog
+from services.api.session import Sessions
+from tests.api.test_images import PNG
+
+ROOT = "/v1/workshops"
+ORIGIN = "https://page.invalid:8443"
+PRIVATE = [
+    ("POST", "/picture"),
+    ("POST", "/grant"),
+    ("POST", "/takeback"),
+    ("GET", "/events"),
+    ("GET", "/receipt"),
+    ("GET", "/cards/one"),
+]
+
+
+class Fake:
+    def __init__(self):
+        self.senders = {}
+        self.logs = {}
+        self.pictures = {}
+        self.granted = set()
+
+    def create(self, workshop_id, sender_name):
+        self.senders[workshop_id] = sender_name
+        self.logs[workshop_id] = EventLog()
+
+    def put_picture(self, workshop_id, png):
+        self.pictures[workshop_id] = png
+        return "asset"
+
+    def grant(self, workshop_id):
+        from services.api.service import WrongState
+
+        if workshop_id not in self.pictures:
+            raise WrongState
+        self.granted.add(workshop_id)
+        return {"granted": True}
+
+    def take_back(self, workshop_id):
+        from services.api.service import WrongState
+
+        if workshop_id not in self.granted:
+            raise WrongState
+        self.granted.remove(workshop_id)
+        return {"rebuilt": True}
+
+    def card(self, workshop_id, card_id):
+        if card_id == "one" and workshop_id in self.granted:
+            return PNG
+        return None
+
+    def receipt(self, workshop_id):
+        return {"sender_name": self.senders[workshop_id]}
+
+    def events(self, workshop_id):
+        return self.logs[workshop_id]
+
+    def status(self):
+        return {"ready": True}
+
+    def numbers(self):
+        return {"made": 0}
+
+
+@pytest.fixture
+def app():
+    from services.api.app import ApiApp
+
+    return ApiApp(Fake(), Sessions(secrets.token_bytes(32)), ORIGIN)
+
+
+def call(app, method, path, status=200, *, auth=None, body=b"", **kwargs):
+    path, _, query = path.partition("?")
+    env = {
+        "REQUEST_METHOD": method,
+        "PATH_INFO": path,
+        "QUERY_STRING": query,
+        "CONTENT_LENGTH": str(len(body)),
+        "CONTENT_TYPE": "application/json",
+        "wsgi.input": BytesIO(body),
+        **kwargs,
+    }
+    if auth:
+        env["HTTP_AUTHORIZATION"] = auth
+    response = []
+    stream = app(
+        {k: v for k, v in env.items() if v is not None},
+        lambda line, fields: response.append((int(line.split()[0]), dict(fields))),
+    )
+    [(code, headers)] = response
+    assert code == status
+    assert headers["Cache-Control"] == "private, no-store"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert "Access-Control-Allow-Credentials" not in headers
+    if headers.get("Content-Type") == "application/x-ndjson":
+        assert "Content-Length" not in headers
+        return headers, stream
+    raw = b"".join(stream)
+    if status == 204:
+        assert raw == b""
+        return headers, None
+    assert int(headers["Content-Length"]) == len(raw)
+    if headers["Content-Type"] == "image/png":
+        assert status == 200
+        return headers, raw
+    assert headers["Content-Type"] == "application/json"
+    data = json.loads(raw)
+    if status >= 400:
+        assert set(data) == {"error", "fix"}
+        assert data["error"] and data["fix"].endswith(".")
+    return headers, data
+
+
+def workshop(app, **fields):
+    _, data = call(app, "POST", ROOT, 201, body=json.dumps(fields).encode())
+    assert sorted(data) == ["token", "workshop_id"]
+    return ROOT + "/" + data["workshop_id"], "Bearer " + data["token"]
+
+
+def test_routes():
+    from services.api.routes import ROUTES
+
+    expected = {
+        ("POST", ROOT, None),
+        ("GET", "/health", None),
+        ("GET", "/status.json", None),
+        ("GET", "/numbers.json", None),
+    }
+    for method, suffix in PRIVATE:
+        expected.add((method, ROOT + "/{id}" + suffix.replace("/one", "/{card}"), "visitor"))
+    assert len(ROUTES) == len(expected)
+    assert {(r.method, r.path, r.need) for r in ROUTES} == expected
+
+
+def test_public(app):
+    for path, result in [
+        ("/health", {"ok": True}),
+        ("/status.json", {"ready": True}),
+        ("/numbers.json", {"made": 0}),
+    ]:
+        assert call(app, "GET", path)[1] == result
+    call(app, "GET", "/statusXjson", 404)
+    assert call(app, "GET", ROOT, 405)[0]["Allow"] == "POST"
+
+
+@pytest.mark.parametrize("method,suffix", PRIVATE)
+def test_all_private_routes_check_before_access(app, method, suffix):
+    base, auth = workshop(app)
+    _, other = workshop(app)
+    app.service = Mock(spec=Fake)
+    for supplied, code, reason in [
+        (None, 401, "Invalid session"),
+        ("Basic x", 401, "Invalid session"),
+        (other, 403, "Access denied"),
+    ]:
+        _, error = call(app, method, base + suffix, code, auth=supplied)
+        assert error["error"] == reason
+    app.sessions.close(base.split("/")[-1])
+    call(app, method, base + suffix, 401, auth=auth)
+    assert not app.service.mock_calls
+
+
+@pytest.mark.parametrize(
+    "sender", ["$(rm -rf ~)", "`id`", "{{7*7}}", "<script>", "  snow  ", "❄" * 40]
+)
+def test_sender_is_plain_data(app, sender):
+    base, auth = workshop(app, sender_name=sender)
+    _, receipt = call(app, "GET", base + "/receipt", auth=auth)
+    assert receipt["sender_name"].encode() == sender.encode()
+
+
+@pytest.mark.parametrize(
+    "sender", ["a\u202eb", "x\0", "\tname", "x\n", "", " ", "a" * 41, False, None]
+)
+def test_invalid_sender(app, sender):
+    body = json.dumps({"sender_name": sender}).encode()
+    assert call(app, "POST", ROOT, 400, body=body)[1]["error"] == "sender_name"
+    assert not app.service.senders
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"[", b"[]", b"\xff", b'{"other":1}', b"[" * 2000, b'{"sender_name":"x","sender_name":"y"}'],
+)
+def test_invalid_body(app, body):
+    call(app, "POST", ROOT, 400, body=body)
+    assert not app.service.senders
+
+
+@pytest.mark.parametrize(
+    "suffix,limit", [("", 16384), ("/grant", 16384), ("/takeback", 16384), ("/picture", 2097152)]
+)
+def test_refuse_before_read(app, suffix, limit):
+    base, auth = workshop(app)
+    path = base + suffix if suffix else ROOT
+    stream = Mock()
+    for length, status in [
+        (None, 411),
+        ("", 411),
+        ("-1", 400),
+        ("3.0", 400),
+        ("٣", 400),
+        ("9" * 5000, 413),
+        (str(limit + 1), 413),
+    ]:
+        call(app, "POST", path, status, auth=auth, CONTENT_LENGTH=length, **{"wsgi.input": stream})
+    stream.read.assert_not_called()
+
+
+def test_body_boundaries(app):
+    call(app, "POST", ROOT, 201, body=b"{}".ljust(16384))
+    call(app, "POST", ROOT, 400, body=b"{}", CONTENT_LENGTH="3")
+    call(app, "POST", ROOT, 415, body=b"{}", CONTENT_TYPE="text/plain")
+    base, auth = workshop(app)
+    call(app, "POST", base + "/picture", 415, auth=auth, body=PNG)
+    _, error = call(
+        app, "POST", base + "/picture", 400, auth=auth, body=b"<svg/>", CONTENT_TYPE="image/png"
+    )
+    assert error["error"] == "signature"
+    assert app.service.pictures == {}
+
+
+def test_released_card_only(app):
+    base, auth = workshop(app)
+    assert call(app, "GET", base + "/receipt", auth=auth)[1] == {"sender_name": None}
+    call(app, "GET", base + "/cards/one", 404, auth=auth)
+    for path in ["/takeback", "/grant"]:
+        call(app, "POST", base + path, 409, auth=auth)
+    _, result = call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
+    assert result == {"asset_id": "asset"}
+    assert app.service.pictures == {base.split("/")[-1]: PNG}
+    assert call(app, "POST", base + "/grant", auth=auth, body=b"{}")[1] == {"granted": True}
+    headers, body = call(app, "GET", base + "/cards/one", auth=auth)
+    assert headers["Content-Type"] == "image/png" and body == PNG
+    call(app, "GET", base + "/cards/two", 404, auth=auth)
+    assert call(app, "POST", base + "/takeback", auth=auth)[1] == {"rebuilt": True}
+
+
+def test_service_errors(app):
+    from services.api.service import Busy, UnknownCard
+
+    base, auth = workshop(app)
+    app.service.card = Mock(side_effect=UnknownCard)
+    call(app, "GET", base + "/cards/one", 404, auth=auth)
+    for error, code in [(Busy, 503), (RuntimeError, 500)]:
+        app.service.events = Mock(side_effect=error("private detail"))
+        _, result = call(app, "GET", base + "/events", code, auth=auth)
+        assert "private detail" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        ORIGIN,
+        None,
+        "null",
+        "https://page.invalid",
+        "http://page.invalid:8443",
+        ORIGIN + "/",
+        ORIGIN + ".invalid",
+    ],
+)
+def test_cors(app, origin):
+    allowed = origin == ORIGIN
+    headers, _ = call(
+        app,
+        "OPTIONS",
+        ROOT + "/x/grant",
+        204 if allowed else 403,
+        HTTP_ORIGIN=origin,
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="authorization, content-type",
+    )
+    if allowed:
+        assert headers["Access-Control-Allow-Origin"] == ORIGIN
+        assert headers["Access-Control-Allow-Methods"] == "POST"
+        assert headers["Access-Control-Allow-Headers"] == "Authorization, Content-Type"
+    else:
+        assert not any(k.startswith("Access-Control-") for k in headers)
+    for path, code in [("/health", 200), (ROOT + "/x/receipt", 401)]:
+        headers, _ = call(app, "GET", path, code, HTTP_ORIGIN=origin)
+        assert headers.get("Access-Control-Allow-Origin") == (ORIGIN if allowed else None)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "after=-1",
+        "after=",
+        "after=1.1",
+        "after=x",
+        "after=1&after=2",
+        "wait=-2",
+        "wait=nan",
+        "wait=inf",
+    ],
+)
+def test_bad_cursor_or_wait(app, query):
+    base, auth = workshop(app)
+    _, error = call(app, "GET", base + "/events?" + query, 400, auth=auth)
+    assert error["error"] == query.split("=")[0]
+
+
+@pytest.mark.parametrize("query,wait", [("", 20), ("?wait=49", 25), ("?wait=0.5", 0.5)])
+def test_wait_budget(app, query, wait):
+    base, auth = workshop(app)
+    log = app.service.events(base.split("/")[-1])
+    with patch.object(log, "stream", return_value=iter(())) as stream:
+        call(app, "GET", base + "/events" + query, auth=auth)
+        stream.assert_called_once_with(0, wait, clock=app.clock)
+
+
+def test_stream_and_resume(app):
+    base, auth = workshop(app)
+    other, _ = workshop(app)
+    app.service.events(other.split("/")[-1]).append("card.queued", {})
+    log = app.service.events(base.split("/")[-1])
+    log.append("workshop.ready", {})
+    headers, stream = call(app, "GET", base + "/events?wait=3", auth=auth)
+    assert headers["Content-Type"] == "application/x-ndjson"
+    first = next(stream)
+    assert first.endswith(b"\n") and json.loads(first)["name"] == "workshop.ready"
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(next, stream)
+        log.append("grant.loaded", {})
+        second = json.loads(result.result(timeout=1))
+        assert (second["seq"], second["name"]) == (2, "grant.loaded")
+    stream.close()
+    log.append("card.made", {})
+    _, resumed = call(app, "GET", base + "/events?after=2&wait=0", auth=auth)
+    assert [json.loads(line)["seq"] for line in resumed] == [3]
+
+
+def test_serve(app):
+    with patch("services.api.app.make_server") as factory:
+        app.serve("localhost", 0)
+    host, port, target, server, handler = factory.call_args.args
+    assert (host, port, target) == ("localhost", 0, app)
+    assert issubclass(server, ThreadingMixIn) and server.daemon_threads
+    handler.log_message(None, "quiet")
+    factory.return_value.__enter__.return_value.serve_forever.assert_called_once()
+
+
+def test_early_http_errors_are_private():
+    from services.api.app import _QuietHandler
+
+    handler = _QuietHandler.__new__(_QuietHandler)
+    handler.requestline = "bad"
+    handler.request_version = "HTTP/0.9"
+    handler.command = None
+    handler.wfile = BytesIO()
+    handler.send_error(400, "bad request")
+    raw = handler.wfile.getvalue()
+    assert b"Cache-Control: private, no-store\r\n" in raw
+    assert b"X-Content-Type-Options: nosniff\r\n" in raw
+    assert b"Content-Type: application/json\r\n" in raw
+    assert set(json.loads(raw.split(b"\r\n\r\n")[1])) == {"error", "fix"}
