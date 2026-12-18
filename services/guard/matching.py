@@ -68,11 +68,15 @@ class Reads:
         return response
 
 
+def endpoint_ports(endpoint):
+    """Every port either field names. The gateway stores both on real drafts."""
+    return {*endpoint.ports, *([endpoint.port] if endpoint.port else [])}
+
+
 def checked_host(endpoint):
     """Check every path before treating a host or port as disjoint."""
-    if not endpoint.host.strip().strip(".") or not all(
-        1 <= p <= 65535 for p in (endpoint.ports or [endpoint.port])
-    ):
+    ports = endpoint_ports(endpoint)
+    if not endpoint.host.strip().strip(".") or not ports or not all(1 <= p <= 65535 for p in ports):
         raise CannotInspect("supply a host and valid ports for every endpoint")
     try:
         host = dns_name(endpoint.host.strip())
@@ -123,7 +127,7 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     # than missing a recursive wildcard.
     if not fnmatchcase(rule.host, host):
         return False
-    if rule.port not in (endpoint.ports or [endpoint.port]):
+    if rule.port not in endpoint_ports(endpoint):
         return False
     if (
         endpoint.protocol != "rest"
