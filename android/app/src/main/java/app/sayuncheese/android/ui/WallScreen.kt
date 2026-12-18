@@ -19,7 +19,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.ui.Words.stamp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -145,28 +144,25 @@ private fun WallTile(
             tile.reason?.let { Label(it) }
             if (!busy) Action(Words.common.retry, onClick = retry)
         }
-        if (load != null && sweep?.swapped != false && tile.word in listOf(Words.wall.made, stamp.sent, stamp.rebuilt)) {
-            Preview(shown, load)
+        if (load != null && sweep?.swapped != false) {
+            tile.previewKey()?.let { Preview(it, load) }
         }
     }
 }
 
 @Composable
-private fun Preview(id: String, load: suspend (String) -> ByteArray) {
-    var image by remember(id) { mutableStateOf<ImageBitmap?>(null) }
-    var failed by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id) {
-        try {
-            val bytes = load(id)
-            image = withContext(Dispatchers.Default) {
+private fun Preview(key: PreviewKey, load: suspend (String) -> ByteArray) {
+    var image by remember(key) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        image = loadPreview {
+            val bytes = load(key.id)
+            withContext(Dispatchers.Default) {
                 checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)).asImageBitmap()
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            failed = true
         }
+        failed = image == null
     }
-    image?.let { OpenCard(it, id) }
+    image?.let { OpenCard(it, key.id) }
     if (failed) Label(Words.app.unavailable, P.textBerry)
 }
