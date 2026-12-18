@@ -314,3 +314,27 @@ def test_transcript_marks_an_event_zstd_cannot_unpack(tmp_path):
     con.close()
     (row,) = prof.transcript("s1")
     assert row["unpack_error"] is True and row["event"] is None
+
+
+def test_transcript_flags_a_cut_multibyte_event(tmp_path, monkeypatch):
+    # 3000 two-byte characters: the byte cap cuts it, though it decodes to fewer
+    # characters than the cap. The cut must be flagged and never parsed as complete.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    text = json.dumps({"out": "\u00e9" * 3000}, ensure_ascii=False).encode()
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=text, capture_output=True, check=True
+    ).stdout
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.execute("INSERT INTO transcript_events VALUES ('s1', 1, 't1', 'tool', NULL, ?)", (packed,))
+    con.commit()
+    con.close()
+    (row,) = prof.transcript("s1")
+    assert row["truncated"] is True and isinstance(row["event"], str)

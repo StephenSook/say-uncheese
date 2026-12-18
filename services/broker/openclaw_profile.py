@@ -43,14 +43,15 @@ EXTENSIONS = Path(
 )
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
-TRANSCRIPT_EVENT_MAX = 1 << 20  # characters kept per event
+TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
 TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
 
 
-def _unpack_capped(packed: bytes) -> str | None:
+def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
     """Decompress one zstd event, reading at most TRANSCRIPT_EVENT_MAX + 1 bytes of output.
 
-    Returns None when zstd cannot unpack it.
+    Returns (bytes kept, cut) where cut says the event was longer than the cap, or None
+    when zstd cannot unpack it.
     """
     with tempfile.NamedTemporaryFile() as src:
         src.write(packed)
@@ -59,11 +60,12 @@ def _unpack_capped(packed: bytes) -> str | None:
             ["zstd", "-dcq", src.name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
         ) as proc:
             out = proc.stdout.read(TRANSCRIPT_EVENT_MAX + 1)
-            if len(out) > TRANSCRIPT_EVENT_MAX:
+            cut = len(out) > TRANSCRIPT_EVENT_MAX
+            if cut:
                 proc.kill()
             elif proc.wait(timeout=30) != 0:
                 return None
-    return out.decode("utf-8", "replace")
+    return out[:TRANSCRIPT_EVENT_MAX], cut
 
 
 DENIED = (
@@ -284,13 +286,22 @@ class HelperProfile:
         events: list[dict] = []
         for seq, created_at, role, text, packed in rows[:TRANSCRIPT_EVENTS_MAX]:
             # Tool output comes from inside the sandbox: never expand it without a bound.
-            raw = _unpack_capped(packed) if text is None and packed is not None else text
             row = {"session_id": session_id, "seq": seq, "created_at": created_at}
             row["message_role"] = role
-            if raw is None and packed is not None:
-                row |= {"event": None, "unpack_error": True}
-            elif raw is not None and len(raw) > TRANSCRIPT_EVENT_MAX:
-                row |= {"event": raw[:TRANSCRIPT_EVENT_MAX], "truncated": True}
+            if text is None and packed is not None:
+                got = _unpack_capped(packed)
+                if got is None:
+                    events.append(row | {"event": None, "unpack_error": True})
+                    continue
+                data, cut = got
+            else:
+                data = (text or "").encode("utf-8", "replace")
+                cut = len(data) > TRANSCRIPT_EVENT_MAX
+                data = data[:TRANSCRIPT_EVENT_MAX]
+            raw = data.decode("utf-8", "replace")
+            if cut:
+                # A cut event is never parsed as if it were whole.
+                row |= {"event": raw, "truncated": True}
             else:
                 try:
                     row["event"] = json.loads(raw) if raw else None
