@@ -38,20 +38,26 @@ struct ReceiptSummary {
             }
             return Card(id: item.card, kind: kind)
         }
-        retry = receipt.takeback == "incomplete"
-        (headline, guide) = switch receipt.takeback {
-        case "complete", "already_taken_back": (Words.common.takenBack, nil)
-        case "no_helpers": (Words.common.takenBack, Words.receipt.guide)
-        case "incomplete": (Words.receipt.incomplete, nil)
-        case "superseded": (Words.receipt.superseded, nil)
-        default: (Words.receipt.unknown, receipt.takeback)
-        }
+        let n = receipt.N ?? -1, k = receipt.K ?? -1, f = receipt.F ?? -1
         let pending = receipt.pending ?? 0, unverified = receipt.unverified ?? 0
         // Keep the web's safe integer range before adding or converting to Double.
         func valid(_ value: Int) -> Bool { (0...(1 << 53) - 1).contains(value) }
-        guard let n = receipt.N, let k = receipt.K, let f = receipt.F,
-              [n, k, f, pending, unverified].allSatisfy(valid),
-              k + f + pending + unverified == n else {
+        let balanced = [n, k, f, pending, unverified].allSatisfy(valid)
+            && k + f + pending + unverified == n
+        let settled = balanced && pending == 0 && unverified == 0
+        switch receipt.takeback {
+        case "complete", "already_taken_back", "no_helpers":
+            headline = settled ? Words.common.takenBack : Words.receipt.incomplete
+            retry = !settled
+            guide = receipt.takeback == "no_helpers" ? Words.receipt.guide : nil
+        case "incomplete":
+            (headline, guide, retry) = (Words.receipt.incomplete, nil, true)
+        case "superseded":
+            (headline, guide, retry) = (Words.receipt.superseded, nil, false)
+        default:
+            (headline, guide, retry) = (Words.receipt.unknown, receipt.takeback, false)
+        }
+        guard balanced else {
             problem = Words.common.guide
             return
         }

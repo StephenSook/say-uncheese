@@ -16,10 +16,10 @@ test.each([
   ["complete", "Taken back"], ["already_taken_back", "Taken back"],
   ["no_helpers", "Taken back"], ["incomplete", "Not finished"],
   ["superseded", "Replaced"], ["<other>", "Unknown"], ["constructor", "Unknown"],
-])("read only takeback for %s", (takeback, expected) => {
+])("use takeback for %s when counts are settled", (takeback, expected) => {
   media(true);
   const root = document.createElement("div");
-  const view = createReceipt(root, { ...base, takeback });
+  const view = createReceipt(root, { ...base, takeback, N: 9, pending: 0, unverified: 0 });
   expect(root.querySelector("h2")?.textContent).toBe(expected);
   expect(root.textContent?.includes("No helper started")).toBe(takeback === "no_helpers");
   expect(!!root.querySelector("button")).toBe(takeback === "incomplete");
@@ -28,6 +28,23 @@ test.each([
   if (expected !== "Taken back") expect(root.textContent).not.toContain("Taken back");
   view.destroy();
 });
+
+for (const takeback of ["complete", "already_taken_back", "no_helpers"]) {
+  test.each([[0, 0], [1, 0], [0, 1]])(
+    `offer retry for ${takeback} with N=10, K+F=9, pending=%i and unverified=%i`, (pending, unverified) => {
+      media(true);
+      const root = document.createElement("div");
+      const onRetry = vi.fn();
+      const view = createReceipt(root, { ...base, takeback, N: 10, pending, unverified }, { onRetry });
+      expect.soft(root.querySelector("h2")?.textContent).toBe("Not finished");
+      expect.soft(root.textContent).not.toContain("Taken back");
+      expect.soft(root.textContent?.includes("Counts do not add up")).toBe(pending + unverified === 0);
+      root.querySelector("button")?.click();
+      view.destroy();
+      expect(onRetry).toHaveBeenCalledOnce();
+    },
+  );
+}
 
 test("show final counts without motion and stamp only explicit card outcomes", () => {
   media(true);

@@ -11,12 +11,17 @@ const count = (n: unknown): n is number => typeof n === "number" && Number.isSaf
 // Absent extra totals count as zero; present ones must be counts.
 const extra = (n: unknown) => (n === undefined ? 0 : n);
 
-function counters(panel: HTMLElement, receipt: Receipt) {
+function totals(receipt: Receipt) {
   const { N, K, F } = receipt;
   const pending = extra(receipt.pending), unverified = extra(receipt.unverified);
   // The ledger's own invariant: every replacement is passed, failed, pending or unverified.
   if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified)
-    || K + F + pending + unverified !== N) {
+    || K + F + pending + unverified !== N) return;
+  return { N, K, F, pending, unverified };
+}
+
+function counters(panel: HTMLElement, receipt: Receipt, values: ReturnType<typeof totals>) {
+  if (!values) {
     const warning = document.createElement("p");
     warning.role = "alert";
     warning.textContent = words.common.guide;
@@ -24,6 +29,7 @@ function counters(panel: HTMLElement, receipt: Receipt) {
     return;
   }
 
+  const { N, K, F, pending, unverified } = values;
   const list = document.createElement("dl");
   const numbers: { el: HTMLElement; value: number }[] = [];
   // Zero pending, unverified, changed or unchecked is noise; zero U or D is the proof, so show it.
@@ -79,12 +85,16 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   panel.append(headline);
   const retry = document.createElement("button");
   const detail = document.createElement("p");
-  switch (receipt.takeback) {
+  const values = totals(receipt);
+  const settled = values && values.pending === 0 && values.unverified === 0;
+  const reportedDone = receipt.takeback === "complete" || receipt.takeback === "already_taken_back"
+    || receipt.takeback === "no_helpers";
+  if (receipt.takeback === "no_helpers") detail.textContent = labels.guide;
+  switch (reportedDone && !settled ? "incomplete" : receipt.takeback) {
     case "complete":
     case "already_taken_back":
     case "no_helpers":
       headline.textContent = words.common.takenBack;
-      if (receipt.takeback === "no_helpers") detail.textContent = labels.guide;
       break;
     case "incomplete":
       headline.textContent = labels.incomplete;
@@ -105,7 +115,7 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
       detail.textContent = String(receipt.takeback ?? "");
   }
   if (detail.textContent) panel.append(detail);
-  const stop = counters(panel, receipt);
+  const stop = counters(panel, receipt, values);
   const list = document.createElement("ul");
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {

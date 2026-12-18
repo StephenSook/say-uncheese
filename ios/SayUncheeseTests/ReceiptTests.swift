@@ -2,6 +2,22 @@ import XCTest
 @testable import SayUncheese
 
 final class ReceiptTests: XCTestCase {
+    func testCompletionRequiresBalancedAndSettledCounts() throws {
+        var model = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        for status in ["complete", "already_taken_back", "no_helpers"] {
+            model.takeback = status
+            model.N = 6
+            for (pending, unverified) in [(0, 0), (1, 0), (0, 1)] {
+                model.pending = pending
+                model.unverified = unverified
+                let summary = ReceiptSummary(model)
+                XCTAssertEqual(summary.headline, Words.receipt.incomplete)
+                XCTAssertTrue(summary.retry)
+                XCTAssertEqual(summary.problem != nil, pending + unverified == 0)
+            }
+        }
+    }
+
     func testCheckAndRoll() throws {
         var model = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         XCTAssertEqual(ReceiptSummary(model).check, "5 + 0 = 5")
