@@ -23,6 +23,7 @@ from services.card_intake import server
 from services.card_intake.server import IntakeApp
 from services.renderer_py.render import approved_recipe, manifest, render
 
+SANDBOX = "abcdef012345"
 JOB = "job-123"
 PATH = f"/intake/{JOB}"
 HELPER = "Desk_2-a"
@@ -30,6 +31,7 @@ PICTURE = "/p/Blue_sky-1.png"
 
 
 def request(app, method, path, status, body=b"", **headers):
+    headers.setdefault("HTTP_X_SANDBOX_ID", SANDBOX)
     env = {
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
@@ -54,7 +56,7 @@ def request(app, method, path, status, body=b"", **headers):
 @pytest.mark.parametrize("picture", [PICTURE, None])
 def test_plan(tmp_path, picture):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, picture, ["globe-v1"])
+    app.register(JOB, HELPER, picture, ["globe-v1"], sandbox_id=SANDBOX)
     assert request(app, "GET", PATH + "/plan", 200) == {
         "job_id": JOB,
         "helper_id": HELPER,
@@ -81,20 +83,20 @@ def test_plan(tmp_path, picture):
 )
 def test_invalid_registration(tmp_path, job, helper, picture, recipes):
     with pytest.raises(ValueError):
-        IntakeApp(tmp_path).register(job, helper, picture, recipes)
+        IntakeApp(tmp_path).register(job, helper, picture, recipes, sandbox_id=SANDBOX)
 
 
 def test_duplicate_job_cannot_replace_plan(tmp_path):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, PICTURE, ["post-v1"])
+    app.register(JOB, HELPER, PICTURE, ["post-v1"], sandbox_id=SANDBOX)
     with pytest.raises(ValueError):
-        app.register(JOB, "other", None, ["foil-v1"])
+        app.register(JOB, "other", None, ["foil-v1"], sandbox_id=SANDBOX)
     assert request(app, "GET", PATH + "/plan", 200)["helper_id"] == HELPER
 
 
 def test_routes(tmp_path):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, None, ["foil-v1"])
+    app.register(JOB, HELPER, None, ["foil-v1"], sandbox_id=SANDBOX)
     request(app, "POST", PATH + "/plan", 405)
     request(app, "GET", PATH, 405)
     request(app, "GET", "/intake/unknown/plan", 404)
@@ -135,14 +137,16 @@ def picture(fmt="PNG"):
 @pytest.fixture
 def app(tmp_path):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, PICTURE, iter(["globe-v1", "envelope-v1", "tag-v1"]))
+    app.register(
+        JOB, HELPER, PICTURE, iter(["globe-v1", "envelope-v1", "tag-v1"]), sandbox_id=SANDBOX
+    )
     return app
 
 
 @pytest.fixture(scope="module")
 def connect(tmp_path_factory):
     app = IntakeApp(tmp_path_factory.mktemp("intake"), socket_timeout=1)
-    app.register(JOB, HELPER, PICTURE, ["globe-v1"])
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"], sandbox_id=SANDBOX)
     address = ("127.0.0.1", 0)
     try:
         httpd = make_server(*address, app, server._ThreadedServer, server._QuietHandler)
@@ -194,6 +198,7 @@ def raw_request(connect, data, status, *, eof=False):
 def test_socket_length(connect, length, eof, field):
     headers = (
         f"POST {PATH} HTTP/1.0\r\n"
+        f"X-Sandbox-Id: {SANDBOX}\r\n"
         f"X-Helper-Id: {HELPER}\r\n"
         "X-Recipe-Id: globe-v1\r\n"
         "X-Photo: present\r\n"
@@ -267,14 +272,15 @@ def test_bad_body(app, tmp_path):
 
 def test_no_planned_picture(tmp_path):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, None, ["globe-v1"])
+    app.register(JOB, HELPER, None, ["globe-v1"], sandbox_id=SANDBOX)
     check_error(post(app, picture(), 400), "X-Photo")
 
 
 def test_other_helper(app):
     with patch.object(hmac, "compare_digest", wraps=hmac.compare_digest) as compare:
         check_error(post(app, status=403, HTTP_X_HELPER_ID="other"), "X-Helper-Id")
-    compare.assert_called_once_with("other", HELPER)
+    compare.assert_any_call(SANDBOX, SANDBOX)
+    compare.assert_called_with("other", HELPER)
 
 
 @pytest.mark.parametrize("size", [5, 10 * 1024 * 1024])
@@ -296,7 +302,7 @@ def test_over_default_limit(app):
 def test_body_limit(tmp_path):
     photo = picture()
     app = IntakeApp(tmp_path, max_bytes=len(photo) - 1)
-    app.register(JOB, HELPER, PICTURE, ["globe-v1"])
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"], sandbox_id=SANDBOX)
     post(app, photo, 413)
 
 
@@ -333,7 +339,7 @@ def test_photo_card(app, tmp_path, fmt):
 
 def test_clean_card(tmp_path):
     app = IntakeApp(tmp_path)
-    app.register(JOB, HELPER, None, ["globe-v1"])
+    app.register(JOB, HELPER, None, ["globe-v1"], sandbox_id=SANDBOX)
     result = post(app)
     expected = render(approved_recipe("globe-v1"))
     assert result["photo_sha256"] is None
@@ -371,7 +377,7 @@ def test_concurrent_versions(app, monkeypatch):
 
 def test_busy_before_body_read(tmp_path, monkeypatch):
     app = IntakeApp(tmp_path, acquire_timeout=0.05)
-    app.register(JOB, HELPER, PICTURE, ["globe-v1"])
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"], sandbox_id=SANDBOX)
     ready = Barrier(3)
     release = Event()
     store = app._store
@@ -421,3 +427,24 @@ def test_failed_publish_leaves_no_version(app, tmp_path):
     assert not list((tmp_path / "jobs" / JOB).iterdir())
     assert app.cards(JOB) == []
     assert post(app)["version"] == 1
+
+
+@pytest.mark.parametrize("sandbox", [None, "abcdef012346", "é"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_other_sandbox_is_unknown(app, method, sandbox):
+    suffix = "/plan" if method == "GET" else ""
+    stream = Mock(spec=["read"])
+    for path in ["/intake/unknown", PATH]:
+        assert (
+            request(
+                app, method, path + suffix, 404, HTTP_X_SANDBOX_ID=sandbox, **{"wsgi.input": stream}
+            )
+            is None
+        )
+    stream.read.assert_not_called()
+
+
+@pytest.mark.parametrize("sandbox", ["", "not-hex", "a" * 13, None])
+def test_invalid_sandbox(tmp_path, sandbox):
+    with pytest.raises(ValueError, match="sandbox_id"):
+        IntakeApp(tmp_path).register(JOB, HELPER, None, ["globe-v1"], sandbox_id=sandbox)
