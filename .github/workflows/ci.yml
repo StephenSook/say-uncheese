@@ -45,6 +45,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the policy lint's one dependency (pinned in requirements-dev.txt)
+        run: |
+          set -euo pipefail
+          pin="$(grep -i '^pyyaml==' requirements-dev.txt)"
+          [ -n "$pin" ] || { echo "no pyyaml pin in requirements-dev.txt"; exit 1; }
+          python -m pip install --disable-pip-version-check -q "$pin"
       - name: Run every meta test
         run: |
           set -euo pipefail
@@ -52,7 +61,7 @@ jobs:
           for t in tests/meta/test_*.sh; do
             echo "== $t"; bash "$t"; n=$((n + 1))
           done
-          [ "$n" -ge 2 ] || { echo "only $n meta tests ran (want at least 2)"; exit 1; }
+          [ "$n" -ge 4 ] || { echo "only $n meta tests ran (want at least 4)"; exit 1; }
 
   python:
     name: python (ruff, tests without live)
