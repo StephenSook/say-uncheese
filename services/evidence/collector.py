@@ -13,6 +13,8 @@ NETWORK = "openshell_network"
 HTTP = "openshell_http"
 CONFIG = "openshell_policy"
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+_ENTRY_BYTES = 1 << 20
+_ENTRY_COUNT = 100_000
 
 
 class _Invalid(ValueError):
@@ -20,12 +22,14 @@ class _Invalid(ValueError):
 
 
 def _ms(iso):
+    if not isinstance(iso, str) or re.search(r"[.,][0-9]{10}", iso):
+        raise _Invalid("invalid_time")
     stamp = datetime.fromisoformat(iso)
     return (stamp - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
 
 
 def _record(layer, event, source, time_ms=None, **details):
-    if time_ms is not None and type(time_ms) is not int:
+    if time_ms is not None and (type(time_ms) is not int or not -(2**63) <= time_ms < 2**63):
         raise _Invalid("invalid_time")
     return dict(details, layer=layer, event=event, source=source, time_ms=time_ms)
 
@@ -87,18 +91,62 @@ def _parse(source, data, parser, *, text=False):
     return [_gap(source, reason)]
 
 
+def _array(stream, name, parser):
+    """Split at outer commas only. Keep scanning past oversized entries without storing them."""
+    entry = bytearray()
+    started = closed = quoted = escaped = False
+    depth = count = 0
+    for block in iter(lambda: stream.read(65536), b""):
+        for char in block:
+            if not quoted and char in b" \r\n\t" and not entry:
+                continue
+            if not started:
+                if char != ord("["):
+                    raise _Invalid("invalid_array")
+                started = True
+                continue
+            if closed:
+                raise _Invalid("invalid_array")
+            if not quoted and not depth and char in b",]":
+                closed = char == ord("]")
+                if closed and not count and not entry:
+                    continue
+                count += 1
+                source = f"{name}:{count}"
+                if count > _ENTRY_COUNT:
+                    yield _gap(source, "too_many_entries")
+                    return
+                if len(entry) > _ENTRY_BYTES:
+                    yield _gap(source, "entry_too_large")
+                else:
+                    yield from _parse(source, bytes(entry), parser)
+                entry.clear()
+                continue
+            if len(entry) <= _ENTRY_BYTES:
+                entry.append(char)
+            if escaped:
+                escaped = False
+            elif quoted and char == ord("\\"):
+                escaped = True
+            elif char == ord('"'):
+                quoted = not quoted
+            elif not quoted and char in b"[{":
+                depth += 1
+            elif not quoted and char in b"]}" and depth:
+                depth -= 1
+    if not closed:
+        raise _Invalid("invalid_array")
+
+
 def _read(path, parser, *, array=False):
     """Isolate bad rows. Only a literal LF ends a log line, even inside Unicode text."""
     records = []
     try:
-        if path.suffix == ".json":
-            data = _json(path.read_bytes().decode())
-            if not array:
-                return _parse(path.name, data, parser)
-            if not isinstance(data, list):
-                raise _Invalid("invalid_array")
-            for i, obj in enumerate(data, 1):
-                records.extend(_parse(f"{path.name}:{i}", obj, parser))
+        if array:
+            with path.open("rb") as stream:
+                records.extend(_array(stream, path.name, parser))
+        elif path.suffix == ".json":
+            return _parse(path.name, path.read_bytes(), parser)
         else:
             with path.open("rb") as stream:
                 for i, line in enumerate(stream, 1):
@@ -361,7 +409,7 @@ def _join(events, calls, job):
 
 
 _LOG = re.compile(
-    r"\[([0-9]+)\.([0-9]{3})\] \[(sandbox|gateway)\] \[OCSF *\] \[ocsf\] "
+    r"\[([0-9]+)\.([0-9]+)\] \[(sandbox|gateway)\] \[OCSF *\] \[ocsf\] "
     r"(NET|HTTP|CONFIG):(\w+) \[(\w+)\] (.*)"
 )
 _TARGET = r" on ([\w.-]+):([0-9]+) \[GET (\S+)\] by (\S+)"
@@ -509,7 +557,11 @@ def _sandbox(source, line):
     if not match:
         raise _Invalid("unparsed_log")
     sec, ms, origin, kind, action, level, text = match.groups()
+    if len(sec) > 16 or len(ms) != 3:
+        raise _Invalid("invalid_time")
     time = int(sec) * 1000 + int(ms)
+    if time >= 2**63:
+        raise _Invalid("invalid_time")
     if kind == "CONFIG":
         row = _event(CONFIG, action, source, time, origin, text)
         return _policy(row, None, sandbox_log=True, info=level == "INFO")

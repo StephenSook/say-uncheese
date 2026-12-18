@@ -1186,3 +1186,62 @@ def test_legacy_path_is_unknown(attempt, event):
     assert "refused_by" not in layer(records, "approver")[0]
     (gap,) = gaps(records, path.name)
     assert gap["gap"] == "unknown_refusal"
+
+
+@pytest.mark.parametrize("bad", ["depth", "syntax", "utf8", "duplicate_key"])
+def test_array_neighbor(attempt, bad):
+    path = attempt / "ocsf-events.json"
+    deny = json.loads(path.read_text())[0]
+    deny["message"] = 'escaped "\\,]} and \\"'
+    entry = {
+        "depth": b'{"extra":' + b"[" * 10000 + b"0" + b"]" * 10000 + b"}",
+        "syntax": b'{"bad":?}',
+        "utf8": b'{"bad":"\xff"}',
+        "duplicate_key": b'{"a":1,"a":2}',
+    }[bad]
+    path.write_bytes(b"[" + entry + b"," + json.dumps(deny).encode() + b"]")
+    (attempt / "sandbox-logs.txt").write_text("")
+    records = collect(attempt)
+    assert verify(build_chain(records)) is None
+    (row,) = layer(records, "openshell_network")
+    assert row["source"] == path.name + ":2" and row["message"] == deny["message"]
+    assert row["refused_by"] == row["layer"]
+    (gap,) = gaps(records, path.name)
+    assert gap["source"] == path.name + ":1" and gap["count"] == 1
+
+
+def test_array_limits(attempt, monkeypatch):
+    from services.evidence import collector
+
+    path = attempt / "intake-cards.json"
+    monkeypatch.setattr(collector, "_ENTRY_BYTES", 64, raising=False)
+    monkeypatch.setattr(collector, "_ENTRY_COUNT", 2, raising=False)
+    path.write_text(json.dumps([{"version": "x" * 100}, {"version": 2}, {"version": 3}]))
+    records = collect(attempt)
+    assert [r["version"] for r in records if r["event"] == "card"] == [2]
+    assert [r["gap"] for r in gaps(records, path.name)] == ["entry_too_large", "too_many_entries"]
+    assert verify(build_chain(records)) is None
+
+
+@pytest.mark.parametrize("case", ["seconds", "fraction", "overflow", "iso", "structured"])
+def test_time_bounds(attempt, case):
+    path = attempt / "sandbox-logs.txt"
+    if case == "structured":
+        path = attempt / "ocsf-events.json"
+        values = json.loads(path.read_text())
+        values[0]["time"] = 2**63
+        path.write_text(json.dumps(values))
+    elif case == "iso":
+        path = attempt / "approvals.jsonl"
+        replace(path, ".190389", "." + "9" * 4300)
+    else:
+        stamp = {
+            "seconds": "9" * 4300 + ".178",
+            "fraction": "1." + "9" * 4300,
+            "overflow": "9223372036854775.808",
+        }[case]
+        replace(path, "1797604645.178", stamp)
+    records = collect(attempt)
+    assert verify(build_chain(records)) is None
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "invalid_time" and gap["count"] == 1
