@@ -109,33 +109,35 @@ class LiveSettings:
 
     @classmethod
     def from_env(cls) -> Self:
-        def setting(key, default=""):
-            return os.environ.get("SAY_UNCHEESE_" + key, default)
-
         config = Config.from_env()
         if config.workshops_max != 1:
             raise ValueError("A live worker owns one gateway and one intake port.")
-        count = setting("HELPER_COUNT", "3")
+        count = os.environ.get("SAY_UNCHEESE_HELPER_COUNT", "3")
         if count not in ("1", "2", "3"):
             raise ValueError("Set SAY_UNCHEESE_HELPER_COUNT to 1, 2 or 3.")
-        background = setting("BACKGROUND_HOST")
+        background = os.environ.get("SAY_UNCHEESE_BACKGROUND_HOST", "")
         if background == config.picture_host:
             raise ValueError("Use separate background and picture hosts.")
         replace(config, picture_host=background)  # Apply the same public DNS checks.
-        token_env = setting("PICTURE_TOKEN_ENV", "PICTURE_ADMIN_TOKEN")
-        cli = Path(setting("GATEWAY_CLI", str(default_prefix() / "bin/openshell")))
+        token_env = os.environ.get("SAY_UNCHEESE_PICTURE_TOKEN_ENV", "PICTURE_ADMIN_TOKEN")
+        cli = Path(
+            os.environ.get("SAY_UNCHEESE_GATEWAY_CLI", str(default_prefix() / "bin/openshell"))
+        )
         # Check explicit paths now. Boot also checks the local default before use.
         if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
             _check_cli(cli)
         return cls(
             config,
             cli,
-            _port(setting("GATEWAY_ENDPOINT", "https://127.0.0.1:17691"), "https://127.0.0.1:"),
+            _port(
+                os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
+                "https://127.0.0.1:",
+            ),
             OriginAdmin.from_env(token_env=token_env),
             background,
-            _port(setting("INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
-            setting("LOCAL_MODEL", "granite4:small-h"),
-            setting("SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
+            _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
+            os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"),
+            os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
         )
 
