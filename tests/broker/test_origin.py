@@ -215,3 +215,57 @@ def test_from_env_requires_both(monkeypatch):
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
     with pytest.raises(ValueError, match="SAY_UNCHEESE_PICTURE_ADMIN"):
         OriginAdmin.from_env()
+
+
+class _Raw(BaseHTTPRequestHandler):
+    """Answers every request with the class's raw bytes, then closes."""
+
+    reply = b""
+
+    def handle(self):
+        self.rfile.readline()
+        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+            pass
+        self.wfile.write(type(self).reply)
+
+
+@contextmanager
+def raw_reply(reply: bytes):
+    handler = type("_Reply", (_Raw,), {"reply": reply})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN, timeout=5)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def ok(body: bytes) -> bytes:
+    return b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+
+
+def test_a_garbled_reply_is_an_origin_error_without_its_content():
+    with raw_reply(b"garbage-from-peer\r\n") as admin:
+        with pytest.raises(OriginError, match="takeback: bad response") as caught:
+            admin.takeback(ASSET)
+    assert "garbage-from-peer" not in str(caught.value)
+
+
+def test_counters_that_are_not_json_are_an_origin_error():
+    with raw_reply(ok(b"\xff not json")) as admin:
+        with pytest.raises(OriginError, match="counters: not JSON"):
+            admin.counters(ASSET)
+
+
+def test_an_oversize_reply_is_an_origin_error():
+    with raw_reply(ok(b"{" + b" " * (1024 * 1024) + b"}")) as admin:
+        with pytest.raises(OriginError, match="counters: response too large"):
+            admin.counters(ASSET)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:abc", "http://127.0.0.1:99999"])
+def test_a_bad_port_is_refused_when_configured(url):
+    with pytest.raises(ValueError):
+        OriginAdmin(url, TOKEN)

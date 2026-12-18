@@ -11,6 +11,7 @@ a proxy, and never after a redirect.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -52,6 +53,7 @@ def _loopback(host: str | None) -> bool:
 
 def _check_base(url: str) -> str:
     parts = urlsplit(url)
+    _ = parts.port  # raises ValueError for a port that is not 0 to 65535
     if parts.username or parts.password or parts.query or parts.fragment:
         raise ValueError("Use an origin URL with no user, query or fragment.")
     if parts.path not in ("", "/"):
@@ -93,26 +95,39 @@ class OriginAdmin:
             headers={"Authorization": f"Bearer {self.token}"},
         )
         wait = self.timeout if timeout is None else max(0.001, min(timeout, self.timeout))
+        # Every failure becomes OriginError naming only the action and an error type or
+        # status, never the token or any of the response's own text.
         try:
             with _OPENER.open(request, timeout=wait) as got:
-                return got.read(_LIMIT + 1)[:_LIMIT]
+                body = got.read(_LIMIT + 1)
         except urllib.error.HTTPError as error:
             error.close()
             raise OriginError(f"{action}: HTTP {error.code}") from None
+        except http.client.HTTPException as error:
+            raise OriginError(f"{action}: bad response ({type(error).__name__})") from None
         except (urllib.error.URLError, OSError) as error:
             raise OriginError(f"{action}: unreachable ({type(error).__name__})") from None
+        if len(body) > _LIMIT:
+            raise OriginError(f"{action}: response too large")
+        return body
 
     def takeback(self, asset_id: str, timeout: float | None = None) -> None:
         """Close the origin to new requests for this asset. Idempotent at the origin."""
         self._call("POST", asset_id, "takeback", timeout)
 
     def purge(self, asset_id: str, timeout: float | None = None) -> None:
-        """Delete the asset's bytes. Idempotent: a missing file is already purged."""
+        """Delete the asset's bytes and close it to new requests. Repeating it is harmless.
+
+        An asset the origin never held is an error (HTTP 404)."""
         self._call("POST", asset_id, "purge", timeout)
 
     def counters(self, asset_id: str, timeout: float | None = None) -> dict:
         """Per-helper requests, bytes sent, completions and who closed first."""
-        data = json.loads(self._call("GET", asset_id, "counters", timeout))
+        body = self._call("GET", asset_id, "counters", timeout)
+        try:
+            data = json.loads(body)
+        except ValueError:  # also UnicodeDecodeError
+            raise OriginError("counters: not JSON") from None
         if not isinstance(data, dict):
             raise OriginError("counters: not a JSON object")
         return data
