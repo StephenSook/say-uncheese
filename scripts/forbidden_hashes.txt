@@ -1,0 +1,3 @@
+# SHA-256 of private files that must never be committed (hashes only; the files stay private).
+34f2aea64eee4a017aa0666170cac131df18f822c4f4f046a3ff1541524575f5
+d3d152a131b3f48d5708fa33d297c08fb2c5c2f65cd3ccca41df757f0b2f541d

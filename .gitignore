@@ -1,0 +1,75 @@
+# Secrets and local env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+service-account*.json
+.npmrc
+.pypirc
+
+# Private material never belongs here (research, rivals, owner photo, raw captures)
+research/
+private/
+private-assets/
+assets/owner/
+*.heic
+*.mov
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node and web builds
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# Rust
+target/
+
+# Apple and Android
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.gradle/
+local.properties
+*.apk
+*.aab
+*.ipa
+
+# Runtime state
+.run/
+*.sock
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+logs/
+*.log
+
+# OS and editors
+.DS_Store
+.AppleDouble
+._*
+.vscode/
+.idea/
+*.swp
+
+# Tool caches
+.playwright-mcp/
+.claude/settings.local.json

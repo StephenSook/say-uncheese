@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  secrets:
+    name: secrets (gitleaks, full history)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  history:
+    name: history (no AI trailers, no private files)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No co-author or "Generated with" lines in any commit
+        run: bash scripts/check_trailers.sh HEAD
+      - name: No private photo copies in the tree
+        run: bash scripts/check_forbidden_files.sh
+
+  meta:
+    name: meta tests (guards prove red, then green)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run every meta test
+        run: |
+          set -euo pipefail
+          n=0
+          for t in tests/meta/test_*.sh; do
+            echo "== $t"; bash "$t"; n=$((n + 1))
+          done
+          [ "$n" -ge 2 ] || { echo "only $n meta tests ran (want at least 2)"; exit 1; }
+
+  pr-body:
+    name: pr body (no "Generated with" lines)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the pull request body
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$BODY" | grep -i -q -E 'generated with|co-authored-by|🤖'; then
+            echo "Remove the 'Generated with' or co-author line from the PR body."; exit 1
+          fi
+          echo "PR body OK"
