@@ -74,10 +74,10 @@ class Guard(rpc.GatewayInterceptorServicer):
         ):
             context.abort(grpc.StatusCode.INVALID_ARGUMENT, "unsupported evaluation")
 
-        # The gateway logs its request_id beside our annotations, so this id joins the
-        # gateway's line to our decisions.jsonl row.
-        decision_id = secrets.token_hex(16)
         try:
+            # The gateway logs its request_id beside our annotations, so this id joins
+            # the gateway's line to our decisions.jsonl row.
+            decision_id = secrets.token_hex(16)
             reason, key = "", ""
             decision = "observe"
             if phase == "validate":

@@ -714,3 +714,15 @@ def test_decision_id_joins_gateway_log(client, state):
         "validate-UpdateConfig",
         "observe-UpdateConfig",
     ]
+
+
+def test_decision_id_failure_aborts_rpc(client, monkeypatch):
+    from services.guard import guard
+
+    def no_entropy(size):
+        raise OSError("entropy unavailable")
+
+    monkeypatch.setattr(guard.secrets, "token_hex", no_entropy)
+    with pytest.raises(grpc.RpcError) as err:
+        evaluate(client, update(network("/safe")))
+    assert err.value.code() == grpc.StatusCode.INTERNAL
