@@ -21,7 +21,7 @@ struct SayUncheeseApp: App {
                 }
                 .font(.script)
                 .foregroundStyle(Ink.inkChimney)
-                .buttonStyle(InkButton())
+                .buttonStyle(SnowButton())
                 .tint(Ink.inkChimney)
             }
         }

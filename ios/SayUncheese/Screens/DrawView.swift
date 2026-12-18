@@ -86,9 +86,8 @@ struct DrawView: View {
     @ViewState private var failed = false
 
     var body: some View {
-        ScrollView {
+        PillScroll(title: Words.draw.label) {
             VStack(spacing: 20) {
-                Text(Words.draw.label).font(.display).accessibilityAddTraits(.isHeader)
                 GeometryReader { frame in
                     let side = frame.size.width
                     Canvas { context, _ in
@@ -140,6 +139,7 @@ struct DrawView: View {
                         do { try await submit(png) } catch { failed = true }
                     }
                 }
+                .buttonStyle(SnowButton(icicles: true))
                 .disabled(drawing.strokes.isEmpty)
             }
             .disabled(busy)

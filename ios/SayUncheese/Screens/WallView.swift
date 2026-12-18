@@ -18,7 +18,7 @@ struct WallView: View {
     @ViewState private var receiptRequest = 0
 
     var body: some View {
-        ScrollView {
+        PillScroll(title: Words.wall.cards) {
             VStack(spacing: 20) {
                 if let receipt {
                     ReceiptView(summary: receipt, retry: withdraw).disabled(sending)
@@ -28,7 +28,6 @@ struct WallView: View {
                     Button(Words.common.retry) { receiptRequest += 1 }
                 }
                 if sendFailed { Text("Could not withdraw. Try again.") }
-                Text(Words.wall.cards).font(.display).accessibilityAddTraits(.isHeader)
                 if failed {
                     Text("Could not load cards.")
                     Button(Words.common.retry) { attempt += 1 }
@@ -158,7 +157,7 @@ private struct ApprovalSheet: View {
         .font(.script)
         .foregroundStyle(Ink.inkChimney)
         .background(Ink.paperEggnog)
-        .buttonStyle(InkButton())
+        .buttonStyle(SnowButton())
     }
 
     private func decide(_ allow: Bool) {

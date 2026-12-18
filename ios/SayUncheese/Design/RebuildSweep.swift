@@ -16,11 +16,14 @@ struct SweepQueue {
     mutating func remove(_ id: String) { starts[id] = nil }
 }
 
-private struct Wave: Shape {
+struct Wave: Shape {
+    var snow = false
     func path(in rect: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: 0, y: 8))
-        for (x, y, cx, cy) in [(31,6,16,-3),(64,6,46,15),(95,6,82,-3),(120,5,108,0)] {
+        let curves = snow ? [(31,6,14,0),(65,5,48,12),(95,6,82,-2),(120,2,110,9)]
+            : [(31,6,16,-3),(64,6,46,15),(95,6,82,-3),(120,5,108,0)]
+        for (x, y, cx, cy) in curves {
             p.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: cx, y: cy))
         }
         p.addLine(to: CGPoint(x: 120, y: 120))

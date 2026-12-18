@@ -16,19 +16,3 @@ extension View {
             .overlay(edge.strokeBorder(Ink.inkChimney, lineWidth: 3).allowsHitTesting(false))
     }
 }
-
-struct InkButton: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let dark = enabled && !configuration.isPressed
-        configuration.label
-            .font(.script)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 18).padding(.vertical, 10)
-            .frame(minWidth: 44, minHeight: 44)
-            .foregroundStyle(dark ? Ink.paperEggnog : Ink.inkChimney)
-            .paper(dark ? Ink.inkChimney : enabled ? Ink.goldTinsel : Ink.paperEggnog)
-            .contentShape(Rectangle())
-    }
-}
