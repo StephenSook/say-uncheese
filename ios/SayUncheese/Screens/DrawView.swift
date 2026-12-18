@@ -19,14 +19,28 @@ struct Drawing {
         ])
     }()
 
+    var position = CGPoint(x: 256, y: 256)
+
+    mutating func move(dx: CGFloat, dy: CGFloat, draw: Bool) {
+        let from = position
+        position.x = min(512, max(0, from.x + dx * 8))
+        position.y = min(512, max(0, from.y + dy * 8))
+        if draw {
+            strokes.append([from, position].map { CGPoint(x: $0.x / 512, y: $0.y / 512) })
+        }
+    }
+
+    var hint: String {
+        Words.draw.position + " \(Int(position.x)), \(Int(position.y)). " + Words.draw.guide
+    }
+
     func path(side: CGFloat) -> Path {
         var path = Path()
         for stroke in strokes {
-            guard let start = stroke.first else { continue }
-            path.move(to: start)
-            for point in stroke { path.addLine(to: point) }
+            let points = stroke.map { CGPoint(x: $0.x * 512, y: $0.y * 512) }
+            path.addPath(Freehand.outline(points, size: 7, thinning: 0.35, taper: points.count > 2 ? 12 : 0))
         }
-        return path.applying(CGAffineTransform(scaleX: side, y: side))
+        return path.applying(.init(scaleX: side / 512, y: side / 512))
     }
 
     @MainActor
@@ -41,12 +55,9 @@ struct Drawing {
             UIColor(Ink.cardSnow).setFill()
             renderer.fill(CGRect(origin: .zero, size: size))
             let context = renderer.cgContext
-            context.setStrokeColor(UIColor(Ink.inkChimney).cgColor)
-            context.setLineWidth(side / 50)
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
+            context.setFillColor(UIColor(Ink.inkChimney).cgColor)
             context.addPath(path(side: side).cgPath)
-            context.strokePath()
+            context.fillPath()
         }
 
         // Keep whole PNG chunks, including their checksums. The API rejects metadata.
@@ -81,11 +92,13 @@ struct DrawView: View {
                 GeometryReader { frame in
                     let side = frame.size.width
                     Canvas { context, _ in
-                        context.stroke(drawing.path(side: side), with: .color(Ink.inkChimney),
-                                       style: StrokeStyle(lineWidth: side / 50, lineCap: .round, lineJoin: .round))
+                        context.fill(drawing.path(side: side), with: .color(Ink.inkChimney))
                     }
                     .clipped()
-                    .paper(Ink.cardSnow)
+                    .paper(Ink.cardSnow, radius: 9)
+                    .overlay(alignment: .topTrailing) {
+                        BoilMark(kind: .star).frame(width: 36).offset(x: 16, y: -19)
+                    }
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { drag in
@@ -99,7 +112,17 @@ struct DrawView: View {
                             drawing.strokes[drawing.strokes.count - 1].append(point)
                         }
                         .onEnded { _ in active = false })
+                    .focusable()
+                    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { key in
+                        guard !active && !busy else { return .ignored }
+                        let dx: CGFloat = key.key == .leftArrow ? -1 : key.key == .rightArrow ? 1 : 0
+                        let dy: CGFloat = key.key == .upArrow ? -1 : key.key == .downArrow ? 1 : 0
+                        drawing.move(dx: dx, dy: dy, draw: key.modifiers.contains(.shift))
+                        AccessibilityNotification.Announcement(drawing.hint).post()
+                        return .handled
+                    }
                     .accessibilityLabel(Words.draw.label)
+                    .accessibilityHint(drawing.hint)
                     .accessibilityValue(drawing.strokes.isEmpty ? "Blank" : "Drawing")
                 }
                 .aspectRatio(1, contentMode: .fit)
