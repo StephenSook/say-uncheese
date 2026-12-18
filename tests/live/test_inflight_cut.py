@@ -40,7 +40,7 @@ from wsgiref.simple_server import make_server
 
 import pytest
 
-from eval.run_cut_pair import Asset, digest, eval_policy, run_arm, sanitized
+from eval.run_cut_pair import Asset, digest, eval_policy, run_arm, sanitized_json
 from services.broker.gateway import Gateway
 from services.broker.grants import Approver
 from services.broker.helpers import Decision, HelperRunner
@@ -186,7 +186,7 @@ def test_push_cuts_the_open_download_and_withhold_lets_it_finish(stack, assets):
         assets["picture-withhold"].asset_id: "<picture-withhold>",
         assets["background"].asset_id: "<background>",
     }
-    raw = json.dumps({arm: asdict(r) for arm, r in records.items()}, indent=2, default=str)
-    (out / "pair.json").write_text(sanitized(raw, secrets, REPO))
+    pair = {arm: asdict(r) for arm, r in records.items()}
+    (out / "pair.json").write_text(sanitized_json(pair, secrets, REPO))
     for arm, record in records.items():
         assert record.problems == [], f"{arm}: {record.problems} ({record.attempt})"

@@ -31,7 +31,7 @@ from typing import Any
 from services.broker.helpers import CardJob, HelperRunner
 from services.broker.origin import OriginAdmin
 from services.broker.takeback import LOADED_LINE
-from services.evidence.collector import collect
+from services.evidence.collector import CONFIG, collect
 from services.evidence.facts import cut as cut_fact
 from services.evidence.facts import latest_load_ms
 from services.ledger.ledger import Ledger
@@ -80,16 +80,23 @@ class ArmRecord:
     cut: dict
     times: dict
     push_output: dict = field(default_factory=dict)
+    background_before: dict = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
 
 ROW = ("requests", "bytes_sent", "completed", "closed_client", "closed_server", "closed_first")
 
 
-def _row(report: dict, helper_id: str) -> dict:
+EMPTY = dict.fromkeys(ROW[:-1], 0) | {"closed_first": "none"}
+
+
+def _row(report: dict, helper_id: str, *, missing_ok: bool = False) -> dict:
+    """One helper's counters. A missing row is an error unless this is a baseline."""
     row = report.get("helpers", {}).get(helper_id)
     if row is None:
-        return dict.fromkeys(ROW[:-1], 0) | {"closed_first": "none"}
+        if missing_ok:
+            return dict(EMPTY)
+        raise CutError(f"the origin has no counters for {helper_id}")
     return {k: row[k] for k in ROW}
 
 
@@ -112,22 +119,33 @@ def _open(asset: Asset, helper_id: str, min_bytes: int) -> dict | None:
     return row if open_downloads(row) > 0 and row["bytes_sent"] >= min_bytes else None
 
 
-SUBMITTED = re.compile(r"Policy version \d+ submitted \(hash: ([0-9a-f]{8,64})\)")
+SUBMITTED = re.compile(r"Policy version (\d+) submitted \(hash: ([0-9a-f]{8,64})\)")
 INITIAL = "Acknowledged initial policy revision"
 
 
-def submitted_hash(push_output: dict) -> str | None:
-    """The hash prefix OpenShell printed when it accepted our push, from either stream."""
+def parse_submitted(stdout: str | None, stderr: str | None) -> tuple[int, str] | None:
+    """The one (version, hash prefix) OpenShell printed when it accepted our push."""
     found = {
-        m[1]
-        for stream in (push_output.get("stdout", ""), push_output.get("stderr", ""))
-        for m in SUBMITTED.finditer(stream or "")
+        (int(m[1]), m[2]) for stream in (stdout, stderr) for m in SUBMITTED.finditer(stream or "")
     }
     return found.pop() if len(found) == 1 else None
 
 
-def _loads(records: list[dict]) -> list[dict]:
-    return [r for r in records if r.get("event") == "LOADED" and r.get("origin") == "sandbox"]
+def submitted_hash(push_output: dict) -> str | None:
+    got = push_output.get("submitted")
+    return got[1] if isinstance(got, (list, tuple)) and len(got) == 2 else None
+
+
+def _loads(records: list[dict], helper_id: str | None = None) -> list[dict]:
+    """Sandbox policy loads, scoped like the product facts when a helper is given."""
+    return [
+        r
+        for r in records
+        if r.get("layer") == CONFIG
+        and r.get("event") == "LOADED"
+        and r.get("origin") == "sandbox"
+        and (helper_id is None or r.get("helper_id", helper_id) == helper_id)
+    ]
 
 
 def _sandbox_first(r: dict) -> int:
@@ -139,7 +157,8 @@ def prior_load(records: list[dict], helper_id: str) -> int:
 
     A pre-push read without the starting load may be lagging, so it is refused.
     """
-    if not any(str(r.get("sandbox_message", "")).startswith(INITIAL) for r in _loads(records)):
+    starts = _loads(records, helper_id)
+    if not any(str(r.get("sandbox_message", "")).startswith(INITIAL) for r in starts):
         raise CutError("the pre-push read does not show the sandbox's starting policy load")
     prior = latest_load_ms(records, helper_id)
     if prior is None:
@@ -161,11 +180,13 @@ def read_prior_load(runner, gw, sandbox: str, job, helper_id: str) -> int:
     return prior_load(collect(snap, gw.evidence), helper_id)
 
 
-def _loaded_hash(records: list[dict], prior_ms: int, submitted: str | None) -> str | None:
+def _loaded_hash(
+    records: list[dict], prior_ms: int, submitted: str | None, helper_id: str | None = None
+) -> str | None:
     """The hash of the first load after `prior_ms` whose hash starts with the pushed one."""
     if not submitted:
         return None
-    for r in sorted(_loads(records), key=_sandbox_first):
+    for r in sorted(_loads(records, helper_id), key=_sandbox_first):
         digest = r.get("policy_hash") or ""
         if _sandbox_first(r) > prior_ms and digest.startswith(submitted):
             return digest
@@ -181,13 +202,17 @@ def push_policy(gateway, sandbox: str, policy: Path) -> tuple[int | None, dict]:
     out = gateway.run(
         "policy", "set", sandbox, "--policy", str(policy), "--yes", "--wait", timeout=120.0
     )  # fmt: skip
-    seen = {"returncode": out.returncode, "stdout": out.stdout[-4000:]}
-    seen["stderr"] = out.stderr[-4000:]
+    submitted = parse_submitted(out.stdout, out.stderr)
+    seen = {"returncode": out.returncode, "stdout": (out.stdout or "")[-4000:]}
+    seen["stderr"] = (out.stderr or "")[-4000:]
+    seen["submitted"] = list(submitted) if submitted else None
     # OpenShell 0.1.12 prints the confirmation on stderr; a whole line of one stream counts.
     for stream in (out.stdout, out.stderr):
         for line in (stream or "").splitlines():
             loaded = LOADED_LINE.fullmatch(line.strip())
             if loaded and int(loaded[2]) >= int(loaded[1]):
+                if submitted and submitted[0] != int(loaded[1]):
+                    return None, seen  # the confirmation is for another push
                 return int(loaded[1]), seen
     return None, seen
 
@@ -230,7 +255,8 @@ def run_arm(
         try:
             # SQLite connections belong to the thread that opened them: give this thread its own.
             with closing(Ledger(ledger_path)) as ledger:
-                box["result"] = replace(runner, ledger=ledger).make_card(job)
+                got = replace(runner, ledger=ledger).make_card(job)
+            box["result"] = got
         except Exception as exc:  # noqa: BLE001 - kept in the record, never swallowed
             box["error"] = f"{type(exc).__name__}: {exc}"
 
@@ -257,13 +283,22 @@ def run_arm(
     node_before = runner.nodename(sandbox)
     gw.upload(sandbox, FETCH.parent, "/sandbox")
     fetched: dict[str, Any] = {}
+    bg_before = _row(background.admin.counters(background.asset_id), helper, missing_ok=True)
 
     def fetch():
-        out = gw.exec(sandbox, "python3", "-B", SANDBOX_FETCH, background.url, helper, timeout=300)
+        rc = None
         try:
-            fetched.update(json.loads((out.stdout or "").strip().splitlines()[-1]))
-        except (ValueError, IndexError):
-            fetched.update({"error": "no result line", "rc": out.returncode, "stderr": out.stderr})
+            out = gw.exec(
+                sandbox, "python3", "-B", SANDBOX_FETCH, background.url, helper, timeout=300
+            )
+            rc = out.returncode
+            row = json.loads((out.stdout or "").strip().splitlines()[-1])
+            if not isinstance(row, dict):
+                raise ValueError("the result line is not an object")
+            got = dict(row, rc=rc)
+        except Exception as exc:  # noqa: BLE001 - kept in the record, never swallowed
+            got = {"error": f"{type(exc).__name__}: {exc}", "rc": rc}
+        fetched.update(got)
 
     control = threading.Thread(target=fetch, daemon=True)
     control.start()
@@ -290,19 +325,19 @@ def run_arm(
     if worker.is_alive() or control.is_alive():
         raise CutError("the card turn or the background download did not end")
     result = box.get("result")
-    if result is None:
+    if result is None or box.get("error"):
         raise CutError(f"the card turn failed: {box.get('error')}")
     time.sleep(5)  # the gateway's copy of the sandbox log lags the sandbox by a moment
     attempt = Path(result.attempt)
     (attempt / "sandbox-logs.txt").write_text(gw.logs(sandbox))
     after = _row(picture.admin.counters(picture.asset_id), helper)
-    bg_after = _row(background.admin.counters(background.asset_id), helper)
+    bg_after = _row(background.admin.counters(background.asset_id), helper, missing_ok=True)
     node_after = runner.nodename(sandbox)
     phase = _phase(gw, sandbox)
 
     records = collect(attempt, gw.evidence)
     pushed_hash = submitted_hash(pushed) if arm == "push" else None
-    loaded = _loaded_hash(records, prior, pushed_hash) if arm == "push" else None
+    loaded = _loaded_hash(records, prior, pushed_hash, helper) if arm == "push" else None
     fact = cut_fact(
         records,
         helper_id=helper,
@@ -334,10 +369,15 @@ def run_arm(
         cut={"status": fact.status, "evidence": fact.evidence},
         times=times,
         push_output=pushed,
+        background_before=bg_before,
     )
     record.problems = problems(record, picture.size, background.size)
     (attempt / "os04.json").write_text(json.dumps(asdict(record), indent=2, default=str))
     return record
+
+
+def _number(value) -> bool:
+    return type(value) in (int, float)
 
 
 def problems(r: ArmRecord, picture_size: int, background_size: int) -> list[str]:
@@ -347,29 +387,52 @@ def problems(r: ArmRecord, picture_size: int, background_size: int) -> list[str]
         out.append("the sandbox changed during the arm")
     if r.sandbox_phase_after.lower() != "ready":
         out.append(f"the sandbox is not running after the arm ({r.sandbox_phase_after})")
+
     bg = r.background_fetch
-    if bg.get("status") != 200 or bg.get("bytes") != background_size:
+    if bg.get("rc") != 0 or "error" not in bg or bg["error"] is not None or bg.get("status") != 200:
+        out.append(f"the background download failed ({bg.get('error') or bg.get('status')})")
+    if not (bg.get("length") == bg.get("bytes") == background_size):
         out.append("the background download did not finish in full")
-    if r.background_after["completed"] < 1:
-        out.append("the background origin did not count a completed download")
-    if open_downloads(r.picture_after):
+    b0, b1 = r.background_before or EMPTY, r.background_after
+    counted = tuple(b1[k] - b0[k] for k in ("requests", "completed", "bytes_sent"))
+    if counted != (1, 1, background_size):
+        out.append("the background origin did not count one full download in this arm")
+    if any(b1[k] != b0[k] for k in ("closed_client", "closed_server")):
+        out.append("the background download was closed early")
+
+    before, after = r.picture_before, r.picture_after
+    if before["requests"] != 1 or open_downloads(before) != 1:
+        out.append("the picture download was not the one open request when the origin closed")
+    if after["requests"] != before["requests"]:
+        out.append("the origin served a new picture request after it closed")
+    if open_downloads(after):
         out.append("a picture download was still open after the arm")
+
     if r.arm == "push":
         if r.pushed_version is None:
             said = (r.push_output.get("stdout") or r.push_output.get("stderr") or "").strip()
             out.append(f"OpenShell did not confirm the push: {said.splitlines()[-1:] or said!r}")
         if r.cut["status"] != "cut":
             out.append(f"no cut: {r.cut['evidence'].get('reason', r.cut['status'])}")
-        if r.picture_after["bytes_sent"] >= picture_size:
+        if after["bytes_sent"] >= picture_size:
             out.append("the origin sent the whole picture")
+        # On the sandbox's clock: the background connection was open across the load.
+        load_ms = (r.cut["evidence"].get("load") or {}).get("time_ms")
+        start, end = bg.get("started"), bg.get("ended")
+        timed = _number(load_ms) and _number(start) and _number(end)
+        if not (timed and start * 1000 < load_ms < end * 1000):
+            out.append("the background download was not open across the withdrawal's load")
     else:
         if r.pushed_version is not None:
             out.append("the withheld arm pushed a policy")
-        if r.picture_after["completed"] != r.picture_before["completed"] + open_downloads(
-            r.picture_before
+        if r.card_reply != "CARD_READY":
+            out.append(f"the withheld arm's card was not made ({r.card_reply})")
+        if after["completed"] - before["completed"] != 1 or after["bytes_sent"] != picture_size:
+            out.append("the withheld arm's download did not finish in full")
+        if (
+            any(after[k] != before[k] for k in ("closed_client", "closed_server"))
+            or after["closed_first"] != "none"
         ):
-            out.append("the withheld arm's download did not finish")
-        if r.picture_after["closed_first"] != "none":
             out.append("someone closed the withheld arm's download early")
     return out
 
@@ -391,6 +454,26 @@ CONTROL_RULE = """\
     binaries:
       - path: /usr/bin/python3.12
 """
+
+
+def scrub(value, secrets: dict[str, str], root: str):
+    """Replace secrets and the local root in every string, key or value, before JSON."""
+    if isinstance(value, str):
+        out = value.replace(root + "/", "").replace(root, ".")
+        for secret, label in secrets.items():
+            out = out.replace(secret, label)
+        return out
+    if isinstance(value, dict):
+        return {scrub(k, secrets, root): scrub(v, secrets, root) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub(v, secrets, root) for v in value]
+    return value
+
+
+def sanitized_json(obj, secrets: dict[str, str], root: Path) -> str:
+    """JSON safe to commit: values are scrubbed before encoding, then the text is checked."""
+    text = json.dumps(scrub(obj, secrets, str(root.resolve())), indent=2, default=str)
+    return sanitized(text, secrets, root)
 
 
 def sanitized(text: str, secrets: dict[str, str], root: Path) -> str:
