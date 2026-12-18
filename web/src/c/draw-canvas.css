@@ -1,0 +1,5 @@
+.draw-canvas {
+  touch-action: none;
+  background: var(--c-card-snow);
+  border-radius: .5rem .8rem .4rem .65rem;
+}
