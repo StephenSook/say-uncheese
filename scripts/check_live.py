@@ -1,4 +1,4 @@
-"""Check the release and health served by the public pictures host."""
+"""Check the release and health served by each public host."""
 
 import argparse
 import re
@@ -11,19 +11,29 @@ def main(argv):
     if argv == ["--selftest"]:
         return selftest()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base")
+    parser.add_argument("bases", nargs="+")
     parser.add_argument("--sha", required=True)
     args = parser.parse_args(argv)
     if not re.fullmatch("[0-9a-f]{40}", args.sha):
         print("Expected a full commit SHA", file=sys.stderr)
         return 1
+    failed = False
+    for base in args.bases:
+        if not check(base, args.sha):
+            failed = True
+    return int(failed)
+
+
+def check(base, sha):
     path = "base URL"
+    host = "unknown host"
     try:
-        url = urlsplit(args.base)
+        url = urlsplit(base)
         if url.scheme not in {"http", "https"} or not url.hostname or url.query or url.fragment:
             raise ValueError("expected an HTTP or HTTPS base URL")
+        host = url.hostname
         client = HTTPSConnection if url.scheme == "https" else HTTPConnection
-        for path, expected in [("/version", args.sha), ("/health", "ok")]:
+        for path, expected in [("/version", sha), ("/health", "ok")]:
             conn = client(url.hostname, url.port, timeout=5)
             try:
                 conn.request("GET", url.path.rstrip("/") + path)
@@ -36,10 +46,10 @@ def main(argv):
             finally:
                 conn.close()
     except (ValueError, OSError, HTTPException) as exc:
-        print(f"check_live: {path} failed: {exc}", file=sys.stderr)
-        return 1
-    print(f"check_live: {args.sha} healthy")
-    return 0
+        print(f"check_live: {host} {path} failed: {exc}", file=sys.stderr)
+        return False
+    print(f"check_live: {host} {sha} healthy")
+    return True
 
 
 def selftest():
@@ -49,21 +59,25 @@ def selftest():
     from unittest.mock import Mock, patch
 
     sha = "a" * 40
-    base = "http://127.0.0.1:8090/"
+    bases = ["http://pictures.invalid/", "http://backgrounds.invalid"]
 
-    def exercise(label, version, health, error, *, missing=0):
+    def exercise(label, version, health, error, *, missing=0, both=False, target=0):
         paths = []
+        urls = bases if both else bases[:1]
+        host = urlsplit(urls[target]).hostname
 
-        def connect(*args, **kwargs):
-            if version is None:
+        def connect(address, *args, **kwargs):
+            current = address[0]
+            if current == host and version is None:
                 raise ConnectionRefusedError("connection refused")
             sock = Mock()
 
             def send(data):
                 method, path, _ = data.split(b"\r\n")[0].decode().split()
                 assert method == "GET"
-                paths.append(path)
-                body = {"/version": version, "/health": health}[path]
+                paths.append((current, path))
+                replies = (version, health) if current == host else (sha, "ok")
+                body = {"/version": replies[0], "/health": replies[1]}[path]
                 size = len(body) + missing
                 reply = f"HTTP/1.0 200 OK\r\nContent-Length: {size}\r\n\r\n{body}"
                 sock.makefile.return_value = io.BytesIO(reply.encode())
@@ -77,11 +91,16 @@ def selftest():
             redirect_stderr(output),
             redirect_stdout(output),
         ):
-            result = main([base, "--sha", sha])
+            result = main([*urls, "--sha", sha])
         if result != int(bool(error)) or error not in output.getvalue():
             raise AssertionError(f"{label}: unexpected result {result} {output.getvalue()}")
-        if not error and paths != ["/version", "/health"]:
+        expected = [
+            (urlsplit(url).hostname, path) for url in urls for path in ("/version", "/health")
+        ]
+        if (not error or both) and paths != expected:
             raise AssertionError(f"wrong requests: {paths}")
+        if both and error and host not in output.getvalue():
+            raise AssertionError(f"missing failed host: {output.getvalue()}")
         print(f"selftest: {label} returned {result} as expected")
 
     exercise("right SHA", sha, "ok", "")
@@ -89,6 +108,9 @@ def selftest():
     exercise("bad health", sha, "down", "/health")
     exercise("dead port", None, None, "connection refused")
     exercise("truncated reply", sha, "ok", "/version", missing=1)
+    exercise("both hosts", sha, "ok", "", both=True)
+    exercise("first host unhealthy", sha, "down", "/health", both=True)
+    exercise("second host unhealthy", sha, "down", "/health", both=True, target=1)
     return 0
 
 
