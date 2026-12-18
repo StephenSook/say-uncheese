@@ -1933,6 +1933,39 @@ def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkey
     assert any(e.get("reason") == "out of time" for e in report.events)
 
 
+class IdleFacts(FakeFacts):
+    """Nothing was downloading when the picture was taken back."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def cut(self, helper):
+        self.log.append(("fact.cut", helper.helper_id))
+        return tb.Observation("none_open", self.evidence)
+
+
+def test_nothing_open_to_cut_counts_when_its_evidence_is_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    idle = {"before": {"requests": 1, "completed": 1}, "after": {"requests": 1, "completed": 1}}
+    run, _, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], idle))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "download.none_open" in names(report)
+    assert "download.cut" not in names(report)
+    assert tb.check_order(report.events, [h.helper_id for h in hs]) == []
+
+
+def test_nothing_open_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    final = report.events[-1]
+    assert "download.none_open (no evidence)" in final["facts"]
+    assert "picture.purged" not in names(report)
+
+
 def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path, ledger):
     hs = helpers(tmp_path, 2)
     log = []

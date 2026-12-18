@@ -66,7 +66,13 @@ from services.guard.gen import sandbox_pb2 as sb
 from services.guard.ledger_adapter import Rule
 
 FACT_EVENTS = {
-    "cut": {"cut": "download.cut", "not_cut": "download.not_cut"},
+    # none_open: nothing was downloading when the picture was taken back, so there was
+    # nothing for OpenShell to cut. It counts only when its counters are saved as evidence.
+    "cut": {
+        "cut": "download.cut",
+        "none_open": "download.none_open",
+        "not_cut": "download.not_cut",
+    },
     "fetch": {
         "denied": "fetch.denied",
         "not_denied": "fetch.not_denied",
@@ -80,7 +86,13 @@ FACT_EVENTS = {
     "rebuild": {"rebuilt": "card.rebuilt", "not_rebuilt": "card.not_rebuilt"},
 }
 FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
-CONFIRMED = {"download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"}
+CONFIRMED = {
+    "download.cut",
+    "download.none_open",
+    "fetch.denied",
+    "regrant.refused",
+    "card.rebuilt",
+}
 FACT_KINDS = {"download", "fetch", "regrant", "card"}
 STARTS = ("takeback.committed", "takeback.resumed")
 DELETIONS = ("picture.purged", "sandbox.destroyed")
