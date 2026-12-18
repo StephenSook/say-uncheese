@@ -2,11 +2,15 @@
 
 import json
 import secrets
+import socket
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from io import BytesIO
+from queue import Queue
 from socketserver import ThreadingMixIn
 from threading import Barrier, Event
 from unittest.mock import Mock, patch
+from wsgiref.simple_server import make_server
 
 import pytest
 
@@ -296,6 +300,9 @@ def test_third_decode_busy(app):
         None,
         "null",
         "https://page.invalid",
+        "https://evil.page.invalid:8443",
+        "https://page.invalid.evil.invalid:8443",
+        "https://PAGE.INVALID:8443",
         "http://page.invalid:8443",
         ORIGIN + "/",
         ORIGIN + ".invalid",
@@ -531,3 +538,52 @@ def test_bearer_challenge(app):
     path = base + "/receipt"
     assert call(app, "GET", path, 401)[0]["WWW-Authenticate"] == "Bearer"
     assert "WWW-Authenticate" not in call(app, "GET", path, 403, auth=other)[0]
+
+
+def send_large_picture(app, client):
+    base, auth = workshop(app)
+    headers = {"Authorization": auth, "Content-Type": "image/png"}
+    try:
+        client.request("POST", base + "/picture", bytes(3 * 1024 * 1024), headers)
+        with client.getresponse() as response:
+            assert response.status == 413
+            assert response.getheader("Content-Type") == "application/json"
+            error = json.loads(response.read())
+            assert set(error) == {"error", "fix"}
+            assert error["error"] == "Content-Length"
+    finally:
+        client.close()
+
+
+def test_large_picture_socket_pair(app):
+    from services.api.app import _QuietHandler, _ThreadedServer
+
+    address = ("127.0.0.1", 0)
+    with _ThreadedServer(address, _QuietHandler, bind_and_activate=False) as server:
+        server.server_name, server.server_port = address
+        server.setup_environ()
+        server.set_app(app)
+        client = HTTPConnection(*address)
+        client.sock, peer = socket.socketpair()
+        client.sock.settimeout(5)
+        server.process_request(peer, address)
+        send_large_picture(app, client)
+
+
+@pytest.mark.live
+def test_large_picture_loopback(app):
+    started = Queue()
+
+    def capture(*args):
+        server = make_server(*args)
+        started.put(server)
+        return server
+
+    with patch("services.api.app.make_server", capture), ThreadPoolExecutor(1) as pool:
+        worker = pool.submit(app.serve, "127.0.0.1", 0)
+        server = started.get(timeout=5)
+        try:
+            send_large_picture(app, HTTPConnection(*server.server_address, timeout=5))
+        finally:
+            server.shutdown()
+            worker.result(timeout=5)

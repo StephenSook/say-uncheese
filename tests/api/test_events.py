@@ -3,7 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from threading import Event
+from threading import Barrier, Event
 
 import pytest
 
@@ -98,3 +98,30 @@ def test_reader_yields_without_holding_lock_and_keeps_one_deadline():
 
 def test_empty_timeout():
     assert list(new_log().stream(0, wait=0.01)) == []
+
+
+def test_two_readers_resume_during_append():
+    log = new_log()
+    for name in NAMES[:5]:
+        log.append(name, {})
+    ready = Barrier(3, timeout=3)
+
+    def resume(cursor):
+        sequence = [event["seq"] for event in read(log)[:cursor]]
+        for line in log.stream(cursor, wait=3):
+            event = json.loads(line)
+            sequence.append(event["seq"])
+            if event["seq"] >= 5:
+                ready.wait()
+            if event["name"] == "receipt.ready":
+                break
+        return sequence
+
+    with ThreadPoolExecutor(2) as pool:
+        readers = [pool.submit(resume, cursor) for cursor in (1, 4)]
+        ready.wait()
+        for name in NAMES[5:]:
+            log.append(name, {})
+            ready.wait()
+        for reader in readers:
+            assert reader.result() == list(range(1, len(NAMES) + 1))

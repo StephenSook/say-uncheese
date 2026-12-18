@@ -91,6 +91,24 @@ def _body(env, media, limit):
     return bytes(data)
 
 
+def _reject_large_body(env, body):
+    # Send the error first. Closing with unread data can reset an active upload.
+    yield body
+    length = env["CONTENT_LENGTH"].lstrip("0")
+    cap = 4 * 1024 * 1024
+    left = cap if len(length) > len(str(cap)) else min(int(length), cap)
+    deadline = time.monotonic() + 1
+    try:
+        while left and (remaining := deadline - time.monotonic()) > 0:
+            env["api.connection"].settimeout(remaining)
+            part = env["wsgi.input"].read1(min(65536, left))
+            if not part:
+                break
+            left -= len(part)
+    except OSError:
+        pass
+
+
 def _unique(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -178,6 +196,8 @@ class ApiApp:
             if isinstance(result.body, bytes):
                 headers.append(("Content-Length", str(len(result.body))))
         start_response(f"{result.status} {HTTPStatus(result.status).phrase}", headers)
+        if result.status == 413 and "api.connection" in environ:
+            return _reject_large_body(environ, result.body)
         return [result.body] if isinstance(result.body, bytes) else result.body
 
     def _dispatch(self, env, allowed):

@@ -151,3 +151,26 @@ def test_peak_decode_memory():
         tracemalloc.stop()
     print(f"Peak traced bytes: {peak}")
     assert peak < 40 * 1024 * 1024
+
+
+def test_all_adam7_passes():
+    passes = [(1, 1), (1, 1), (2, 1), (2, 2), (4, 2), (4, 4), (8, 4)]
+    raw = b"".join(bytes(1 + 3 * width) * height for width, height in passes)
+    data = SIGNATURE + header(8, 8, interlace=1) + chunk(b"IDAT", zlib.compress(raw)) + END
+    assert check(data) is data
+
+
+def test_palette_order():
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+    palette = chunk(b"PLTE", bytes(3))
+    alpha = chunk(b"tRNS", b"\x80")
+    pixels = chunk(b"IDAT", zlib.compress(bytes(2)))
+    check(SIGNATURE + ihdr + palette + alpha + pixels + END)
+    for parts in [
+        palette + palette + pixels,
+        palette + pixels + alpha,
+        pixels + palette,
+        alpha + palette + pixels,
+    ]:
+        with pytest.raises(ValueError, match="^chunk$"):
+            check(SIGNATURE + ihdr + parts + END)

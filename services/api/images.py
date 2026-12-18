@@ -96,7 +96,7 @@ def _inspect(data: bytes) -> None:
         elif size is None:
             raise ValueError("ihdr")
         elif kind in (b"PLTE", b"tRNS"):
-            if kind in seen or b"IDAT" in seen:
+            if kind in seen or b"IDAT" in seen or b"tRNS" in seen:
                 raise ValueError("chunk")
         elif kind == b"IDAT":
             if not length:
