@@ -12,7 +12,7 @@ export class ApiError extends Error {
 
 type Result<T> = { response: Response; data?: T; error?: unknown };
 
-async function read<T>(send: () => Promise<Result<T>>): Promise<T> {
+async function read<T>(send: () => Promise<Result<T>>): Promise<NonNullable<T>> {
   try {
     const { response, data, error } = await send();
     if (response.ok && data != null) return data;
@@ -86,6 +86,15 @@ export class Api {
       const { params, headers } = this.access();
       return this.client.GET("/v1/workshops/{id}/cards/{card}", {
         headers, params: { path: { ...params.path, card: cardId } }, parseAs: "blob",
+      });
+    });
+  }
+
+  events(after: number, signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    return read(() => {
+      const { params, headers } = this.access();
+      return this.client.GET("/v1/workshops/{id}/events", {
+        headers, params: { ...params, query: { after, wait: 20 } }, signal, parseAs: "stream",
       });
     });
   }
