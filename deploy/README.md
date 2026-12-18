@@ -6,10 +6,11 @@ Both hosts also serve `GET /health` and `GET /version` (the full commit SHA of
 the running release, or `unknown`). Caddy returns 404 for every other route
 or method, including all admin requests.
 
-The picture origin is paced on purpose: it waits 0.5 s between 2 KiB chunks, so a
+Both origins are paced on purpose: each waits 0.5 s between 2 KiB chunks, so a
 60 KB drawing takes about 15 s to download and a take-back can land while a helper
-is still downloading. Set `PICTURE_DELAY` and `PICTURE_CHUNK_SIZE` in
-`/etc/say-uncheese/picture.env` to change it. The background origin is not paced.
+is still downloading. The background download runs on the other host as the
+control that must keep going. Set `PICTURE_DELAY` and `PICTURE_CHUNK_SIZE` (or the
+`BACKGROUND_` pair) in the matching file under `/etc/say-uncheese/` to change it.
 
 ### Deploy and roll back
 

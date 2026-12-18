@@ -52,22 +52,16 @@ def test_service(kind):
         "Restart": "on-failure",
     }
     assert {name: service.get(name) for name in expected} == expected
-    # Only the picture origin is paced, so a take-back can land while a download is open.
+    # Both origins are paced: a take-back can land while the picture download is open, and
+    # the background download (another host) is the control that must keep running.
     # The env file may override the defaults (systemd applies EnvironmentFile after Environment).
-    pacing = (
-        " --delay ${PICTURE_DELAY} --chunk-size ${PICTURE_CHUNK_SIZE}" if kind == "picture" else ""
-    )
+    var = kind.upper()
     assert shlex.split(service["ExecStart"]) == shlex.split(
         f"/usr/bin/python3 -B -m services.{kind} serve "
-        f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}{pacing}"
+        f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}"
+        f" --delay ${{{var}_DELAY}} --chunk-size ${{{var}_CHUNK_SIZE}}"
     )
-    if kind == "picture":
-        assert shlex.split(service["Environment"]) == [
-            "PICTURE_DELAY=0.5",
-            "PICTURE_CHUNK_SIZE=2048",
-        ]
-    else:
-        assert "Environment" not in service
+    assert shlex.split(service["Environment"]) == [f"{var}_DELAY=0.5", f"{var}_CHUNK_SIZE=2048"]
     assert unit["Install"]["WantedBy"] == "multi-user.target"
 
 

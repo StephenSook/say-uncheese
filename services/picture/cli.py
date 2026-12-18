@@ -7,8 +7,6 @@ import os
 import secrets
 import stat
 
-from services.picture.server import PictureApp
-
 
 def _read_asset(path, limit):
     try:
@@ -39,9 +37,10 @@ def main(app_class, default_port):
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=default_port)
     serve.add_argument("--allow-public-bind", action="store_true")
-    if app_class is PictureApp:
-        serve.add_argument("--delay", type=float, default=argparse.SUPPRESS)
-        serve.add_argument("--chunk-size", type=int, default=argparse.SUPPRESS)
+    # Both origins can be paced: the background download is the control transfer that
+    # must keep running while the picture download is cut.
+    serve.add_argument("--delay", type=float, default=argparse.SUPPRESS)
+    serve.add_argument("--chunk-size", type=int, default=argparse.SUPPRESS)
     args = parser.parse_args()
 
     try:
