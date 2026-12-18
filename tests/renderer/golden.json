@@ -1,0 +1,32 @@
+{
+  "globe": {
+    "rgb_sha256": "91f48cd3880157ac24a1663989446815d353a9e181b18f32e60e40e7981f574f",
+    "png_sha256": {
+      "darwin-arm64": "2d2e02b5be36ae5c18a24f5bdc8ef7d69be3bb7fa27ab1acbe41e3052d83b141"
+    }
+  },
+  "foil": {
+    "rgb_sha256": "2c4f764fb6629ca2b8c3de64b64c2a9bc76754eaff11c9708eb1c55d052da19d",
+    "png_sha256": {
+      "darwin-arm64": "590d189968c55b66b6f110ca870271a12fd056b01b4a69edfac6b814e7e7e714"
+    }
+  },
+  "post": {
+    "rgb_sha256": "4660cd15c61ac95e97edc5760374a85a78120475446a7af89d7de142d92bd25b",
+    "png_sha256": {
+      "darwin-arm64": "b503e95ef167eb9b9d06d2348256727475d97c60a1f8dd11b343dbb39b4e3fac"
+    }
+  },
+  "envelope": {
+    "rgb_sha256": "c8147fbda6cf651c97e3f0e102c294999d0a335ebc7e6e02dc480773dc3309ae",
+    "png_sha256": {
+      "darwin-arm64": "530c6ef44432fc5d5076b19879a9bf26d99d6f61708b394e6e01f610ad61a4c6"
+    }
+  },
+  "tag": {
+    "rgb_sha256": "7a6a8249f6a71cb8e210bc1ecd9fb2ed49ada25cd059122c37aaa107260538a8",
+    "png_sha256": {
+      "darwin-arm64": "0771aca852a957c6e223ec70913ccc4316f3396686c5dcf5bb2a232c14fdfa9a"
+    }
+  }
+}
