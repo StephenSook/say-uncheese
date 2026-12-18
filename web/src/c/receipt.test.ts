@@ -1,0 +1,92 @@
+import { expect, test, vi } from "vitest";
+import { durations } from "../base/tokens.gen";
+import { createReceipt } from "./receipt";
+import { media } from "./test-support";
+
+const base = {
+  N: 12, K: 9, F: 3, pending: 1, unverified: 2, failed: 0, rows: [],
+  cards: [
+    { card: "c1", state: "released" }, { card: "c2", state: "rebuilt" },
+    { card: "c3", state: "not_rebuilt" }, { card_id: "c4", state: "pending" },
+  ],
+  takeback: "incomplete", state: "complete",
+};
+
+test.each([
+  ["complete", "Taken back"], ["already_taken_back", "Taken back"],
+  ["no_helpers", "Taken back"], ["incomplete", "Not finished"],
+  ["superseded", "Replaced"], ["<other>", "Unknown"], ["constructor", "Unknown"],
+])("read only takeback for %s", (takeback, expected) => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, takeback });
+  expect(root.querySelector("h2")?.textContent).toBe(expected);
+  expect(root.textContent?.includes("No helper started")).toBe(takeback === "no_helpers");
+  expect(!!root.querySelector("button")).toBe(takeback === "incomplete");
+  if (expected === "Unknown") expect(root.textContent).toContain(takeback);
+  expect(root.querySelector("other")).toBeNull();
+  if (expected !== "Taken back") expect(root.textContent).not.toContain("Taken back");
+  view.destroy();
+});
+
+test("show final counts without motion and stamp only explicit card outcomes", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, U: 77, D: 88 });
+  const text = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.textContent);
+  expect(text("dt")).toEqual(["Cards affected", "Rebuilt clean", "Not rebuilt", "Pending", "Unverified"]);
+  expect(text("dd")).toEqual(["12", "9", "3", "1", "2"]);
+  expect(root.textContent).toContain("9 + 3 = 12");
+  expect(text("li [data-stamp]")).toEqual(["Sent", "Rebuilt", "Not rebuilt yet"]);
+  expect(root.textContent).toContain("c4");
+  expect(root.querySelector(".landing, .peeling, .rebuild-cover")).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  view.destroy();
+});
+
+test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }])(
+  "replace mismatched or invalid counters with an explicit warning %j", patch => {
+    media();
+    const root = document.createElement("div");
+    const view = createReceipt(root, { ...base, ...patch });
+    expect(root.textContent).toContain("Counts do not add up");
+    expect(root.querySelector("dl")).toBeNull();
+    expect(root.textContent).not.toContain("12");
+    expect(root.textContent).toContain("Sent");
+    view.destroy();
+  },
+);
+
+test("count up and stop immediately on a change to reduced motion", () => {
+  const motion = media();
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, pending: 0, unverified: 0 });
+  expect(root.querySelectorAll("dd")).toHaveLength(3);
+  const n = root.querySelector("dd")!;
+  expect(n.textContent).toBe("0");
+  vi.advanceTimersByTime(durations.counterRoll / 2);
+  expect(Number(n.textContent)).toBeGreaterThan(0);
+  expect(Number(n.textContent)).toBeLessThan(base.N);
+  motion.set(true);
+  expect(n.textContent).toBe("12");
+  expect(vi.getTimerCount()).toBe(0);
+  view.destroy();
+});
+
+test("finish all counters, and detach retry and cancel frames on destroy", () => {
+  media();
+  const root = document.createElement("div");
+  const onRetry = vi.fn();
+  const view = createReceipt(root, base, { onRetry });
+  vi.runAllTimers();
+  expect([...root.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["12", "9", "3", "1", "2"]);
+  const retry = root.querySelector("button")!;
+  expect(retry.textContent).toBe("Try again");
+  retry.click();
+  view.destroy();
+  retry.click();
+  expect(onRetry).toHaveBeenCalledOnce();
+  const again = createReceipt(root, base);
+  again.destroy();
+  expect(root.childElementCount).toBe(0);
+});
