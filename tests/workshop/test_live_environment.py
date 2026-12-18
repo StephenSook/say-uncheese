@@ -219,6 +219,16 @@ def stack(tmp_path, monkeypatch):
     monkeypatch.setattr(HelperProfile, "sandboxes", lambda self: case.boxes)
 
     class Stub:
+        def ListSandboxes(self, query, timeout):
+            return SimpleNamespace(
+                sandboxes=[
+                    SimpleNamespace(metadata=SimpleNamespace(name=name))
+                    for names in case.boxes.values()
+                    for name in names
+                ],
+                next_page_token="",
+            )
+
         def GetSandboxConfig(self, query, timeout):
             return sb.GetSandboxConfigResponse(
                 version=3,
@@ -381,14 +391,58 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
 
 
-def test_failed_delete_is_retried(stack, tmp_path):
-    stack.env.boot()
-    fail = tmp_path / "fail"
-    fail.write_text("sandbox delete")
-    with pytest.raises(GatewayError):
-        stack.env.teardown()
-    fail.unlink()
-    assert stack.env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+@pytest.mark.parametrize("failure", ["discovery", "delete", "stop", "combined", "intake"])
+def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_path, failure):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    gw.sandboxes.append("other")
+    stop = gw.stop
+    gw.stop = Mock(wraps=stop)
+    expected = []
+    if failure in ("discovery", "combined"):
+        env.profile.sandboxes = Mock(side_effect=TimeoutError)
+        expected.append("discovery")
+    if failure in ("delete", "combined"):
+        (tmp_path / "fail").write_text("sandbox delete box-helper-1")
+        expected.append("delete box-helper-1")
+    if failure in ("stop", "combined"):
+        gw.stop.side_effect = [OSError(), None]
+        expected.append("gateway stop")
+    if failure == "intake":
+        stack.server.server_close.side_effect = [OSError(), None]
+        expected.append("intake")
+
+    with pytest.raises(GatewayError) as caught:
+        env.teardown()
+    gw.stop.assert_called_once()
+    for step in expected:
+        assert step in str(caught.value)
+    assert ["sandbox", "delete", "other"] in stack.calls()
+    gw.stop.side_effect = None
+    env.teardown()
+    assert gw.stop.call_count == (2 if failure in ("stop", "combined") else 1)
+    assert gw.proc is gw._guard is gw.state is None
+
+
+def test_teardown_counts_a_lost_delete_reply_only_when_sandbox_is_gone(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    stack.boxes.clear()
+    (tmp_path / "fail").write_text("sandbox delete")
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert not env.teardown()["sandboxes_deleted"]
+
+
+def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    (tmp_path / "fail").write_text("settings delete")
+    env.gateway.stop = Mock(wraps=env.gateway.stop)
+    with pytest.raises(GatewayError, match="settings delete"):
+        env.teardown()
+    env.teardown()
+    env.gateway.stop.assert_called_once()
 
 
 @pytest.mark.parametrize("count", ["0", "4", "abc"])

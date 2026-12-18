@@ -7,7 +7,7 @@ import re
 import secrets
 import shutil
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +27,8 @@ from services.broker.rebuild import rebuild_after
 from services.broker.takeback import GatewayPolicies, HelperBinding, TakeBack, _grants
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.evidence.collector import WORKER
+from services.guard.gen import openshell_pb2 as api
+from services.guard.gen import openshell_pb2_grpc as rpc
 from services.ledger import Ledger
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
@@ -181,7 +183,6 @@ class LiveEnvironment:
         self.attempts: dict[str, Path] = {}
         self.versions: dict[str, list[int]] = {}
         self.delivered: dict[int, bytes] = {}
-        self.discovered = False
 
     def _policies(self):
         for source, destination in (
@@ -335,7 +336,7 @@ class LiveEnvironment:
         with closing(Ledger(self.path)) as ledger:
             return read_rebuilds(ledger, asset_id, withdrawal_revision, self.delivered)
 
-    def teardown(self) -> dict:
+    def _stop_intake(self):
         if self.server is not None:
             if self.thread and self.thread.is_alive():
                 self.server.shutdown()
@@ -344,25 +345,17 @@ class LiveEnvironment:
                     raise GatewayError("Intake did not stop.")
             self.server.server_close()
             self.server = None
-        gw = self.gateway
-        if self.profile.dir is not None and not self.discovered:
-            # A failed warm turn can create a sandbox before returning its name.
-            for names in self.profile.sandboxes().values():
-                for name in names:
-                    if name not in gw.sandboxes:
-                        gw.sandboxes.append(name)
-            self.discovered = True
-        removed = []
-        for name in gw.sandboxes.copy():
-            try:
-                gw.run("sandbox", "delete", name, timeout=60)
-            except Exception:
-                continue
-            gw.sandboxes.remove(name)
-            removed.append(name)
-        if gw.sandboxes:
-            raise GatewayError("Sandbox deletion needs a retry.")
-        report = gw.stop()
+
+    def _sandbox_gone(self, name):
+        # A delete can succeed before its reply times out. Check the gateway,
+        # since the OpenClaw registry can still name an old sandbox.
+        query = api.ListSandboxesRequest()
+        query.workspace_scope.workspace = "default"
+        with self.gateway.channel() as channel:
+            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=30)
+        return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
+
+    def _check_gateway_lock(self):
         # A restarted worker has no process handles. Keep the room reserved
         # while a previous gateway still holds the ledger's inherited lock.
         lock = self.path.with_name("gateway.lock")
@@ -372,8 +365,55 @@ class LiveEnvironment:
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise GatewayError("Previous gateway is still running.") from None
-        if self.intake.root.exists():
-            shutil.rmtree(self.intake.root)
-        if report["errors"]:
-            raise GatewayError("Gateway shutdown needs a retry.")
-        return dict(sandboxes_deleted=removed, settings_deleted=report["settings_deleted"])
+
+    def teardown(self) -> dict:
+        errors = []
+        removed = []
+        settings = []
+
+        @contextmanager
+        def attempt(step):
+            try:
+                yield
+            except Exception as exc:
+                errors.append(f"{step} ({type(exc).__name__})")
+
+        with attempt("intake shutdown"):
+            self._stop_intake()
+        gw = self.gateway
+        # stop() retains state for a retry only while cleanup is unfinished.
+        if gw.state is not None:
+            try:
+                with attempt("sandbox discovery"):
+                    if self.profile.dir is not None:
+                        # Even a failed warm turn can have created a sandbox.
+                        for names in self.profile.sandboxes().values():
+                            for name in names:
+                                if name not in gw.sandboxes:
+                                    gw.sandboxes.append(name)
+            finally:
+                try:
+                    for name in gw.sandboxes.copy():
+                        with attempt(f"sandbox delete {name}"):
+                            try:
+                                gw.run("sandbox", "delete", name, timeout=60)
+                            except Exception:
+                                if not self._sandbox_gone(name):
+                                    raise
+                            removed.append(name)
+                finally:
+                    # Gateway.stop also deletes tracked names. Do not issue duplicates.
+                    gw.sandboxes.clear()
+                    self.profile.dir = None
+                    with attempt("gateway stop"):
+                        report = gw.stop()
+                        errors.extend(f"gateway stop ({error})" for error in report["errors"])
+                        settings = report["settings_deleted"]
+        with attempt("gateway lock"):
+            self._check_gateway_lock()
+        if not errors and self.intake.root.exists():
+            with attempt("intake removal"):
+                shutil.rmtree(self.intake.root)
+        if errors:
+            raise GatewayError(", ".join(errors))
+        return dict(sandboxes_deleted=removed, settings_deleted=settings)
