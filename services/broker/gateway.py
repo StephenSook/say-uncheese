@@ -21,11 +21,17 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
+import tomllib
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from services.guard import ledger_adapter
+
+GUARD_BINDINGS = 18
 
 GATEWAY_SETTINGS = {
     "agent_policy_proposals_enabled": "true",
@@ -50,6 +56,22 @@ def ocsf_records(stream: str) -> list[str]:
 
 class GatewayError(RuntimeError):
     """A gateway step failed. The message names the step and the evidence file."""
+
+
+def _interceptor_config(endpoint: str) -> str:
+    manifest = Path(ledger_adapter.__file__).with_name("manifest.toml")
+    (entry,) = tomllib.loads(manifest.read_text())["openshell"]["gateway"]["interceptors"]
+    entry["grpc_endpoint"] = endpoint
+    bindings = entry.pop("bindings")
+    if len(bindings) != GUARD_BINDINGS:
+        raise GatewayError(f"expected {GUARD_BINDINGS} guard bindings in {manifest.name}")
+    # The manifest values are strings and lists of strings, also valid JSON.
+    lines = []
+    for table, rows in (("interceptors", [entry]), ("interceptors.bindings", bindings)):
+        for row in rows:
+            lines.append(f"\n[[openshell.gateway.{table}]]")
+            lines.extend(f"{key} = {json.dumps(value)}" for key, value in row.items())
+    return "\n".join(lines) + "\n"
 
 
 def default_prefix() -> Path:
@@ -77,6 +99,7 @@ class Gateway:
     evidence: Path | None = None
     settings: dict[str, str] = field(default_factory=lambda: dict(GATEWAY_SETTINGS))
     ready_timeout: float = 120.0
+    guard_ledger: Path | None = None
 
     def __post_init__(self) -> None:
         self.prefix = Path(self.prefix)
@@ -84,6 +107,8 @@ class Gateway:
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
         self.proc: subprocess.Popen | None = None
+        self._guard: subprocess.Popen | None = None
+        self._decisions: tuple[Path, int] | None = None
         self.sandboxes: list[str] = []
         self.containers_before: set[str] = set()
         self._log = None
@@ -122,7 +147,7 @@ class Gateway:
 
     # -- lifecycle ---------------------------------------------------------------
     def start(self) -> Gateway:
-        if self.state is not None or self.proc is not None or self._log is not None:
+        if any(x is not None for x in (self.state, self.proc, self._guard, self._log)):
             raise GatewayError("gateway already owns resources")
         try:
             return self._start()
@@ -132,6 +157,42 @@ class Gateway:
             if report["errors"]:
                 exc.add_note(f"Gateway cleanup errors: {report['errors']}")
             raise
+
+    def _start_guard(self, tls: Path) -> str:
+        assert self.state is not None and self.guard_ledger is not None
+        sock = self.state / "guard/guard.sock"
+        sock.parent.mkdir(mode=0o700)
+        endpoint = f"unix://{sock}"
+        config = _interceptor_config(endpoint)
+        # Guard reads fail closed on a missing ledger, even for the first settings write.
+        with ledger_adapter.locked(self.guard_ledger, initialize=True):
+            # The guard appends beside the ledger. A reused ledger can have older runs.
+            decisions = self.guard_ledger.absolute().with_name("decisions.jsonl")
+            self._decisions = (decisions, decisions.stat().st_size if decisions.exists() else 0)
+        key = tls / "client/tls.key"
+        key.chmod(0o600)
+        env = self.env()
+        env.pop("WITHDRAWAL_GUARD_TOKEN", None)
+        # This checkout is not installed. Use the repo root and ignore Python env and user site.
+        with (self.state / "guard.log").open("w") as log:
+            self._guard = subprocess.Popen(
+                [sys.executable, "-B", "-E", "-s", "-m", "services.guard.guard",
+                 "--ledger", str(self.guard_ledger.absolute()), "--listen", endpoint,
+                 "--gateway", f"127.0.0.1:{self.port}", "--gateway-ca", str(tls / "ca.crt"),
+                 "--gateway-client-cert", str(tls / "client/tls.crt"),
+                 "--gateway-client-key", str(key)],
+                cwd=Path(__file__).resolve().parents[2], env=env,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )  # fmt: skip
+        deadline = time.monotonic() + min(self.ready_timeout, 10)
+        while True:
+            if self._guard.poll() is not None:
+                raise GatewayError("guard exited before opening guard socket (guard.log)")
+            if sock.is_socket():
+                return config
+            if time.monotonic() >= deadline:
+                raise GatewayError(f"timed out waiting for guard socket {sock} (guard.log)")
+            time.sleep(0.05)
 
     def _start(self) -> Gateway:
         for b in (self.cli, self.gw_bin):
@@ -148,9 +209,10 @@ class Gateway:
              "--server-san", "host.openshell.internal"],
             env=self.env(), capture_output=True, text=True, timeout=60, check=False,
         )  # fmt: skip
-        self._save("certs.txt", gen.stdout + gen.stderr)
+        self._save("certs.txt", f"generate-certs exit {gen.returncode}\n")
         if gen.returncode != 0:
             raise GatewayError("generate-certs failed (certs.txt)")
+        interceptor = self._start_guard(tls) if self.guard_ledger is not None else ""
         toml = self.state / "gateway.toml"
         # ocsf_log: gateway-origin OCSF events (approvals, rejections, who made each
         # change) as JSONL. audit.capture_setting_values records the value each
@@ -166,7 +228,7 @@ class Gateway:
             "capture_setting_values = true\n\n"
             "[openshell.drivers.docker]\n"
             'socket_path = "/var/run/docker.sock"\n'
-            f'supervisor_network_mode = "{network_mode()}"\n'
+            f'supervisor_network_mode = "{network_mode()}"\n' + interceptor
         )
         self._log = open(self.state / "gateway.log", "w")  # noqa: SIM115 (closed in stop)
         self.proc = subprocess.Popen(
@@ -185,6 +247,13 @@ class Gateway:
             if time.monotonic() > deadline:
                 raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
             time.sleep(2)
+        if self._guard is not None:
+            if self._guard.poll() is not None:
+                raise GatewayError("guard exited during gateway startup (guard.log)")
+            expected = f"gateway interceptors initialized bindings={GUARD_BINDINGS}"
+            log = (self.state / "gateway.log").read_text()
+            if not re.search(rf"\b{expected}\b", log):
+                raise GatewayError(f"gateway.log missing {expected}")
         self._ready = True
         for key, value in self.settings.items():
             self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
@@ -197,6 +266,17 @@ class Gateway:
 
     def global_settings(self) -> str:
         return self.run("settings", "get", "--global").stdout
+
+    def withdraw(self, host: str, port: int, method: str, path: str, *, reason: str) -> str:
+        if self.guard_ledger is None:
+            raise GatewayError("withdraw requires guard_ledger")
+        rule = ledger_adapter.Rule(host, port, method, path)
+        return ledger_adapter.change(self.guard_ledger, "withdraw", reason, rule=rule)["id"]
+
+    def restore(self, id: str, *, reason: str) -> str:
+        if self.guard_ledger is None:
+            raise GatewayError("restore requires guard_ledger")
+        return ledger_adapter.change(self.guard_ledger, "restore", reason, rule_id=id)["id"]
 
     def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
         self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
@@ -299,15 +379,16 @@ class Gateway:
                     events.append(obj)
         return events
 
-    def _terminate(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
+    @staticmethod
+    def _terminate(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
             return
-        os.killpg(self.proc.pid, signal.SIGTERM)
+        os.killpg(proc.pid, signal.SIGTERM)
         try:
-            self.proc.wait(timeout=15)
+            proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-            self.proc.wait(timeout=15)
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=15)
 
     def stop(self) -> dict[str, object]:
         """Try each cleanup step and report failures without copying command output."""
@@ -352,12 +433,20 @@ class Gateway:
                         self._log.close()
                         self._log = None
                 if self.state is not None and self.evidence is not None:
-                    for name in ("gateway.log", "gateway-ocsf.jsonl"):
+                    for name in ("gateway.log", "gateway-ocsf.jsonl", "guard.log"):
                         with attempt(f"save {name}"):
                             path = self.state / name
                             if path.exists():
                                 self._save(name, path.read_text())
+                    if self._decisions is not None:
+                        path, offset = self._decisions
+                        with attempt("save decisions.jsonl"):
+                            if path.exists() and path.parent.resolve() != self.evidence.resolve():
+                                with path.open("rb") as source:
+                                    source.seek(offset)
+                                    self._save(path.name, source.read().decode())
             finally:
+                self._decisions = None
                 if self.state is not None:
                     report["state_removed"] = False
                     with attempt("remove gateway state"):
@@ -377,10 +466,16 @@ class Gateway:
             self.sandboxes.clear()
             try:
                 with attempt("terminate gateway"):
-                    self._terminate()
+                    self._terminate(self.proc)
                 report["gateway_exit"] = None if self.proc is None else self.proc.returncode
                 if report["gateway_exit"] is not None:
                     self.proc = None
+                if self._guard is not None:
+                    with attempt("terminate guard"):
+                        self._terminate(self._guard)
+                    report["guard_exit"] = self._guard.returncode
+                    if self._guard.returncode is not None:
+                        self._guard = None
             finally:
                 close_files()
         return report

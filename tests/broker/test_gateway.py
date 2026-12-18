@@ -3,13 +3,18 @@
 import json
 import os
 import signal
+import stat
 import subprocess
+import sys
 import tempfile
+import tomllib
+from pathlib import Path
 from unittest.mock import DEFAULT, Mock, call
 
 import pytest
 
 from services.broker.gateway import GATEWAY_SETTINGS, Gateway, GatewayError
+from services.guard import ledger_adapter
 from tests.broker.test_gateway_boot import assert_settings_removed
 
 
@@ -256,3 +261,181 @@ def test_channel_uses_the_cli_client_identity_and_needs_a_started_gateway(tmp_pa
         "private_key": b"cli-key",
         "certificate_chain": b"cli-crt",
     }
+
+
+@pytest.fixture
+def guarded(gateway, tmp_path, monkeypatch):
+    gateway.guard_ledger = tmp_path / "private/ledger.db"
+    gateway.ready_timeout = 0
+    guard = Mock(pid=456, returncode=None)
+    guard.poll.side_effect = lambda: guard.returncode
+    guard.wait.side_effect = lambda timeout: setattr(guard, "returncode", -signal.SIGTERM)
+    guard.listening = True
+    guard.banner = "INFO gateway interceptors initialized bindings=18\n"
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "generate-certs":
+            client = Path(cmd[cmd.index("--output-dir") + 1]) / "client"
+            client.mkdir()
+            (client / "tls.key").touch()
+            return result(stdout="private generator output")
+        return result()
+
+    def launch(cmd, *, stdout, **kwargs):
+        if "services.guard.guard" in cmd:
+            stdout.write("guard started\n")
+            return guard
+        stdout.write(guard.banner)
+        stdout.flush()
+        return DEFAULT
+
+    subprocess.run.side_effect = run
+    subprocess.Popen.side_effect = launch
+    monkeypatch.setattr(
+        Path, "is_socket", lambda path: guard.listening and path.name == "guard.sock"
+    )
+    return guard
+
+
+def test_guard_starts_before_gateway_with_manifest_and_client_identity(gateway, guarded):
+    with gateway:
+        config = tomllib.loads((gateway.state / "gateway.toml").read_text())
+        manifest = Path(__file__).resolve().parents[2] / "services/guard/manifest.toml"
+        (expected,) = tomllib.loads(manifest.read_text())["openshell"]["gateway"]["interceptors"]
+        sock = gateway.state / "guard/guard.sock"
+        expected["grpc_endpoint"] = f"unix://{sock}"
+        assert config["openshell"]["gateway"]["interceptors"] == [expected]
+        assert len(expected["bindings"]) == 18
+        assert stat.S_IMODE(sock.parent.stat().st_mode) == 0o700
+        first, second = subprocess.Popen.call_args_list
+        assert second.args[0][0] == str(gateway.gw_bin)
+        cmd = first.args[0]
+        assert cmd[0] == sys.executable
+        assert cmd[cmd.index("-m") + 1] == "services.guard.guard"
+        assert first.kwargs["stderr"] == subprocess.STDOUT
+        assert "WITHDRAWAL_GUARD_TOKEN" not in first.kwargs["env"]
+        tls = Path(gateway.env()["OPENSHELL_LOCAL_TLS_DIR"])
+        assert stat.S_IMODE((tls / "client/tls.key").stat().st_mode) == 0o600
+        for flag, value in {
+            "--ledger": gateway.guard_ledger,
+            "--listen": expected["grpc_endpoint"],
+            "--gateway": f"127.0.0.1:{gateway.port}",
+            "--gateway-ca": tls / "ca.crt",
+            "--gateway-client-cert": tls / "client/tls.crt",
+            "--gateway-client-key": tls / "client/tls.key",
+        }.items():
+            assert cmd[cmd.index(flag) + 1] == str(value)
+        assert gateway.guard_ledger.is_file()
+
+
+def test_guard_socket_timeout_prevents_gateway_launch(gateway, guarded):
+    guarded.listening = False
+    with pytest.raises(GatewayError, match="guard socket"), gateway:
+        pytest.fail("started without a socket")
+    subprocess.Popen.assert_called_once()
+    assert guarded.wait.called and gateway.state is None
+
+
+@pytest.mark.parametrize("banner", ["ready", "gateway interceptors initialized bindings=180"])
+def test_guard_requires_init_line(gateway, guarded, banner):
+    guarded.banner = banner
+    with pytest.raises(GatewayError, match="bindings=18"), gateway:
+        pytest.fail("accepted an unconfirmed interceptor")
+    assert guarded.wait.called and gateway.state is None
+    assert all("settings" not in c.args[0] for c in subprocess.run.call_args_list)
+
+
+def test_guard_stop_saves_only_run_evidence_after_kill(gateway, guarded):
+    decisions = gateway.guard_ledger.with_name("decisions.jsonl")
+    decisions.parent.mkdir()
+    decisions.write_text('{"decision_id":"previous"}\n')
+    gateway.start()
+    state = gateway.state
+    line = '{"decision_id":"current","decision":"deny"}\n'
+
+    def exit_guard(timeout):
+        assert timeout > 0
+        if guarded.wait.call_count == 1:
+            raise subprocess.TimeoutExpired("guard", timeout)
+        with decisions.open("a") as stream:
+            stream.write(line)
+        guarded.returncode = -signal.SIGKILL
+
+    guarded.wait.side_effect = exit_guard
+    report = gateway.stop()
+    assert report["errors"] == []
+    assert (gateway.evidence / "decisions.jsonl").read_text() == line
+    assert (gateway.evidence / "guard.log").read_text() == "guard started\n"
+    assert "private generator output" not in (gateway.evidence / "certs.txt").read_text()
+    assert {p.name for p in gateway.evidence.iterdir()} == {
+        "certs.txt",
+        "gateway.log",
+        "guard.log",
+        "decisions.jsonl",
+    }
+    assert not state.exists() and gateway.guard_ledger.exists()
+    assert report["guard_exit"] == -signal.SIGKILL
+    assert os.killpg.call_args_list[-2:] == [
+        call(guarded.pid, signal.SIGTERM),
+        call(guarded.pid, signal.SIGKILL),
+    ]
+
+
+def test_guard_failed_start_keeps_diagnostics(gateway, guarded):
+    guarded.returncode = 2
+    with pytest.raises(GatewayError, match="guard exited"):
+        gateway.start()
+    assert (gateway.evidence / "guard.log").read_text() == "guard started\n"
+    assert gateway.state is None
+
+
+def test_guard_withdraw_and_restore_share_the_configured_ledger(tmp_path):
+    ledger = tmp_path / "private/ledger.db"
+    gw = Gateway(guard_ledger=ledger)
+    args = ("pictures.example", 443, "GET", "/p/sample")
+    rule_id = gw.withdraw(*args, reason="take back")
+    with ledger_adapter.locked(ledger) as snapshot:
+        assert snapshot.rules == {rule_id: [ledger_adapter.Rule(*args)]}
+        assert snapshot.history[-1]["reason"] == "take back"
+    assert gw.restore(rule_id, reason="allow again") == rule_id
+    with ledger_adapter.locked(ledger) as snapshot:
+        assert not snapshot.rules
+        assert snapshot.history[-1]["reason"] == "allow again"
+
+
+def test_guard_changes_require_a_ledger(gateway):
+    with pytest.raises(GatewayError, match="guard_ledger"):
+        gateway.withdraw("pictures.example", 443, "GET", "/p/sample", reason="take back")
+    with pytest.raises(GatewayError, match="guard_ledger"):
+        gateway.restore("w-1", reason="allow again")
+
+
+def test_guard_join_requires_the_same_denial_in_both_logs(tmp_path):
+    from tests.live.test_guarded_gateway import assert_denial
+
+    row = {
+        "binding_id": "validate-UpdateConfig",
+        "decision": "deny",
+        "matched_rule_id": "w-1",
+        "decision_id": "current",
+    }
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(json.dumps(row) + "\n")
+    log = tmp_path / "gateway.log"
+    line = 'decision="deny" log_annotations={"decision_id": "current"}'
+    log.write_text(line)
+    assert_denial(tmp_path, "w-1")
+    for wrong in (
+        line.replace("current", "earlier") + " other=current",
+        line.replace("deny", "allow"),
+        line.replace("log_annotations", "metadata"),
+        line.replace(" log_annotations", "\nlog_annotations"),
+    ):
+        log.write_text(wrong)
+        with pytest.raises(AssertionError):
+            assert_denial(tmp_path, "w-1")
+    log.write_text(line)
+    for field in row:
+        decisions.write_text(json.dumps({**row, field: "different"}) + "\n")
+        with pytest.raises(AssertionError):
+            assert_denial(tmp_path, "w-1")
