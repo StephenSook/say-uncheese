@@ -21,9 +21,30 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The gitleaks action scans only the pushed or PR range (a merge push scanned 0 commits),
+      # so run the pinned binary over every commit on every ref and floor the count.
+      - name: Install gitleaks 8.30.1 (release checksum pinned)
+        run: |
+          set -euo pipefail
+          v=8.30.1
+          sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
+          echo "$sum  $RUNNER_TEMP/gitleaks.tgz" > "$RUNNER_TEMP/gitleaks.sha256"
+          sha256sum -c "$RUNNER_TEMP/gitleaks.sha256"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+      - name: Scan every commit on every ref, and require the scanned count to match
+        run: |
+          set -euo pipefail
+          want="$(git rev-list --all --no-merges --count)"
+          if ! "$RUNNER_TEMP/gitleaks" git --log-opts="--all" --redact --no-banner --no-color . > "$RUNNER_TEMP/gitleaks.out" 2>&1; then
+            cat "$RUNNER_TEMP/gitleaks.out"; exit 1
+          fi
+          cat "$RUNNER_TEMP/gitleaks.out"
+          got="$(sed -n -E 's/.* ([0-9]+) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.out")"
+          echo "gitleaks scanned ${got:-none} of $want commits"
+          [ "${got:-0}" -ge 1 ] || { echo "gitleaks scanned no commits"; exit 1; }
+          [ "$got" -eq "$want" ] || { echo "gitleaks scanned $got commits, the history has $want"; exit 1; }
 
   history:
     name: history (no AI trailers, no private files)
