@@ -322,15 +322,17 @@ class _Workshop:
             self.save_teardown()
             self.retired = True
 
-    def save_teardown(self):
+    def save_teardown(self, keep=None):
+        # Once a ledger is marked kept it stays kept: it holds the proof of a take-back.
+        keep = self.completed or self.keep_ledger if keep is None else keep
         with NamedTemporaryFile(mode="w", dir=self.path.parent, delete_on_close=False) as record:
-            saved = {"workshop": self.wid, "keep_ledger": self.completed}
+            saved = {"workshop": self.wid, "keep_ledger": keep}
             json.dump(saved | {"origin": self.origin_id}, record)
             record.flush()
             os.fsync(record.fileno())
             record.close()
             Path(record.name).replace(self.marker)
-        self.keep_ledger = self.completed
+        self.keep_ledger = keep
 
     def withdraw_without_helpers(self):
         rule = dict(
@@ -364,15 +366,18 @@ class _Workshop:
                 accounting, releases, events, cards = self.rebuild(
                     ledger, outcome.revision, outcomes
                 )
+                completed = outcome.status in ("complete", "already_taken_back")
+                if completed:
+                    # Keep the proof of this take-back even if the process stops before
+                    # retire. Saved before anything is published, so a failed save
+                    # publishes nothing.
+                    self.save_teardown(keep=True)
                 self.publish(outcome, accounting)
                 self.released.update(releases)
                 for name, data in events:
                     self.log.append(name, data)
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
-                self.completed = outcome.status in ("complete", "already_taken_back")
-                if self.completed:
-                    # Keep the proof of this take-back even if the process stops before retire.
-                    self.save_teardown()
+                self.completed = completed
                 self.state = "done" if self.completed else previous
                 self.log.append("receipt.ready", {"status": outcome.status})
                 return {"status": outcome.status, "revision": outcome.revision}

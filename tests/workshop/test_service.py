@@ -1194,6 +1194,30 @@ def test_a_failed_record_write_leaves_no_pending_id(service, monkeypatch):
     assert _Workshop.save_teardown is real_save
 
 
+def test_a_failed_completion_record_publishes_nothing(service, env, monkeypatch):
+    from services.workshop.service import _Workshop
+
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    real_save = _Workshop.save_teardown
+
+    def fail_when_keeping(room, *args, **kwargs):
+        if kwargs.get("keep"):
+            raise OSError("no space")
+        return real_save(room, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Workshop, "save_teardown", fail_when_keeping)
+        with pytest.raises(OSError):
+            service.take_back("one")
+    assert "takeback" not in service.receipt("one")
+    assert service.numbers()["takebacks_completed"] == 0
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    assert "receipt.ready" not in names and "takeback.committed" not in names
+    assert service.take_back("one")["status"] == "complete"
+
+
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
     from pathlib import Path
 
