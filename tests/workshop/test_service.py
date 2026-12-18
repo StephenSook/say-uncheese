@@ -1185,3 +1185,60 @@ def test_retry_after_delivery(service, env, monkeypatch, interrupt):
             assert sent[version] == 1
             data = service.card("one", f"c{version}")
             assert sha256(data).hexdigest() == ledger.version_digest(version)
+
+
+def test_boot_runs_without_grant_lock(service, env):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    room = service._room("one")
+    observed = Event()
+    acquired = []
+    start_worker = room.worker.start
+
+    def boot():
+        acquired.append(room.changed.acquire(blocking=False))
+        if acquired[-1]:
+            room.changed.release()
+        observed.set()
+        return []
+
+    def start_and_wait():
+        start_worker()
+        assert observed.wait(1)
+
+    env.boot = boot
+    room.worker.start = start_and_wait
+    service.grant("one")
+    service.wait_for_jobs("one", 3)
+    assert acquired == [True]
+
+
+def test_expiry_during_worker_start(service, env):
+    remaining = 10
+    service.create("one", None, remaining=lambda: remaining)
+    asset = service.put_picture("one", PNG)
+    room = service._room("one")
+    began, finish = Event(), Event()
+    start_worker = room.worker.start
+
+    def paused():
+        began.set()
+        assert finish.wait(4)
+        start_worker()
+
+    room.worker.start = paused
+    with ThreadPoolExecutor(2) as pool:
+        grant = pool.submit(service.grant, "one")
+        try:
+            assert began.wait(1)
+            remaining = 0
+            assert service.status()["workshops_open"] == 0
+            with room.changed:
+                assert room.changed.wait_for(lambda: room.retired, timeout=1)
+            assert not service.origin._path(asset).exists()
+            assert not env.stopped.wait(0.2)
+        finally:
+            finish.set()
+        grant.result()
+    wait_for_eviction(service, "one")
+    assert ("boot",) not in env.calls

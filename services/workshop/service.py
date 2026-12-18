@@ -204,6 +204,8 @@ class _Workshop:
 
     def run(self):
         try:
+            with self.changed:
+                self.require("granting")
             try:
                 helpers = self.env.boot()
             except PartialBoot as exc:
@@ -436,7 +438,8 @@ class Workshops:
 
     def _evict(self, room):
         with room.changed:
-            if room.state == "taking_back":
+            starting = room.state == "granting" and room.worker.ident is None
+            if starting or room.state == "taking_back":
                 return
         if room.worker.ident is not None:
             room.worker.join(timeout=_WORKER_TIMEOUT)
@@ -579,12 +582,13 @@ class Workshops:
                     ledger.pin_recipe(template, room.digest, recipe)
                 ledger.grant(room.digest)
             room.state = "granting"
-            try:
-                room.worker.start()
-            except Exception:
+        try:
+            room.worker.start()
+        except Exception:
+            with room.changed:
                 room.state = "failed"
-                raise
-            return {"granted": True}
+            raise
+        return {"granted": True}
 
     def wait_for_jobs(self, workshop_id, timeout):
         worker = self._room(workshop_id).worker
