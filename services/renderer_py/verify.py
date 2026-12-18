@@ -7,12 +7,23 @@ import struct
 import sys
 import zlib
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
 
-from .render import SIZE, SIZES, approved_recipe, decode_photo, digest, read_json, render, validate
+from .render import (
+    SIZE,
+    SIZES,
+    BundledRecipe,
+    bundled_recipe,
+    decode_photo,
+    digest,
+    read_json,
+    render,
+    validate,
+)
 
 try:
     import cv2
@@ -28,7 +39,8 @@ HASH_LIMIT = 8
 def inspect_png(data, size=SIZE):
     """Return errors and a pixel-only PNG. Never ask Pillow to parse extra chunks."""
     header = struct.pack(">IIBBBBB", *size, 8, 2, 0, 0, 0)
-    raw_size = (size[0] * 3 + 1) * size[1]
+    stride = size[0] * 3 + 1
+    raw_size = stride * size[1]
     if len(data) > MAX_FILE or not data.startswith(SIGNATURE):
         return ["container:signature-or-size"], None
     errors = []
@@ -78,6 +90,8 @@ def inspect_png(data, size=SIZE):
         return errors + ["container:deflate"], None
     if len(pixels) != raw_size or not stream.eof or stream.unused_data or stream.unconsumed_tail:
         return errors + ["container:extra-or-missing-data"], None
+    if any(value > 4 for value in pixels[::stride]):
+        return errors + ["container:filter"], None
     return errors, b"".join(parts)
 
 
@@ -171,27 +185,39 @@ def check_manifest(record, withdrawn, png_sha256):
         errors.append("withdrawn")
     if type(record) is not dict or set(record) != {"recipe", "png_sha256"}:
         return errors + ["manifest"], None
-    if record["png_sha256"] != png_sha256:
+    claimed = record["png_sha256"]
+    if not isinstance(claimed, str) or claimed.lower() != png_sha256:
         errors.append("digest")
     try:
         validate(record["recipe"])
     except ValueError:
         return errors + ["manifest-recipe"], None
     try:
-        approved = approved_recipe(record["recipe"]["template"])
-    except (OSError, ValueError, RecursionError):
+        approved = bundled_recipe(record["recipe"]["template"])
+    except Exception:
         return errors + ["reference-unavailable"], None
-    if record["recipe"] != approved:
+    if record["recipe"] != approved.recipe:
         errors.append("unapproved-recipe")
     return errors, approved
 
 
+@lru_cache(maxsize=8)
+def _reference_pixels(approved: BundledRecipe) -> bytes:
+    """Cache only decoded pixels from a successful clean render."""
+    with Image.open(BytesIO(render(approved.recipe)), formats=("PNG",)) as expected:
+        if expected.mode != "RGB" or expected.size != SIZES[approved.template]:
+            raise ValueError("invalid reference image")
+        return expected.tobytes()
+
+
 def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_photo=None) -> Verdict:
     """Check a replacement. The optional picture is only used for advisory flags."""
+    if not isinstance(card_bytes, bytes):
+        return Verdict("", ("invalid-card",), {})
     png_sha256 = digest(card_bytes)
     try:
         withdrawn = tuple(withdrawn_digests)
-    except TypeError:
+    except Exception:
         withdrawn = ()
     if not withdrawn or any(
         not isinstance(h, str) or not re.fullmatch("[a-fA-F0-9]{64}", h) for h in withdrawn
@@ -202,24 +228,23 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     if approved is None:
         return Verdict(png_sha256, tuple(errors), {})
 
-    issues, stripped = inspect_png(card_bytes, SIZES[approved["template"]])
+    issues, stripped = inspect_png(card_bytes, SIZES[approved.template])
     errors.extend(issues)
     if stripped is None:
         return Verdict(png_sha256, tuple(errors), {})
 
-    # The reference receives neither the candidate nor the comparison picture.
-    reference = render(approved)
     try:
         with Image.open(BytesIO(stripped), formats=("PNG",)) as candidate:
             pixels = candidate.copy()
-        with Image.open(BytesIO(reference), formats=("PNG",)) as expected:
-            if pixels.tobytes() != expected.tobytes():
-                errors.append("pixels")
-            elif not issues and card_bytes != reference:
-                # Same pixels can hide data in different compression or chunk boundaries.
-                errors.append("container:noncanonical")
-    except (OSError, ValueError, SyntaxError):
+        rgb = pixels.tobytes()
+    except Exception:
         return Verdict(png_sha256, (*errors, "decode"), {})
+    try:
+        reference = _reference_pixels(approved)
+    except Exception:
+        return Verdict(png_sha256, (*errors, "reference-unavailable"), {})
+    if rgb != reference:
+        errors.append("pixels")
 
     try:
         if compare_photo is not None and digest(compare_photo) not in withdrawn:

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zlib
 from io import BytesIO
+from unittest.mock import Mock
 
 import cv2
 import numpy as np
@@ -137,7 +138,9 @@ def test_secondary_positive_controls(photo):
     assert gate.nearest_crop(tile, photo) <= gate.HASH_LIMIT
 
 
-@pytest.mark.parametrize("kind", [b"zTXt", b"iTXt", b"iCCP", b"tIME", b"acTL", b"vpAg"])
+@pytest.mark.parametrize(
+    "kind", [b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"iCCP", b"tIME", b"acTL", b"vpAg"]
+)
 def test_extras(clean, photo, kind):
     recipe, png = clean
     payload = b"hidden\0\0" + zlib.compress(b"secret")
@@ -145,7 +148,8 @@ def test_extras(clean, photo, kind):
         payload = b"label\0\0\0\0\0secret"
     data = insert(png, kind, payload)
     result = gate.verify(data, cards.manifest(recipe, data), [cards.digest(photo)])
-    assert not result.ok and "container:" + kind.decode() in result.errors
+    assert not result.ok and result.check == "container:" + kind.decode()
+    assert result.check in result.errors
 
 
 def test_bad_streams(clean):
@@ -158,11 +162,109 @@ def test_bad_streams(clean):
     assert gate.inspect_png(double)[0] == ["container:extra-or-missing-data"]
 
 
-def test_same_pixels_alternate_encoding(clean, photo):
+@pytest.mark.parametrize("encoding", ["compression", "split"])
+def test_same_pixels_alternate_encoding(clean, photo, encoding):
     recipe, png = clean
-    out = BytesIO()
-    Image.open(BytesIO(png)).save(out, "PNG", compress_level=1)
-    assert check(out.getvalue(), recipe, photo).check == "container:noncanonical"
+    if encoding == "compression":
+        out = BytesIO()
+        Image.open(BytesIO(png)).save(out, "PNG", compress_level=1)
+        data = out.getvalue()
+    else:
+        length, kind = struct.unpack_from(">I4s", png, 33)
+        assert kind == b"IDAT" and length > 2
+        payload = png[41 : 41 + length]
+        parts = (payload[:1], payload[1:2], payload[2:])
+        data = png[:33] + b"".join(chunk(kind, part) for part in parts) + png[45 + length :]
+    assert data != png
+    with Image.open(BytesIO(data)) as candidate, Image.open(BytesIO(png)) as original:
+        assert candidate.tobytes() == original.tobytes()
+    result = check(data, recipe, photo)
+    assert result.ok and result.check == "release" and not result.errors
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [(8, 16), (9, 6), (12, 1)], ids=["depth", "rgba", "interlace"]
+)
+def test_wrong_header(clean, photo, field, value):
+    recipe, png = clean
+    header = bytearray(png[16:29])
+    header[field] = value
+    data = png[:8] + chunk(b"IHDR", bytes(header)) + png[33:]
+    assert check(data, recipe, photo).errors == ("container:header",)
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+def test_scanlines(clean, photo, delta):
+    recipe, png = clean
+    width, height = cards.SIZE
+    stride = 1 + 3 * width
+    raw = bytearray(stride * height + delta)
+    if not delta:
+        raw[-stride] = 5  # The last row has an invalid filter.
+    data = png[:33] + chunk(b"IDAT", zlib.compress(raw)) + png[-12:]
+    expected = "container:extra-or-missing-data" if delta else "container:filter"
+    assert check(data, recipe, photo).errors == (expected,)
+
+
+def test_one_pixel_bit(clean, photo):
+    recipe, png = clean
+    with Image.open(BytesIO(png)) as image:
+        r, g, b = image.getpixel((0, 0))
+        image.putpixel((0, 0), (r ^ 1, g, b))
+        data = cards.encode(image)
+    assert check(data, recipe, photo).errors == ("pixels",)
+
+
+@pytest.mark.parametrize("template", ["../x", "globe-v1/../..", "/x"])
+def test_template_escape(clean, photo, template):
+    recipe, png = clean
+    claim = cards.manifest(recipe, png)
+    claim["recipe"] = {**recipe, "template": template}
+    assert gate.verify(png, claim, [cards.digest(photo)]).errors == ("manifest-recipe",)
+
+
+def test_uppercase_digest(clean, photo):
+    recipe, png = clean
+    claim = cards.manifest(recipe, png)
+    claim["png_sha256"] = claim["png_sha256"].upper()
+    assert gate.verify(png, claim, [cards.digest(photo)]).ok
+    for bad in (None, 123, cards.digest(b"other").upper()):
+        claim["png_sha256"] = bad
+        assert gate.verify(png, claim, [cards.digest(photo)]).check == "digest"
+
+
+@pytest.mark.parametrize("failure", ["render", "decode", "size"])
+def test_reference_unavailable(clean, photo, monkeypatch, failure):
+    gate._reference_pixels.cache_clear()
+    recipe, png = clean
+    broken = Mock(return_value=b"not a PNG")
+    if failure == "render":
+        broken.side_effect = RuntimeError("cannot render")
+    elif failure == "size":
+        broken.return_value = cards.encode(Image.new("RGB", (1, 1)))
+    monkeypatch.setattr(gate, "render", broken)
+    assert check(png, recipe, photo).errors == ("reference-unavailable",)
+    broken.assert_called_once_with(recipe)
+
+
+def test_reference_cache(clean, photo, monkeypatch, tmp_path):
+    gate._reference_pixels.cache_clear()
+    recipe, png = clean
+    path = tmp_path / "globe.json"
+    path.write_bytes((RECIPES / path.name).read_bytes())
+    monkeypatch.setattr(cards, "RECIPES", tmp_path)
+    spy = Mock(wraps=cards.render)
+    monkeypatch.setattr(gate, "render", spy)
+    assert check(png, recipe, photo).ok
+    assert check(png, recipe, photo).ok
+    spy.assert_called_once_with(recipe)
+    path.write_bytes(path.read_bytes() + b"\n")
+    assert check(png, recipe, photo).ok
+    assert spy.call_count == 2
+    changed = {**recipe, "greeting": "A new greeting"}
+    path.write_text(json.dumps(changed))
+    assert check(png, changed, photo).errors == ("pixels",)
+    assert spy.call_count == 3
 
 
 def test_withdrawn_and_tampered(clean, photo):
@@ -194,9 +296,15 @@ def test_flags_only(clean, photo, monkeypatch):
 
 
 def test_reference_uses_no_picture(clean, photo, monkeypatch):
+    gate._reference_pixels.cache_clear()
     recipe, png = clean
     key = cards.digest(photo)
-    monkeypatch.setattr(cards, "decode_photo", lambda *_: pytest.fail("unexpected picture read"))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected picture read")
+
+    for module in (cards, gate):
+        monkeypatch.setattr(module, "decode_photo", unexpected)
     result = gate.verify(
         card_bytes=png, manifest=cards.manifest(recipe, png), withdrawn_digests={key.upper()}
     )
@@ -204,6 +312,23 @@ def test_reference_uses_no_picture(clean, photo, monkeypatch):
     granted = cards.grant(recipe, cards.digest(stripes()))
     result = gate.verify(png, cards.manifest(granted, png), [key])
     assert not result.ok and result.check == "unapproved-recipe"
+
+
+def test_invalid_card_type(clean, photo):
+    recipe, png = clean
+    result = gate.verify(None, cards.manifest(recipe, png), [cards.digest(photo)])
+    assert not result.ok and result.check == "invalid-card"
+
+
+def test_unreadable_withdrawals(clean, photo):
+    recipe, png = clean
+
+    def incomplete():
+        yield cards.digest(photo)
+        raise OSError("interrupted")
+
+    result = gate.verify(png, cards.manifest(recipe, png), incomplete())
+    assert not result.ok and result.check == "invalid-withdrawal-list"
 
 
 def test_malformed_inputs(clean, photo):

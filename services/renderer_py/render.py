@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import sys
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 
@@ -25,13 +26,17 @@ def digest(data):
 
 
 def read_json(path):
+    return _parse_json(Path(path).read_text(encoding="utf-8"))
+
+
+def _parse_json(text):
     def unique(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
             raise ValueError("duplicate JSON field")
         return obj
 
-    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique)
+    return json.loads(text, object_pairs_hook=unique)
 
 
 def validate(recipe):
@@ -115,15 +120,29 @@ def manifest(recipe, png):
     return {"recipe": recipe, "png_sha256": digest(png)}
 
 
-def approved_recipe(template):
+@dataclass(frozen=True)
+class BundledRecipe:
+    """Use the template and file digest as the cache key for the parsed recipe."""
+
+    template: str
+    sha256: str
+    recipe: dict = field(compare=False)
+
+
+def bundled_recipe(template):
     """Read only a bundled template. Never use an unchecked manifest path."""
     if template not in TEMPLATES:
         raise ValueError("unknown template")
-    recipe = read_json(RECIPES / (template.removesuffix("-v1") + ".json"))
+    data = (RECIPES / (template.removesuffix("-v1") + ".json")).read_bytes()
+    recipe = _parse_json(data.decode("utf-8"))
     validate(recipe)
     if recipe["template"] != template or recipe["assets"]:
         raise ValueError("invalid bundled recipe")
-    return recipe
+    return BundledRecipe(template, digest(data), recipe)
+
+
+def approved_recipe(template):
+    return bundled_recipe(template).recipe
 
 
 def render_run(picture: bytes | None = None) -> dict[str, bytes]:
