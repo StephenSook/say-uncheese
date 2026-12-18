@@ -9,6 +9,7 @@ from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from queue import SimpleQueue
 from threading import Lock
 
 from services.broker import settle
@@ -26,6 +27,7 @@ from .environment import AccessRequest, CardOutcome, CardRequest, RebuildOutcome
 POLICY = Path(__file__).resolve().parents[2] / "policy"
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 SESSIONS = {f"helper-{i}": f"agent:main:helper-{i}" for i in range(1, 4)}
+_FIRST_PORT = Gateway.port
 
 
 def _grants(policy, rules):
@@ -41,7 +43,7 @@ class LiveEnvironment:
         intake: IntakeApp,
         *,
         facts_for: Callable[[LiveEnvironment], Facts],
-        port: int = Gateway.port,
+        ports: SimpleQueue[int] | None = None,
     ):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", workshop_id):
             raise ValueError("Invalid workshop id.")
@@ -50,7 +52,8 @@ class LiveEnvironment:
         self.settings = settings
         self.intake = intake
         self.facts_for = facts_for
-        self.port = port
+        self._ports = ports
+        self.port = None
         self.evidence = settings.config.evidence_root / workshop_id
         self.gateway = None
         self.profile = None
@@ -65,6 +68,7 @@ class LiveEnvironment:
         try:
             self.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
             name = "su-" + sha256(self.workshop_id.encode()).hexdigest()[:24]
+            self.port = self._ports.get_nowait() if self._ports is not None else _FIRST_PORT
             self.gateway = Gateway(
                 name=name,
                 evidence=self.evidence / "gateway",
@@ -225,31 +229,54 @@ class LiveEnvironment:
         with self._cleanup_lock:
             if self._stop is not None:
                 return self._stop
-            gateway = self.gateway
-            if gateway is None:
-                self._stop = {"errors": [], "leftover_containers": []}
-                return self._stop
-            errors = []
-            try:
-                if self.profile is not None:
-                    for names in self.profile.sandboxes().values():
-                        gateway.sandboxes.extend(n for n in names if n not in gateway.sandboxes)
-            except Exception:
-                errors.append("Could not list profile sandboxes.")
-            try:
-                report = gateway.stop()
-            except Exception:
-                report = {"errors": ["Could not stop the gateway."]}
-            try:
-                report["leftover_containers"] = gateway.leftover_containers()
-            except Exception:
-                errors.append("Could not list remaining containers.")
-                report["leftover_containers"] = None
-            report["errors"].extend(errors)
-            try:
-                gateway.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
-                (gateway.evidence / "teardown.json").write_text(json.dumps(report, default=str))
-            except OSError:
-                report["errors"].append("Could not save teardown report.")
-            self._stop = report
-            return report
+            self._stop = self._shutdown()
+            if self._ports is not None and self.port is not None:
+                self._ports.put(self.port)
+            return self._stop
+
+    def _shutdown(self):
+        gateway = self.gateway
+        if gateway is None:
+            return {"errors": [], "leftover_containers": []}
+        errors = []
+        try:
+            if self.profile is not None:
+                for names in self.profile.sandboxes().values():
+                    gateway.sandboxes.extend(n for n in names if n not in gateway.sandboxes)
+        except Exception:
+            errors.append("Could not list profile sandboxes.")
+        try:
+            report = gateway.stop()
+        except Exception:
+            report = {"errors": ["Could not stop the gateway."]}
+        try:
+            report["leftover_containers"] = gateway.leftover_containers()
+        except Exception:
+            errors.append("Could not list remaining containers.")
+            report["leftover_containers"] = None
+        report["errors"].extend(errors)
+        try:
+            gateway.evidence.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (gateway.evidence / "teardown.json").write_text(json.dumps(report, default=str))
+        except OSError:
+            report["errors"].append("Could not save teardown report.")
+        return report
+
+
+def live_factory(settings, *, facts_for: Callable[[LiveEnvironment], Facts], intake: IntakeApp):
+    """Share one intake. Reserve a distinct gateway port for each running workshop."""
+    if not callable(facts_for):
+        raise TypeError("Supply a callable facts_for.")
+    ports = SimpleQueue()
+    end = _FIRST_PORT + settings.config.workshops_max
+    if end > 65536:
+        raise ValueError("Too many workshops for the available gateway ports.")
+    for port in range(_FIRST_PORT, end):
+        ports.put(port)
+
+    def factory(workshop_id: str, ledger_path: Path) -> LiveEnvironment:
+        return LiveEnvironment(
+            workshop_id, ledger_path, settings, intake, facts_for=facts_for, ports=ports
+        )
+
+    return factory

@@ -244,3 +244,35 @@ def test_release_requires_recorded_check(room, monkeypatch, check):
                 "pending",
                 "unverified",
             )
+
+
+def test_factory_requires_facts_and_separates_workshops(room, tmp_path):
+    from services.workshop.live import live_factory
+
+    with pytest.raises(TypeError, match="facts_for"):
+        live_factory(room.settings, intake=room.intake)
+    with pytest.raises(TypeError, match="facts_for"):
+        live_factory(room.settings, intake=room.intake, facts_for=None)
+
+    seen = []
+
+    def facts_for(env):
+        seen.append(env.workshop_id)
+        return room.expected_facts
+
+    factory = live_factory(room.settings, intake=room.intake, facts_for=facts_for)
+    one = factory("one", tmp_path / "first")
+    two = factory("two", tmp_path / "second")
+    one.boot()
+    two.boot()
+    assert one.gateway.name != two.gateway.name and one.gateway.port != two.gateway.port
+    assert one.intake is two.intake is room.intake
+    assert one.facts_for(one) is two.facts_for(two) is room.expected_facts
+    assert seen == ["one", "two"]
+    one.teardown()
+    one.teardown()
+    three = factory("three", tmp_path / "third")
+    three.boot()
+    assert three.gateway.port == one.gateway.port
+    two.teardown()
+    three.teardown()
