@@ -6,8 +6,10 @@ test("the drawing screen loads its body font and shows keyboard focus", async ({
   await expect(drawing).toBeVisible();
   const loaded = await page.evaluate(async () => {
     await document.fonts.ready;
-    const faces = await document.fonts.load('16px "Shantell Sans Variable"', "Draw");
-    return faces.length > 0 && document.fonts.check('16px "Shantell Sans Variable"');
+    const body = await document.fonts.load('16px "Shantell Sans Variable"', "Draw");
+    const display = await document.fonts.load('32px "Protest Riot"', "Draw");
+    return body.length > 0 && display.length > 0 &&
+      document.fonts.check('16px "Shantell Sans Variable"') && document.fonts.check('32px "Protest Riot"');
   });
   expect(loaded).toBe(true);
 
@@ -37,4 +39,27 @@ test("the drawing screen loads its body font and shows keyboard focus", async ({
     expect(width).toBeGreaterThanOrEqual(44);
     expect(height).toBeGreaterThanOrEqual(44);
   }
+});
+
+test("on a dark surface the focus ring is tinsel", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByLabel("Draw your face")).toBeVisible();
+  await page.evaluate(() => {
+    const dark = document.createElement("div");
+    dark.className = "on-dark";
+    const button = document.createElement("button");
+    button.textContent = "Test";
+    dark.append(button);
+    document.querySelector("main")!.append(dark);
+  });
+  const probe = page.locator("main .on-dark button");
+  await probe.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(probe).toBeFocused();
+  const style = await probe.evaluate(element => {
+    const s = getComputedStyle(element);
+    return `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor} ${s.boxShadow}`;
+  });
+  expect(style).toBe("solid 3px rgb(246, 185, 59) none");
 });
