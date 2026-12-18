@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -19,7 +19,12 @@ from services.ledger import Ledger
 from tests.ledger.helpers import A, draw, ready, verify_draw
 
 ROOT = Path(__file__).resolve().parents[2]
-INPUTS = ["services/renderer_py/render.py", "services/ledger/ledger.py", "services/guard/guard.py"]
+INPUTS = [
+    "services/renderer_py/render.py",
+    "services/ledger/ledger.py",
+    "services/ledger/receipt.py",
+    "services/guard/guard.py",
+]
 
 
 def digest(path):
@@ -74,7 +79,7 @@ def run(tmp_path):
             for name in ("old-permission", "delivery-verifier")
         ],
         attempts=[
-            dict(run_id=name, started_at=start, outcome=result)
+            dict(run_id=name, scenario="withdraw", started_at=start, outcome=result)
             for name, result in [("first", "timeout"), ("second", "fail"), ("run", "pass")]
         ],
         inputs={name: digest(ROOT / name) for name in INPUTS},
@@ -142,7 +147,7 @@ def test_discovery(tmp_path, run):
     assert cli(script=script) == (1, ["FAIL evidence/runs: missing", "0 passed, 0 failed"])
     for name in INPUTS:
         path = tmp_path / name
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, path)
     write_run(runs / "run", **run)
     assert cli(script=script) == (0, ["PASS run", "1 passed, 0 failed"])
@@ -298,3 +303,301 @@ def test_selftest():
     assert code == 0 and len(lines) == 1
     match = re.fullmatch(r"selftest: (\d+) of (\d+) passed", lines[0])
     assert match and int(match[1]) == int(match[2]) >= 11
+
+
+def check_run(tmp_path, run, reason=None):
+    folder = tmp_path / "run"
+    write_run(folder, **run)
+    if reason is None:
+        assert cli(folder) == (0, ["PASS run", "1 passed, 0 failed"])
+    else:
+        assert cli(folder) == (1, [f"FAIL run: {reason}", "0 passed, 1 failed"])
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize("value", [False, None, 1])
+def test_positive_control(tmp_path, run, index, value):
+    run["controls"][index].update(expected=value, observed=value)
+    check_run(tmp_path, run, "control")
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_late_count(tmp_path, run, count):
+    run["complete"] = False
+    run["receipt"]["D"] = count
+    row = run["receipt"]["rows"][0]
+    run["records"].append(
+        dict(
+            layer="ledger",
+            event="send",
+            source="late",
+            time_ms=None,
+            version=row["old_version_id"],
+            revision=row["withdrawal_revision"],
+        )
+    )
+    check_run(tmp_path, run, None if count == 1 else "count")
+
+
+def test_inflated_late_count(tmp_path, run):
+    run["complete"] = False
+    run["receipt"]["D"] = 1
+    check_run(tmp_path, run, "count")
+
+
+@pytest.mark.parametrize("plant", ["changed", "unknown", "missing", "invalid", "absent", "wrong"])
+def test_snapshot_proof(tmp_path, run, plant):
+    receipt = run["receipt"]
+    row = receipt["U_rows"][0]
+    if plant == "changed":
+        row["current_digest"] = "b" * 64
+    elif plant == "unknown":
+        row["snapshot_digest"] = None
+    elif plant == "missing":
+        del row["current_digest"]
+    elif plant == "invalid":
+        row.update(snapshot_digest="bad", current_digest="bad")
+    elif plant == "absent":
+        del receipt["U_candidates"]
+    else:
+        receipt["U_candidates"] = []
+    check_run(tmp_path, run, "count")
+
+
+@pytest.mark.parametrize(
+    "before,current,status", [(None, "a" * 64, "unknown"), ("a" * 64, None, "changed")]
+)
+def test_nullable_snapshot(tmp_path, run, before, current, status):
+    receipt = run["receipt"]
+    receipt["U_rows"][0].update(snapshot_digest=before, current_digest=current, status=status)
+    receipt.update(U=0, U_candidates=[])
+    receipt["U_" + status] = 1
+    check_run(tmp_path, run)
+
+
+@pytest.mark.parametrize("later,sent", [(False, False), (False, True), (True, True)])
+def test_extra_supersede(tmp_path, run, later, sent):
+    send = event(run, "send", last=True)
+    row = run["receipt"]["rows"][0 if sent else 1]
+    revision = row["withdrawal_revision"] + int(later)
+    send["revision"] = run["receipt"]["rows"][0]["sent_revision"] = revision
+    run["records"].insert(
+        run["records"].index(send),
+        dict(
+            layer="ledger",
+            event="supersede",
+            source="extra",
+            time_ms=None,
+            version=row["replacement_version_id"],
+            revision=revision,
+        ),
+    )
+    check_run(tmp_path, run, "missing")
+
+
+@pytest.mark.parametrize(
+    "sent,check,status,valid",
+    [
+        (False, False, "failed", False),
+        (False, False, "pending", False),
+        (False, True, "passed", False),
+        (False, None, "failed", True),
+        (False, None, "pending", True),
+        (True, False, "pending", False),
+        (True, None, "failed", False),
+        (True, None, "pending", True),
+        (True, False, "failed", True),
+        (True, True, "passed", True),
+        (True, True, "unverified", True),
+        (True, 1, "passed", False),
+    ],
+)
+def test_release_state(tmp_path, run, sent, check, status, valid):
+    run["complete"] = False
+    receipt = run["receipt"]
+    row = receipt["rows"][0]
+    if not sent:
+        drop(run, "send", last=True)
+        row["sent_revision"] = None
+    row.update(status=status, release_check=check)
+    receipt["K"] -= 1
+    receipt[{"passed": "K", "failed": "F"}.get(status, status)] += 1
+    receipt["failed"] = receipt["F"]
+    check_run(tmp_path, run, None if valid else "count")
+
+
+@pytest.mark.parametrize("repeat_event", [None, "authorize", "send"])
+def test_reauthorization(tmp_path, run, repeat_event):
+    send = event(run, "send", last=True)
+    auth = event(run, "authorize", last=True)
+    revision = auth["revision"] + 1
+    grant = dict(layer="ledger", event="grant", revision=revision, time_ms=None, source="grant")
+    fresh = dict(
+        layer="ledger",
+        event="authorize",
+        version=auth["version"],
+        revision=revision,
+        time_ms=None,
+        source="fresh",
+    )
+    run["records"].insert(run["records"].index(send), grant)
+    run["records"].insert(run["records"].index(send), fresh)
+    send["revision"] = run["receipt"]["rows"][0]["sent_revision"] = revision
+    if repeat_event:
+        again = fresh | {"event": repeat_event}
+        if repeat_event == "send":
+            again["revision"] += 1
+        run["records"].append(again)
+    check_run(tmp_path, run, "duplicate" if repeat_event else None)
+
+
+@pytest.mark.parametrize("plant", ["different", "equivalent", "earlier", "invalid"])
+def test_run_times(tmp_path, run, plant):
+    start = datetime.fromisoformat(run["started_at"])
+    earlier = (start - timedelta(seconds=1)).isoformat()
+    if plant == "different":
+        run["attempts"][-1]["started_at"] = earlier
+    elif plant == "equivalent":
+        run["attempts"][-1]["started_at"] = start.isoformat().replace("+00:00", "Z")
+    else:
+        run["finished_at"] = earlier if plant == "earlier" else "bad"
+    check_run(tmp_path, run, {"different": "attempts", "equivalent": None}.get(plant, "hash"))
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--build", "bad"],
+        ["--build", "g" * 40],
+        ["--build", "a" * 40, "--build", "a" * 40],
+        ["--build", "bad", "--build", "a" * 40],
+        ["--selftest", "--build", "a" * 40],
+        ["--selftest", "run"],
+        ["--selftest", "--selftest"],
+        ["--help", "--selftest"],
+    ],
+)
+def test_usage(args):
+    result = subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True)
+    assert result.returncode == 2
+    assert b"usage:" in result.stderr and not result.stdout
+
+
+@pytest.mark.parametrize("name", ["bad\nPASS forged", "bad\\id", "bad\u2028id", "bad\x85id"])
+def test_folder_name(tmp_path, run, name):
+    run["attempts"][-1]["run_id"] = name
+    write_run(tmp_path / name, **run)
+    code, lines = cli(tmp_path / name)
+    assert code == 1
+    assert len(lines) == 2 and lines[0].startswith("FAIL ") and lines[0].endswith(": hash")
+    assert lines[1] == "0 passed, 1 failed"
+
+
+@pytest.mark.parametrize("name", ["../old", "a\\b", "old\rPASS", ".", ".."])
+def test_attempt_name(tmp_path, run, name):
+    run["attempts"][0]["run_id"] = name
+    check_run(tmp_path, run, "attempts")
+
+
+@pytest.mark.parametrize("error", [PermissionError, LookupError])
+def test_discovery_errors(tmp_path, run, monkeypatch, capsys, error):
+    import verify_evidence as verifier
+
+    for name in INPUTS:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, path)
+    parent = tmp_path / "evidence/runs"
+    write_run(parent / "run", **run)
+    (parent / "dangling").symlink_to(parent / "absent")
+    (parent / "link").symlink_to(parent / "run")
+    (parent / "denied").mkdir()
+    (parent / "plain").touch()
+    original = Path.lstat
+
+    def inspect(path, *args, **kwargs):
+        if path == parent / "denied":
+            raise error
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(verifier, "ROOT", tmp_path)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT)])
+    monkeypatch.setattr(Path, "lstat", inspect)
+    assert verifier.main() == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "FAIL dangling: hash",
+        "FAIL denied: hash",
+        "FAIL link: hash",
+        "FAIL plain: hash",
+        "PASS run",
+        "1 passed, 4 failed",
+    ]
+
+
+@pytest.mark.parametrize("result", [None, "hash", "ignore-id"])
+def test_selftest_detects_regression(monkeypatch, result):
+    import verify_evidence as verifier
+
+    if result == "ignore-id":
+        monkeypatch.setattr(verifier, "valid_id", lambda name: True)
+    else:
+        monkeypatch.setattr(verifier, "verify_folder", lambda *args, **kwargs: result)
+    assert verifier.selftest() == 1
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("extra", "unexpected"),
+        ("schema", "other"),
+        ("run_id", "other"),
+        ("scenario", "  "),
+        ("scenario", "changed"),
+        ("scenario", 1),
+        ("complete", 1),
+        ("started_at", None),
+        ("finished_at", "invalid"),
+        ("finished_at", "9999-01-01T00Z"),
+        ("inputs", []),
+        ("files", []),
+        ("build", "0" * 39),
+        ("build", False),
+    ],
+)
+def test_strict_manifest(tmp_path, run, field, value):
+    folder = tmp_path / "run"
+    write_run(folder, **run)
+    path = folder / "run.json"
+    manifest = json.loads(path.read_bytes())
+    manifest[field] = value
+    path.write_text(json.dumps(manifest))
+    reason = {
+        "scenario": "attempts" if value == "changed" else "hash",
+        "inputs": "stale",
+        "build": "stale",
+    }.get(field, "hash")
+    assert cli(folder) == (1, [f"FAIL run: {reason}", "0 passed, 1 failed"])
+
+
+@pytest.mark.parametrize("index", [0, -1])
+@pytest.mark.parametrize("missing", [True, False])
+def test_attempt_scenario(tmp_path, run, index, missing):
+    if missing:
+        del run["attempts"][index]["scenario"]
+    else:
+        run["attempts"][index]["scenario"] = "another"
+    check_run(tmp_path, run, "attempts")
+
+
+def test_receipt_code_required(tmp_path, run):
+    del run["inputs"]["services/ledger/receipt.py"]
+    check_run(tmp_path, run, "stale")
+
+
+def test_documented_inputs():
+    import verify_evidence as verifier
+
+    document = (ROOT / "docs/EVIDENCE.md").read_text()
+    assert set(INPUTS) == verifier.INPUTS
+    for name in INPUTS:
+        assert f"`{name}`" in document

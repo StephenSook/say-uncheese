@@ -1,97 +1,167 @@
 # Check a withdrawal run
 
-Run this command from the checkout that produced the evidence. It needs only Python.
-
 ```sh
 python3 -I verify_evidence.py
 ```
 
-The command checks every folder in `evidence/runs/`. It fails if it finds none.
-To check selected runs, add their folder paths. Add `--build <sha>` to require a
-specific commit. Each folder gets `PASS <run_id>` or `FAIL <run_id>: <reason>`.
-The last line counts the results. Any failure gives a nonzero exit code.
+**PASS means the folder is complete, internally consistent and matches the
+current code inputs listed in the manifest.** A failed or unfinished rebuild
+can have valid evidence. The verifier reads the saved JSON, the chain head
+and the listed code files. It does not run the product or Git.
 
-A pass means the saved evidence agrees with the receipt and the current code.
-A failed rebuild can have valid evidence. Hashes alone cannot prove who wrote
-the files or reveal an attempt omitted before recording.
+`run.json` is the manifest. Its file hashes exclude the manifest itself.
+Hashes cannot show who wrote the files. Someone can rewrite the whole folder
+and recompute the hashes. The checks cannot detect events or attempts omitted
+before recording, or prove that a reported control ran.
 
-## One folder per run
+## Choose runs
 
-Write a new `evidence/runs/<run_id>/` for each run. Never reuse a folder.
-Remove private data before writing. Use UTF-8 and SHA-256 in hex.
+With no paths, the script checks each entry in `evidence/runs/` beside the
+script, in name order. To select runs, pass their folder paths. Use
+`--build <sha>` once to require an exact, case-sensitive match with the recorded
+build. Use 40 hex digits. Run `python3 -I verify_evidence.py --selftest` alone
+to check temporary examples. Usage errors exit 2.
 
-| File | Contents |
+Each entry gets one `PASS <run_id>` or `FAIL <run_id>: <reason>` line.
+Names outside ASCII letters, digits, dots, underscores and hyphens use quoted
+ASCII escapes. The last line counts passes and failures. All runs must pass
+for exit 0. Any failure exits 1. A missing, unreadable, linked or empty
+default directory gives `FAIL evidence/runs: missing`, zero runs and exit 1.
+
+## Folder and manifest
+
+Use a new directory per run. Only regular files can appear inside it.
+The script checks directory and file types with `lstat`. A symlink, unreadable
+entry, non-directory run, bad manifest, file mismatch or broken chain fails
+as `hash`. It reports the first failed check per run.
+
+| Required file | Contents |
 | --- | --- |
-| `run.json` | Run details and file hashes |
-| `records.json` | Ordered list of links from `build_chain()` |
-| `HEAD` | Last link's hash, 64 hex digits followed by one newline |
-| `receipt.json` | The result of `Ledger.accounting()` for this withdrawal |
-| `controls.json` | List of positive checks |
-| `attempts.jsonl` | One JSON object per attempt in this scenario, including this run |
+| `run.json` | Manifest |
+| `records.json` | Ordered list of chain links |
+| `HEAD` | Final hash followed by one LF byte |
+| `receipt.json` | One withdrawal receipt |
+| `controls.json` | List of checks |
+| `attempts.jsonl` | One JSON object per line |
 
-In `run.json`, set `schema` to `say-uncheese/run/v1`. Set `run_id` to the folder
-name. Give the test a `scenario` name. Record the 40-digit hex Git SHA in `build`.
-Use ISO 8601 UTC for `started_at` and `finished_at`. Set `complete` to a boolean.
+Use UTF-8 JSON without duplicate object keys, NaN or Infinity. Digests are
+64 lowercase hex digits for SHA-256. Integers exclude booleans.
+The manifest is an object with exactly these fields.
 
-- `inputs` maps repo paths to hashes of the code that decided the result.
-  Include at least `services/renderer_py/render.py`, `services/ledger/ledger.py`
-  and `services/guard/guard.py`. A changed or missing input fails as `stale`.
-- `files` maps every other file name in the folder to the hash of its exact bytes.
-  A changed, missing or unlisted file fails as `hash`. Keep `HEAD` separate
-  so the verifier can detect a cut chain.
+| Field | Rule |
+| --- | --- |
+| `schema` | `say-uncheese/run/v1` |
+| `run_id` | Exact folder name |
+| `scenario` | Nonblank string shared by all attempts |
+| `started_at`, `finished_at` | UTC times. Finish at or after start |
+| `complete` | Boolean |
+| `build` | Git commit ID in 40 hex digits |
+| `files` | Object mapping every other file name, including any extra files, to its exact byte digest |
+| `inputs` | Object mapping code paths to their exact byte digests |
 
-## Follow the events
+Run and attempt IDs must be nonblank printable strings. Exclude `.`, `..`,
+slashes, backslashes, control characters and line separators.
+Use `YYYY-MM-DDTHH:MM:SS` with optional fractional seconds (1 to 6 digits
+after a dot). End with `Z` or `+00:00`.
 
-Each link has `previous`, `record` and `hash`. The first predecessor is the
-UTF-8 text `say-uncheese/evidence/v1`. Later links use the previous digest bytes.
-Hash the predecessor and the compact, sorted UTF-8 JSON record in that order.
-Prefix each part with its byte length as an unsigned 8-byte big-endian integer.
-Store the predecessor and digest in hex.
+A bad build value, build mismatch or bad input fails as `stale`.
+Every input must be a regular file relative to the script directory.
+Exclude absolute paths, parent steps and symlinks. The verifier compares
+every listed digest with the current bytes. These paths are required.
 
-Keep the records from `collect()` and ledger events in order. Each record has
-`layer`, `event`, `source` and `time_ms` (null if unknown). Keep the sandbox
-`openshell_policy` event `LOADED`. For layer `ledger`, use the event kind as
-`event`. Copy `revision` and the card's `version` where present.
+- `services/renderer_py/render.py`
+- `services/ledger/ledger.py`
+- `services/ledger/receipt.py`
+- `services/guard/guard.py`
 
-1. Record `queue` for the original card.
-2. Record `withdraw` at the committed withdrawal revision.
-3. Record `supersede` for the original and `queue` for its replacement at that revision.
-4. Record each release as `send` with its version and send revision.
-   Include cards sent before withdrawal.
+## Chain and events
 
-Missing events fail as `missing`. A repeated identity fails as `duplicate`.
-Use the layer and event with the version, request ID (`request_id`) or
-operation ID (`operation_id`). Each replacement belongs to one original.
-Card IDs such as `version` and `ledger_version` outside the receipt fail as
-`unexplained`. A policy version is separate.
+Each link stores `previous` and `hash` in lowercase hex plus a `record`.
+Start with the UTF-8 bytes of `say-uncheese/evidence/v1`. For later links
+use the preceding digest bytes. Check each predecessor. Hash it followed
+by the record encoded as compact UTF-8 JSON with sorted keys and unescaped
+non-ASCII text. Prefix each part with its byte length as an unsigned
+8-byte big-endian integer. Check each digest and the final `HEAD`.
 
-## Read the receipt
+A missing or inconsistent event, bad receipt structure or mismatched
+revision fails as `missing`. Each record needs nonblank strings for
+`layer`, `event` and `source`, plus integer or null `time_ms`. Include an
+`openshell_policy` record with event `LOADED`, origin `sandbox` and no
+`unjoined_reason` field.
 
-Each entry in `rows` pairs `old_version_id` and `replacement_version_id` at
-`withdrawal_revision`. Keep `sent_revision` (null until sent), `release_check`
-and `status`. Count `passed` as `K` and `failed` as `F`. The field `failed`
-also holds F. Keep `pending` and `unverified` separate.
+- Non-null `version`, `version_id`, `ledger_version`, `old_version_id`,
+  `replacement_version_id` and `replaces` are positive integer card IDs.
+  An ID outside the receipt fails as `unexplained`.
+- Non-null `request_id` and `operation_id` are integers or nonblank strings.
+  For each layer and event, each of these fields and each of the first
+  three version fields must have unique non-null values. For ledger
+  `authorize`, version uniqueness applies within a revision. A second
+  `send` for the same version fails even across revisions.
+- Each `ledger` record needs a nonnegative integer `revision`. Use absent
+  or null `version` for `grant` and `withdraw`. Each of these events is
+  unique per revision. Other ledger events require `version`.
+  Repeated identities fail as `duplicate`.
 
-- `K + F + pending + unverified == N`. N counts all superseded originals.
-- `S` counts prior sends. Each entry in `S_rows` has `version_id` and `sent_revision`.
-- `D` counts late sends under the old grant. A complete run requires zero
-  late sends, pending jobs and unverified results. Bad totals fail as `count`.
-- `U_rows` lists cards without dependencies. Keep `version_id`, `snapshot_digest`,
-  `current_digest` and `status`. Keep the ledger's unchanged IDs in `U_candidates`
-  and totals in `U`, `U_changed` and `U_unknown`.
+## Match one withdrawal
 
-## Keep controls and attempts
+Use exactly one ledger `withdraw`. Compare events by chain order.
+The receipt has three lists. Every card ID in these lists is a positive
+integer used once across all three. Reuse fails as `duplicate`.
 
-Each control has `name`, `expected`, `observed` and `passed`. A required check
-must have `passed: true` and matching values or the run fails as `control`.
+- Each entry in `rows` pairs `old_version_id` with `replacement_version_id`.
+  Its integer `withdrawal_revision` equals the withdrawal revision.
+  Queue the original before withdrawal at an earlier revision.
+  After withdrawal, record `supersede` for that original, then `queue`
+  for its replacement, both at the withdrawal revision. The full set
+  superseded at this revision must equal the original IDs.
+- A replacement's `sent_revision` is null without a send. Otherwise it
+  equals the integer revision of a send after its queue, at or after
+  withdrawal revision. A replacement that is itself superseded must
+  have that event after its queue at a later revision, be unsent and
+  have status `failed`.
+- `S_rows` records prior sends. Each `version_id` needs a queue before
+  its send and a send before withdrawal. Its integer `sent_revision`
+  matches the send and precedes the withdrawal revision.
+- Each `version_id` in `U_rows` needs a queue before withdrawal.
+  The receipt identifies these as cards without dependencies. The
+  verifier uses the recorded groups and cannot infer asset grants independently.
 
-- `old-permission` shows the stock gateway grants access again with the guard off.
-- `delivery-verifier` shows the verifier flags a planted late release.
+## Check totals
 
-Keep each attempt's `run_id`, UTC `started_at` and `outcome` (`pass`, `fail` or
-`timeout`). Include timeouts and failed rebuilds. An invalid log or an absent
-run ID fails as `attempts`.
+All counts are nonnegative integers. Inconsistent counts, release checks
+or snapshot results fail as `count`. For each replacement, match `status`
+and `release_check` to the saved send.
 
-CI runs `python3 -I verify_evidence.py --selftest` on temporary examples.
-The loop gate has yet to produce run folders, so CI leaves the command without
-arguments for later. The older OS04 pairs live outside this format.
+| Send | `release_check` | Allowed `status` |
+| --- | --- | --- |
+| Absent | null | `pending` or `failed` |
+| Present | null | `pending` |
+| Present | false | `failed` |
+| Present | true | `passed` or `unverified` |
+
+- `N` counts replacement rows. `K` counts passed rows. `F` and `failed`
+  both count failed rows. Count `pending` and `unverified` separately.
+  Require `K + F + pending + unverified == N`.
+- `S` counts `S_rows`. `D` must equal the number of sends of superseded
+  originals after withdrawal, even for incomplete runs. Each such send
+  needs a revision at least as high as the withdrawal revision.
+- With `complete` true, `D`, `pending` and `unverified` must all be zero.
+- Each `U_rows` entry needs `snapshot_digest` and `current_digest`, each
+  a digest or null. A null snapshot gives `unknown`. Otherwise equal
+  digests give `unchanged` and any difference gives `changed`, including
+  a null current digest. The recorded `status` must agree.
+  `U`, `U_changed` and `U_unknown` count unchanged, changed and unknown
+  rows respectively. Require `U_candidates` to list exactly the unchanged
+  integer IDs in row order, including an empty list when none qualify.
+
+## Controls and attempts
+
+Controls need unique nonblank `name` strings. Both `old-permission` and
+`delivery-verifier` must appear. Each requires boolean true for `expected`,
+`observed` and `passed`. Extra controls require `passed` true and equal
+`observed` and `expected` values of the same type. Violations fail as `control`.
+
+Each attempt needs a unique `run_id`, the manifest's `scenario`, a UTC
+`started_at` and an `outcome` of `pass`, `fail` or `timeout`. Include this
+run exactly once. Its parsed start must equal the manifest start. A bad
+log, blank line or missing current run fails as `attempts`.
