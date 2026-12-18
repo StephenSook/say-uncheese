@@ -3,6 +3,11 @@
 The first wall is that a helper never holds the picture bytes. The sealed
 worker holds them. These checks are a best-effort wall for the encodings
 tested here. They cannot prove that every possible encoding is absent.
+
+The proxy misses data split across requests or across many messages with
+ordinary text between them. The offset column in a hexdump -C dump can
+break a run of hex digits. The proxy limits methods, headers and paths
+without checking them for encoded data.
 """
 
 import json
@@ -21,22 +26,24 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import is_hop_by_hop
 
 _IMAGE_KEYS = {
+    "image",
     "images",
-    "image_url",
-    "input_image",
-    "inline_data",
+    "imageurl",
+    "imagedata",
+    "inputimage",
     "inlinedata",
-    "file_data",
     "filedata",
-    "file_id",
+    "fileid",
     "fileuri",
-    "file_uri",
 }
 _IMAGE_TYPES = {"image", "image_url", "input_image", "image_file", "file", "input_file", "document"}
 _BASE64 = re.compile(r"[A-Za-z0-9+/=_-]+")
-_HEX = re.compile(r"(?:0[xX])?([0-9a-fA-F]+)")
+# Stop before the next prefix so adjacent 0x groups keep their own digits.
+_HEX = re.compile(r"(?:[0\\][xX])?([0-9a-fA-F]+?)(?=0[xX]|[^0-9a-fA-F]|$)")
 
 _FIX = {
+    "method": "Use GET, POST or HEAD.",
+    "header": "Use at most 256 printable ASCII characters per header value.",
     "image": "Replace the image or file with text.",
     "path": "Use a short path without empty or dot segments.",
     "query": "Remove the query string.",
@@ -102,14 +109,21 @@ def _alphabet_run(text, alphabet, previous):
     """Return the refusal threshold or the count to carry to the next leaf."""
     count = start = end = 0
     is_hex = alphabet is _HEX
+    if is_hex and re.fullmatch(r"[0-9a-fA-F]{2}", text):
+        return previous + 2
     for token in alphabet.finditer(text):
         size = len(token[1]) if is_hex else len(token[0])
         gap = text[end : token.start()]
         end = token.end()
-        if size < 16 and not (is_hex and size == 2):
+        if size < 16 and not (is_hex and size in {2, 4, 8}):
             count = 0
             continue
-        if not count or not (gap.isspace() or (is_hex and re.fullmatch(r"[\s:.,-]+", gap))):
+        if is_hex:
+            # Adjacent groups already have a prefix between their digits.
+            joins = len(gap) <= 3 and not any(c.isalnum() for c in gap)
+        else:
+            joins = gap.isspace()
+        if not count or not joins:
             start = token.start()
             count = 0
         count += size
@@ -123,11 +137,11 @@ def _alphabet_run(text, alphabet, previous):
 
 def _has_decimal_bytes(text):
     count = end = 0
-    for number in re.finditer(r"-?[0-9]+", text):
-        if not re.fullmatch(r"[,\s]+", text[end : number.start()]):
+    for number in re.finditer(r"(-?)([0-9]+)(?:\.0)?", text):
+        if not re.fullmatch(r"[,;|\s]+", text[end : number.start()]):
             count = 0
-        digits = number[0].lstrip("0") or "0"
-        if len(digits) <= 3 and 0 <= int(digits) <= 255:
+        digits = number[2].lstrip("0") or "0"
+        if len(digits) <= 3 and -128 <= int(number[1] + digits) <= 255:
             count += 1
             if count >= 256:
                 return True
@@ -162,14 +176,16 @@ def _inspect(body, digests):
         if isinstance(item, tuple):
             # Pop each key before its value, in the order sent by the client.
             for key, value in reversed(item):
-                name = key.lower()
+                name = key.lower().replace("_", "").replace("-", "")
                 if name in _IMAGE_KEYS and value:
                     return "image"
                 if name == "type" and isinstance(value, str) and value.lower() in _IMAGE_TYPES:
                     return "image"
                 pending.extend((value, key))
         elif isinstance(item, list):
-            if len(item) >= 256 and all(type(n) is int and 0 <= n <= 255 for n in item):
+            if len(item) >= 256 and all(
+                type(n) in (int, float) and -128 <= n <= 255 and n.is_integer() for n in item
+            ):
                 return "bytes"
             pending.extend(reversed(item))
         elif isinstance(item, str):
@@ -204,9 +220,11 @@ def _end_to_end(headers):
 
 def _checked_path(environ):
     path = environ.get("model_proxy.raw_path", environ["PATH_INFO"])
-    if not re.fullmatch(r"/[A-Za-z0-9._/-]{0,200}", path):
+    if path == "/" and environ.get("REQUEST_METHOD") == "HEAD":
+        return path
+    if not re.fullmatch(r"/[A-Za-z0-9._/:-]{1,200}", path):
         return ""
-    if any(part in {"", ".", ".."} for part in path[1:].split("/")):
+    if any(part in {"", ".", ".."} for part in path[1:].removesuffix("/").split("/")):
         return ""
     return path
 
@@ -311,14 +329,18 @@ class ModelProxy:
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
         environ = environ.get("model_proxy.request", environ)
-        method = environ["REQUEST_METHOD"]
+        method = environ.get("REQUEST_METHOD")
         path = _checked_path(environ)
-        length, body, rule = _read_body(environ, stream, self.max_body)
-        if not path:
-            rule = "path"
-        elif environ.get("QUERY_STRING"):
-            rule = "query"
-        elif body:
+        if method not in {"GET", "POST", "HEAD"}:
+            method = length = body = None
+            rule = "method"
+        else:
+            length, body, rule = _read_body(environ, stream, self.max_body)
+            if not path:
+                rule = "path"
+            elif environ.get("QUERY_STRING"):
+                rule = "query"
+        if not rule and body:
             try:
                 digests = {digest.lower() for digest in self.picture_digests()}
             except Exception:
@@ -332,6 +354,8 @@ class ModelProxy:
                 rule = "auth_missing"
             else:
                 headers["Authorization"] = f"Bearer {value}"
+        if not rule and any(not re.fullmatch(r"[ -~]{1,256}", v) for v in headers.values()):
+            rule = "header"
         try:
             self._append(method, path, length, body, rule or "pass")
         except OSError:

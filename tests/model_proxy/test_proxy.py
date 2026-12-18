@@ -97,10 +97,10 @@ def test_chat_preserves_bytes_and_headers(app, upstream):
 
 
 def test_empty_request_and_checked_path(app, upstream):
-    status, _, _ = request(app, REQUEST_METHOD="DELETE", PATH_INFO="/models/a-b", CONTENT_LENGTH="")
+    status, _, _ = request(app, REQUEST_METHOD="GET", PATH_INFO="/models/a-b", CONTENT_LENGTH="")
     assert status == 200
     sent = upstream.return_value.request.call_args
-    assert sent.args == ("DELETE", "/v1/models/a-b")
+    assert sent.args == ("GET", "/v1/models/a-b")
     assert sent.kwargs["body"] == b""
 
 
@@ -150,6 +150,45 @@ def assert_refused(app, upstream, body, rule, expected=400, **extra):
     assert error["rule"] == rule
     assert error["error"] and error["fix"]
     upstream.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["QUJD" * 75, "DELETE", "post"], ids=["long", "delete", "case"])
+def test_method_refused_before_read(app, upstream, method):
+    stream = BytesIO(b"{}")
+    assert_refused(app, upstream, b"{}", "method", REQUEST_METHOD=method, **{"wsgi.input": stream})
+    assert stream.tell() == 0
+    row = json.loads(app.record.read_text())
+    assert row["method"] is None
+    assert row["body_sha256"] is None
+
+
+@pytest.mark.parametrize("path", ["/", "/chat/", "/models/x:generateContent"])
+def test_provider_path(app, upstream, path):
+    method = "HEAD" if path == "/" else "POST"
+    assert request(app, REQUEST_METHOD=method, PATH_INFO=path)[0] == 200
+    assert upstream.return_value.request.call_args.args == (method, "/v1" + path)
+    assert json.loads(app.record.read_text())["method"] == method
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"HTTP_USER_AGENT": "Z" * (60 * 1024)},
+        {"HTTP_ACCEPT": "Z" * 257},
+        {"CONTENT_TYPE": "text/\tplain"},
+        {"HTTP_ACCEPT": "text/plain\x7f"},
+        {"HTTP_USER_AGENT": "caf\xe9"},
+        {"HTTP_AUTHORIZATION": "Z" * 257},
+    ],
+    ids=["large", "limit", "tab", "del", "non-ascii", "auth"],
+)
+def test_forwarded_header_limits(app, upstream, extra):
+    status, _, data = request(app, **extra)
+    assert status == 400
+    assert json.loads(data)["rule"] == "header"
+    upstream.assert_not_called()
+    assert request(app, HTTP_USER_AGENT=" ~" * 128, HTTP_X_TRACE="Z" * 257)[0] == 200
+    assert upstream.return_value.request.call_args.kwargs["headers"]["User-Agent"] == " ~" * 128
 
 
 @pytest.mark.parametrize(
@@ -418,6 +457,55 @@ def test_encoded_bytes_and_ordinary_chat(app, upstream, ordinary_chat, payload, 
     assert upstream.return_value.request.call_args.kwargs["body"] == ordinary_chat
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "|".join(["fa"] * 128),
+        ";".join(["fa"] * 128),
+        " / ".join(["fa"] * 128),
+        r"\xff" * 128,
+        "0xFF" * 128,
+        " ".join(["aB12"] * 64),
+        " ".join(["abcd1234"] * 32),
+        ["ff", "D8"] * 64,
+    ],
+    ids=["pipe", "semicolon", "gap", "escape", "prefix", "word", "double-word", "leaves"],
+)
+def test_hex_byte_groups(app, upstream, payload):
+    assert_refused(app, upstream, json.dumps(payload).encode(), "hex")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        list(range(-128, 128)),
+        [255.0, 0] * 128,
+        ";".join(["127"] * 256),
+        "|".join(["255"] * 256),
+        " ".join(["255.0"] * 256),
+        ",".join(["-128"] + ["127"] * 255),
+    ],
+    ids=["signed", "float", "semicolon", "pipe", "dot-zero", "minus"],
+)
+def test_integral_bytes(app, upstream, payload):
+    assert_refused(app, upstream, json.dumps(payload).encode(), "bytes")
+
+
+def test_provider_chat_boundaries(app, upstream):
+    ids = [sha256(bytes([i])).hexdigest()[:40] for i in range(7)]
+    path = "/models/x:generateContent/"
+    assert_refused(app, upstream, json.dumps("\n".join(ids)).encode(), "hex", PATH_INFO=path)
+    samples = [
+        "\n".join(ids[:6]),
+        [f"f3a12bcd-a123-4bcd-8abc-{i:012x}" for i in range(7)],
+        "\n".join(f"module_test_case_{i:03}" for i in range(10)),
+        "## Review\nWhich tests pass?\n\n| Module | Result |\n| --- | --- |\n| Parser | Pass |",
+    ]
+    body = json.dumps({"messages": [{"role": "user", "content": s} for s in samples]}).encode()
+    assert request(app, body, PATH_INFO=path)[0] == 200
+    assert upstream.return_value.request.call_args.kwargs["body"] == body
+
+
 def test_run_boundaries_and_resets(app, upstream):
     assert_refused(app, upstream, json.dumps(["Z" * 240, "Z" * 16]).encode(), "base64")
     allowed = [
@@ -435,7 +523,13 @@ def test_run_boundaries_and_resets(app, upstream):
         [0] * 255 + [True],
         [0] * 255 + [256],
         ",".join(["127"] * 255 + ["256"]),
-        ",".join(["-1"] + ["127"] * 255),
+        ",".join(["-129"] + ["127"] * 255),
+        [0] * 255 + [-129],
+        [0] * 255 + [1.5],
+        "!!!!".join(["ff"] * 128),
+        ["ff"] * 127,
+        "ordinary words",
+        ["ff"] * 127,
     ]
     assert request(app, json.dumps(allowed).encode())[0] == 200
 
@@ -454,6 +548,14 @@ def test_run_boundaries_and_resets(app, upstream):
         "fileUri",
         "file_uri",
         "Type",
+        "Image",
+        "imageUrl",
+        "IMAGE-DATA",
+        "in-line_data",
+        "file-data",
+        "fileId",
+        "file-uri",
+        "inputImage",
     ],
 )
 def test_image_fields(app, upstream, name):
@@ -478,11 +580,10 @@ def test_query_is_refused(app, upstream):
         "/a b",
         "/a%2Fb",
         "/",
-        "/chat/",
         "/a//b",
         "/" + "a" * 201,
     ],
-    ids=["parent", "double", "dot", "absolute", "space", "encoded", "root", "end", "gap", "long"],
+    ids=["parent", "double", "dot", "absolute", "space", "encoded", "root", "gap", "long"],
 )
 def test_bad_path_is_not_recorded_or_forwarded(app, upstream, path):
     assert_refused(app, upstream, b"", "path", PATH_INFO=path)
