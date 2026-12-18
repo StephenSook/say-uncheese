@@ -8,12 +8,15 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import DEFAULT, Mock, call
+from unittest.mock import DEFAULT, MagicMock, Mock, call
 
+import grpc
 import pytest
 
 from services.broker.gateway import GATEWAY_SETTINGS, Gateway, GatewayError
+from services.guard import guard as service
 from services.guard import ledger_adapter
 from tests.broker.test_gateway_boot import assert_settings_removed
 
@@ -28,9 +31,8 @@ def gateway(tmp_path, monkeypatch):
     gw.cli.parent.mkdir()
     gw.cli.touch()
     gw.gw_bin.touch()
-    dirs = Mock()
-    dirs.mkdtemp.side_effect = lambda **kwargs: tempfile.mkdtemp(dir=tmp_path)
-    monkeypatch.setattr("services.broker.gateway.tempfile", dirs)
+    mkdtemp = tempfile.mkdtemp
+    monkeypatch.setattr(tempfile, "mkdtemp", lambda **kwargs: mkdtemp(dir=tmp_path))
     monkeypatch.setattr(subprocess, "run", Mock(return_value=result()))
     proc = Mock(pid=123, returncode=None)
     proc.poll.side_effect = lambda: proc.returncode
@@ -234,8 +236,6 @@ def test_gateway_records_keep_unicode_separators(gateway, separator):
 
 
 def test_channel_uses_the_cli_client_identity_and_needs_a_started_gateway(tmp_path, monkeypatch):
-    import grpc
-
     gw = Gateway(prefix=tmp_path, evidence=tmp_path / "evidence")
     with pytest.raises(GatewayError):
         gw.channel()
@@ -271,7 +271,16 @@ def guarded(gateway, tmp_path, monkeypatch):
     guard.poll.side_effect = lambda: guard.returncode
     guard.wait.side_effect = lambda timeout: setattr(guard, "returncode", -signal.SIGTERM)
     guard.listening = True
-    guard.banner = "INFO gateway interceptors initialized bindings=18\n"
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    guard.banner = (
+        f"{stamp}  INFO openshell_gateway_interceptors::plan: "
+        "gateway interceptors initialized bindings=18 profile_sources=0\n"
+    )
+    handler = service.Guard(None)
+    guard.describe.side_effect = lambda request, timeout: handler.Describe(request, None)
+    channel = MagicMock()
+    channel.__enter__.return_value.unary_unary.return_value = guard.describe
+    monkeypatch.setattr(grpc, "insecure_channel", Mock(return_value=channel))
 
     def run(cmd, **kwargs):
         if cmd[1] == "generate-certs":
@@ -326,6 +335,63 @@ def test_guard_starts_before_gateway_with_manifest_and_client_identity(gateway, 
         }.items():
             assert cmd[cmd.index(flag) + 1] == str(value)
         assert gateway.guard_ledger.is_file()
+        assert gateway.guarded and gateway.guard_alive()
+        grpc.insecure_channel.assert_called_with(expected["grpc_endpoint"])
+        assert 0 < guarded.describe.call_args.kwargs["timeout"] <= 2
+        with pytest.raises(AttributeError):
+            gateway.guarded = False
+    assert not gateway.guarded and not gateway.guard_alive()
+    assert json.loads((gateway.evidence / "mode.json").read_text()) == {
+        "guarded": True,
+        "bindings": 18,
+    }
+
+
+def test_unguarded_mode_is_explicit(gateway):
+    with gateway:
+        assert not gateway.guarded and not gateway.guard_alive()
+        assert json.loads((gateway.evidence / "mode.json").read_text()) == {
+            "guarded": False,
+            "bindings": 0,
+        }
+
+
+@pytest.mark.parametrize("failure", ["exit", "socket", "describe"])
+def test_guard_loss_blocks_owner_changes(gateway, guarded, failure):
+    args = ("pictures.example", 443, "GET", "/p/sample")
+    with gateway:
+        rule_id = gateway.withdraw(*args, reason="take back")
+        if failure == "exit":
+            guarded.returncode = 1
+        elif failure == "socket":
+            guarded.listening = False
+        else:
+            guarded.describe.side_effect = grpc.RpcError()
+        with pytest.raises(GatewayError, match="restart"):
+            gateway.restore(rule_id, reason="allow again")
+        with pytest.raises(GatewayError, match="restart"):
+            gateway.withdraw(*args, reason="take back again")
+        assert not gateway.guard_alive() and not gateway.guarded
+        with ledger_adapter.locked(gateway.guard_ledger) as snapshot:
+            assert list(snapshot.rules) == [rule_id]
+            assert len(snapshot.history) == 1
+
+
+def test_ledger_alone_does_not_enable_changes(gateway, guarded):
+    with pytest.raises(GatewayError, match="restart"):
+        gateway.withdraw("pictures.example", 443, "GET", "/p/sample", reason="take back")
+    assert not gateway.guard_ledger.exists()
+
+
+def test_unresponsive_guard_fails_startup(gateway, guarded):
+    mode = gateway.evidence / "mode.json"
+    mode.parent.mkdir()
+    mode.write_text(json.dumps({"guarded": True, "bindings": 18}))
+    guarded.describe.side_effect = grpc.RpcError()
+    with pytest.raises(GatewayError, match="guard"), gateway:
+        pytest.fail("guard was unreachable")
+    assert not gateway.guarded
+    assert json.loads(mode.read_text()) == {"guarded": False, "bindings": 0}
 
 
 def test_guard_socket_timeout_prevents_gateway_launch(gateway, guarded):
@@ -336,13 +402,77 @@ def test_guard_socket_timeout_prevents_gateway_launch(gateway, guarded):
     assert guarded.wait.called and gateway.state is None
 
 
-@pytest.mark.parametrize("banner", ["ready", "gateway interceptors initialized bindings=180"])
-def test_guard_requires_init_line(gateway, guarded, banner):
-    guarded.banner = banner
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("bindings=18", "bindings=180"),
+        ("bindings=18", "bindings=18.5"),
+        ("::plan", "::runtime"),
+        ("profile_sources=0", "profile_sources=0 extra"),
+        ("", "prefix "),
+    ],
+)
+def test_guard_requires_init_line(gateway, guarded, old, new):
+    guarded.banner = guarded.banner.replace(old, new, 1)
     with pytest.raises(GatewayError, match="bindings=18"), gateway:
         pytest.fail("accepted an unconfirmed interceptor")
     assert guarded.wait.called and gateway.state is None
     assert all("settings" not in c.args[0] for c in subprocess.run.call_args_list)
+
+
+def test_guard_banner_can_appear_between_other_lines(gateway, guarded):
+    guarded.banner = "before\n" + guarded.banner + "after\n"
+    with gateway:
+        assert gateway.guarded
+
+
+@pytest.mark.parametrize("lost", [signal.SIGTERM, signal.SIGKILL])
+def test_guard_exit_during_signal_is_clean(gateway, guarded, lost):
+    gateway.start()
+
+    def signal_group(pid, sig):
+        if pid == guarded.pid and sig == lost:
+            guarded.returncode = 0
+            raise ProcessLookupError
+
+    os.killpg.side_effect = signal_group
+    if lost == signal.SIGKILL:
+        guarded.wait.side_effect = [subprocess.TimeoutExpired("guard", 15), 0]
+    else:
+        guarded.wait.side_effect = None
+    report = gateway.stop()
+    assert report["errors"] == []
+    assert report["guard_exit"] == 0 and report["state_removed"]
+
+
+def test_running_guard_keeps_state_until_retry(gateway, guarded):
+    gateway.start()
+    state = gateway.state
+    guarded.wait.side_effect = subprocess.TimeoutExpired("guard", 15)
+    report = gateway.stop()
+    assert report["guard_exit"] is None
+    assert not report["state_removed"] and state.is_dir()
+    assert any("guard still running" in error for error in report["errors"])
+    assert not gateway.guarded
+    decisions = gateway.guard_ledger.with_name("decisions.jsonl")
+    decisions.write_text("{}\n")
+    guarded.returncode = -signal.SIGKILL
+    assert gateway.stop()["state_removed"]
+    assert not state.exists()
+    assert (gateway.evidence / decisions.name).read_text() == "{}\n"
+
+
+def test_evidence_is_private_even_when_overwriting(gateway, guarded):
+    with gateway:
+        gateway.ocsf_jsonl_path().write_text("{}\n")
+        gateway.guard_ledger.with_name("decisions.jsonl").write_text("{}\n")
+        old = gateway.evidence / "gateway.log"
+        old.touch()
+        old.chmod(0o644)
+    for name in ("gateway.log", "guard.log", "gateway-ocsf.jsonl", "decisions.jsonl"):
+        path = gateway.evidence / name
+        assert path.read_text()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_guard_stop_saves_only_run_evidence_after_kill(gateway, guarded):
@@ -369,6 +499,7 @@ def test_guard_stop_saves_only_run_evidence_after_kill(gateway, guarded):
     assert "private generator output" not in (gateway.evidence / "certs.txt").read_text()
     assert {p.name for p in gateway.evidence.iterdir()} == {
         "certs.txt",
+        "mode.json",
         "gateway.log",
         "guard.log",
         "decisions.jsonl",
@@ -389,9 +520,22 @@ def test_guard_failed_start_keeps_diagnostics(gateway, guarded):
     assert gateway.state is None
 
 
-def test_guard_withdraw_and_restore_share_the_configured_ledger(tmp_path):
+def test_guard_withdraw_and_restore_share_the_configured_ledger(
+    gateway, guarded, tmp_path, monkeypatch
+):
     ledger = tmp_path / "private/ledger.db"
-    gw = Gateway(guard_ledger=ledger)
+    monkeypatch.chdir(tmp_path)
+    gw = Gateway(prefix=gateway.prefix, guard_ledger=Path("private/ledger.db"))
+    monkeypatch.chdir(gateway.cli.parent)
+    with gw:
+        assert gw.guard_ledger == ledger
+        cmd = subprocess.Popen.call_args_list[0].args[0]
+        assert cmd[cmd.index("--ledger") + 1] == str(ledger)
+        monkeypatch.chdir(tmp_path / "private")
+        check_owner_changes(gw, ledger)
+
+
+def check_owner_changes(gw, ledger):
     args = ("pictures.example", 443, "GET", "/p/sample")
     rule_id = gw.withdraw(*args, reason="take back")
     with ledger_adapter.locked(ledger) as snapshot:

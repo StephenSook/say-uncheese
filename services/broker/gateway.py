@@ -25,13 +25,23 @@ import sys
 import tempfile
 import time
 import tomllib
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from services.guard import ledger_adapter
+import grpc
+
+from services.guard import guard, ledger_adapter
+from services.guard.gen import gateway_interceptor_pb2 as pb
+from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 
 GUARD_BINDINGS = 18
+GUARD_INIT_LINE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
+    r"openshell_gateway_interceptors::plan: gateway interceptors initialized "
+    rf"bindings={GUARD_BINDINGS} profile_sources=0$",
+    re.MULTILINE,
+)
 
 GATEWAY_SETTINGS = {
     "agent_policy_proposals_enabled": "true",
@@ -103,6 +113,8 @@ class Gateway:
 
     def __post_init__(self) -> None:
         self.prefix = Path(self.prefix)
+        if self.guard_ledger is not None:
+            self.guard_ledger = Path(self.guard_ledger).absolute()
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
@@ -143,13 +155,27 @@ class Gateway:
     def _save(self, name: str, text: str) -> None:
         if self.evidence is not None:
             self.evidence.mkdir(parents=True, exist_ok=True)
-            (self.evidence / name).write_text(text)
+            # Replace old copies so their permissions never apply to new evidence.
+            fd, temporary = tempfile.mkstemp(dir=self.evidence)
+            try:
+                with os.fdopen(fd, "w") as output:
+                    os.fchmod(fd, 0o600)
+                    output.write(text)
+                os.replace(temporary, self.evidence / name)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+
+    def _save_mode(self, guarded: bool) -> None:
+        mode = {"guarded": guarded, "bindings": GUARD_BINDINGS if guarded else 0}
+        self._save("mode.json", json.dumps(mode) + "\n")
 
     # -- lifecycle ---------------------------------------------------------------
     def start(self) -> Gateway:
         if any(x is not None for x in (self.state, self.proc, self._guard, self._log)):
             raise GatewayError("gateway already owns resources")
         try:
+            # A failed start must not inherit a prior run's guarded status.
+            self._save_mode(False)
             return self._start()
         except BaseException as exc:
             # A failed __enter__ never gets a matching __exit__.
@@ -167,7 +193,7 @@ class Gateway:
         # Guard reads fail closed on a missing ledger, even for the first settings write.
         with ledger_adapter.locked(self.guard_ledger, initialize=True):
             # The guard appends beside the ledger. A reused ledger can have older runs.
-            decisions = self.guard_ledger.absolute().with_name("decisions.jsonl")
+            decisions = self.guard_ledger.with_name("decisions.jsonl")
             self._decisions = (decisions, decisions.stat().st_size if decisions.exists() else 0)
         key = tls / "client/tls.key"
         key.chmod(0o600)
@@ -177,7 +203,7 @@ class Gateway:
         with (self.state / "guard.log").open("w") as log:
             self._guard = subprocess.Popen(
                 [sys.executable, "-B", "-E", "-s", "-m", "services.guard.guard",
-                 "--ledger", str(self.guard_ledger.absolute()), "--listen", endpoint,
+                 "--ledger", str(self.guard_ledger), "--listen", endpoint,
                  "--gateway", f"127.0.0.1:{self.port}", "--gateway-ca", str(tls / "ca.crt"),
                  "--gateway-client-cert", str(tls / "client/tls.crt"),
                  "--gateway-client-key", str(key)],
@@ -247,16 +273,21 @@ class Gateway:
             if time.monotonic() > deadline:
                 raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
             time.sleep(2)
-        if self._guard is not None:
-            if self._guard.poll() is not None:
-                raise GatewayError("guard exited during gateway startup (guard.log)")
-            expected = f"gateway interceptors initialized bindings={GUARD_BINDINGS}"
+        if self.guard_ledger is not None:
+            if not self.guard_alive():
+                raise GatewayError("guard unavailable during startup. Check guard.log and restart")
             log = (self.state / "gateway.log").read_text()
-            if not re.search(rf"\b{expected}\b", log):
-                raise GatewayError(f"gateway.log missing {expected}")
+            if not GUARD_INIT_LINE.search(log):
+                raise GatewayError(
+                    f"gateway.log missing interceptor plan with bindings={GUARD_BINDINGS}"
+                )
         self._ready = True
         for key, value in self.settings.items():
             self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
+        if self.guard_ledger is not None:
+            if not self.guarded:
+                raise GatewayError("guard lost during setup. Check guard.log and restart")
+            self._save_mode(True)
         return self
 
     def tail_log(self, n: int = 20) -> str:
@@ -267,16 +298,51 @@ class Gateway:
     def global_settings(self) -> str:
         return self.run("settings", "get", "--global").stdout
 
-    def withdraw(self, host: str, port: int, method: str, path: str, *, reason: str) -> str:
+    def guard_alive(self) -> bool:
+        """Check the child and ask the guard on its private socket to identify itself."""
+        if self.state is None or self._guard is None or self._guard.poll() is not None:
+            return False
+        sock = self.state / "guard/guard.sock"
+        try:
+            if not sock.is_socket():
+                return False
+            request = pb.DescribeRequest()
+            request.gateway.protocol_version.major = 1
+            request.gateway.supported_capabilities.append(guard.CAPABILITY)
+            with grpc.insecure_channel(f"unix://{sock}") as channel:
+                manifest = rpc.GatewayInterceptorStub(channel).Describe(request, timeout=1)
+        except (OSError, grpc.RpcError):
+            return False
+        return (
+            manifest.name == guard.NAME
+            and manifest.failure_policy == "fail_closed"
+            and len(manifest.bindings) == GUARD_BINDINGS
+        )
+
+    @property
+    def guarded(self) -> bool:
+        """Report current readiness. mode.json records the startup check only."""
+        return (
+            self._ready
+            and self.proc is not None
+            and self.proc.poll() is None
+            and self.guard_alive()
+        )
+
+    def _active_ledger(self) -> Path:
         if self.guard_ledger is None:
-            raise GatewayError("withdraw requires guard_ledger")
+            raise GatewayError("set guard_ledger and restart the gateway")
+        if not self.guarded:
+            raise GatewayError("guard unavailable. Check guard.log and restart the guarded gateway")
+        return self.guard_ledger
+
+    def withdraw(self, host: str, port: int, method: str, path: str, *, reason: str) -> str:
+        ledger = self._active_ledger()
         rule = ledger_adapter.Rule(host, port, method, path)
-        return ledger_adapter.change(self.guard_ledger, "withdraw", reason, rule=rule)["id"]
+        return ledger_adapter.change(ledger, "withdraw", reason, rule=rule)["id"]
 
     def restore(self, id: str, *, reason: str) -> str:
-        if self.guard_ledger is None:
-            raise GatewayError("restore requires guard_ledger")
-        return ledger_adapter.change(self.guard_ledger, "restore", reason, rule_id=id)["id"]
+        return ledger_adapter.change(self._active_ledger(), "restore", reason, rule_id=id)["id"]
 
     def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
         self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
@@ -313,8 +379,6 @@ class Gateway:
         generate-certs writes ca.crt, client/ and server/; the server certificate names
         127.0.0.1, so no target-name override is needed.
         """
-        import grpc
-
         if self.state is None:
             raise GatewayError("gateway not started")
         tls = self.state / "home/.local/state/openshell/tls"
@@ -383,11 +447,14 @@ class Gateway:
     def _terminate(proc: subprocess.Popen | None) -> None:
         if proc is None or proc.poll() is not None:
             return
-        os.killpg(proc.pid, signal.SIGTERM)
+        # The child can exit between poll and either signal. Still reap it.
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=15)
 
     def stop(self) -> dict[str, object]:
@@ -438,7 +505,7 @@ class Gateway:
                             path = self.state / name
                             if path.exists():
                                 self._save(name, path.read_text())
-                    if self._decisions is not None:
+                    if self._guard is None and self._decisions is not None:
                         path, offset = self._decisions
                         with attempt("save decisions.jsonl"):
                             if path.exists() and path.parent.resolve() != self.evidence.resolve():
@@ -446,8 +513,11 @@ class Gateway:
                                     source.seek(offset)
                                     self._save(path.name, source.read().decode())
             finally:
-                self._decisions = None
-                if self.state is not None:
+                if self._guard is not None:
+                    errors.append("guard still running. Kept gateway state. Retry stop()")
+                    report["state_removed"] = False
+                elif self.state is not None:
+                    self._decisions = None
                     report["state_removed"] = False
                     with attempt("remove gateway state"):
                         if self.state.exists():
