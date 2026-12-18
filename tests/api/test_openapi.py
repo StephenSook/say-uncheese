@@ -1,0 +1,78 @@
+"""Keep public operations and their authentication aligned with the WSGI table."""
+
+import json
+import re
+from pathlib import Path
+
+from services.api.events import EVENT_NAMES
+from services.api.routes import ROUTES
+
+FILE = Path(__file__).resolve().parents[2] / "schema" / "openapi.json"
+
+
+def contract():
+    spec = json.loads(FILE.read_text(encoding="utf-8"))
+    assert re.fullmatch(r"3\.1\.\d+", spec["openapi"])
+    return spec
+
+
+def test_exact_operations():
+    spec = contract()
+    actual = {
+        (method.upper(), path)
+        for path, item in spec["paths"].items()
+        for method in item
+        if method not in {"parameters", "description", "summary", "servers"}
+    }
+    expected = {(route.method, route.path) for route in ROUTES}
+    assert actual == expected
+    assert len(expected) == len(ROUTES) > 0
+
+
+def test_operation_contracts():
+    spec = contract()
+    assert spec["components"]["securitySchemes"]["bearer"] == {"type": "http", "scheme": "bearer"}
+    for route in ROUTES:
+        operation = spec["paths"][route.path][route.method.lower()]
+        assert operation["security"] == ([{"bearer": []}] if route.need else [])
+        params = operation.get("parameters", [])
+        assert {p["name"] for p in params if p["in"] == "path" and p["required"]} == set(
+            re.findall(r"{(\w+)}", route.path)
+        )
+        responses = operation["responses"]
+        if route.need:
+            assert {"401", "403"} <= responses.keys()
+        if route.method == "POST":
+            media = "image/png" if route.path.endswith("/picture") else "application/json"
+            assert media in operation["requestBody"]["content"]
+            assert {"400", "411", "413", "415"} <= responses.keys()
+        else:
+            assert "requestBody" not in operation
+        success = responses["201" if route.path == "/v1/workshops" else "200"]
+        media = "application/json"
+        if "{card}" in route.path:
+            media = "image/png"
+            assert "404" in responses
+        if route.path.endswith("/events"):
+            media = "application/x-ndjson"
+            assert {p["name"] for p in params if p["in"] == "query"} == {"after", "wait"}
+            assert (
+                success["content"][media]["schema"]["items"]["$ref"] == "#/components/schemas/Event"
+            )
+        assert set(success["content"]) == {media}
+        for code, response in responses.items():
+            if int(code) >= 400:
+                error = spec["components"]["responses"][response["$ref"].split("/")[-1]]
+                schema = error["content"]["application/json"]["schema"]
+                assert schema["$ref"] == "#/components/schemas/Error"
+
+
+def test_event_and_error_schema():
+    schemas = contract()["components"]["schemas"]
+    event = schemas["Event"]
+    assert set(event["required"]) == {"seq", "time", "name", "data"}
+    assert set(event["properties"]["name"]["enum"]) == EVENT_NAMES
+    assert event["properties"]["seq"] == {"type": "integer", "minimum": 1}
+    assert event["properties"]["time"]["format"] == "date-time"
+    assert event["properties"]["data"]["type"] == "object"
+    assert set(schemas["Error"]["required"]) == {"error", "fix"}
