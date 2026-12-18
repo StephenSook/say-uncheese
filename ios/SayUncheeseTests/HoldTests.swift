@@ -55,15 +55,24 @@ final class HoldTests: XCTestCase {
         let complete = ReceiptSummary(receipt)
         XCTAssertEqual(complete.counts.map(\.value), [5, 5, 0, 1, 0, 0])
         XCTAssertFalse(try XCTUnwrap(complete.share).contains("Pending"))
+        XCTAssertEqual(complete.counts.map(\.label), [
+            "Cards affected", "Rebuilt clean", "Not rebuilt",
+            "Already sent", "Other items unchanged", "Released after take-back",
+        ])
+        // The ledger rule: K + F + pending + unverified = N.
+        receipt.N = 8
         receipt.pending = 2
         receipt.unverified = 1
         let summary = ReceiptSummary(receipt)
-        XCTAssertEqual(summary.counts.map(\.value), [5, 5, 0, 1, 0, 0, 2, 1])
+        XCTAssertEqual(summary.counts.map(\.value), [8, 5, 0, 2, 1, 1, 0, 0])
         XCTAssertTrue(try XCTUnwrap(summary.share).contains("Unverified: 1"))
     }
 
     func testMismatch() throws {
         var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        var pendingOnly = receipt
+        pendingOnly.pending = 1
+        XCTAssertEqual(ReceiptSummary(pendingOnly).problem, "Counts do not add up")
         receipt.K = 0
         let summary = ReceiptSummary(receipt)
         XCTAssertEqual(summary.problem, "Counts do not add up")
@@ -72,5 +81,15 @@ final class HoldTests: XCTestCase {
         let ready = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-ready.json"))
         XCTAssertEqual(ReceiptSummary(ready).headline, "Unknown")
         XCTAssertNil(ReceiptSummary(ready).share)
+    }
+
+    func testChangedAndUncheckedItemsShowWhenPresent() throws {
+        var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        XCTAssertFalse(ReceiptSummary(receipt).counts.map(\.label).contains("Other items changed"))
+        receipt.U_changed = 1
+        receipt.U_unknown = 2
+        let labels = ReceiptSummary(receipt).counts.map(\.label)
+        XCTAssertTrue(labels.contains("Other items changed"))
+        XCTAssertTrue(labels.contains("Other items unchecked"))
     }
 }

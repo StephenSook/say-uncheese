@@ -35,22 +35,20 @@ struct ReceiptSummary {
             problem = Words.receipt.unknown
             return
         }
-        guard n >= 0, k >= 0, f >= 0, k <= n, n - k == f else {
+        // The ledger rule: every replacement is passed, failed, pending or unverified.
+        let pending = receipt.pending ?? 0, unverified = receipt.unverified ?? 0
+        guard n >= 0, k >= 0, f >= 0, pending >= 0, unverified >= 0, k + f + pending + unverified == n else {
             problem = Words.common.guide
             return
         }
-        guard let s = receipt.S, let d = receipt.D, let u = receipt.U else {
-            problem = Words.receipt.unknown
-            return
-        }
-        counts = [
-            Count(Words.receipt.N, n), Count(Words.receipt.K, k), Count(Words.receipt.F, f),
-            Count("Sent before withdrawal", s), Count("Old photos sent after withdrawal", d),
-            Count("Other items unchanged", u)
-        ]
-        if let pending = receipt.pending, pending > 0 { counts.append(Count(Words.receipt.pending, pending)) }
-        if let unverified = receipt.unverified, unverified > 0 {
-            counts.append(Count(Words.receipt.unverified, unverified))
-        }
+        counts = [Count(Words.receipt.N, n), Count(Words.receipt.K, k), Count(Words.receipt.F, f)]
+        if pending > 0 { counts.append(Count(Words.receipt.pending, pending)) }
+        if unverified > 0 { counts.append(Count(Words.receipt.unverified, unverified)) }
+        // Zero U or D is the proof, so they show at zero; changed or unchecked items only when present.
+        if let s = receipt.S, s >= 0 { counts.append(Count(Words.receipt.S, s)) }
+        if let u = receipt.U, u >= 0 { counts.append(Count(Words.receipt.U, u)) }
+        if let c = receipt.U_changed, c > 0 { counts.append(Count(Words.receipt.U_changed, c)) }
+        if let c = receipt.U_unknown, c > 0 { counts.append(Count(Words.receipt.U_unknown, c)) }
+        if let d = receipt.D, d >= 0 { counts.append(Count(Words.receipt.D, d)) }
     }
 }

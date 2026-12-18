@@ -19,6 +19,7 @@ final class ShellTests: XCTestCase {
             Words.hold.label, Words.hold.confirm, Words.receipt.incomplete, Words.receipt.superseded,
             Words.receipt.unknown, Words.receipt.N, Words.receipt.K, Words.receipt.F,
             Words.receipt.pending, Words.receipt.unverified, Words.receipt.plus, Words.receipt.equals,
+            Words.receipt.S, Words.receipt.U, Words.receipt.U_changed, Words.receipt.U_unknown, Words.receipt.D,
             Words.loader.loading, Words.loader.ready, Words.loader.skip, Words.draw.label,
             Words.draw.clear, Words.draw.position, Words.common.takenBack, Words.common.retry
         ]

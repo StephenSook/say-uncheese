@@ -36,6 +36,11 @@ enum Words {
         static let F = "Not rebuilt"
         static let pending = "Pending"
         static let unverified = "Unverified"
+        static let S = "Already sent"
+        static let U = "Other items unchanged"
+        static let U_changed = "Other items changed"
+        static let U_unknown = "Other items unchecked"
+        static let D = "Released after take-back"
         static let plus = "+"
         static let equals = "="
     }
