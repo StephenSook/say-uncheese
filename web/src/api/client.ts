@@ -68,6 +68,12 @@ export class Api {
     return read(() => this.client.POST("/v1/workshops/{id}/grant", { ...this.access(), body: {} }));
   }
 
+  approve(request: string) {
+    return read(() => this.client.POST("/v1/workshops/{id}/approve", {
+      ...this.access(), body: { request },
+    }));
+  }
+
   takeBack() {
     return read(() => this.client.POST("/v1/workshops/{id}/takeback", { ...this.access(), body: {} }));
   }

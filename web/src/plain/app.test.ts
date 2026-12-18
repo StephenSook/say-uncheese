@@ -56,7 +56,7 @@ test("recover offline take-back without allowing a late POST to close the receip
   let finish!: () => void;
   const pending = new Promise<{}>(resolve => { finish = () => resolve({}); });
   vi.spyOn(Api.prototype, "takeBack").mockReturnValue(pending);
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ totals: { rebuilt: 1 } });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready", totals: { rebuilt: 1 } });
   const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) =>
     new ReadableStream({ start(c) {
       const rows = after ? [
@@ -74,6 +74,7 @@ test("recover offline take-back without allowing a late POST to close the receip
   root.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   vi.advanceTimersByTime(600);
   await vi.advanceTimersByTimeAsync(1);
+  expect(Api.prototype.takeBack).toHaveBeenCalledOnce();
   window.dispatchEvent(new Event("offline"));
   expect(root.textContent).not.toContain("Rebuilt");
   window.dispatchEvent(new Event("online"));

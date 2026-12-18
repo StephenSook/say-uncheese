@@ -18,6 +18,7 @@ export type State = {
   tiles: Tile[];
   ready: boolean;
   status?: string;
+  pending?: { request: string; helper: string }[];
 };
 
 export const initial: State = { screen: "draw", after: 0, tiles: [], ready: false };
@@ -43,7 +44,19 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     return { ...next, ready: true, status };
   }
 
-  const { card, helper, replaces } = data;
+  const { card, helper, replaces, request } = data;
+  if (name === "access.requested") {
+    const pending = state.pending ?? [];
+    if (typeof request === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(request) &&
+        typeof helper === "string" && !pending.some(p => p.request === request)) {
+      next.pending = [...pending, { request, helper }];
+    }
+    return next;
+  }
+  if (name === "grant.loaded") {
+    next.pending = state.pending?.filter(p => p.request !== request);
+    return next;
+  }
   if (Object.hasOwn(actions, name)) {
     const stamp = actions[name as keyof typeof actions];
     if (typeof helper !== "string") return next;
@@ -53,6 +66,7 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
   }
 
   if (typeof card !== "string" || !/^c[1-9]\d*$/.test(card)) return next;
+  if (name === "card.made") next.pending = state.pending?.filter(p => p.helper !== helper);
   const current = state.tiles.find(t => t.id === card);
   if (name === "card.rebuilt" || name === "card.not_rebuilt") {
     const rebuilt = name === "card.rebuilt";

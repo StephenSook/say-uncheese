@@ -42,3 +42,18 @@ test("map server and network failures to public errors", async () => {
   await expect(api.status()).rejects.toBeInstanceOf(ApiError);
   await expect(api.open()).rejects.toMatchObject({ status: 0, error: "network" });
 });
+
+test("approve only the request id in the current workshop", async () => {
+  const calls: Request[] = [];
+  const api = new Api(session, origin, async request => {
+    calls.push(request);
+    return Response.json({ approved: true });
+  });
+  expect(await api.approve("request_1")).toEqual({ approved: true });
+  const req = calls[0]!;
+  expect(req.method).toBe("POST");
+  expect(req.url).toBe(origin + "/v1/workshops/" + session.workshop_id + "/approve");
+  expect(req.headers.get("Authorization") === "Bearer " + session.token).toBe(true);
+  expect(req.headers.get("Content-Type")).toBe("application/json");
+  expect(await req.json()).toEqual({ request: "request_1" });
+});

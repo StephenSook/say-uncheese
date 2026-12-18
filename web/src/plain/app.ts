@@ -1,5 +1,6 @@
 import { Api, ApiError, type Workshop } from "../api/client";
 import { follow } from "../api/events";
+import { approvals } from "./approval";
 import { wall } from "./cards";
 import { drawing } from "./draw";
 import { advance, initial, receive, type State } from "./flow";
@@ -51,11 +52,24 @@ export function mount(root: HTMLElement) {
   }
 
   const cards = wall();
+  const prompts = approvals(api, request => {
+    if (page.signal.aborted) return;
+    alert.textContent = "";
+    state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
+    showCards();
+  }, fail);
   const actions = document.createElement("div");
   const back = hold(async () => {
     back.button.disabled = true;
     alert.textContent = "";
     try {
+      const room = await api.receipt();
+      if (page.signal.aborted || state.screen !== "cards") return;
+      if (room.state !== "ready" && room.state !== "failed") {
+        alert.textContent = "The helpers are still working. Try again shortly.";
+        back.button.disabled = false;
+        return;
+      }
       await api.takeBack();
       if (state.screen !== "cards" || page.signal.aborted) return;
       state = advance(state, "takeback");
@@ -93,9 +107,10 @@ export function mount(root: HTMLElement) {
     if (!panel.contains(cards.list)) {
       title.textContent = "Your cards";
       title.focus();
-      panel.replaceChildren(cards.list, actions);
+      panel.replaceChildren(prompts.list, cards.list, actions);
     }
     cards.show(state.tiles);
+    prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     if (state.ready) {
       back.cancel();
       actions.replaceChildren(open);
@@ -116,10 +131,9 @@ export function mount(root: HTMLElement) {
     void follow(api, {
       after: state.after, signal,
       onEvent(event) {
-        if (state.screen === "upload" && event.name === "grant.loaded") state = advance(state, "grant");
+        if (state.screen === "upload") state = advance(state, "grant");
         state = receive(state, event);
-        if (state.screen !== "upload") showCards();
-        else save();
+        showCards();
       },
     }).catch(error => { if (!signal.aborted) fail(error); });
   }
