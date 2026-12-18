@@ -293,6 +293,7 @@ class CardResult:
     picture_allow_lines: int
     origin: dict
     errors: list[str] = field(default_factory=list)
+    card_bytes: bytes | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -361,26 +362,28 @@ class HelperRunner:
                 return logs, {"waited": wait, "reads": reads, "allow_lines": len(allows)}
             time.sleep(self.log_poll)
 
-    def _ledger_digest(self, version: int, card: dict, errors: list[str]) -> bool:
-        data = Path(card["path"]).read_bytes()
-        if sha256(data).hexdigest() != card["card_sha256"]:
-            errors.append("intake card bytes do not match the intake digest")
-            return False
-        self.ledger.render(version, lambda _inputs: data)
-        return self.ledger.version_digest(version) == card["card_sha256"]
-
-    def make_card(self, job: CardJob, *, stamp: str | None = None) -> CardResult:
+    def make_card(
+        self,
+        job: CardJob,
+        *,
+        stamp: str | None = None,
+        version: int | None = None,
+        render: bool = True,
+        decide: Callable[[Any], Decision] | None = None,
+    ) -> CardResult:
+        """Supply version and disable render when the caller owns both ledger writes."""
         attempt = Attempt(self.evidence_root, job.job_id, stamp)
         attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
         sandbox, node, warm_turn = self.warm(job.session_key, attempt)
-        version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
+        if version is None:
+            version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
         self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
         watcher = ApprovalWatcher(
             self.approver,
             sandbox,
             job.picture_path,
             attempt.path / "approvals.jsonl",
-            decide=self.decide,
+            decide=self.decide if decide is None else decide,
             interval=self.approve_interval,
         )
         watcher.start()
@@ -406,6 +409,7 @@ class HelperRunner:
 
         card = cards[-1] if cards else None
         matches = False
+        card_bytes = None
         if card is None:
             errors.append("the intake holds no card for this job")
         elif card.get("photo_sha256") is None:
@@ -413,7 +417,14 @@ class HelperRunner:
         elif card["photo_sha256"] != job.asset_sha256:
             errors.append("the card holds a different picture than this job's")
         else:
-            matches = self._ledger_digest(version, card, errors)
+            data = Path(card["path"]).read_bytes()
+            if sha256(data).hexdigest() != card["card_sha256"]:
+                errors.append("intake card bytes do not match the intake digest")
+            elif render:
+                self.ledger.render(version, lambda _inputs: data)
+                matches = self.ledger.version_digest(version) == card["card_sha256"]
+            else:
+                card_bytes = data
 
         result = CardResult(
             job_id=job.job_id,
@@ -431,7 +442,10 @@ class HelperRunner:
             origin=origin,
             errors=errors,
         )
-        attempt.save("summary.json", asdict(result))
+        summary = asdict(result)
+        del summary["card_bytes"]
+        attempt.save("summary.json", summary)
+        result.card_bytes = card_bytes
         return result
 
 
