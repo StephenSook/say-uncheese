@@ -81,8 +81,8 @@ def checked_host(endpoint):
     if any(c in host for c in "[]{}\\%:/") or not host or host.endswith("."):
         raise CannotInspect("use a host without a port or scheme")
     for path in (endpoint.path, *(item.allow.path for item in endpoint.rules)):
-        if any(c in path for c in "[]{}\\%") or "//" in path or ".." in path.split("/"):
-            raise CannotInspect("use literal paths or star globs without %, // or .. segments")
+        if any(c in path for c in "[]{}\\%") or "//" in path or {".", ".."} & set(path.split("/")):
+            raise CannotInspect("use literal paths or star globs without %, // or dot segments")
     return host
 
 

@@ -14,7 +14,9 @@ def withdrawal(state):
     return ledger.change(state, "withdraw", "test", rule=BLOCK)["id"]
 
 
-@pytest.mark.parametrize("pattern", ["/a%2Fb", "/a/../b", "/a//b", "/a\\b"])
+@pytest.mark.parametrize(
+    "pattern", ["/a%2Fb", "/a/../b", "/a//b", "/a\\b", "/a/./b", "/a/b/.", "/./a"]
+)
 @pytest.mark.parametrize("layer", ["endpoint", "allow"])
 def test_ambiguous_paths_refused_before_disjoint_host(client, withdrawal, pattern, layer):
     rule = network(host="other.example")
