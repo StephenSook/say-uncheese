@@ -292,6 +292,21 @@ def queue(case, template="globe-v1"):
     return CardRequest(version, HELPER, template, ASSET, DIGEST)
 
 
+def test_initial_counter_error_has_a_private_summary(stack, monkeypatch):
+    from services.broker.origin import OriginError
+
+    env = stack.env
+    env.boot()
+    try:
+        monkeypatch.setattr(OriginAdmin, "counters", Mock(side_effect=OriginError("no reply")))
+        outcome = env.make_card(queue(stack), lambda _: pytest.fail("unexpected approval"))
+        assert outcome.error == "card_failed"
+        summary = json.loads((Path(outcome.attempt) / "summary.json").read_bytes())
+        assert summary["errors"] == ["OriginError: no reply"]
+    finally:
+        env.teardown()
+
+
 @pytest.mark.parametrize("failure", ["timeout", "exec"])
 def test_failed_card_keeps_attempt_and_evidence(stack, failure):
     env = stack.env

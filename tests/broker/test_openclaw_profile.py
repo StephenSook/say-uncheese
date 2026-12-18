@@ -624,3 +624,16 @@ def test_other_turn_failures_are_never_replayed(tmp_path, monkeypatch, code, sta
     assert prof.agent_turn("agent:main:a", "job").returncode == code
     assert not waits
     assert (tmp_path / "calls").read_text().splitlines() == ["call"]
+
+
+@pytest.mark.parametrize("command", ["list", "explain"])
+def test_sandbox_failure_keeps_stderr_tail(tmp_path, monkeypatch, command):
+    prof = make_profile(tmp_path)
+    out = subprocess.CompletedProcess([], 1, "", "prefix" + "e" * 400)
+    monkeypatch.setattr(prof, "run", lambda *a, **k: out)
+    with pytest.raises(op.ProfileError) as caught:
+        if command == "explain":
+            prof.explain("agent:main:a")
+        else:
+            prof.sandboxes()
+    assert str(caught.value) == f"sandbox {command} failed (exit 1): " + "e" * 400

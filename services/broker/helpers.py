@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -30,7 +31,10 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from services.broker.gateway import GatewayError
 from services.broker.grants import PICTURE_PATH, Approved, Refused
+from services.broker.openclaw_profile import ProfileError
+from services.broker.origin import OriginError
 from services.renderer_py.render import CARDS
 
 JOB = re.compile(r"[a-z0-9][a-z0-9-]{2,62}")
@@ -45,6 +49,19 @@ WARM_MESSAGE = "Use exec to run `uname -n`. Reply with only its output."
 
 class RunError(RuntimeError):
     pass
+
+
+def _failure(exc: Exception) -> str:
+    """Private attempt evidence. This text is never shown to a visitor."""
+    name = type(exc).__name__
+    if isinstance(exc, (ProfileError, RunError, GatewayError, OriginError)):
+        return f"{name}: {exc}"
+    if isinstance(exc, subprocess.CalledProcessError):
+        text = exc.stderr or ""
+        if isinstance(text, bytes):
+            text = text.decode(errors="replace")
+        return f"{name}: exit {exc.returncode}: {text.strip()[-400:]}"
+    return name
 
 
 def _stamp() -> str:
@@ -293,6 +310,7 @@ class CardResult:
     picture_allow_lines: int
     origin: dict
     errors: list[str] = field(default_factory=list)
+    requests_before: int = 0
 
 
 @dataclass
@@ -324,13 +342,18 @@ class HelperRunner:
     def nodename(self, sandbox: str) -> str:
         out = self.gateway.exec(sandbox, "uname", "-n")
         name = (out.stdout or "").strip()
-        if out.returncode != 0 or not NODENAME.fullmatch(name):
+        if out.returncode:
+            raise RunError(f"nodename failed (exit {out.returncode}): {out.stderr.strip()[-400:]}")
+        if not NODENAME.fullmatch(name):
             raise RunError(f"could not read the nodename of {sandbox}")
         return name
 
     def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str, dict]:
-        turn = turn_record(self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout))
+        out = self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout)
+        turn = turn_record(out)
         attempt.save("turn-warm.json", turn)
+        if out.returncode:
+            raise ProfileError.from_cli("warm agent", out)
         sandbox = self.sandbox_of(session_key)
         if sandbox not in self.gateway.sandboxes:
             self.gateway.sandboxes.append(sandbox)
@@ -381,13 +404,17 @@ class HelperRunner:
         warm_turn = {}
         turn = {}
         watcher = None
-        binding = prepared
+        binding = None
+        before = 0
         errors = []
         try:
             if prepared is None:
                 sandbox, node, warm_turn = self.warm(job.session_key, attempt)
                 version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
                 binding = version, sandbox, node
+            else:
+                before = origin_requests(self.counters(job.asset_id), [job.helper_id])
+                binding = prepared
             version, sandbox, node = binding
             if prepared is not None and (
                 self.sandbox_of(job.session_key) != sandbox
@@ -414,8 +441,10 @@ class HelperRunner:
                 watcher.stop()
             turn = turn_record(out)
             attempt.save("turn-card.json", turn)
+            if out.returncode:
+                errors.append(_failure(ProfileError.from_cli("agent", out)))
         except Exception as exc:
-            errors.append(type(exc).__name__)
+            errors.append(_failure(exc))
             raise
         finally:
             attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
@@ -426,9 +455,10 @@ class HelperRunner:
                     result = self._finish_card(
                         attempt, job, binding, turn, watcher, errors, render=prepared is None
                     )
+                    result.requests_before = before
                     summary = asdict(result)
             except Exception as exc:
-                errors.append(type(exc).__name__)
+                errors.append(_failure(exc))
                 if turn:
                     raise
             finally:

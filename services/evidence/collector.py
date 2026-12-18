@@ -1089,7 +1089,10 @@ def _snapshot(source, obj):
         }
         return _record("origin", "snapshot", source, counters=counters)
     if source == "summary.json":
-        event, keys = "ledger", "job_id ledger_version ledger_digest_matches card_sha256 sandbox"
+        event, keys = (
+            "ledger",
+            "job_id ledger_version ledger_digest_matches card_sha256 sandbox errors",
+        )
     elif source == "log-settle.json":
         event, keys = "log_settle", "waited reads allow_lines"
     else:

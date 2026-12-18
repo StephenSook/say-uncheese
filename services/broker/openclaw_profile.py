@@ -154,7 +154,19 @@ PLACEHOLDERS = ("MODEL_ID", "OPENSHELL_WRAPPER", "GATEWAY_NAME", "SANDBOX_IMAGE"
 
 
 class ProfileError(RuntimeError):
-    pass
+    @classmethod
+    def from_cli(cls, command, out):
+        message = f"{command} failed (exit {out.returncode})"
+        detail = out.stderr.strip()[-400:]
+        if not detail:
+            try:
+                data = json.loads(out.stdout)
+            except ValueError:
+                data = None
+            match data:
+                case {"ok": False, "error": {"type": "cli_error", "message": str(reason)}}:
+                    detail = reason[-400:]
+        return cls(f"{message}: {detail}" if detail else message)
 
 
 @dataclass(frozen=True)
@@ -469,7 +481,7 @@ class HelperProfile:
     def explain(self, session_key: str) -> dict:
         out = self.run("sandbox", "explain", "--session", session_key, "--json", timeout=120)
         if out.returncode != 0:
-            raise ProfileError(f"sandbox explain failed (exit {out.returncode})")
+            raise ProfileError.from_cli("sandbox explain", out)
         return json.loads(out.stdout)
 
     def sandboxes(self) -> dict[str, list[str]]:
@@ -481,7 +493,7 @@ class HelperProfile:
         """
         out = self.run("sandbox", "list", "--json", timeout=120)
         if out.returncode != 0:
-            raise ProfileError(f"sandbox list failed (exit {out.returncode})")
+            raise ProfileError.from_cli("sandbox list", out)
         found: dict[str, list[str]] = {}
         for c in json.loads(out.stdout).get("containers", []):
             if c.get("backendId") != "openshell":

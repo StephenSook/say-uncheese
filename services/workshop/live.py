@@ -233,13 +233,11 @@ class LiveEnvironment:
                     self.profiles[helper].build()
                     runner = self._runner(helper, ledger, None)
                     attempt = Attempt(runner.evidence_root, helper)
-                    box, node, turn = runner.warm(f"agent:main:{helper}", attempt)
+                    box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
                         raise GatewayError("Warm sessions share a sandbox.")
                     self.bindings[helper] = (box, node)
                     self.versions[helper] = []
-                    if turn["returncode"]:
-                        raise GatewayError("Warm turn failed.")
         except Exception as exc:
             if self.bindings:
                 raise PartialBoot(list(self.bindings)) from exc
@@ -276,12 +274,11 @@ class LiveEnvironment:
         attempt = self.root / "attempts" / f"{stamp}-{card.job_id}"
         self.attempts[job.helper] = attempt
         try:
-            before = origin_requests(self.admin.counters(job.origin_id), [job.helper])
             with closing(Ledger(self.path)) as ledger:
                 result = self._runner(job.helper, ledger, decide).make_card(
                     card, stamp=stamp, prepared=(job.version, *self.bindings[job.helper])
                 )
-            fetched = origin_requests(result.origin, [job.helper]) > before
+            fetched = origin_requests(result.origin, [job.helper]) > result.requests_before
             if fetched and result.picture_allow_lines and not result.errors:
                 data = Path(result.cards[-1]["path"]).read_bytes()
                 if sha256(data).hexdigest() == result.card_sha256:
