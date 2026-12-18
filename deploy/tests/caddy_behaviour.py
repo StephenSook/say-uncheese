@@ -1,4 +1,4 @@
-"""Exercise the deployed routes with a real proxy and a recording upstream."""
+"""Exercise the deployed routes with a real proxy and recording upstreams."""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 import time
 import tomllib
+from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -20,22 +21,32 @@ from urllib.request import urlopen
 DEPLOY = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
 SITES = {"example.test": 18080, "pictures.example.test": 18090, "backgrounds.example.test": 18092}
-ALLOWED = [("GET", "/p/x"), ("HEAD", "/p/x"), ("GET", "/health"), ("GET", "/version")]
+ALLOWED = [("GET", "/health"), ("GET", "/version")]
 DENIED = [
     ("HEAD", "/version"),
     ("POST", "/version"),
     ("GET", "/VERSION"),
     ("GET", "/admin/a/counters"),
-    ("GET", "/p/../admin/a/counters"),
-    ("GET", "/p/%2e%2e/admin/a/counters"),
-    ("GET", "/p%2Fx"),
     ("GET", "//admin/a/counters"),
     ("GET", "/HEALTH"),
-    ("GET", "/P/x"),
-    ("POST", "/p/x"),
-    ("PUT", "/p/x"),
-    ("DELETE", "/p/x"),
 ]
+
+
+def cases(prefix, other):
+    asset = f"/{prefix}/x"
+    allowed = [("GET", asset), ("HEAD", asset), *ALLOWED]
+    denied = [
+        *DENIED,
+        ("GET", f"/{other}/x"),
+        ("GET", f"/{prefix}/../admin/a/counters"),
+        ("GET", f"/{prefix}/%2e%2e/admin/a/counters"),
+        ("GET", f"/{prefix}%2Fx"),
+        ("GET", f"/{prefix.upper()}/x"),
+        ("POST", asset),
+        ("PUT", asset),
+        ("DELETE", asset),
+    ]
+    return allowed, denied
 
 
 def verify(archive, digest):
@@ -108,14 +119,14 @@ class Recorder(BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = record
 
 
-def check_response(case, status, hits):
-    expected = (200, [case]) if case in ALLOWED else (404, [])
+def check_response(case, status, hits, allowed=ALLOWED):
+    expected = (200, [case]) if case in allowed else (404, [])
     if (status, hits) != expected:
         raise AssertionError(f"{case} expected {expected}, got {(status, hits)}")
 
 
-def request(case):
-    client = HTTPConnection(LOOPBACK, SITES["pictures.example.test"], timeout=5)
+def request(site, case):
+    client = HTTPConnection(LOOPBACK, SITES[site], timeout=5)
     try:
         client.request(*case)
         with client.getresponse() as response:
@@ -125,28 +136,47 @@ def request(case):
         client.close()
 
 
-def exercise(process, hits):
-    for case in ALLOWED + DENIED:
+def exercise(process, site, prefix, other, hits, unexpected):
+    allowed, denied = cases(prefix, other)
+    for case in allowed + denied:
         before = len(hits)
+        other_before = len(unexpected)
         for _ in range(50):
             if process.poll() is not None:
                 raise RuntimeError("Caddy stopped before the test finished")
             try:
-                status = request(case)
+                status = request(site, case)
                 break
             except ConnectionRefusedError:
                 time.sleep(0.1)
         else:
             raise TimeoutError("Caddy did not start")
-        check_response(case, status, hits[before:])
-    if hits != ALLOWED:
-        raise AssertionError(f"Unexpected upstream requests: {hits}")
-    print(f"Caddy passed {len(ALLOWED)} allowed and {len(DENIED)} denied requests")
+        if len(unexpected) != other_before:
+            raise AssertionError(f"{site} {case} reached the wrong upstream")
+        check_response(case, status, hits[before:], allowed)
+    if hits != allowed:
+        raise AssertionError(f"Unexpected upstream requests for {site}: {hits}")
+    print(f"{site} passed {len(allowed)} allowed and {len(denied)} denied requests")
+
+
+@contextmanager
+def recording(port):
+    with HTTPServer((LOOPBACK, port), Recorder) as stub:
+        stub.hits = []
+        thread = Thread(target=stub.serve_forever)
+        thread.start()
+        try:
+            yield stub.hits
+        finally:
+            stub.shutdown()
+            thread.join()
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--installed", action="store_true", help="Test the VM's own Caddy")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--installed", action="store_true", help="Test the VM's own Caddy")
+    mode.add_argument("--install-to", type=Path, metavar="DIR", help="Install Caddy and exit")
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
         work = Path(directory)
@@ -154,21 +184,22 @@ def main():
             binary = "caddy"
         else:
             binary = download(work, **tomllib.loads((DEPLOY / "caddy.lock").read_text()))
+            if args.install_to:
+                args.install_to.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(binary, args.install_to / "caddy")
+                return
         os.environ.update(XDG_CONFIG_HOME=directory, XDG_DATA_HOME=directory)
         config = configure(binary, work)
-        with HTTPServer((LOOPBACK, 8090), Recorder) as stub:
-            stub.hits = []
-            thread = Thread(target=stub.serve_forever)
-            thread.start()
+        with (
+            recording(8090) as pictures,
+            recording(8092) as backgrounds,
+            subprocess.Popen([binary, "run", "--config", config]) as process,
+        ):
             try:
-                with subprocess.Popen([binary, "run", "--config", config]) as process:
-                    try:
-                        exercise(process, stub.hits)
-                    finally:
-                        process.terminate()
+                exercise(process, "pictures.example.test", "p", "b", pictures, backgrounds)
+                exercise(process, "backgrounds.example.test", "b", "p", backgrounds, pictures)
             finally:
-                stub.shutdown()
-                thread.join()
+                process.terminate()
 
 
 if __name__ == "__main__":

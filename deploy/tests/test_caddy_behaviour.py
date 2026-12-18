@@ -2,8 +2,10 @@
 
 import hashlib
 import io
+import sys
 import tarfile
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -63,6 +65,67 @@ def test_pinned_download(tmp_path, monkeypatch):
         ]
         * 2
     )
+    target = tmp_path / "bin"
+    monkeypatch.setattr(sys, "argv", ["check", "--install-to", str(target)])
+    monkeypatch.setattr(check, "DEPLOY", tmp_path)
+    lock = tmp_path / "caddy.lock"
+    lock.write_text(f'version = "1.2.3"\nsha256 = "{digest}"\n')
+    check.main()
+    assert (target / "caddy").read_bytes() == b"fixture"
+    assert (target / "caddy").stat().st_mode & 0o100
+    lock.write_text('version = "1.2.3"\nsha256 = "' + "0" * 64 + '"\n')
+    with pytest.raises(ValueError, match="SHA-256"):
+        check.main()
+    assert (target / "caddy").read_bytes() == b"fixture"
+
+
+@pytest.mark.parametrize("misroute", [False, True])
+def test_both_origins(monkeypatch, misroute):
+    from deploy.tests import caddy_behaviour as check
+
+    stubs = {}
+    requests = {18090: [], 18092: []}
+
+    def server(address, handler):
+        stub = MagicMock()
+        stubs[address[1]] = stub.__enter__.return_value
+        return stub
+
+    def connect(host, port, timeout):
+        client = MagicMock()
+        prefix, upstream = {18090: ("p", 8090), 18092: ("b", 8092)}[port]
+
+        def send(method, path):
+            requests[port].append((method, path))
+            allowed = (method == "GET" and path in ("/health", "/version")) or (
+                method in ("GET", "HEAD") and path == f"/{prefix}/x"
+            )
+            if allowed:
+                stubs[8090 if misroute else upstream].hits.append((method, path))
+            client.getresponse.return_value.__enter__.return_value.status = 200 if allowed else 404
+
+        client.request.side_effect = send
+        return client
+
+    monkeypatch.setattr(sys, "argv", ["check", "--installed"])
+    monkeypatch.setattr(check, "HTTPServer", server)
+    monkeypatch.setattr(check, "HTTPConnection", connect)
+    monkeypatch.setattr(check, "configure", lambda *args: "config")
+    process = MagicMock()
+    process.return_value.__enter__.return_value.poll.return_value = None
+    monkeypatch.setattr(check.subprocess, "Popen", process)
+    monkeypatch.setattr(check.os, "environ", {})
+    if misroute:
+        with pytest.raises(AssertionError):
+            check.main()
+        return
+    check.main()
+    assert set(stubs) == {8090, 8092}
+    for port, prefix, other in [(18090, "p", "b"), (18092, "b", "p")]:
+        allowed, denied = check.cases(prefix, other)
+        assert requests[port] == allowed + denied
+        assert ("GET", f"/{prefix}/x") in allowed and ("GET", "/version") in allowed
+        assert ("DELETE", f"/{prefix}/x") in denied and ("POST", "/version") in denied
 
 
 def test_reject_false_positives():

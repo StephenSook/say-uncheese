@@ -1,6 +1,7 @@
-"""CI has no Caddy binary. Always check the full route list before optional adaptation."""
+"""Check the template and the routes Caddy builds from it."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -107,7 +108,44 @@ def test_provision_render(rendered, tmp_path):
         check=True,
     )
     assert (tmp_path / "Caddyfile").read_text() == rendered
+    check_if_available(rendered)
+
+
+def check_if_available(rendered):
     if shutil.which("caddy"):
+        check_adapted_routes(rendered)
+    elif os.environ.get("SAY_UNCHEESE_REQUIRE_CADDY") == "1":
+        pytest.fail("SAY_UNCHEESE_REQUIRE_CADDY=1 requires caddy on PATH")
+
+
+def test_required_caddy_missing(rendered, monkeypatch):
+    monkeypatch.setenv("SAY_UNCHEESE_REQUIRE_CADDY", "1")
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    with pytest.raises(pytest.fail.Exception, match="caddy"):
+        check_if_available(rendered)
+
+
+def test_adapted_version_routes(rendered, monkeypatch):
+    routes = []
+    for site, (prefix, port) in SITES.items():
+        host = {"host": [f"{site}.{HOST}"]}
+        proxy = {"handler": "reverse_proxy", "upstreams": [{"dial": f"127.0.0.1:{port}"}]}
+        for path in (f"/{prefix}/*", "/health", "/version"):
+            methods = ["GET", "HEAD"] if path.endswith("*") else ["GET"]
+            match = {**host, "method": methods, "path": [path]}
+            routes.append({"match": [match], "handle": [proxy]})
+        fallback = {"handler": "static_response", "status_code": 404}
+        routes.append({"match": [host], "handle": [fallback]})
+
+    def adapt(*args, **kwargs):
+        servers = {"local": {"routes": routes}}
+        output = json.dumps({"apps": {"http": {"servers": servers}}})
+        return subprocess.CompletedProcess(args, 0, output)
+
+    monkeypatch.setattr(subprocess, "run", adapt)
+    check_adapted_routes(rendered)
+    routes.pop(-2)
+    with pytest.raises(AssertionError):
         check_adapted_routes(rendered)
 
 
@@ -133,5 +171,9 @@ def check_adapted_routes(rendered):
             elif handler["handler"] == "static_response":
                 assert set(match) == {"host"}
                 fallback.append(int(handler["status_code"]))
-        assert proxies == [(["GET", "HEAD"], [f"/{prefix}/*"]), (["GET"], ["/health"])]
+        assert proxies == [
+            (["GET", "HEAD"], [f"/{prefix}/*"]),
+            (["GET"], ["/health"]),
+            (["GET"], ["/version"]),
+        ]
         assert fallback == [404]
