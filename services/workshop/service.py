@@ -65,6 +65,7 @@ class _Workshop:
         self.changed = Condition()
         self.expired = False
         self.timer = None
+        self.torn_down = False
         self.origin_id = ""
         self.digest = ""
         self.helpers = []
@@ -342,7 +343,20 @@ class Workshops:
             if room.worker.is_alive():
                 _LOG.warning("Workshop worker still running. Retrying cleanup.")
                 return
-        room.env.teardown()
+        with room.changed:
+            room.released.clear()
+        if room.origin_id:
+            # A completed broker run normally removed the file already.
+            with self.origin.lock:
+                self.origin._path(room.origin_id).unlink(missing_ok=True)
+        if not room.torn_down:
+            room.env.teardown()
+            room.torn_down = True
+        if not room.completed:
+            if room.path.parent.exists():
+                shutil.rmtree(room.path.parent)
+            if room.origin_id:
+                _LOG.info("Removed workshop picture and ledger.")
         with self._lock:
             self._made += room.made
             self._completed += room.completed

@@ -602,3 +602,57 @@ def test_current_facts_on_page(service, env):
         for e in events
         if e["name"].startswith(("download.", "fetch.", "regrant.", "policy.", "takeback."))
     ] == [("policy.loaded", {"helper": helper}), ("download.not_cut", {"helper": helper})]
+
+
+@pytest.mark.parametrize(
+    "status", [None, "incomplete", "superseded", "complete", "already_taken_back"]
+)
+def test_eviction_storage(service, env, status, caplog):
+    caplog.set_level("INFO", logger="services.workshop.service")
+    env.picture = PNG
+    ready(service)
+    room = service._room("one")
+    picture = service.origin._path(room.origin_id)
+    assert picture.read_bytes() == PNG
+    with closing(Ledger(env.path)) as ledger:
+        assert ledger.db.execute("SELECT 1 FROM versions WHERE candidate=?", (PNG,)).fetchone()
+    if status:
+        env.status = status
+        service.take_back("one")
+    service.close()
+    assert not picture.exists()
+    if status in ("complete", "already_taken_back"):
+        assert env.path.is_file()
+        with closing(Ledger(env.path)) as ledger:
+            assert not ledger.db.execute(
+                "SELECT 1 FROM versions WHERE candidate IS NOT NULL"
+            ).fetchone()
+    else:
+        assert not env.path.parent.exists()
+        assert "Removed workshop picture and ledger" in caplog.text
+        assert room.origin_id not in caplog.text
+    assert not room.released
+
+
+def test_cleanup_retries_file_removal_once_teardown_succeeds(service, env, monkeypatch):
+    import shutil
+
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    folder = env.path.parent
+    remove = shutil.rmtree
+    failed = Event()
+
+    def interrupt(path, *args, **kwargs):
+        if path == folder and not failed.is_set():
+            failed.set()
+            raise OSError("busy")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", interrupt)
+    service.close()
+    assert failed.is_set()
+    wait_for_eviction(service, "one")
+    assert not folder.exists()
+    assert not service.origin._path(asset).exists()
+    assert env.calls.count(("teardown",)) == 1
