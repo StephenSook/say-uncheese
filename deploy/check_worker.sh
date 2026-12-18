@@ -55,8 +55,15 @@ docker_holders() {
 }
 check "only root and the gateway user hold the docker group" '[ -z "$(docker_holders)" ]'
 check "node 24.24.0" '[ "$("$PREFIX/node/bin/node" --version)" = "v24.24.0" ]'
-check "openclaw 2026.12.14" 'PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version | grep -q "2026.12.14"'
-check "openshell 0.1.12" '"$PREFIX/openshell/bin/openshell" --version | grep -q "0.1.12"'
+check_version() {
+  local tool="$1" expected="$2" output name version
+  output="$("$PREFIX/$tool/bin/$tool" --version)" || return 1
+  [ "$output" = "$expected" ] && return 0
+  read -r name version _ <<< "$output"
+  [ "$(tr '[:upper:]' '[:lower:]' <<< "$name")" = "$tool" ] && [ "$version" = "$expected" ]
+}
+check "openclaw 2026.12.14" 'PATH="$PREFIX/node/bin:$PATH" check_version openclaw 2026.12.14'
+check "openshell 0.1.12" 'check_version openshell 0.1.12'
 check "docker active" 'systemctl is-active --quiet docker'
 check "caddy active" 'systemctl is-active --quiet caddy'
 check "only 22 and 443 listening publicly" \
