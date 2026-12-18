@@ -1,0 +1,73 @@
+# Environment variables
+
+Use `scripts/env.example.sh` as a reference. Run scripts from the repo root.
+An empty entry has no fixed default. Supply required values before starting the service.
+Keep local secrets in the OS keychain and server secrets in the host's secret store.
+The proxy URLs can carry credentials. The lowercase versions must match the uppercase versions.
+The login shell supplies HOME and PATH. The example keeps both values.
+The gateway also checks the versioned OpenShell directory when the default is missing.
+The deployment scripts set their own installation prefix.
+
+| Name | Set by | Secret | Default |
+| --- | --- | --- | --- |
+| `BACKGROUND_ADMIN_TOKEN` | Origin operator | yes | empty |
+| `BACKGROUND_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
+| `BACKGROUND_DELAY` | Origin unit (seconds) | no | 0.5 |
+| `BACKGROUND_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `BODY` | Pull request job | no | empty |
+| `CARGO_HOME` | Developer | no | $HOME/.cargo |
+| `CI` | Actions runner (true on CI) | no | empty |
+| `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
+| `CONTENDER` | Deployment tests | no | empty |
+| `CORRUPT` | Deployment tests | no | empty |
+| `FAIL_TRANSFER` | Deployment tests | no | empty |
+| `FAKE_VM` | Deployment tests | no | empty |
+| `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_WORKSPACE` | Actions runner | no | empty |
+| `HOME` | Login shell | no | $HOME |
+| `HTTPS_PROXY` | Sandbox proxy | yes | empty |
+| `HTTP_PROXY` | Sandbox proxy | yes | empty |
+| `INSTANCE` | Deployment operator | no | su-worker |
+| `NO_PROXY` | Sandbox operator | no | empty |
+| `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
+| `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
+| `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
+| `PATH` | Login shell | no | $PATH |
+| `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
+| `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
+| `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
+| `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
+| `PROJECT` | Deployment operator | no | say-uncheese-2026 |
+| `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
+| `RUNNER_TEMP` | Actions runner | no | empty |
+| `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
+| `SAY_UNCHEESE_BACKGROUND_ADMIN` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_ASSET` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_FILE` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_DENY` | Developer | no | $HOME/.config/say-uncheese/deny-strings.txt |
+| `SAY_UNCHEESE_EVIDENCE_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
+| `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
+| `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
+| `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_ASSET_WITHHOLD` | Live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_FILE` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
+| `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
+| `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
+| `SMOKE_PORT` | Smoke test caller | no | 17690 |
+| `SU_RELEASE_DIR` | Deployment script | no | empty |
+| `TEST_MODEL_AUTH` | Unit tests | yes | empty |
+| `TEST_SESSION_KEY` | Unit tests | yes | empty |
+| `VM_HOST` | Deployment operator | no | empty |
+| `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |
+| `ZONE` | Deployment operator | no | us-east1-b |
+| `http_proxy` | Sandbox proxy | yes | empty |
+| `https_proxy` | Sandbox proxy | yes | empty |
+| `no_proxy` | Sandbox operator | no | empty |
