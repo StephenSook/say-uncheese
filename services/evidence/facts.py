@@ -1,0 +1,281 @@
+"""Decide take-back facts from one helper's saved attempt."""
+
+import re
+from dataclasses import dataclass
+
+from services.evidence.collector import CONFIG, HTTP, NETWORK
+
+
+@dataclass(frozen=True)
+class Fact:
+    status: str
+    evidence: dict
+
+
+_COUNTS = ("requests", "bytes_sent", "completed")
+_WRITES = ("UpdateConfig", "ApproveDraftChunk", "ApproveAllDraftChunks")
+
+
+def _valid(row):
+    return (
+        isinstance(row, dict)
+        and all(type(row.get(k)) is int and row[k] >= 0 for k in _COUNTS)
+        and row["requests"] >= row["completed"]
+        and row.get("closed_first") in ("none", "client", "server")
+        and (row["requests"] > row["completed"] or row["closed_first"] == "none")
+        and (row["requests"] > 0 or row["bytes_sent"] == 0)
+    )
+
+
+def _loads(records):
+    return [
+        r
+        for r in records
+        if r["layer"] == CONFIG and r["event"] == "LOADED" and r["origin"] == "sandbox"
+    ]
+
+
+def _hash_matches(row, digest):
+    if not isinstance(digest, str) or not digest.strip() or "unjoined_reason" in row:
+        return False
+    message = row.get("message")
+    tags = (
+        re.findall(r"\[(?:policy_)?hash:([^\s\]]+)\]", message) if isinstance(message, str) else []
+    )
+    if "policy_hash" in row:
+        tags.append(row["policy_hash"])
+    return bool(tags) and all(tag == digest for tag in tags)
+
+
+def _first(row):
+    return min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"]))
+
+
+def _last(row):
+    return max(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"]))
+
+
+def _picture(records, helper_id, host, loaded_hash, before, after):
+    """Keep both clocks of a mirrored event on the same side of a policy change."""
+    evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
+    if (
+        not helper_id
+        or not host
+        or any(
+            r["layer"] == "app" and r["event"] == "job" and r.get("helper_id") != helper_id
+            for r in records
+        )
+    ):
+        return evidence | {"reason": "missing or mismatched helper or host"}, []
+    loads = _loads(records)
+    hits = [r for r in loads if _hash_matches(r, loaded_hash)]
+    if len(hits) != 1:
+        return evidence | {
+            "reason": "missing or ambiguous policy hash",
+            "loaded_hash": loaded_hash,
+        }, []
+    load = evidence["load"] = hits[0]
+    if (
+        not _valid(before)
+        or not _valid(after)
+        or any(after[k] < before[k] for k in _COUNTS)
+        or before["closed_first"] not in ("none", after["closed_first"])
+    ):
+        return evidence | {"reason": "invalid origin counters"}, []
+    events = [
+        r
+        for r in records
+        if r["layer"] in (NETWORK, HTTP)
+        and r["origin"] == "sandbox"
+        and r.get("host") == host.lower()
+        and r.get("helper_id", helper_id) == helper_id
+        and _first(r) > _last(load)
+    ]
+    return evidence, events
+
+
+def _stale(row):
+    message = row.get("message")
+    return (
+        row["layer"] == NETWORK
+        and isinstance(message, str)
+        and "policy generation is stale" in message
+    )
+
+
+def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
+    """Require a policy closure and a short transfer at the origin."""
+    evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
+    if "reason" in evidence:
+        return Fact("not_cut", evidence)
+    evidence["size"] = size
+    load = evidence["load"]
+    end = min(
+        (_first(r) for r in _loads(records) if r is not load and _last(r) >= _first(load)),
+        default=float("inf"),
+    )
+    deny = next((r for r in events if _last(r) < end and r["event"] == "deny" and _stale(r)), None)
+    if deny:
+        evidence["deny"] = deny
+    if (
+        type(size) is not int
+        or size <= 0
+        or before["requests"] != after["requests"]
+        or any(
+            not r["completed"] * size <= r["bytes_sent"] <= r["requests"] * size
+            for r in (before, after)
+        )
+    ):
+        reason = "inconsistent size or counters"
+    elif before["requests"] == before["completed"]:
+        if not deny and before == after:
+            return Fact("none_open", evidence)
+        reason = "closure conflicts with idle counters"
+    elif not deny or "unjoined_reason" in deny:
+        reason = "no clear stale generation denial under this policy"
+    elif before["closed_first"] != "none":
+        reason = "origin already recorded an earlier closure"
+    elif (
+        after["closed_first"] == "client"
+        and after["completed"] == before["completed"]
+        and after["bytes_sent"] < after["requests"] * size
+    ):
+        return Fact("cut", evidence)
+    else:
+        reason = "no new short client closure"
+    return Fact("not_cut", evidence | {"reason": reason})
+
+
+def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact:
+    """A stale tunnel closure describes the old request, not a new fetch."""
+    evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
+    evidence["path"] = path
+    if "reason" in evidence:
+        return Fact("could_not_check", evidence)
+    for row in events:
+        if row.get("path", path) != path or _stale(row):
+            continue
+        if row["event"] == "allow":
+            return Fact(
+                "not_denied", evidence | {"allow": row, "reason": "OpenShell allowed access"}
+            )
+        if row["event"] == "deny" and "unjoined_reason" not in row:
+            evidence["deny"] = row
+    if after["requests"] > before["requests"]:
+        return Fact("not_denied", evidence | {"reason": "origin requests increased"})
+    if "deny" in evidence:
+        return Fact("denied", evidence)
+    return Fact("could_not_check", evidence | {"reason": "no matching fetch after load"})
+
+
+def _refusal(records, guard):
+    if not (
+        guard.get("joined") is True
+        and guard.get("gateway_status") == "Failure"
+        and guard.get("request_id")
+        and guard.get("gateway_ocsf_source")
+    ):
+        return None
+    return next(
+        (
+            r
+            for r in records
+            if r["layer"] == "gateway"
+            and r["event"] == "request"
+            and r["source"] == guard["gateway_ocsf_source"]
+            and r["request_id"] == guard["request_id"]
+            and r["time_ms"] >= guard["time_ms"]
+            and r["status"] == "Failure"
+            and r.get("operation") == guard["method"]
+            and r.get("status_detail") == "rejected:permission_denied"
+        ),
+        None,
+    )
+
+
+def _allowed(records, job, evidence):
+    """The job gives the path. An earlier GET identifies its picture host."""
+    guard = evidence["guard"]
+    if guard.get("gateway_status", "Success") != "Success":
+        return Fact("could_not_check", evidence | {"reason": "gateway did not apply the write"})
+    if not job:
+        return Fact("could_not_check", evidence | {"reason": "missing picture job"})
+    loads = [r for r in _loads(records) if _first(r) > guard["time_ms"]]
+    if not loads:
+        return Fact("could_not_check", evidence | {"reason": "no load after guard allow"})
+    load = evidence["load"] = loads[0]
+    gets = [
+        r
+        for r in records
+        if r["layer"] == HTTP
+        and r["origin"] == "sandbox"
+        and r["event"] == "allow"
+        and r["method"] == "GET"
+        and r["path"] == job["picture_path"]
+        and r["host"]
+        and "unjoined_reason" not in r
+    ]
+    earlier = {r["host"]: r for r in gets if _last(r) < guard["time_ms"]}
+    if len(earlier) == 1 and len(loads) == 1 and "unjoined_reason" not in load:
+        for row in gets:
+            if _first(row) > _last(load) and row["host"] in earlier:
+                evidence.update(job=job, previous=earlier[row["host"]], allow=row)
+                return Fact("allowed", evidence)
+    return Fact("could_not_check", evidence | {"reason": "load does not prove a picture grant"})
+
+
+def _bound(row, job, sandbox):
+    if row["sandbox"] != sandbox:
+        return False
+    if row["event"] == "ledger":
+        return job is not None and row.get("job_id") == job["job_id"]
+    return not job or row.get("picture_path") == job["picture_path"]
+
+
+def regrant(records, *, sandbox, since_ms) -> Fact:
+    """Decisions without a sandbox need the broker's own binding for this attempt."""
+    job = next((r for r in records if r["layer"] == "app" and r["event"] == "job"), None)
+    evidence = {"sandbox": sandbox, "since_ms": since_ms}
+    attempts = [
+        r
+        for r in records
+        if r["layer"] == "guard"
+        and r["event"] in ("allow", "deny")
+        and r.get("method") in _WRITES
+        and r["time_ms"] > since_ms
+        and r.get("sandbox", sandbox) == sandbox
+    ]
+    if not sandbox or not attempts:
+        return Fact("could_not_check", evidence | {"reason": "no policy write for this sandbox"})
+    if any("sandbox" not in r for r in attempts):
+        bindings = [
+            r
+            for r in records
+            if "sandbox" in r
+            and (r["layer"], r["event"]) in (("approver", "start"), ("app", "ledger"))
+        ]
+        evidence.update(bindings=bindings, sandbox_missing=True, reason="guard omitted sandbox")
+        if not bindings or not all(_bound(r, job, sandbox) for r in bindings):
+            return Fact("could_not_check", evidence | {"attempts": attempts})
+    # An allow cannot be erased by a separate refused write.
+    for guard in attempts:
+        if guard["event"] == "allow":
+            return _allowed(records, job, evidence | {"guard": guard})
+    for guard in attempts:
+        if request := _refusal(records, guard):
+            return Fact("refused", evidence | {"guard": guard, "gateway": request})
+    return Fact(
+        "could_not_check",
+        evidence | {"attempts": attempts, "reason": "missing joined gateway refusal for sandbox"},
+    )
+
+
+def rebuild(states: dict[int, str]) -> Fact:
+    """A card that was already sent cannot be rebuilt."""
+    sent = sorted(version for version, state in states.items() if state == "already sent")
+    evidence = {"states": dict(states), "already_sent": sent}
+    if not states:
+        return Fact("not_rebuilt", evidence | {"reason": "no cards"})
+    if any(s not in ("rebuilt", "already sent") for s in states.values()):
+        return Fact("not_rebuilt", evidence | {"reason": "unsent card not rebuilt"})
+    return Fact("rebuilt", evidence)
