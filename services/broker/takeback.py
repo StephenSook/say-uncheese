@@ -165,6 +165,8 @@ class Quarantine(Protocol):
         record: Callable[..., Any],
     ) -> str: ...
 
+    def final_check(self, sandbox: str, rules: list[dict], revision: int) -> str | None: ...
+
 
 class Facts(Protocol):
     def cut(self, helper: HelperBinding) -> Observation: ...
@@ -689,11 +691,27 @@ class TakeBack:
         problems = order_problems(attempt, [b.helper_id for b in binds], finished=False)
         if problems:
             raise OrderError("; ".join(problems))
+        unsettled: list[tuple[str, str]] = []
         with self.ledger.holding_writes():
             state = self._rules_now(rules)
             if state != "same":
                 return state
-            self.picture.purge(origin_id)
+            # No grant, take-back or restore can land while the slot is held, and the
+            # guard cannot decide a write either, so these readbacks hold until the purge.
+            for b in binds:
+                reason = self.quarantine.final_check(b.sandbox, rules, self.revision)
+                if reason:
+                    unsettled.append((b.helper_id, reason))
+            if not unsettled:
+                self.picture.purge(origin_id)
+        for helper_id, reason in unsettled:
+            self._event(
+                "quarantine.could_not_settle",
+                helper=helper_id,
+                reason=f"before the purge: {reason}",
+            )
+        if unsettled:
+            return "not_settled"
         self._event("picture.purged", origin_id=origin_id)
         return "purged"
 
@@ -714,7 +732,7 @@ class TakeBack:
         if "changed" in (outcome, after):
             self._event("takeback.rules_changed")
             return "incomplete", names
-        complete = settled and all(n in CONFIRMED and backed for n, backed in facts)
+        complete = outcome == "purged" and all(n in CONFIRMED and backed for n, backed in facts)
         return ("complete" if complete else "incomplete"), names
 
     # -- the whole take-back -----------------------------------------------------------

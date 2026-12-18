@@ -103,9 +103,15 @@ class FakeFacts:
 class FakeQuarantine:
     """Settles every helper at once, unless told which sandboxes cannot settle."""
 
-    def __init__(self, stuck=()):
+    def __init__(self, stuck=(), late=None):
         self.stuck = set(stuck)
+        self.late = dict(late or {})  # sandbox -> reason the final check returns
         self.calls = []
+        self.final = []
+
+    def final_check(self, sandbox, rules, revision):
+        self.final.append(sandbox)
+        return self.late.get(sandbox)
 
     def settle(self, sandbox, policy_path, rules, revision, record):
         self.calls.append(sandbox)
@@ -1422,3 +1428,40 @@ def test_a_settle_before_any_load_does_not_count():
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
     assert "picture.purged came before every helper's quarantine settled" in problems
+
+
+def test_a_helper_that_changes_after_settling_holds_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    quarantine = FakeQuarantine(late={"sb-1": "the grant came back"})
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=quarantine)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert "picture.purged" not in names(report)
+    (row,) = [e for e in report.events if e["event"] == "quarantine.could_not_settle"]
+    assert (row["helper"], row["reason"]) == ("helper-1", "before the purge: the grant came back")
+
+
+def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    seen = []
+
+    class Watching(FakeQuarantine):
+        def final_check(self, sandbox, rules, revision):
+            import sqlite3
+
+            # A second connection cannot write while the slot is held.
+            with closing(Ledger(tmp_path / "work.sqlite")) as other:
+                other.db.execute("PRAGMA busy_timeout=100")
+                try:
+                    other.db.execute("BEGIN IMMEDIATE")
+                    seen.append((sandbox, "free"))
+                    other.db.rollback()
+                except sqlite3.OperationalError:
+                    seen.append((sandbox, "held"))
+            return super().final_check(sandbox, rules, revision)
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    assert seen == [("sb-0", "held"), ("sb-1", "held")]
+    assert ("origin.purge", ORIGIN) in log
