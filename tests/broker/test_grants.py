@@ -134,7 +134,7 @@ def test_approve_exact_review(approver, chunk, gateway, tmp_path):
     assert shown.review_token == chunk.review_token
     result = approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE)
     assert result == grants.Approved(policy_version=7)
-    assert gateway.GetDraftPolicy.call_count == 2
+    assert gateway.GetDraftPolicy.call_count == 3
     for call in gateway.GetDraftPolicy.call_args_list:
         assert call.args[0].sandbox == "helper"
         assert call.args[0].workspace_scope.workspace == "cards"
@@ -148,9 +148,25 @@ def test_approve_exact_review(approver, chunk, gateway, tmp_path):
     candidate = yaml.safe_load((tmp_path / "prover.candidate").read_text())
     boundary = yaml.safe_load((tmp_path / "prover.boundary").read_text())
     assert candidate == grants.policy_dict(chunk.candidate_effective_policy)
+    assert boundary == picture_boundary()
+
+
+def picture_boundary():
     expected = yaml.safe_load(BASE.read_text())
-    expected["network_policies"].update(candidate["network_policies"])
-    assert boundary == expected
+    expected["network_policies"]["picture"] = {
+        "name": "picture",
+        "endpoints": [
+            {
+                "host": HOST,
+                "port": 443,
+                "protocol": "rest",
+                "enforcement": "enforce",
+                "rules": [{"allow": {"method": "GET", "path": PICTURE}}],
+            }
+        ],
+        "binaries": [{"path": WORKER}],
+    }
+    return expected
 
 
 def refused(result, field):
@@ -161,7 +177,7 @@ def refused(result, field):
 
 def test_supervisor_proposal(approver, gateway, chunk):
     gateway.GetSandboxLogs.return_value.logs.extend(
-        [log(source="gateway"), log(PROPOSAL.replace(CHUNK_ID, "other")), log("GET " + PROPOSAL)]
+        [log(source="gateway"), log(PROPOSAL.replace(CHUNK_ID, "other"))]
     )
     (shown,) = approver.pending("helper")
     assert shown.refusal is None
@@ -185,6 +201,9 @@ def test_log_request(approver, gateway, chunk):
     [
         pytest.param([], id="missing"),
         pytest.param([log(), log()], id="duplicate"),
+        pytest.param([log(), log(f"GET /p/{CHUNK_ID}.jpg", target="http")], id="inside-path"),
+        pytest.param([log(), log("GET /p/x\n" + PROPOSAL)], id="newline"),
+        pytest.param([log(), log("GET " + PROPOSAL)], id="prefix"),
         pytest.param([log("GET /p/" + PROPOSAL)], id="embedded"),
         pytest.param([log(PROPOSAL + " extra")], id="suffix"),
         pytest.param([log(PROPOSAL.replace(CHUNK_ID, "other", 1))], id="first-id"),
@@ -210,6 +229,25 @@ def test_missing_created_time(approver, gateway, chunk):
     chunk.ClearField("created_time")
     check_blocked(approver, gateway, "provenance")
     gateway.GetSandboxLogs.assert_not_called()
+
+
+def test_pending_checks_each_proposal_once_per_batch(approver, gateway, chunk):
+    other = api.PolicyChunk()
+    other.CopyFrom(chunk)
+    other.id = "other"
+    other.created_time.seconds -= 30
+    gateway.GetDraftPolicy.side_effect = None
+    gateway.GetDraftPolicy.return_value = api.GetDraftPolicyResponse(chunks=[chunk, other])
+    first, second = approver.pending("helper")
+    assert first.refusal is None
+    refused(second.refusal, "provenance")
+    gateway.GetSandboxLogs.assert_called_once()
+    request = gateway.GetSandboxLogs.call_args.args[0]
+    assert request.since_time.seconds == other.created_time.seconds - 10
+    gateway.GetSandboxLogs.return_value.logs.append(log(PROPOSAL.replace(CHUNK_ID, other.id)))
+    first, second = approver.pending("helper")
+    assert first.refusal is None and second.refusal is None
+    assert gateway.GetSandboxLogs.call_count == 2
 
 
 def test_picture_path_required(approver, chunk):
@@ -362,6 +400,7 @@ def test_review_changed(approver, gateway, chunk, change):
                 first, second = approver.pending("helper")
                 refused(first.refusal, field)
                 refused(second.refusal, field)
+    gateway.GetSandboxLogs.reset_mock()
     refused(approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), field)
     gateway.GetSandboxLogs.assert_not_called()
     gateway.ApproveDraftChunk.assert_not_called()
@@ -408,6 +447,38 @@ def test_race_at_write(approver, gateway):
     gateway.ApproveDraftChunk.assert_called_once()
 
 
+@pytest.mark.parametrize("change", ["candidate", "application_error"])
+def test_draft_changes_during_proof(approver, gateway, chunk, tmp_path, change):
+    before = api.GetDraftPolicyResponse(chunks=[chunk])
+    after = api.GetDraftPolicyResponse(chunks=[chunk])
+    if change == "candidate":
+        after.chunks[0].candidate_effective_policy.version += 1
+    else:
+        after.chunks[0].application_error = "merge failed"
+    gateway.GetDraftPolicy.side_effect = [before, after]
+    result = approver.approve("helper", chunk.id, grants.shown_hash(chunk), PICTURE)
+    refused(result, "shown_sha256")
+    assert (tmp_path / "prover.candidate").is_file()
+    gateway.ApproveDraftChunk.assert_not_called()
+
+
+def test_approval_rpc_error_after_recheck(approver, gateway, chunk):
+    error = grpc.RpcError()
+    error.code = lambda: grpc.StatusCode.UNAVAILABLE
+    gateway.ApproveDraftChunk.side_effect = error
+    result = approver.approve("helper", chunk.id, grants.shown_hash(chunk), PICTURE)
+    refused(result, "gateway")
+    assert gateway.GetDraftPolicy.call_count == 2
+    gateway.ApproveDraftChunk.assert_called_once()
+
+
+def test_log_rpc_error_blocks_review_and_approval(approver, gateway, chunk):
+    gateway.GetSandboxLogs.side_effect = grpc.RpcError()
+    refused(approver.pending("helper"), "gateway")
+    refused(approver.approve("helper", chunk.id, grants.shown_hash(chunk), PICTURE), "gateway")
+    gateway.ApproveDraftChunk.assert_not_called()
+
+
 def test_gateway_unavailable(approver, gateway):
     gateway.GetDraftPolicy.side_effect = grpc.RpcError()
     refused(approver.pending("helper"), "gateway")
@@ -427,6 +498,37 @@ def test_unprovable_candidate(approver, chunk, gateway, change):
     else:
         candidate.network_policies["other"].endpoints.add(enforcement=100)
     check_blocked(approver, gateway, "candidate_effective_policy")
+
+
+@pytest.mark.parametrize("field", ["proposed_rule", "chunk"])
+def test_unknown_review_fields(approver, chunk, gateway, field):
+    message = chunk.proposed_rule if field == "proposed_rule" else chunk
+    message.MergeFromString(b"\xf8\x07\x01")
+    check_blocked(approver, gateway, field)
+
+
+@pytest.mark.parametrize("change", ["extra-method", "path", "binary", "enforcement"])
+def test_converted_rule_must_match_boundary(approver, gateway, chunk, monkeypatch, change):
+    convert = grants.policy_dict
+
+    def changed_policy(policy):
+        data = convert(policy)
+        rule = data["network_policies"][chunk.rule_name]
+        endpoint = rule["endpoints"][0]
+        if change == "extra-method":
+            endpoint["rules"].append({"allow": {"method": "POST", "path": PICTURE}})
+        elif change == "path":
+            endpoint["rules"][0]["allow"]["path"] = "/p/other"
+        elif change == "binary":
+            rule["binaries"][0]["path"] = "/bin/sh"
+        else:
+            del endpoint["enforcement"]
+        return data
+
+    monkeypatch.setattr(grants, "policy_dict", changed_policy)
+    refused(approver._prove(chunk), "candidate_effective_policy")
+    check_blocked(approver, gateway, "candidate_effective_policy")
+    assert not approver.prover.with_suffix(".candidate").exists()
 
 
 @pytest.mark.parametrize(
@@ -457,12 +559,25 @@ def test_config_cannot_grant_a_binary_pattern(approver, chunk, gateway):
     check_blocked(approver, gateway, "binaries")
 
 
-def test_normalized_candidate_port(approver, chunk):
+@pytest.mark.parametrize("extra_live", [False, True], ids=["single", "extra-live"])
+def test_normalized_candidate_port(approver, chunk, gateway, prover, tmp_path, extra_live):
     endpoint = chunk.candidate_effective_policy.network_policies["picture"].endpoints[0]
     endpoint.ports.append(endpoint.port)
     endpoint.ClearField("port")
+    if extra_live:
+        other = chunk.candidate_effective_policy.network_policies["other"]
+        other.CopyFrom(chunk.proposed_rule)
+        other.name = "other"
+        other.endpoints[0].rules[0].allow.path = "/p/other"
+        prover.write_text(prover.read_text().replace("within_boundary", "exceeds_boundary"))
     (shown,) = approver.pending("helper")
     assert shown.refusal is None
-    assert isinstance(
-        approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE), grants.Approved
-    )
+    result = approver.approve("helper", shown.chunk_id, shown.shown_sha256, PICTURE)
+    if extra_live:
+        refused(result, "prover")
+        gateway.ApproveDraftChunk.assert_not_called()
+    else:
+        assert result == grants.Approved(7)
+    candidate = yaml.safe_load((tmp_path / "prover.candidate").read_text())
+    assert candidate == grants.policy_dict(chunk.candidate_effective_policy)
+    assert (tmp_path / "prover.boundary").read_text() == yaml.safe_dump(picture_boundary())
