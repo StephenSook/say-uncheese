@@ -12,6 +12,18 @@ const base = {
   takeback: "incomplete", state: "complete",
 };
 
+test.each(["N", "K", "F", "pending", "unverified"])("require a non-null %s", key => {
+  media(true);
+  for (const value of [undefined, null]) {
+    const root = document.createElement("div");
+    const view = createReceipt(root, {
+      ...base, takeback: "complete", N: 9, pending: 0, unverified: 0, [key]: value,
+    });
+    expect.soft(root.querySelector("h2")?.textContent).toBe("Not finished");
+    view.destroy();
+  }
+});
+
 test.each([
   ["complete", "Taken back"], ["already_taken_back", "Taken back"],
   ["no_helpers", "Taken back"], ["incomplete", "Not finished"],

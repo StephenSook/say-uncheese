@@ -80,7 +80,8 @@ final class HoldTests: XCTestCase {
         XCTAssertTrue(summary.counts.isEmpty)
         XCTAssertNil(summary.share)
         let ready = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-ready.json"))
-        XCTAssertEqual(ReceiptSummary(ready).headline, "Unknown")
+        // A receipt with missing counts is invalid: "Not finished", never "Taken back" (C6, same as the web).
+        XCTAssertEqual(ReceiptSummary(ready).headline, "Not finished")
         XCTAssertNil(ReceiptSummary(ready).share)
     }
 

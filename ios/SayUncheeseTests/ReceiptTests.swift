@@ -2,6 +2,19 @@ import XCTest
 @testable import SayUncheese
 
 final class ReceiptTests: XCTestCase {
+    func testMissingOrNullCountsCannotFinish() throws {
+        for key in ["N", "K", "F", "pending", "unverified"] {
+            for value: NSNull? in [nil, NSNull()] {
+                var fields: [String: Any] = ["state": "done", "takeback": "complete",
+                    "N": 1, "K": 1, "F": 0, "pending": 0, "unverified": 0]
+                fields[key] = value
+                let data = try JSONSerialization.data(withJSONObject: fields)
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                XCTAssertEqual(ReceiptSummary(receipt).headline, Words.receipt.incomplete, key)
+            }
+        }
+    }
+
     func testCompletionRequiresBalancedAndSettledCounts() throws {
         var model = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         for status in ["complete", "already_taken_back", "no_helpers"] {

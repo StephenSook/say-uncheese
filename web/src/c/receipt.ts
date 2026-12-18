@@ -8,12 +8,8 @@ import "./receipt.css";
 const labels = words.receipt;
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
-// Absent extra totals count as zero; present ones must be counts.
-const extra = (n: unknown) => (n === undefined ? 0 : n);
-
 function totals(receipt: Receipt) {
-  const { N, K, F } = receipt;
-  const pending = extra(receipt.pending), unverified = extra(receipt.unverified);
+  const { N, K, F, pending, unverified } = receipt;
   // The ledger's own invariant: every replacement is passed, failed, pending or unverified.
   if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified)
     || K + F + pending + unverified !== N) return;
@@ -90,7 +86,7 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   const reportedDone = receipt.takeback === "complete" || receipt.takeback === "already_taken_back"
     || receipt.takeback === "no_helpers";
   if (receipt.takeback === "no_helpers") detail.textContent = labels.guide;
-  switch (reportedDone && !settled ? "incomplete" : receipt.takeback) {
+  switch (!values || (reportedDone && !settled) ? "incomplete" : receipt.takeback) {
     case "complete":
     case "already_taken_back":
     case "no_helpers":

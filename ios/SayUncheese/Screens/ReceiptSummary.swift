@@ -40,12 +40,17 @@ struct ReceiptSummary {
             return Card(id: item.card, kind: kind)
         }
         let n = receipt.N ?? -1, k = receipt.K ?? -1, f = receipt.F ?? -1
-        let pending = receipt.pending ?? 0, unverified = receipt.unverified ?? 0
+        let pending = receipt.pending ?? -1, unverified = receipt.unverified ?? -1
         // Keep the web's safe integer range before adding or converting to Double.
         func valid(_ value: Int) -> Bool { (0...(1 << 53) - 1).contains(value) }
         let balanced = [n, k, f, pending, unverified].allSatisfy(valid)
             && k + f + pending + unverified == n
-        let settled = balanced && pending == 0 && unverified == 0
+        guard balanced else {
+            (headline, guide, retry) = (Words.receipt.incomplete, nil, true)
+            problem = Words.common.guide
+            return
+        }
+        let settled = pending == 0 && unverified == 0
         switch receipt.takeback {
         case "complete", "already_taken_back", "no_helpers":
             headline = settled ? Words.common.takenBack : Words.receipt.incomplete
@@ -57,10 +62,6 @@ struct ReceiptSummary {
             (headline, guide, retry) = (Words.receipt.superseded, nil, false)
         default:
             (headline, guide, retry) = (Words.receipt.unknown, receipt.takeback, false)
-        }
-        guard balanced else {
-            problem = Words.common.guide
-            return
         }
         let terms = [k, f] + [pending, unverified].filter { $0 > 0 }
         check = terms.map(String.init).joined(separator: " " + Words.receipt.plus + " ")
