@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -202,6 +202,8 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
         {"event": "card.rebuilt", "helper": "a"},
         {"event": "receipt.ready"},
     ]
+    if step == "picture.purged":
+        events.insert(5, {"event": "picture.purging"})
     # The readback was clean, so only the facts rule can flag this deletion.
     assert tb.check_order(events, ["a"]) == [f"{step} came before every helper's three facts"]
 
@@ -1095,16 +1097,17 @@ def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
 def test_a_restore_right_after_the_purge_is_reported_superseded(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, log, _ = make(tmp_path, ledger, hs)
-    real = run._event
+    hold = ledger.holding_writes
 
-    def restore_after_purge(name, **fields):
-        row = real(name, **fields)
-        if name == "picture.purged":  # the fence is released by now
-            (kept,) = ledger.list_withdrawn()
-            ledger.restore(ASSET, kept["withdrawal_revision"])
-        return row
+    @contextmanager
+    def restore_after_purge():
+        with hold():
+            yield
+        assert ("origin.purge", ORIGIN) in log
+        (kept,) = ledger.list_withdrawn()
+        ledger.restore(ASSET, kept["withdrawal_revision"])
 
-    run._event = restore_after_purge
+    ledger.holding_writes = restore_after_purge
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "superseded"
 
@@ -1131,6 +1134,7 @@ def test_a_deletion_before_every_clean_readback_fails_the_order():
         {"event": "policy.still_grants", "helper": "a"},
         *({"event": f, "helper": "a"} for f in facts),
         {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purging"},
         {"event": "picture.purged"},
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
@@ -1375,6 +1379,7 @@ def test_a_deletion_before_the_quarantine_settles_fails_the_order():
         *({"event": f, "helper": "a"} for f in facts),
         {"event": "quarantine.settled", "helper": "a"},
         {"event": "quarantine.late_grant_found", "helper": "a"},
+        {"event": "picture.purging"},
         {"event": "picture.purged"},
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
@@ -1423,6 +1428,7 @@ def test_a_new_load_after_settling_needs_a_new_settle():
         {"event": "policy.loaded", "helper": "a"},
         {"event": "policy.clean", "helper": "a"},
         *({"event": f, "helper": "a"} for f in facts),
+        {"event": "picture.purging"},
         {"event": "picture.purged"},
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
@@ -1822,3 +1828,103 @@ def test_repeat_requires_readable_verified_versions(tmp_path, ledger):
             del row["version"]
     (run.evidence / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
     assert run.run(ASSET, ORIGIN, RULE, hs).changed
+
+
+def test_crash_after_deletion_replays_purge_from_saved_intent(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, policies = make(tmp_path, ledger, hs)
+    path = tmp_path / "origin"
+    path.write_bytes(b"fixture")
+    before = []
+    record = run._event
+
+    def crash(name, **fields):
+        if name == "picture.purged":
+            raise OSError("completion write failed")
+        return record(name, **fields)
+
+    def purge(origin, *, timeout):
+        before.append((path.exists(), saved(tmp_path)[-1]["event"]))
+        path.unlink(missing_ok=True)
+
+    run._event = crash
+    run.picture.purge = purge
+    with pytest.raises(OSError, match="completion write failed"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert not path.exists()
+    assert before == [(True, "picture.purging")]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    retry, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    retry.picture.purge = purge
+    report = retry.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert before[-1] == (False, "picture.purging")
+    assert names(report).count("picture.purging") == 2
+    assert names(report).count("picture.purged") == 1
+    assert tb.check_order(saved(tmp_path), ["helper-0"]) == []
+    assert retry.run(ASSET, ORIGIN, RULE, hs).status == "already_taken_back"
+    assert len(before) == 2
+
+
+def test_purge_intent_and_completion_share_the_writer_slot(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    record = run._event
+    seen = []
+
+    def watch(name, **fields):
+        if name in ("picture.purging", "picture.purged"):
+            seen.append((name, fields["origin_id"], ledger.db.in_transaction))
+        return record(name, **fields)
+
+    run._event = watch
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert seen == [("picture.purging", ORIGIN, True), ("picture.purged", ORIGIN, True)]
+    assert report.status == "complete"
+
+
+def test_purge_without_prior_intent_fails_order(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    events = run.run(ASSET, ORIGIN, RULE, hs).events
+    missing = [e for e in events if e["event"] != "picture.purging"]
+    assert tb.check_order(missing, ["helper-0"]) == ["picture.purged needs picture.purging first"]
+    missing.insert(-1, {"event": "picture.purging", "origin_id": ORIGIN})
+    assert "picture.purged needs picture.purging first" in tb.check_order(missing, ["helper-0"])
+
+
+def test_purge_intent_failure_stops_deletion(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    record = run._event
+
+    def fail(name, **fields):
+        if name == "picture.purging":
+            raise OSError("intent failed")
+        return record(name, **fields)
+
+    run._event = fail
+    with pytest.raises(OSError, match="intent failed"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkeypatch):
+    from types import SimpleNamespace
+
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    record = run._event
+    now = [0.0]
+    monkeypatch.setattr(tb, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def slow(name, **fields):
+        if name == "picture.purging":
+            now[0] += run.final_deadline
+        return record(name, **fields)
+
+    run._event = slow
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert any(e.get("reason") == "out of time" for e in report.events)

@@ -29,6 +29,8 @@ so no other caller can write between its steps.
    slot is held and it still holds exactly the rules this run checked: a restore (or a new rule)
    cannot land between that check and the deletion. A restore since the commit ends the
    run as `superseded`, with nothing deleted; a rule added mid-run ends it `incomplete`.
+   Record `picture.purging` before deletion and `picture.purged` after it. If only the
+   intent survived, a retry repeats all checks and calls the idempotent purge again.
    Sandboxes go at workshop end, under the same rule.
 
 Every helper (id and sandbox) an attempt names is also kept in a bindings file per
@@ -103,6 +105,7 @@ READBACKS = {
 KNOWN_EVENTS = {
     *STARTS,
     *DELETIONS,
+    "picture.purging",
     *FACT_NAMES,
     *READBACKS,
     *QUARANTINE,
@@ -289,7 +292,14 @@ def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool
     for helper in helper_ids:
         if kinds.get(helper, set()) != FACT_KINDS:
             problems.append(f"{helper} is missing a fact: has {sorted(kinds.get(helper, set()))}")
+    intent = None
     for i, name in enumerate(names):
+        if name == "picture.purging":
+            intent = attempt[i]
+        if name == "picture.purged":
+            if intent is None or intent.get("origin_id") != attempt[i].get("origin_id"):
+                problems.append("picture.purged needs picture.purging first")
+            intent = None
         if name in DELETIONS:
             kinds_before, clean_before, settled_before = _helper_state(attempt[:i])
             if any(kinds_before.get(h, set()) != FACT_KINDS for h in helper_ids):
@@ -712,8 +722,12 @@ class TakeBack:
     def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
         """Delete the origin bytes if this attempt's order allows it, while holding the
         ledger's writer slot, and only while the ledger holds exactly `rules` for this withdrawal.
-        Returns "purged", or why nothing was deleted ("restored" or "changed")."""
-        attempt = [*self.events[self.attempt_start :], {"event": "picture.purged"}]
+        Returns "purged", "not_settled", "restored" or "changed"."""
+        attempt = [
+            *self.events[self.attempt_start :],
+            {"event": "picture.purging", "origin_id": origin_id},
+            {"event": "picture.purged", "origin_id": origin_id},
+        ]
         problems = order_problems(attempt, [b.helper_id for b in binds], finished=False)
         if problems:
             raise OrderError("; ".join(problems))
@@ -741,6 +755,7 @@ class TakeBack:
                     if reason == "out of time":
                         break
             if not unsettled:
+                self._event("picture.purging", origin_id=origin_id)
                 remaining = end - time.monotonic()
                 try:
                     if remaining <= 0:
@@ -748,16 +763,16 @@ class TakeBack:
                     self.picture.purge(origin_id, timeout=remaining)
                 except TimeoutError:
                     unsettled.append((None, "out of time"))
+                else:
+                    self._event("picture.purged", origin_id=origin_id)
+                    return "purged"
         for helper_id, reason in unsettled:
             self._event(
                 "quarantine.could_not_settle",
                 helper=helper_id,
                 reason=reason if reason == "out of time" else f"before the purge: {reason}",
             )
-        if unsettled:
-            return "not_settled"
-        self._event("picture.purged", origin_id=origin_id)
-        return "purged"
+        return "not_settled"
 
     def _steps(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]):
         if not rules:
