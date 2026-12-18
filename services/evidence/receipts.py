@@ -45,11 +45,13 @@ def verify(chain: list[dict], stored_head: str | None = None) -> Failure | None:
     """
     previous = DOMAIN
     for index, entry in enumerate(chain):
+        if not isinstance(entry, dict):
+            return Failure(index, "changed")
         if entry.get("previous") != previous.hex():
             return Failure(index, "order")
         try:
             previous = _link(previous, entry["record"])
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, RecursionError):
             return Failure(index, "changed")
         if entry.get("hash") != previous.hex():
             return Failure(index, "changed")
