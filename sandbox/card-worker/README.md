@@ -63,9 +63,11 @@ The launcher is dumpable between its connects and its exec into
 `card-sealed`. It also relies on the sandbox refusing `pidfd_open`,
 `pidfd_getfd`, `process_vm_readv` and `process_vm_writev`, which would
 otherwise let a same-uid process copy an admitted socket or read memory in
-that window. OpenShell 0.1.12 refuses all four (measured).
-`tests/live/test_sandbox_syscalls.py` fails if that changes, and its control
-shows the hole on the same image with no filter.
+that window. OpenShell 0.1.12 refuses all four, and `pidfd_send_signal` too
+(measured). `tests/live/test_sandbox_syscalls.py` fails if that changes, and
+its control shows the hole on the same image with no filter. Its
+`/proc/1/mem` check also holds by plain file ownership, since pid 1 in the
+sandbox is not the helper.
 
 ## Picture server
 
