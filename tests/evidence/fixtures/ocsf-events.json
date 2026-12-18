@@ -1,0 +1,309 @@
+[
+  {
+    "class_uid": 4001,
+    "class_name": "Network Activity",
+    "category_uid": 4,
+    "category_name": "Network Activity",
+    "activity_id": 1,
+    "activity_name": "Open",
+    "type_uid": 400101,
+    "type_name": "Network Activity: Open",
+    "time": 1797604645178,
+    "severity_id": 3,
+    "severity": "Medium",
+    "status_id": 2,
+    "status": "Failure",
+    "message": "Transparent TCP denied before relay: endpoint pictures.example.test:443 is not allowed by any policy",
+    "status_detail": "transparent_tcp_policy_denied",
+    "metadata": {
+      "version": "1.8.0",
+      "product": {
+        "name": "OpenShell Sandbox Supervisor",
+        "vendor_name": "OpenShell",
+        "version": "0.1.12"
+      },
+      "profiles": [
+        "security_control",
+        "network_proxy",
+        "container",
+        "host"
+      ],
+      "uid": "01c2a635-072e-43ac-9c47-25190810251a"
+    },
+    "device": {
+      "hostname": "069e880c50e3",
+      "type_id": 99,
+      "type": "Sandbox",
+      "container": {
+        "name": "oc-1m29om1tk8lmiajd",
+        "uid": "0dc24974-25d3-4b84-8724-a774b6c1c748",
+        "image": {
+          "uid": "sha256:5369f8ed871af5c4263cb2ca749d36b55e8b48a116ffd28de6dff19d3d2a1512",
+          "name": "say-uncheese-sandbox:lp13"
+        }
+      },
+      "os": {
+        "name": "Linux",
+        "type_id": 200,
+        "type": "Linux"
+      }
+    },
+    "dst_endpoint": {
+      "domain": "pictures.example.test",
+      "ip": "198.18.0.3",
+      "port": 443
+    },
+    "proxy_endpoint": {
+      "ip": "127.0.0.1",
+      "port": 3128
+    },
+    "actor": {
+      "process": {
+        "name": "/usr/local/libexec/say-uncheese/card-worker",
+        "pid": 177,
+        "cmd_line": "/bin/sh",
+        "parent_process": {
+          "name": "/usr/bin/python3.12",
+          "pid": 176,
+          "parent_process": {
+            "name": "/usr/bin/dash",
+            "pid": 0
+          }
+        },
+        "created_time": 1797604644580
+      }
+    },
+    "firewall_rule": {
+      "name": "-",
+      "type": "opa",
+      "version": "1"
+    },
+    "action_id": 2,
+    "action": "Denied",
+    "disposition_id": 2,
+    "disposition": "Blocked",
+    "is_src_dst_assignment_known": true
+  },
+  {
+    "class_uid": 5019,
+    "class_name": "Device Config State Change",
+    "category_uid": 5,
+    "category_name": "Discovery",
+    "activity_id": 1,
+    "activity_name": "Log",
+    "type_uid": 501901,
+    "type_name": "Device Config State Change: Log",
+    "time": 1797604648485,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "message": "agent_authored proposal chunk:bc305f93-c509-4876-8cec-178ed5051ebf on pictures.example.test:443 [GET /p/fixture_000000000000000000000000] by /usr/local/libexec/say-uncheese/card-worker",
+    "metadata": {
+      "version": "1.8.0",
+      "product": {
+        "name": "OpenShell Sandbox Supervisor",
+        "vendor_name": "OpenShell",
+        "version": "0.1.12"
+      },
+      "profiles": [
+        "security_control",
+        "container",
+        "host"
+      ],
+      "uid": "c6578615-553b-419f-9486-2042934df856"
+    },
+    "device": {
+      "hostname": "069e880c50e3",
+      "type_id": 99,
+      "type": "Sandbox",
+      "container": {
+        "name": "oc-1m29om1tk8lmiajd",
+        "uid": "0dc24974-25d3-4b84-8724-a774b6c1c748",
+        "image": {
+          "uid": "sha256:5369f8ed871af5c4263cb2ca749d36b55e8b48a116ffd28de6dff19d3d2a1512",
+          "name": "say-uncheese-sandbox:lp13"
+        }
+      },
+      "os": {
+        "name": "Linux",
+        "type_id": 200,
+        "type": "Linux"
+      }
+    },
+    "unmapped": {
+      "chunk_id": "bc305f93-c509-4876-8cec-178ed5051ebf"
+    },
+    "state_id": 99,
+    "state": "PROPOSED"
+  },
+  {
+    "class_uid": 4001,
+    "class_name": "Network Activity",
+    "category_uid": 4,
+    "category_name": "Network Activity",
+    "activity_id": 1,
+    "activity_name": "Open",
+    "type_uid": 400101,
+    "type_name": "Network Activity: Open",
+    "time": 1797604653218,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "message": "CONNECT_L7 allowed pictures.example.test:443",
+    "metadata": {
+      "version": "1.8.0",
+      "product": {
+        "name": "OpenShell Sandbox Supervisor",
+        "vendor_name": "OpenShell",
+        "version": "0.1.12"
+      },
+      "profiles": [
+        "security_control",
+        "network_proxy",
+        "container",
+        "host"
+      ],
+      "uid": "ff3e41af-2020-4d1e-8e09-14b177be76f1"
+    },
+    "device": {
+      "hostname": "069e880c50e3",
+      "type_id": 99,
+      "type": "Sandbox",
+      "container": {
+        "name": "oc-1m29om1tk8lmiajd",
+        "uid": "0dc24974-25d3-4b84-8724-a774b6c1c748",
+        "image": {
+          "uid": "sha256:5369f8ed871af5c4263cb2ca749d36b55e8b48a116ffd28de6dff19d3d2a1512",
+          "name": "say-uncheese-sandbox:lp13"
+        }
+      },
+      "os": {
+        "name": "Linux",
+        "type_id": 200,
+        "type": "Linux"
+      }
+    },
+    "src_endpoint": {
+      "ip": "0.0.0.0",
+      "port": 0
+    },
+    "dst_endpoint": {
+      "domain": "pictures.example.test",
+      "port": 443
+    },
+    "proxy_endpoint": {
+      "ip": "127.0.0.1",
+      "port": 3128
+    },
+    "actor": {
+      "process": {
+        "name": "/usr/local/libexec/say-uncheese/card-worker",
+        "pid": 311,
+        "cmd_line": "/bin/sh",
+        "parent_process": {
+          "name": "/usr/bin/python3.12",
+          "pid": 310,
+          "parent_process": {
+            "name": "/usr/bin/dash",
+            "pid": 0
+          }
+        },
+        "created_time": 1797604652590
+      }
+    },
+    "firewall_rule": {
+      "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
+      "type": "opa",
+      "version": "2"
+    },
+    "action_id": 1,
+    "action": "Allowed",
+    "disposition_id": 1,
+    "disposition": "Allowed",
+    "is_src_dst_assignment_known": true
+  },
+  {
+    "class_uid": 4002,
+    "class_name": "HTTP Activity",
+    "category_uid": 4,
+    "category_name": "Network Activity",
+    "activity_id": 99,
+    "activity_name": "Other",
+    "type_uid": 400299,
+    "type_name": "HTTP Activity: Other",
+    "time": 1797604653339,
+    "severity_id": 1,
+    "severity": "Informational",
+    "message": "L7_REQUEST allow GET pictures.example.test:443/p/fixture_000000000000000000000000 reason=",
+    "metadata": {
+      "version": "1.8.0",
+      "product": {
+        "name": "OpenShell Sandbox Supervisor",
+        "vendor_name": "OpenShell",
+        "version": "0.1.12"
+      },
+      "profiles": [
+        "security_control",
+        "network_proxy",
+        "container",
+        "host"
+      ],
+      "uid": "b380ef3b-a110-47d6-b818-252ba969d28c",
+      "correlation_uid": "792ef35b-adec-4d16-bc86-96c223f0dba2"
+    },
+    "device": {
+      "hostname": "069e880c50e3",
+      "type_id": 99,
+      "type": "Sandbox",
+      "container": {
+        "name": "oc-1m29om1tk8lmiajd",
+        "uid": "0dc24974-25d3-4b84-8724-a774b6c1c748",
+        "image": {
+          "uid": "sha256:5369f8ed871af5c4263cb2ca749d36b55e8b48a116ffd28de6dff19d3d2a1512",
+          "name": "say-uncheese-sandbox:lp13"
+        }
+      },
+      "os": {
+        "name": "Linux",
+        "type_id": 200,
+        "type": "Linux"
+      }
+    },
+    "unmapped": {
+      "matched_policies": [
+        "allow_pictures_example_test__get_4fa84ff74a78a683"
+      ],
+      "http_event_kind": "decision",
+      "request_sequence": 1
+    },
+    "http_request": {
+      "http_method": "GET",
+      "url": {
+        "scheme": "https",
+        "hostname": "pictures.example.test",
+        "path": "/p/fixture_000000000000000000000000",
+        "port": 443
+      }
+    },
+    "dst_endpoint": {
+      "domain": "pictures.example.test",
+      "port": 443
+    },
+    "proxy_endpoint": {
+      "ip": "127.0.0.1",
+      "port": 3128
+    },
+    "firewall_rule": {
+      "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
+      "type": "l7",
+      "version": "2"
+    },
+    "action_id": 1,
+    "action": "Allowed",
+    "disposition_id": 1,
+    "disposition": "Allowed",
+    "observation_point_id": 2
+  }
+]

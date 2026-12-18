@@ -212,7 +212,11 @@ class ApprovalWatcher:
             self._log("pending_refused", refusal=asdict(shown))
             return None
         for draft in shown:
-            ids = {"chunk_id": draft.chunk_id, "path": draft.path}
+            ids = {
+                "chunk_id": draft.chunk_id,
+                "path": draft.path,
+                "shown_sha256": draft.shown_sha256,
+            }
             if draft.chunk_id in self._declined:
                 continue
             if draft.refusal is not None:
@@ -221,7 +225,6 @@ class ApprovalWatcher:
             if draft.path != self.picture_path:
                 self._log("draft_other_path", **ids)
                 continue
-            ids["shown_sha256"] = draft.shown_sha256
             accepted = self._accepted.get(draft.chunk_id)
             if accepted and accepted[0] == draft.shown_sha256:
                 by = accepted[1]  # already accepted as shown: retry without asking again
