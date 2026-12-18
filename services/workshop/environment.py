@@ -1,11 +1,15 @@
 """Gateway boundary for one workshop. The factory receives its ID and ledger path."""
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Protocol, Self
 
 from services.broker.helpers import Decision
 from services.broker.takeback import Report
+from services.ledger import Ledger
+from services.renderer_py.render import render
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,31 @@ class RebuildOutcome:
     reason: str | None = None
 
 
+def read_rebuilds(
+    ledger: Ledger, asset_id: str, revision: int, delivered: dict[int, bytes]
+) -> list[RebuildOutcome]:
+    """Recover checked sends from their immutable recipes without sending again."""
+    results = []
+    for row in ledger.accounting(asset_id, revision)["rows"]:
+        version = row["replacement_version_id"]
+        old = row["old_version_id"]
+        if row["status"] != "passed":
+            results.append(RebuildOutcome(version, old, None, row["status"]))
+            continue
+        data = delivered.get(version)
+        if data is None:
+            # Sent versions have left the queue and no longer hold candidate bytes.
+            (card,) = ledger.db.execute(
+                "SELECT card FROM versions WHERE id=?", (version,)
+            ).fetchone()
+            data = render(json.loads(ledger.pinned_recipe(card, asset_id)))
+        if ledger.manifest(version) or sha256(data).hexdigest() != ledger.version_digest(version):
+            results.append(RebuildOutcome(version, old, None, "unverified"))
+        else:
+            results.append(RebuildOutcome(version, old, data))
+    return results
+
+
 class PartialBoot(EnvironmentError):
     """Boot failed after creating bindings. Keep all of them for withdrawal."""
 
@@ -108,7 +137,8 @@ class Environment(Protocol):
     def rebuild(self, asset_id: str, withdrawal_revision: int) -> list[RebuildOutcome]:
         """Finish or read the broker's rebuilds on the same ledger, one per replacement.
 
-        Return bytes from ledger.send only after recording a passing release check.
+        Include every row of this withdrawal, even sends from earlier attempts.
+        Use read_rebuilds with this attempt's ledger.send results. Never resend.
         For a failure return no bytes and a public reason code. Keep diagnostics private.
         """
         ...

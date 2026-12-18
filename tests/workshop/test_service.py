@@ -1143,3 +1143,45 @@ def test_receipt_requires_verified_replacements(service, env, status):
             assert cards[card] == dict(card=card, state="not_rebuilt", reason=status)
             with pytest.raises(UnknownCard):
                 service.card("one", card)
+
+
+@pytest.mark.parametrize("interrupt", ["first", "all"])
+def test_retry_after_delivery(service, env, monkeypatch, interrupt):
+    ready(service)
+    send = Ledger.send
+    rebuild = env.rebuild
+
+    def after_first(ledger, version, fence):
+        send(ledger, version, fence)
+        raise OSError("lost outcome")
+
+    def after_all(*args):
+        rebuild(*args)
+        raise OSError("lost outcome")
+
+    with monkeypatch.context() as patch:
+        if interrupt == "first":
+            patch.setattr(Ledger, "send", after_first)
+        else:
+            patch.setattr(env, "rebuild", after_all)
+        with pytest.raises(OSError, match="lost outcome"):
+            service.take_back("one")
+    with closing(Ledger(env.path)) as ledger:
+        report = ledger.accounting(DIGEST, ledger.revision)
+        assert report["N"] > 1
+        assert report["K"] == (1 if interrupt == "first" else report["N"])
+    assert service.receipt("one")["state"] == "ready"
+    assert service.take_back("one")["status"] == "complete"
+    receipt = service.receipt("one")
+    assert receipt["N"] == receipt["K"] == report["N"]
+    assert len({r["card"] for r in receipt["cards"]}) == len(receipt["cards"])
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    rebuilt = [e["data"]["card"] for e in events if e["name"] == "card.rebuilt"]
+    assert len(rebuilt) == len(set(rebuilt)) == report["N"]
+    with closing(Ledger(env.path)) as ledger:
+        sent = Counter(v for v, _, _ in ledger.releases())
+        for row in receipt["rows"]:
+            version = row["replacement_version_id"]
+            assert sent[version] == 1
+            data = service.card("one", f"c{version}")
+            assert sha256(data).hexdigest() == ledger.version_digest(version)

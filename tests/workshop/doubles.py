@@ -14,8 +14,8 @@ from services.renderer_py.render import render
 from services.workshop.environment import (
     AccessRequest,
     CardOutcome,
-    RebuildOutcome,
     TakeBackOutcome,
+    read_rebuilds,
 )
 
 
@@ -82,18 +82,21 @@ class RecordingEnvironment:
 
     def rebuild(self, asset_id, withdrawal_revision):
         self.calls.append(("rebuild", asset_id, withdrawal_revision))
-        outcomes = []
+        delivered = {}
         with closing(Ledger(self.path)) as ledger:
+            rows = ledger.accounting(asset_id, withdrawal_revision)["rows"]
+            versions = {row["replacement_version_id"] for row in rows}
             for job in ledger.pending():
-                if job.replaces is None:
+                if job.version not in versions:
                     continue
-                saved = ledger.pinned_recipe(job.card, asset_id)
-                ledger.render(job.version, lambda _, saved=saved: clean_png(saved))
-                ledger.collect(job.version)
-                fence = ledger.authorize(job.version, withdrawal_revision)
-                data = ledger.send(job.version, fence)
-                outcomes.append(RebuildOutcome(job.version, job.replaces, data))
-        return outcomes
+                if job.stage == "render":
+                    saved = ledger.pinned_recipe(job.card, asset_id)
+                    ledger.render(job.version, lambda _, saved=saved: clean_png(saved))
+                if job.stage != "deliver":
+                    ledger.collect(job.version)
+                fence = ledger.authorize(job.version, ledger.revision)
+                delivered[job.version] = ledger.send(job.version, fence)
+            return read_rebuilds(ledger, asset_id, withdrawal_revision, delivered)
 
     def teardown(self):
         self.calls.append(("teardown",))
