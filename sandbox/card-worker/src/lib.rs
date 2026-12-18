@@ -115,7 +115,7 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8], error: Status) -> Result
     serde_json::from_slice(bytes).map_err(|_| error)
 }
 
-fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<Vec<u8>, Status> {
+fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<(Vec<u8>, u32), Status> {
     if !path.is_absolute() {
         return Err(ConfigUnsafe);
     }
@@ -139,11 +139,12 @@ fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<Vec<u8>, Stat
     if bytes.len() as u64 != meta.len() {
         return Err(ConfigUnsafe);
     }
-    Ok(bytes)
+    Ok((bytes, meta.uid()))
 }
 
 fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
-    let cfg: Config = object(&trusted_file(path, &[owner], JSON_LIMIT)?, ConfigUnsafe)?;
+    let (bytes, _) = trusted_file(path, &[owner], JSON_LIMIT)?;
+    let cfg: Config = object(&bytes, ConfigUnsafe)?;
     if !valid_intake_base(&cfg.intake_base)
         || !valid_picture_base(&cfg.picture_base)
         || !cfg.picture_ca.is_absolute()
@@ -181,11 +182,39 @@ fn clients(config: &Config) -> Result<Clients, Status> {
     })
 }
 
+fn folder_write_protected(dir: &Path) -> Result<(), Status> {
+    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(&probe)
+    {
+        Ok(_) => {
+            std::fs::remove_file(probe).map_err(|_| ConfigUnsafe)?;
+            Err(ConfigUnsafe)
+        }
+        Err(err) => match err.raw_os_error() {
+            Some(libc::EACCES | libc::EPERM | libc::EROFS) => Ok(()),
+            _ => Err(ConfigUnsafe),
+        },
+    }
+}
+
+fn check_picture_ca_folder(dir: &Path, owner: u32) -> Result<(), Status> {
+    if owner == 0 {
+        return Ok(());
+    }
+    folder_write_protected(dir)
+}
+
 fn picture_tls(path: &Path) -> Result<TlsConfig, Status> {
     // OpenShell mounts the picture CA under the worker's uid.
     // SAFETY: geteuid takes no arguments and has no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let pem = trusted_file(path, &[0, uid], 64 * 1024)?;
+    let (pem, owner) = trusted_file(path, &[0, uid], 64 * 1024)?;
+    check_picture_ca_folder(path.parent().ok_or(ConfigUnsafe)?, owner)?;
     // The PEM parser skips unrecognized sections and text outside PEM blocks.
     const MARKER: &[u8] = b"PRIVATE KEY";
     if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {

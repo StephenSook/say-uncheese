@@ -22,7 +22,9 @@ impl Settings {
         ));
         let mut file = fs::File::create_new(&path).unwrap();
         let uid = file.metadata().unwrap().uid();
-        let picture_ca = path.with_extension("picture.pem");
+        let dir = path.with_extension("material");
+        fs::create_dir(&dir).unwrap();
+        let picture_ca = dir.join("ca.crt");
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .unwrap();
         let mut f = fs::File::create_new(&picture_ca).unwrap();
@@ -37,6 +39,7 @@ impl Settings {
             picture_ca,
             uid,
         };
+        settings.set_ca_dir_mode(0o555);
         let cfg = serde_json::json!({
             "intake_base":intake, "picture_base":picture,
             "expected_seccomp_filters":filters(),
@@ -46,11 +49,18 @@ impl Settings {
         write!(file, "{cfg}").unwrap();
         settings
     }
+
+    pub fn set_ca_dir_mode(&self, mode: u32) {
+        let dir = self.picture_ca.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 impl Drop for Settings {
     fn drop(&mut self) {
+        self.set_ca_dir_mode(0o755);
         fs::remove_file(&self.picture_ca).unwrap();
+        fs::remove_dir(self.picture_ca.parent().unwrap()).unwrap();
         fs::remove_file(&self.path).unwrap();
     }
 }

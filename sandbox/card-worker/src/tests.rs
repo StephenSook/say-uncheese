@@ -396,6 +396,8 @@ fn worker_guide_explains_the_sandbox() {
     for term in [
         "SP03",
         "picture_ca",
+        "Landlock",
+        "EROFS",
         "intake_ca",
         "http://host.openshell.internal:<port>",
         "GET /intake/*/plan",

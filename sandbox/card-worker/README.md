@@ -59,6 +59,14 @@ own the picture file. It must contain exactly one PEM certificate, must
 fit in 64 KiB and must contain no `PRIVATE KEY` marker. The sandbox must
 protect the file contents and parent directory from changes by the helper.
 
+OpenShell creates a new CA for each sandbox. The worker and helper share
+the user ID that owns the CA, so they rely on Landlock to block writes.
+Unless root owns the CA, the worker tries to create a file in its folder.
+Only `EACCES`, `EPERM` or `EROFS` lets the worker continue. Otherwise it
+removes any file it created and returns `CONFIG_UNSAFE`. The probe checks
+whether the worker can create a file there at that moment. It cannot
+rule out edits to the existing CA.
+
 ## Local checks
 
 Run `cargo test --offline` for the default build. The tests use connected

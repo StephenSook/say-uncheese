@@ -48,14 +48,55 @@ fn picture_ca_is_required() {
 }
 
 #[test]
-fn worker_owned_picture_ca_passes() {
+fn worker_owned_picture_ca_passes_in_protected_folder() {
     let file = settings();
+    let dir = file.picture_ca.parent().unwrap();
+    assert_ne!(Some(dir), file.path.parent());
+    assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o555);
     fs::set_permissions(&file.picture_ca, fs::Permissions::from_mode(0o444)).unwrap();
     // SAFETY: geteuid takes no arguments and has no preconditions.
     assert_eq!(fs::metadata(&file.picture_ca).unwrap().uid(), unsafe {
         libc::geteuid()
     });
     assert_eq!(validate(&file), Ok(()));
+}
+
+#[test]
+fn worker_owned_picture_ca_rejects_writable_folder_and_cleans_up() {
+    let file = settings();
+    assert_eq!(validate(&file), Ok(()));
+    file.set_ca_dir_mode(0o755);
+    let result = validate(&file);
+    let dir = file.picture_ca.parent().unwrap();
+    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
+    assert!(!probe.try_exists().unwrap());
+    assert_eq!(result, Err(ConfigUnsafe));
+}
+
+#[test]
+fn root_owned_picture_ca_skips_folder_probe() {
+    let file = settings();
+    file.set_ca_dir_mode(0o755);
+    let dir = file.picture_ca.parent().unwrap();
+    assert_eq!(crate::check_picture_ca_folder(dir, 0), Ok(()));
+    assert_eq!(
+        crate::check_picture_ca_folder(dir, file.uid),
+        Err(ConfigUnsafe)
+    );
+}
+
+#[test]
+fn picture_ca_rejects_existing_probe_without_changing_it() {
+    let file = settings();
+    file.set_ca_dir_mode(0o755);
+    let dir = file.picture_ca.parent().unwrap();
+    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
+    fs::write(&probe, b"existing").unwrap();
+    let result = validate(&file);
+    let contents = fs::read(&probe).unwrap();
+    fs::remove_file(probe).unwrap();
+    assert_eq!(contents, b"existing");
+    assert_eq!(result, Err(ConfigUnsafe));
 }
 
 fn rejects_picture_ca(change: impl FnOnce(&Path)) {
@@ -107,8 +148,10 @@ fn picture_ca_rejects_symlink() {
     let file = settings();
     assert_eq!(validate(&file), Ok(()));
     let target = file.path.with_extension("original");
+    file.set_ca_dir_mode(0o755);
     fs::rename(&file.picture_ca, &target).unwrap();
     symlink(&target, &file.picture_ca).unwrap();
+    file.set_ca_dir_mode(0o555);
     let result = validate(&file);
     fs::remove_file(target).unwrap();
     assert_eq!(result, Err(ConfigUnsafe));
