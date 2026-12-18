@@ -21,3 +21,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+# Test-only certificates for the TLS flow tests; ring keeps aws-lc out of the build.
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
