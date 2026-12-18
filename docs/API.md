@@ -15,7 +15,25 @@ servers {
 The API returns a JSON 400 if it cannot read the body within 20 seconds.
 When all 64 request threads are busy, it returns 503 with `Retry-After`.
 
-The service must keep the event log and sequence numbers to support resume after a restart.
+One process keeps each event log in memory. Resume works during that workshop.
+A restart needs a persistent log and sequence numbers to support resume.
+
+## Workshop steps
+
+Upload the PNG once and post to `/grant`. The service starts the helpers.
+`workshop.ready` means they started. Check `state` on the private receipt
+before posting to `/takeback`. Wait for `ready` after the helper jobs finish.
+The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
+`failed`. Each pending request expires after the configured approval timeout.
+
+After take-back, the receipt adds the ledger counts and rows, a `cards` list
+with each version's `card` and `state`, and the broker's `takeback` status.
+Check that status even when you receive `receipt.ready`. A receipt can be incomplete.
+
+`/status.json` reports `workshops_open`. `/numbers.json` also reports
+`cards_made` and `takebacks_completed` since process start. Only picture cards
+count as made. The ledger releases the plain items for download separately.
+Only the first picture card goes to the mock recipient (`card.released`).
 
 ## Approve a helper
 

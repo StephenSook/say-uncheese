@@ -260,8 +260,8 @@ class ApiApp:
                 "sender_name",
                 "Use up to 80 printable characters, with 1 to 40 after trimming spaces.",
             )
-        workshop_id, token = self.sessions.open_workshop()
-        self.service.create(workshop_id, name)
+        workshop_id, token, remaining = self.sessions.open_with_expiry()
+        self.service.create(workshop_id, name, remaining=remaining)
         return _json({"workshop_id": workshop_id, "token": token}, 201)
 
     def _picture(self, env, workshop_id):

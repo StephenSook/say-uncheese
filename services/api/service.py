@@ -1,5 +1,6 @@
 """The coordinator supplies the workshop operations and their public results."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from .events import EventLog
@@ -24,7 +25,13 @@ class UnknownRequest(Exception):
 class WorkshopService(Protocol):
     """Keep all data scoped to the checked workshop id."""
 
-    def create(self, workshop_id: str, sender_name: str | None) -> None:
+    def create(
+        self,
+        workshop_id: str,
+        sender_name: str | None,
+        *,
+        remaining: Callable[[], float] | None = None,
+    ) -> None:
         """Keep the name verbatim for the receipt only.
 
         Raise Busy at capacity. Evict each workshop when its token expires.

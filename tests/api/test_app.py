@@ -40,7 +40,7 @@ class Fake:
         self.pictures = {}
         self.granted = set()
 
-    def create(self, workshop_id, sender_name):
+    def create(self, workshop_id, sender_name, *, remaining=None):
         self.senders[workshop_id] = sender_name
         self.logs[workshop_id] = EventLog()
 
