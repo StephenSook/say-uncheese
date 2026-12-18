@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from services.evidence.collector import _events, collect
+from services.evidence.receipts import build_chain, verify
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -653,6 +654,34 @@ def test_invalid_json_values(attempt, data):
     path.write_bytes(data)
     (gap,) = gaps(collect(attempt), path.name)
     assert gap["gap"] == "invalid_json"
+
+
+@pytest.mark.parametrize(
+    ("filename", "field"),
+    [
+        ("ocsf-events.json", "message"),
+        ("approvals.jsonl", "decided_by"),
+        ("gateway/decisions.jsonl", "binding_id"),
+    ],
+)
+def test_deep_json_is_a_counted_gap(attempt, filename, field):
+    path = attempt / filename
+    nested = None
+    for _ in range(600):
+        nested = [nested]
+    if path.suffix == ".json":
+        data = json.loads(path.read_text())
+        data[0][field] = nested
+        path.write_text(json.dumps(data))
+    else:
+        data = rows(path)
+        write_rows(path, [data[0] | {field: nested}, *data])
+    records = collect(attempt, attempt / "gateway")
+    assert verify(build_chain(records)) is None
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "json_too_deep" and gap["count"] == 1
+    assert gap["source"] == f"{path.name}:1"
+    assert any(r["source"] == f"{path.name}:2" and r["event"] != "gap" for r in records)
 
 
 def test_gap_between_mirrored_rows(attempt):

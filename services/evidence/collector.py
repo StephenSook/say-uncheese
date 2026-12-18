@@ -57,6 +57,16 @@ def _json(text):
         raise _Invalid("invalid_json") from exc
 
 
+def _check_depth(value, remaining=64):
+    # Copying a receipt uses more stack frames per container than encoding JSON.
+    if not isinstance(value, (dict, list)):
+        return
+    if not remaining:
+        raise _Invalid("json_too_deep")
+    for child in value.values() if isinstance(value, dict) else value:
+        _check_depth(child, remaining - 1)
+
+
 def _parse(source, data, parser, *, text=False):
     try:
         if isinstance(data, bytes):
@@ -65,6 +75,7 @@ def _parse(source, data, parser, *, text=False):
                 data = _json(data)
         if not text and not isinstance(data, dict):
             raise _Invalid("invalid_record")
+        _check_depth(data)
         result = parser(source, data)
         return result if isinstance(result, list) else [result]
     except _Invalid as exc:
