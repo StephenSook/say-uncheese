@@ -27,8 +27,12 @@ data class WallState(
     val announcements: Set<Pair<String, String>> = emptySet(),
 ) {
     fun reduce(entry: Entry): WallState {
-        if (entry.seq != last + 1 || receiptStatus != null) return this
-        val next = applyEvent(entry.event)
+        if (entry.seq != last + 1) return this
+        // A commit or a card update can precede the first helper fact of a retry.
+        val base = if (receiptStatus != null && entry.event is Event.Helper) {
+            copy(stamps = emptyMap(), receiptStatus = null)
+        } else this
+        val next = base.applyEvent(entry.event)
         return next.copy(last = entry.seq).announced()
     }
 

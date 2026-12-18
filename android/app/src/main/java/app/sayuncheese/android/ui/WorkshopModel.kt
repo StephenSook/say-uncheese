@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.BuildConfig
 import app.sayuncheese.android.api.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 
-class WorkshopModel : ViewModel() {
-    private val api = ApiClient(BuildConfig.API_BASE_URL)
+class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
+    private var reader: Job? = null
     private var session: Workshop? = null
     internal var verdicts = VerdictAnnouncements()
         private set
@@ -56,9 +58,14 @@ class WorkshopModel : ViewModel() {
         session = workshop
         verdicts = VerdictAnnouncements()
         wall = WallState()
-        viewModelScope.launch {
+        follow(workshop)
+    }
+
+    private fun follow(workshop: Workshop) {
+        val cursor = checkNotNull(wall).last
+        reader = viewModelScope.launch {
             attempt {
-                EventStream(api).follow(workshop).collect { entry ->
+                EventStream(api).follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
                     if (entry.event is Event.ReceiptReady) canReadReceipt = true
                 }
@@ -88,18 +95,23 @@ class WorkshopModel : ViewModel() {
     fun retryWall() = action {
         val current = wall ?: return@action
         if (!current.committed || current.tiles.values.none { it.word == Words.stamp.not_rebuilt }) return@action
-        api.takeback(checkNotNull(session))
-        readReceipt()
+        readReceipt(retry = true)
     }
 
     fun retry() = action {
         if (!Summary(receipt ?: return@action).retry) return@action
-        api.takeback(checkNotNull(session))
-        readReceipt()
+        readReceipt(retry = true)
     }
 
-    private suspend fun readReceipt() {
-        val result = api.receipt(checkNotNull(session))
+    private suspend fun readReceipt(retry: Boolean = false) {
+        val workshop = checkNotNull(session)
+        var result = api.receipt(workshop)
+        if (retry && (result.state == "ready" || result.state == "failed")) {
+            reader?.cancelAndJoin()
+            api.takeback(workshop)
+            follow(workshop)
+            result = api.receipt(workshop)
+        }
         wall = wall?.withReceipt(result)
         receipt = result
     }

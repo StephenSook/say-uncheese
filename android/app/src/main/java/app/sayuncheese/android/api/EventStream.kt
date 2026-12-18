@@ -20,7 +20,8 @@ class EventStream(private val api: ApiClient) {
                     last = entry.seq
                     pause = 500L
                     finished = entry.event is Event.ReceiptReady
-                    return@events !finished
+                    // A replay can contain several attempts in the same response.
+                    true
                 }
             } catch (error: ApiError) {
                 if (error.status < 500) throw error
