@@ -78,14 +78,23 @@ RESOURCE = re.compile(
 LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
+def without_comments(text):
+    # Match a whole quoted string before looking for a line comment.
+    return re.sub(
+        LITERAL.pattern + r"|//[^\n]*", lambda m: "" if m[0].startswith("//") else m[0], text
+    )
+
+
 def screen_errors(name, text):
     issues = []
-    for n, raw in enumerate(text.splitlines(), 1):
-        line = RESOURCE.sub("", raw.split("//", 1)[0])
+    for n, raw in enumerate(without_comments(text).splitlines(), 1):
+        line = RESOURCE.sub("", raw)
         line = re.sub(r'case (?:"[^"]+"(?:, )?)+:', "", line)
         line = re.sub(r'== "[^"]+"', "", line)
-        if "static let fonts =" in line or "].contains(kind)" in line:
-            continue
+        line = re.sub(
+            r'static let fonts = \["ProtestRiot-Regular", "ShantellSans-Variable"\]', "", line
+        )
+        line = re.sub(r'\["[A-Za-z]{4}"(?:, "[A-Za-z]{4}")*\]\.contains\(kind\)', "", line)
         for match in LITERAL.finditer(line):
             literal = match[0][1:-1]
             if literal in ("", " ", ".", "_", r"\n"):
@@ -96,7 +105,7 @@ def screen_errors(name, text):
 
 def timing_errors(name, text):
     errors = []
-    source = re.sub(r"//[^\n]*", "", text)
+    source = without_comments(text)
     for key in TIMINGS.get(Path(name).stem, "").split():
         token = key if "." in key else "Tokens.Duration." + key
         # Also catch a literal in a second use (for example the clock and its stop time).

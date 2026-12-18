@@ -58,3 +58,23 @@ def test_typed_duration(component, timing):
     assert timing in source
     assert not timing_errors(path.name, source)
     assert timing_errors(path.name, source.replace(timing, "0.123", 1))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'Text("Visit https://example.org")',
+        r'Text("Visit \"https://example.org\"") // "comment"',
+        'static let fonts = ["ProtestRiot-Regular", "ShantellSans-Variable"]; Text("Oops")',
+        'if ["IHDR"].contains(kind) { Text("Oops") }',
+    ],
+)
+def test_comments_and_resources_do_not_hide_copy(line):
+    assert not screen_errors("Screen.swift", 'Text(Words.wall.cards) // Text("ignored")')
+    assert screen_errors("Screen.swift", line) == [
+        "Screen.swift:1: move display copy to Words.swift"
+    ]
+
+
+def test_url_does_not_hide_timing():
+    assert timing_errors("Screen.swift", 'let url = "https://example.org"; let delay = 1')
