@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import subprocess
@@ -30,6 +31,10 @@ GATEWAY_SETTINGS = {
     "proposal_approval_mode": "manual",
     "ocsf_json_enabled": "true",
 }
+
+
+# A supervisor's full OCSF event line: RFC 3339 UTC time, the token, one JSON object.
+OCSF_JSON_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z OCSF-JSON (\{.*\})$")
 
 
 class GatewayError(RuntimeError):
@@ -204,23 +209,45 @@ class Gateway:
             return []
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
-    def supervisor_ocsf_events(self) -> list[dict]:
-        """Full OCSF JSON events from every container this gateway started.
+    def supervisor_containers(self, sandbox: str) -> list[str]:
+        """The supervisor container of one sandbox this gateway created.
 
-        Supervisors write `<time> OCSF-JSON {...}` lines to stderr when
-        ocsf_json_enabled is on; Docker keeps them in `docker logs`.
+        Each sandbox runs as two containers: the workload (label
+        openshell.ai/isolation-role=sandbox) and its trusted supervisor
+        (isolation-role=supervisor). Only the supervisor's stream is evidence.
+        """
+        if sandbox not in self.sandboxes:
+            raise GatewayError(f"{sandbox} was not created by this gateway")
+        out = subprocess.run(
+            ["docker", "ps", "-aq", "--no-trunc",
+             "--filter", "label=openshell.ai/isolation-role=supervisor",
+             "--filter", f"label=openshell.ai/sandbox-name={sandbox}"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )  # fmt: skip
+        if out.returncode != 0:
+            raise GatewayError(f"docker ps failed: {out.stderr.strip()[-200:]}")
+        ours = set(self.leftover_containers())
+        return [cid for cid in out.stdout.split() if cid in ours]
+
+    def supervisor_ocsf_events(self, sandbox: str) -> list[dict]:
+        """Full OCSF JSON events from one sandbox's supervisor.
+
+        With ocsf_json_enabled on, the supervisor writes `<UTC time> OCSF-JSON {...}`
+        to its own stderr. Only that stream of that container is read, and only
+        lines that start with the timestamp and the token, so nothing the workload
+        prints can pass as an event.
         """
         events: list[dict] = []
-        for cid in self.leftover_containers():
+        for cid in self.supervisor_containers(sandbox):
             out = subprocess.run(
                 ["docker", "logs", cid], capture_output=True, text=True, timeout=60, check=False
             )
-            for line in (out.stdout + out.stderr).splitlines():
-                marker = line.find("OCSF-JSON ")
-                if marker < 0:
+            for line in out.stderr.splitlines():
+                m = OCSF_JSON_LINE.match(line)
+                if not m:
                     continue
                 try:
-                    obj = json.loads(line[marker + len("OCSF-JSON ") :])
+                    obj = json.loads(m.group(1))
                 except json.JSONDecodeError:
                     continue
                 if isinstance(obj, dict):

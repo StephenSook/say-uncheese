@@ -81,7 +81,7 @@ def test_boot_reference_sandbox_and_teardown(image, tmp_path):
         logs, events = "", []
         for _ in range(15):
             logs = gw.logs("su-ref")
-            events = gw.supervisor_ocsf_events()
+            events = gw.supervisor_ocsf_events("su-ref")
             if shorthand_deny(logs) and json_denies(events):
                 break
             subprocess.run(["sleep", "3"], check=False)
