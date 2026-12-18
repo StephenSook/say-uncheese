@@ -24,7 +24,6 @@ import json
 import os
 import subprocess
 import threading
-import urllib.request
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -36,6 +35,7 @@ from services.broker.gateway import Gateway
 from services.broker.grants import Approver
 from services.broker.helpers import CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import HelperProfile, ollama_route
+from services.broker.origin import OriginAdmin
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.ledger.ledger import Ledger
 from tests.live.scripted import ScriptedProfile
@@ -79,15 +79,7 @@ def fixture_decider(shown) -> Decision:
 
 
 def counters(origin: dict):
-    def read(asset_id: str) -> dict:
-        req = urllib.request.Request(
-            f"{origin['admin']}/admin/{asset_id}/counters",
-            headers={"Authorization": f"Bearer {os.environ['PICTURE_ADMIN_TOKEN']}"},
-        )
-        with urllib.request.urlopen(req, timeout=15) as response:
-            return json.load(response)
-
-    return read
+    return OriginAdmin(origin["admin"], os.environ["PICTURE_ADMIN_TOKEN"], timeout=15).counters
 
 
 @pytest.fixture(scope="module")
