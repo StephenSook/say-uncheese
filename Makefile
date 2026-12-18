@@ -26,6 +26,7 @@ ci-local:
 	python -m pytest -q -m "not live"
 	python -B -I scripts/check_third_party.py --check
 	python -I scripts/check_live.py --selftest
+	python3 -I verify_evidence.py --selftest
 	SAY_UNCHEESE_REQUIRE_CADDY=1 python -m pytest -q deploy/tests/test_caddyfile.py
 	cd sandbox/card-worker && rustc --version
 	cd sandbox/card-worker && cargo fmt --check
