@@ -26,6 +26,9 @@ struct Receipt: Codable, Sendable {
         let sent_revision: Int?
         let release_check: Bool?
         let status: String
+
+        var original: String { "c\(old_version_id)" }
+        var replacement: String { "c\(replacement_version_id)" }
     }
 
     struct Sent: Codable { let version_id, sent_revision: Int }

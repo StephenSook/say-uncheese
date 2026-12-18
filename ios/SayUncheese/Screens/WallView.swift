@@ -104,6 +104,8 @@ struct WallView: View {
                 try Task.checkCancellation()
                 guard result.takeback != nil else { throw URLError(.badServerResponse) }
                 receipt = ReceiptSummary(result)
+                wall.reconcile(result)
+                announceVerdicts()
                 sendFailed = false
             } catch {
                 if !Task.isCancelled { receiptFailed = true }

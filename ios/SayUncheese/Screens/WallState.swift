@@ -6,6 +6,7 @@ struct WallState: Equatable {
         let queue: WorkshopEvent.Queue
         var id: String { queue.card }
         var version: String
+        var failedVersion: String?
         var state = State.queued
         var reason: String?
         var sticker = StickerState.none
@@ -69,11 +70,10 @@ struct WallState: Equatable {
         case .rebuilt(let replacement):
             guard revision != nil, !hasCard(replacement.card),
                   let i = unsent(replacement.replaces) else { return }
-            tiles[i].version = replacement.card
-            tiles[i].reason = nil
-            tiles[i].state = .rebuilt
+            markRebuilt(i, version: replacement.card)
         case .notRebuilt(let item):
             guard revision != nil, let i = unsent(item.replaces) else { return }
+            tiles[i].failedVersion = item.card
             tiles[i].reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].state = .notRebuilt
         case .receipt(let result):
@@ -81,6 +81,27 @@ struct WallState: Equatable {
         case .unknown:
             break
         }
+    }
+
+    // A retry can return the new receipt before the stream resumes.
+    mutating func reconcile(_ receipt: Receipt) {
+        let rebuilt = Set((receipt.cards ?? []).filter { $0.state == "rebuilt" }.map(\.card))
+        for i in tiles.indices {
+            let tile = tiles[i]
+            guard tile.queue.picture, tile.state != .sent, tile.state != .rebuilt else { continue }
+            let row = receipt.rows?.first { $0.original == tile.id }
+            guard let version = row?.replacement ?? tile.failedVersion,
+                  rebuilt.contains(tile.id) || rebuilt.contains(version),
+                  !hasCard(version) else { continue }
+            markRebuilt(i, version: version)
+        }
+    }
+
+    private mutating func markRebuilt(_ index: Int, version: String) {
+        tiles[index].version = version
+        tiles[index].failedVersion = nil
+        tiles[index].reason = nil
+        tiles[index].state = .rebuilt
     }
 
     private func hasCard(_ id: String) -> Bool {
