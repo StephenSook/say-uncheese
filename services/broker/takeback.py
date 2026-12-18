@@ -87,6 +87,7 @@ FACT_EVENTS = {
     # left to rebuild. It counts only when the sent cards are saved as evidence.
     "rebuild": {
         "rebuilt": "card.rebuilt",
+        "replacement_verified": "card.replacement_verified",
         "none_unsent": "card.none_unsent",
         "not_rebuilt": "card.not_rebuilt",
     },
@@ -98,6 +99,7 @@ CONFIRMED = {
     "fetch.denied",
     "regrant.refused",
     "card.rebuilt",
+    "card.replacement_verified",
     "card.none_unsent",
 }
 FACT_KINDS = {"download", "fetch", "regrant", "card"}

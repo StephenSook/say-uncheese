@@ -425,6 +425,24 @@ def test_withdraw_after_worker_failure(service, env):
     assert call[3] == HELPERS
 
 
+def test_receipt_separates_failed_original_from_clean_replacement(service, env):
+    make = env.make_card
+
+    def fail(job, decide):
+        return replace(make(job, decide), card_bytes=None, error="private detail")
+
+    env.make_card = fail
+    ready(service)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    cards = {row["card"]: row["state"] for row in receipt["cards"]}
+    assert receipt["rows"]
+    for row in receipt["rows"]:
+        assert cards[f"c{row['old_version_id']}"] == "failed"
+        assert cards[f"c{row['replacement_version_id']}"] == "rebuilt"
+    assert "private detail" not in json.dumps(receipt)
+
+
 def test_invalid_rebuild_does_not_publish_partial_results(service, env):
     ready(service)
     rebuild = env.rebuild

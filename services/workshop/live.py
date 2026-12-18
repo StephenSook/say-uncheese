@@ -183,6 +183,7 @@ class LiveEnvironment:
         self.bindings: dict[str, tuple[str, str]] = {}
         self.attempts: dict[str, Path] = {}
         self.versions: dict[str, list[int]] = {}
+        self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
     def _policies(self):
@@ -286,6 +287,7 @@ class LiveEnvironment:
         except Exception:
             # Keep partial evidence local. The service can still withdraw failed jobs.
             pass
+        self.failed.add(job.version)
         return CardOutcome(None, fetched, "card_failed", str(attempt))
 
     def render_plain(self, template: str) -> bytes:
@@ -314,6 +316,9 @@ class LiveEnvironment:
                 if not rebuilt:
                     # TakeBack keeps the revision returned by this withdrawal.
                     rebuild_after(ledger, asset_id, broker.revision)
+                    for item in read_rebuilds(ledger, asset_id, broker.revision, self.delivered):
+                        if item.card_bytes:
+                            facts.replacements[item.replaces] = item.version
                     rebuilt = True
                 return {v: ledger.release_state(v) for v in self.versions[helper]}
 
@@ -326,6 +331,7 @@ class LiveEnvironment:
                 self.attempts,
                 states,
                 lambda: ledger.revision,
+                failed=self.failed,
             )
             broker = TakeBack(
                 self.workshop_id,

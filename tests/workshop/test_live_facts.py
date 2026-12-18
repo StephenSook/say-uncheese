@@ -62,7 +62,9 @@ def live(tmp_path, monkeypatch):
     attempt = tmp_path / "attempt"
     attempt.mkdir()
     (attempt / "job.json").write_bytes((FIXTURES / "job.json").read_bytes())
-    (attempt / "summary.json").write_text(json.dumps(dict(job_id=JOB["job_id"], sandbox=BOX)))
+    (attempt / "summary.json").write_text(
+        json.dumps(dict(job_id=JOB["job_id"], sandbox=BOX, ledger_version=1, errors=[]))
+    )
     (attempt / "log-settle.json").write_text(json.dumps({"allow_lines": 1}))
     gateway = MagicMock(state=tmp_path)
     decisions = tmp_path / "decisions.jsonl"
@@ -245,4 +247,10 @@ def test_rebuild_reads_current_releases(live, states, status):
     live.states = states
     assert live.facts.rebuild(HELP).status == status
     live.gateway.run.side_effect = OSError
+    assert live.facts.rebuild(HELP).status == "not_rebuilt"
+
+
+def test_failed_summary_needs_independent_replacement_evidence(live):
+    path = live.facts.attempts[HELPER] / "summary.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": ["TimeoutError"]}))
     assert live.facts.rebuild(HELP).status == "not_rebuilt"

@@ -99,6 +99,7 @@ class _Workshop:
         self.approved_requests: set[str] = set()
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
+        self.failed: set[int] = set()
         self.released: dict[str, bytes] = {}
         self.made = 0
         self.completed = False
@@ -195,6 +196,7 @@ class _Workshop:
         for job in jobs:
             with self.changed:
                 self.require("granting")
+                self.failed.add(job.version)
             outcome = self.env.make_card(job, partial(self.decide, job.helper))
             with self.changed:
                 self.require("granting")
@@ -212,6 +214,7 @@ class _Workshop:
                 with closing(Ledger(self.path)) as ledger:
                     ledger.render(job.version, lambda _, result=outcome: result.card_bytes)
                     ledger.collect(job.version)
+                    self.failed.discard(job.version)
                     self.made += 1
                     self.log.append("card.made", fields)
                     if self.made == 1:
@@ -275,7 +278,8 @@ class _Workshop:
                 missed = dict(card=card, replaces=f"c{item.replaces}", reason=reason)
                 events.append(("card.not_rebuilt", missed))
                 state = dict(state="not_rebuilt", reason=reason)
-            states[item.replaces] = states[item.version] = state
+            states[item.version] = state
+            states[item.replaces] = dict(state="failed") if item.replaces in self.failed else state
         if pairs:
             raise ValueError("Missing replacement outcomes.")
         cards = []

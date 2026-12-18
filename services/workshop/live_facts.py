@@ -49,6 +49,8 @@ class LiveFacts:
     states: Callable[[str], dict[int, str]]
     revision: Callable[[], int]
     settle_seconds: float = 5
+    failed: set[int] = field(default_factory=set)
+    replacements: dict[int, int] = field(default_factory=dict)
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
 
     @property
@@ -233,7 +235,25 @@ class LiveFacts:
     def rebuild(self, helper: HelperBinding) -> Observation:
         try:
             states = self.states(helper.helper_id)
-            self._records(helper)
-            return _observed(facts.rebuild(states))
+            records = self._records(helper)
+            (summary,) = [row for row in records if row["source"] == "summary.json"]
+            if not isinstance(summary.get("errors"), list):
+                raise ValueError("Missing attempt outcome")
+            failed = self.failed.intersection(states)
+            if summary["errors"]:
+                failed.add(summary["ledger_version"])
+            result = facts.rebuild(states)
+            if not failed:
+                return _observed(result)
+
+            # release_state follows the replacement chain. Never label its failed
+            # starting version as rebuilt, even when the clean send passed.
+            verified = [self.replacements[v] for v in sorted(failed) if v in self.replacements]
+            evidence = dict(failed_originals=sorted(failed), verified_replacements=verified)
+            if result.status != "rebuilt" or any(
+                states.get(v) != "rebuilt" or v not in self.replacements for v in failed
+            ):
+                return Observation("not_rebuilt", evidence)
+            return Observation("replacement_verified", evidence)
         except Exception as error:
             return _missing("not_rebuilt", error)

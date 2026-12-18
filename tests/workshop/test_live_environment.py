@@ -361,6 +361,15 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
     events = [row["event"] for row in out.events]
     probes = [cmd for cmd in stack.calls() if WORKER in cmd]
     assert probes and all(f"card-{job.version}" in cmd for cmd in probes)
+    assert "card.rebuilt" not in events
+    if case != "unreadable":
+        rows = [r for r in out.events if r["event"] == "card.replacement_verified"]
+        assert rows
+        evidence = rows[-1]["evidence"]
+        assert evidence["failed_originals"] == [job.version]
+        rebuilt = env.rebuild(DIGEST, out.revision)
+        replacement = next(item for item in rebuilt if item.replaces == job.version)
+        assert replacement.card_bytes and replacement.version in evidence["verified_replacements"]
     if case in ("no_download", "no_allow_log", "unreadable"):
         assert "download.not_cut" in events and out.status == "incomplete"
         assert stack.app._path(ASSET).exists()
