@@ -1,0 +1,163 @@
+import Foundation
+import XCTest
+@testable import SayUncheese
+
+func fixture(_ file: String) throws -> Data {
+    let bundle = Bundle(for: APIClientTests.self)
+    let url = try XCTUnwrap(bundle.url(forResource: file, withExtension: nil, subdirectory: "Fixtures"))
+    return try Data(contentsOf: url)
+}
+
+func events() throws -> [WorkshopEvent] {
+    try fixture("events.ndjson").split(separator: 10).map {
+        try JSONDecoder().decode(WorkshopEvent.self, from: $0)
+    }
+}
+
+private final class Stub: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    static let disconnect = Notification.Name("dropAfterTen")
+    override func stopLoading() { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func drop(_ notification: Notification) {
+        NotificationCenter.default.removeObserver(self)
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+    }
+
+    override func startLoading() {
+        do {
+            let url = try XCTUnwrap(request.url)
+            var code = 200
+            let body: Data
+            switch url.lastPathComponent {
+            case "workshops":
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertEqual(request.httpMethod, "POST")
+                code = 201
+                body = try fixture("create.json")
+            case "events":
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertTrue(query?.contains(URLQueryItem(name: "wait", value: "20")) == true)
+                let after = try XCTUnwrap(query?.first { $0.name == "after" }?.value)
+                let lines = try fixture("events.ndjson").split(separator: 10)
+                switch after {
+                case "0":
+                    NotificationCenter.default.addObserver(
+                        self, selector: #selector(drop), name: Self.disconnect, object: nil
+                    )
+                    body = Data(lines.prefix(10).joined(separator: [10])) + Data([10]) + lines[10].prefix(8)
+                case "10":
+                    // Include the boundary twice and an extra event beyond receipt.ready.
+                    let extra = #"{"seq":40,"name":"future","data":{}}"#
+                    body = Data(lines.dropFirst(9).joined(separator: [10])) + Data([10]) + Data(extra.utf8)
+                default:
+                    throw URLError(.badURL)
+                }
+            case "approve":
+                XCTAssertEqual(request.httpMethod, "POST")
+                let stream = try XCTUnwrap(request.httpBodyStream)
+                stream.open()
+                defer { stream.close() }
+                let fields = try JSONSerialization.jsonObject(with: stream) as? [String: String]
+                XCTAssertEqual(fields, ["request": "draft"])
+                body = try fixture("approve.json")
+            case "picture":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/png")
+                body = try fixture("picture.json")
+            case "takeback":
+                code = 409
+                body = try fixture("error-409.json")
+            default:
+                throw URLError(.badURL)
+            }
+            if url.lastPathComponent != "workshops" {
+                let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+                XCTAssertTrue(url.path.hasPrefix("/v1/workshops/\(workshop.workshop_id)/"))
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(workshop.token)")
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: code,
+                                                        httpVersion: nil, headerFields: nil))
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+            if url.query?.contains("after=0") != true {
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+}
+
+final class APIClientTests: XCTestCase {
+    func testFixtures() throws {
+        func read<T: Decodable>(_ type: T.Type, _ name: String) throws -> T {
+            try JSONDecoder().decode(type, from: fixture(name + ".json"))
+        }
+        XCTAssertFalse(try read(Workshop.self, "create").token.isEmpty)
+        XCTAssertTrue(try read(Approval.self, "approve").approved)
+        XCTAssertFalse(try read(Picture.self, "picture").asset_id.isEmpty)
+        XCTAssertTrue(try read(Health.self, "health").ok)
+        XCTAssertEqual(try read(Status.self, "status").workshops_open, 1)
+        XCTAssertEqual(try read(Numbers.self, "numbers").cards_made, 6)
+        XCTAssertEqual(try read(Takeback.self, "takeback").revision, 2)
+        XCTAssertEqual(try read(APIError.self, "error-409").error, "wrong_state")
+        XCTAssertNil(try read(Receipt.self, "receipt-ready").N)
+        let done = try read(Receipt.self, "receipt-done")
+        XCTAssertEqual(done.N, 5)
+        XCTAssertEqual(done.rows?.count, 5)
+        XCTAssertEqual(done.S_rows?.first?.version_id, 1)
+        XCTAssertEqual(done.cards?.count, 13)
+        let decoded = try events()
+        let names = try fixture("events.ndjson").split(separator: 10).map {
+            try XCTUnwrap((JSONSerialization.jsonObject(with: $0) as? [String: Any])?["name"] as? String)
+        }
+        XCTAssertEqual(decoded.map(\.name), names)
+        for event in decoded {
+            if case .unknown = event.data { XCTFail(event.name) }
+            let encoded = try JSONEncoder().encode(event)
+            XCTAssertEqual(try JSONDecoder().decode(WorkshopEvent.self, from: encoded), event)
+        }
+    }
+
+    func testUnknownEvent() throws {
+        let line = #"{"seq":1,"name":"future","data":{"extra":[0]}}"#
+        let event = try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8))
+        XCTAssertEqual(event.data, .unknown("future"))
+    }
+
+    private func client() -> APIClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Stub.self]
+        return APIClient(baseURL: URL(string: "https://say-uncheese.invalid")!,
+                         session: URLSession(configuration: config))
+    }
+
+    func testRequestsAndConflict() async throws {
+        let api = client()
+        let workshop = try await api.create()
+        _ = try await api.picture(Data(), in: workshop)
+        let approval = try await api.approve("draft", in: workshop)
+        XCTAssertTrue(approval.approved)
+        do {
+            _ = try await api.takeback(workshop)
+            XCTFail("Expected a conflict")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 409)
+            XCTAssertEqual(error.error, "wrong_state")
+        }
+    }
+
+    @MainActor
+    func testResumeAfterDrop() async throws {
+        let api = client()
+        let workshop = try await api.create()
+        var received = [WorkshopEvent]()
+        try await EventStream(api: api, workshop: workshop).follow(after: 0) { event in
+            received.append(event)
+            if event.seq == 10 { NotificationCenter.default.post(name: Stub.disconnect, object: nil) }
+        }
+        XCTAssertEqual(received.map(\.seq), Array(1...39))
+        XCTAssertEqual(received, try events())
+    }
+}
