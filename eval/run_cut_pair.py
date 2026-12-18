@@ -12,7 +12,7 @@ Two arms run on the same stack, against the same paced origins on the worker VM:
 
 In both arms a download from the background origin (another host, also paced) runs in the
 same sandbox and must finish, and the sandbox must still be running afterwards. Every arm
-writes ``os04.json`` into its attempt folder; nothing is discarded.
+that completes writes ``os04.json`` into its attempt folder; an arm that raises writes none.
 """
 
 from __future__ import annotations
@@ -473,7 +473,9 @@ def scrub(value, secrets: dict[str, str], root: str):
 
 def sanitized_json(obj, secrets: dict[str, str], root: Path) -> str:
     """JSON safe to commit: values are scrubbed before encoding, then the text is checked."""
-    text = json.dumps(scrub(obj, secrets, str(root.resolve())), indent=2, default=str)
+    text = json.dumps(
+        scrub(obj, secrets, str(root.resolve())), indent=2, default=str, ensure_ascii=False
+    )
     return sanitized(text, secrets, root)
 
 
