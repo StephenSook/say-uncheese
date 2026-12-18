@@ -1,5 +1,6 @@
 """Exercise releases without cloud credentials, root privileges or listening sockets."""
 
+import fcntl
 import json
 import os
 import subprocess
@@ -77,6 +78,10 @@ def worker(tmp_path):
 [ "$(readlink "$FAKE_VM/prefix/app")" = "$SU_RELEASE_DIR" ]
 [ "$SU_RELEASE_DIR/deploy/provision.sh" = "$0" ]
 echo "provision {label} $VM_HOST" >> "$FAKE_VM/events"
+if [ "${{FAIL_PROVISION:-}}" = "{label}" ]; then exit 1; fi
+if [ "${{NO_RESTART:-}}" != "{label}" ]; then
+    cat "$FAKE_VM/prefix/app/RELEASE" > "$FAKE_VM/served"
+fi
 """
         blob = git("hash-object", "-w", "--stdin", data=provision)
         deploy = git("mktree", data=f"100755 blob {blob}\tprovision.sh\n")
@@ -88,7 +93,12 @@ echo "provision {label} $VM_HOST" >> "$FAKE_VM/events"
 
     first = revision("first")
     second = revision("second", first)
+    third = revision("third", second)
+    fourth = revision("fourth", third)
     side = revision("side", first)
+    git("remote", "add", "origin", str(db))
+    git("symbolic-ref", "HEAD", "refs/heads/work")
+    git("update-ref", "refs/heads/main", fourth)
     git("update-ref", "HEAD", second)
     git("update-ref", "refs/remotes/origin/main", second)
     git("read-tree", "-u", "-m", "HEAD")
@@ -106,12 +116,15 @@ echo "provision {label} $VM_HOST" >> "$FAKE_VM/events"
 
     prefix = vm / "prefix"
     yield SimpleNamespace(
+        git=git,
         run=run,
         repo=repo,
         vm=vm,
         prefix=prefix,
         first=first,
         second=second,
+        third=third,
+        fourth=fourth,
         side=side,
         calls=lambda: [json.loads(line) for line in (vm / "calls").read_text().splitlines()],
         events=lambda: (vm / "events").read_text().splitlines(),
@@ -153,22 +166,28 @@ def test_deploy_and_rollback(worker):
     swap = next(i for i, event in enumerate(events) if event.startswith(f"ln -sfn {second} "))
     temp = events[swap].split()[-1]
     assert events[swap + 1] == f"mv -T {temp} {app}"
-    assert events.index(f"mv -T {w.prefix}/.previous.new {previous}") < swap
-    assert swap < events.index("provision second worker.invalid")
+    provision = events.index("provision second worker.invalid")
+    checked = events.index("probe http://127.0.0.1:8092/version", provision)
+    assert swap < provision < checked
+    assert checked < events.index(f"mv -T {w.prefix}/.previous.new {previous}")
+    assert checked < events.index(f"mv -T {w.prefix}/.good.new {w.prefix}/good", provision)
+    assert (w.prefix / "good").readlink() == second
     assert w.run(w.second).returncode == 0
     assert previous.readlink() == first
 
     before = len(w.events())
-    result = w.run(script="rollback.sh")
+    result = w.run(script="rollback.sh", VM_HOST="")
     assert result.returncode == 0, result.stderr
     assert app.readlink() == first
     actions = w.events()[before:]
     assert actions[:2] == [f"ln -sfn {first} {temp}", f"mv -T {temp} {app}"]
-    assert actions[2:] == [
-        "systemctl restart say-uncheese-picture.service say-uncheese-background.service",
+    assert actions[2:5] == [
+        "provision first worker.invalid",
         "probe http://127.0.0.1:8090/version",
         "probe http://127.0.0.1:8092/version",
     ]
+    assert (w.prefix / "good").readlink() == first
+    assert not previous.is_symlink()
     for args in w.calls():
         assert "--tunnel-through-iap" in args
         assert args[args.index("--project") + 1] == "say-uncheese-2026"
@@ -205,6 +224,130 @@ def test_bad_upload(worker):
     result = worker.run(worker.first, CORRUPT="1")
     assert result.returncode != 0 and "checksum" in result.stderr
     assert not (worker.prefix / "app").is_symlink()
+    assert not (worker.prefix / "releases" / worker.first).exists()
+    assert not list(worker.vm.glob("su-src-*.tar"))
+
+
+def test_leftover_stage(worker):
+    stray = worker.prefix / "releases/.stage.abandoned"
+    stray.mkdir(parents=True)
+    (stray / "RELEASE").write_text("incomplete")
+    result = worker.run(worker.first)
+    assert result.returncode == 0, result.stderr
+    assert (stray / "RELEASE").read_text() == "incomplete"
+    assert (worker.prefix / "app").readlink() == stray.parent / worker.first
+    assert list(stray.parent.glob(".stage.*")) == [stray]
+
+
+def test_provision_without_restart(worker):
+    assert worker.run(worker.first).returncode == 0
+    result = worker.run(worker.second, NO_RESTART="second")
+    assert result.returncode != 0 and "/version" in result.stderr
+    assert (worker.vm / "served").read_text().strip() == worker.first
+    assert (worker.prefix / "app").readlink().name == worker.first
+    assert (worker.prefix / "good").readlink().name == worker.first
+    assert not (worker.prefix / "previous").is_symlink()
+    assert worker.events().count("provision first worker.invalid") == 2
+
+
+def test_failed_provision(worker):
+    w = worker
+    for sha in (w.first, w.second):
+        assert w.run(sha).returncode == 0
+    before = len(w.events())
+    result = w.run(w.third, FAIL_PROVISION="third", VM_HOST="other.invalid")
+    assert result.returncode != 0
+    assert (w.prefix / "app").readlink().name == w.second
+    assert w.third in result.stderr and w.second in result.stderr
+    assert "REVERT FAILED" not in result.stderr
+    assert (w.prefix / "previous").readlink().name == w.first
+    assert (w.prefix / "good").readlink().name == w.second
+    assert (w.vm / "served").read_text().strip() == w.second
+    assert not list(w.vm.glob("su-src-*.tar"))
+    actions = w.events()[before:]
+    assert "provision third other.invalid" in actions
+    assert actions[-3:] == [
+        "provision second worker.invalid",
+        "probe http://127.0.0.1:8090/version",
+        "probe http://127.0.0.1:8092/version",
+    ]
+    assert w.run(w.fourth).returncode == 0
+    assert (w.prefix / "previous").readlink().name == w.second
+    assert (w.prefix / "good").readlink().name == w.fourth
+
+
+def test_previous_ignores_interrupted_switch(worker):
+    for sha in (worker.first, worker.second):
+        assert worker.run(sha).returncode == 0
+    # A crash left app switched but never confirmed that the target was running.
+    app = worker.prefix / "app"
+    app.unlink()
+    app.symlink_to(worker.prefix / "releases" / worker.first)
+    assert worker.run(worker.third).returncode == 0
+    assert (worker.prefix / "previous").readlink().name == worker.second
+
+
+def test_first_deploy_fails(worker):
+    result = worker.run(worker.first, FAIL_PROVISION="first")
+    assert result.returncode != 0 and worker.first in result.stderr
+    assert not (worker.prefix / "good").is_symlink()
+    assert worker.run(worker.second).returncode == 0
+    assert not (worker.prefix / "previous").is_symlink()
+
+
+@pytest.mark.parametrize("problem", [{"STALE": "8092"}, {"FAIL_PROVISION": "first"}])
+def test_revert_failed(worker, problem):
+    assert worker.run(worker.first).returncode == 0
+    result = worker.run(worker.second, NO_RESTART="second", **problem)
+    assert result.returncode != 0 and "REVERT FAILED" in result.stderr
+    assert worker.first in result.stderr and worker.second in result.stderr
+    assert (worker.prefix / "good").readlink().name == worker.first
+    assert not (worker.prefix / "previous").is_symlink()
+
+
+def test_rollback_twice(worker):
+    for sha in (worker.first, worker.second):
+        assert worker.run(sha).returncode == 0
+    assert worker.run(script="rollback.sh").returncode == 0
+    before = worker.events()
+    result = worker.run(script="rollback.sh")
+    assert result.returncode != 0 and "no previous release" in result.stderr
+    assert worker.events() == before
+
+
+@pytest.mark.parametrize("script", ["deploy.sh", "rollback.sh"])
+def test_held_lock(worker, script):
+    args = [worker.first] if script == "deploy.sh" else []
+    with (worker.vm / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = worker.run(*args, script=script)
+    assert result.returncode == 75 and "another deploy holds the lock" in result.stderr
+    assert not worker.prefix.exists()
+    assert not list(worker.vm.glob("su-src-*.tar"))
+
+
+@pytest.mark.parametrize("failure", ["scp", "ssh"])
+def test_failed_transfer_cleanup(worker, failure):
+    result = worker.run(worker.first, FAIL_TRANSFER=failure)
+    assert result.returncode == 42
+    assert "lock" not in result.stderr
+    assert not list(worker.vm.glob("su-src-*.tar"))
+    assert not worker.prefix.exists()
+
+
+def test_fetch_failed(worker):
+    worker.git("update-ref", "-d", "refs/heads/main")
+    result = worker.run(worker.first)
+    assert result.returncode != 0 and "fetch" in result.stderr
+    assert not (worker.vm / "calls").exists()
+
+
+def test_refresh_before_ancestry(worker):
+    worker.git("update-ref", "refs/remotes/origin/main", worker.side)
+    result = worker.run(worker.side)
+    assert result.returncode != 0 and "ancestor" in result.stderr
+    assert worker.git("rev-parse", "origin/main") == worker.fourth
+    assert not (worker.vm / "calls").exists()
 
 
 def test_no_previous(worker):
@@ -219,6 +362,8 @@ def test_rollback_requires_both_versions(worker, problem):
         assert result.returncode == 0, result.stderr
     result = worker.run(script="rollback.sh", **problem)
     assert result.returncode != 0 and "/version" in result.stderr
+    assert (worker.prefix / "good").readlink().name == worker.second
+    assert (worker.prefix / "previous").readlink().name == worker.first
 
 
 @pytest.mark.parametrize("linked", [True, False])

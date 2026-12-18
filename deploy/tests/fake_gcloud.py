@@ -1,5 +1,6 @@
 """Run the remote Bash payload in a temporary directory, with VM commands stubbed."""
 
+import fcntl
 import json
 import os
 import shlex
@@ -20,15 +21,29 @@ if args[:2] == ["compute", "scp"]:
         (vm / "members").write_text(json.dumps(tar.getnames()))
     upload = vm / archive.name
     shutil.copyfile(archive, upload)
+    if os.environ.get("FAIL_TRANSFER") == "scp":
+        sys.exit(42)
     if os.environ.get("CORRUPT"):
         upload.write_bytes(b"bad upload")
     sys.exit(0)
 
 assert args[:2] == ["compute", "ssh"]
 command = shlex.split(args[args.index("--command") + 1])
+if command[:2] == ["rm", "-f"]:
+    [path] = command[2:]
+    assert path.startswith("/tmp/su-src-") and path.endswith(".tar")
+    (vm / Path(path).name).unlink(missing_ok=True)
+    sys.exit(0)
+if os.environ.get("FAIL_TRANSFER") == "ssh":
+    sys.exit(42)
 assert command[:2] == ["sudo", "-E"]
-assert command[2:4] == ["flock", "-n"]
-assert command[5:8] == ["bash", "-s", "--"]
+assert command[2:7] == ["flock", "-n", "-E", "75", "/run/say-uncheese.lock"]
+lock = (vm / "lock").open("a")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(int(command[5]))
+assert command[7:10] == ["bash", "-s", "--"]
 script = sys.stdin.read().replace("/opt/say-uncheese", str(vm / "prefix"))
 script = script.replace("/tmp/su-src-", str(vm / "su-src-"))
 stubs = r"""
@@ -41,16 +56,19 @@ mv() {
 }
 chown() { echo "chown $*" >> events; }
 sha256sum() { shasum -a 256 "$@"; }
-systemctl() { echo "systemctl $*" >> events; }
+systemctl() {
+    echo "systemctl $*" >> events
+    if [ "$1" = restart ]; then cat prefix/app/RELEASE > served; fi
+}
 sleep() { :; }
 curl() {
     echo "probe ${!#}" >> events
     case "${!#}" in
         *:"${DOWN:-none}"/*) return 7 ;;
         *:"${STALE:-none}"/*) echo unknown ;;
-        *) cat prefix/app/RELEASE ;;
+        *) cat served ;;
     esac
 }
 """
-result = subprocess.run(["bash", "-s", "--", *command[8:]], input=stubs + script, text=True, cwd=vm)
+result = subprocess.run(command[7:], input=stubs + script, text=True, cwd=vm)
 sys.exit(result.returncode)
