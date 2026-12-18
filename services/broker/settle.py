@@ -170,10 +170,19 @@ class Settle:
             raise TimeoutError
         return left
 
-    def _reject_pending(self, sandbox: str, record: Callable[..., Any], end: float) -> None:
-        for chunk_id in self.drafts.pending(sandbox, timeout=self._remaining(end)):
-            self.drafts.reject(sandbox, chunk_id, REJECT_REASON, timeout=self._remaining(end))
+    def _reject_pending(self, sandbox: str, record: Callable[..., Any], end: float) -> str | None:
+        try:
+            pending = self.drafts.pending(sandbox, timeout=self._remaining(end))
+        except UNAVAILABLE as error:
+            return type(error).__name__
+        for chunk_id in pending:
+            try:
+                self.drafts.reject(sandbox, chunk_id, REJECT_REASON, timeout=self._remaining(end))
+            except UNAVAILABLE as error:
+                return type(error).__name__
+            # A failed record must interrupt the run, even if the next read would be clean.
             record("quarantine.draft_rejected", chunk_id=chunk_id)
+        return None
 
     def final_check(
         self, sandbox: str, rules: list[dict], floor: int = 0, *, timeout: float = 30.0
@@ -228,8 +237,13 @@ class Settle:
 
         agreed: int | None = None  # the version the previous clean readback showed
         while self.clock() < end:
+            failure = self._reject_pending(sandbox, record, end)
+            if failure:
+                record("quarantine.readback_unusable", reason=failure)
+                agreed = None
+                pause()
+                continue
             try:
-                self._reject_pending(sandbox, record, end)
                 busy = self.in_flight(self._remaining(end))
                 got = (
                     None if busy else self.policies.effective(sandbox, timeout=self._remaining(end))

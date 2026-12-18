@@ -1746,3 +1746,23 @@ def test_repush_invalidates_prior_readback_and_facts():
     problems = tb.order_problems(attempt, ["a"], finished=False)
     assert "picture.purged came before every helper's three facts" in problems
     assert "picture.purged came before every helper's clean readback" in problems
+
+
+def test_rejection_record_failure_interrupts_before_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    drafts = with_quarantine(run, lambda timeout: [])
+    drafts.extend(["first", "second"])
+    record = run._event
+
+    def fail(name, **fields):
+        if name == "quarantine.draft_rejected":
+            raise OSError("cannot record rejection")
+        return record(name, **fields)
+
+    run._event = fail
+    with pytest.raises(OSError, match="cannot record rejection"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert drafts == ["second"]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
