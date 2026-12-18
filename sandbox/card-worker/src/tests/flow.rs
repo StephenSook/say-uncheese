@@ -1,16 +1,12 @@
-//! Real HTTP requests to two separate loopback origins.
-mod common;
-
-use card_worker::{
-    Status::{self, *},
-    run,
-};
+//! Real HTTP requests to two separate origins.
+use super::{common, transport};
+use crate::Status::{self, *};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    os::unix::net::UnixStream,
+    sync::mpsc::{self, Sender},
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 const PHOTO: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff";
@@ -23,23 +19,17 @@ struct Request {
     body: Vec<u8>,
 }
 
-struct Server(SocketAddr, JoinHandle<Vec<Request>>);
+struct Server(Sender<UnixStream>, JoinHandle<Vec<Request>>);
 
 impl Server {
     fn start(reply: impl Fn(&str) -> (u16, &'static [u8], usize) + Send + 'static) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
+        let (sender, listener) = mpsc::channel::<UnixStream>();
         let handle = thread::spawn(move || {
             let mut requests = Vec::new();
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
+            for mut stream in listener {
                 let mut input = BufReader::new(&stream);
                 let mut lines = (&mut input).lines();
-                let Some(line) = lines.next() else { break }; // Empty connection stops the server.
-                let line = line.unwrap();
+                let line = lines.next().unwrap().unwrap();
                 let mut headers = HashMap::new();
                 for header in lines {
                     let header = header.unwrap();
@@ -70,11 +60,11 @@ impl Server {
             }
             requests
         });
-        Self(addr, handle)
+        Self(sender, handle)
     }
 
     fn finish(self) -> Vec<Request> {
-        drop(TcpStream::connect(self.0).unwrap());
+        drop(self.0);
         self.1.join().unwrap()
     }
 }
@@ -95,12 +85,13 @@ fn check(
         }
     });
     let picture = Server::start(move |_| (picture_code, bytes, PHOTO.len()));
-    let settings = common::Settings::new(
-        &format!("http://{}", intake.0),
-        &format!("http://{}", picture.0),
-        limit,
+    let settings = common::Settings::new("http://127.0.0.1:8001", "http://127.0.0.1:8002", limit);
+    let got = transport::run(
+        &settings,
+        "job-1",
+        "post-v1",
+        vec![(8001, intake.0.clone()), (8002, picture.0.clone())],
     );
-    let got = run(&["job-1", "post-v1"], &settings.path, settings.uid);
     let requests = intake.finish();
     let gets = picture.finish();
     assert_eq!(got, want);

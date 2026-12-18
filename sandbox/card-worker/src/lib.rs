@@ -72,14 +72,26 @@ fn parse_args<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), Status> {
 struct Config {
     intake_base: String,
     picture_base: String,
-    ca_bundle: PathBuf,
+    picture_ca: PathBuf,
     max_picture_bytes: u64,
     timeout_seconds: u32,
     expected_seccomp_filters: u32,
 }
 
+// Match the literal gateway origin before any URL normalization.
+fn valid_intake_base(base: &str) -> bool {
+    let base = base.strip_suffix('/').unwrap_or(base);
+    let Some((origin, port)) = base.rsplit_once(':') else {
+        return false;
+    };
+    (origin == "http://host.openshell.internal"
+        || (cfg!(feature = "insecure-http-for-tests") && origin == "http://127.0.0.1"))
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
 // Only an origin, with an optional trailing slash. The worker owns every path.
-fn valid_base(base: &str) -> bool {
+fn valid_picture_base(base: &str) -> bool {
     let Ok(uri) = base.parse::<Uri>() else {
         return false;
     };
@@ -103,7 +115,7 @@ fn object<T: serde::de::DeserializeOwned>(bytes: &[u8], error: Status) -> Result
     serde_json::from_slice(bytes).map_err(|_| error)
 }
 
-fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> {
+fn trusted_file(path: &Path, owners: &[u32], limit: u64) -> Result<(Vec<u8>, u32), Status> {
     if !path.is_absolute() {
         return Err(ConfigUnsafe);
     }
@@ -113,7 +125,11 @@ fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> 
         .open(path)
         .map_err(|_| ConfigUnsafe)?;
     let meta = file.metadata().map_err(|_| ConfigUnsafe)?;
-    if !meta.is_file() || meta.uid() != owner || meta.mode() & 0o022 != 0 || meta.len() > limit {
+    if !meta.is_file()
+        || !owners.contains(&meta.uid())
+        || meta.mode() & 0o022 != 0
+        || meta.len() > limit
+    {
         return Err(ConfigUnsafe);
     }
     let mut bytes = Vec::new();
@@ -123,14 +139,15 @@ fn trusted_file(path: &Path, owner: u32, limit: u64) -> Result<Vec<u8>, Status> 
     if bytes.len() as u64 != meta.len() {
         return Err(ConfigUnsafe);
     }
-    Ok(bytes)
+    Ok((bytes, meta.uid()))
 }
 
 fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
-    let cfg: Config = object(&trusted_file(path, owner, JSON_LIMIT)?, ConfigUnsafe)?;
-    if !valid_base(&cfg.intake_base)
-        || !valid_base(&cfg.picture_base)
-        || !cfg.ca_bundle.is_absolute()
+    let (bytes, _) = trusted_file(path, &[owner], JSON_LIMIT)?;
+    let cfg: Config = object(&bytes, ConfigUnsafe)?;
+    if !valid_intake_base(&cfg.intake_base)
+        || !valid_picture_base(&cfg.picture_base)
+        || !cfg.picture_ca.is_absolute()
         || !(1..=10 * 1024 * 1024).contains(&cfg.max_picture_bytes)
         || cfg.timeout_seconds == 0
     {
@@ -143,40 +160,84 @@ fn join(base: &str, path: &str) -> String {
     format!("{}{path}", base.trim_end_matches('/'))
 }
 
-fn agent(config: &Config, owner: u32) -> Result<Agent, Status> {
-    let pem = trusted_file(&config.ca_bundle, owner, 1024 * 1024)?;
-    let mut roots = Vec::new();
-    for item in parse_pem(&pem) {
-        let Ok(PemItem::Certificate(cert)) = item else {
-            return Err(ConfigUnsafe);
-        };
-        roots.push(cert);
+struct Clients {
+    intake: Agent,
+    picture: Agent,
+}
+
+fn clients(config: &Config) -> Result<Clients, Status> {
+    let agent = || {
+        Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
+    };
+    Ok(Clients {
+        intake: agent().build().into(),
+        picture: agent()
+            .tls_config(picture_tls(&config.picture_ca)?)
+            .build()
+            .into(),
+    })
+}
+
+fn folder_write_protected(dir: &Path) -> Result<(), Status> {
+    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
+    match File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o600)
+        .open(&probe)
+    {
+        Ok(_) => {
+            std::fs::remove_file(probe).map_err(|_| ConfigUnsafe)?;
+            Err(ConfigUnsafe)
+        }
+        Err(err) => match err.raw_os_error() {
+            Some(libc::EACCES | libc::EPERM | libc::EROFS) => Ok(()),
+            _ => Err(ConfigUnsafe),
+        },
     }
-    // ureq ignores unusable roots. Require at least one rustls can load.
-    if !roots.iter().any(|cert| {
-        rustls::RootCertStore::empty()
-            .add(cert.der().into())
-            .is_ok()
-    }) {
+}
+
+fn check_picture_ca_folder(dir: &Path, owner: u32) -> Result<(), Status> {
+    if owner == 0 {
+        return Ok(());
+    }
+    folder_write_protected(dir)
+}
+
+fn picture_tls(path: &Path) -> Result<TlsConfig, Status> {
+    // OpenShell mounts the picture CA under the worker's uid.
+    // SAFETY: geteuid takes no arguments and has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let (pem, owner) = trusted_file(path, &[0, uid], 64 * 1024)?;
+    check_picture_ca_folder(path.parent().ok_or(ConfigUnsafe)?, owner)?;
+    // The PEM parser skips unrecognized sections and text outside PEM blocks.
+    const MARKER: &[u8] = b"PRIVATE KEY";
+    if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {
         return Err(ConfigUnsafe);
     }
+    let mut items = parse_pem(&pem);
+    let (Some(Ok(PemItem::Certificate(cert))), None) = (items.next(), items.next()) else {
+        return Err(ConfigUnsafe);
+    };
+    // ureq ignores unusable roots. Require one rustls can load.
+    rustls::RootCertStore::empty()
+        .add(cert.der().into())
+        .map_err(|_| ConfigUnsafe)?;
+
     #[expect(
         deprecated,
         reason = "The static musl build uses the pinned ring provider"
     )]
     let provider = rustls::crypto::ring::default_provider();
-    let tls = TlsConfig::builder()
+    Ok(TlsConfig::builder()
         .unversioned_rustls_crypto_provider(provider.into())
-        .root_certs(RootCerts::from(roots))
-        .build();
-    Ok(Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
-        .tls_config(tls)
-        .build()
-        .into())
+        .root_certs(RootCerts::from(vec![cert]))
+        .build())
 }
 
 #[derive(Deserialize)]
@@ -339,12 +400,13 @@ fn sandbox_id() -> Result<String, Status> {
     Ok(name.to_owned())
 }
 
-fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status {
+fn make_card(clients: &Clients, config: &Config, job: &str, recipe: &str) -> Status {
     let Ok(sandbox) = sandbox_id() else {
         return SealFailed;
     };
     let url = join(&config.intake_base, &format!("/intake/{job}"));
-    let Ok(mut response) = client
+    let Ok(mut response) = clients
+        .intake
         .get(format!("{url}/plan"))
         .header("X-Sandbox-Id", &sandbox)
         .call()
@@ -368,11 +430,12 @@ fn make_card(client: &Agent, config: &Config, job: &str, recipe: &str) -> Status
     if !matches!(recipe, "globe-v1" | "foil-v1" | "post-v1") {
         plan.picture_path = None;
     }
-    let picture = match fetch_picture(client, config, &plan) {
+    let picture = match fetch_picture(&clients.picture, config, &plan) {
         Ok(bytes) => bytes,
         Err(status) => return status,
     };
-    let result = client
+    let result = clients
+        .intake
         .post(url)
         .header("X-Sandbox-Id", &sandbox)
         .header("X-Recipe-Id", recipe)
@@ -433,10 +496,10 @@ fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Sta
     if filters != config.expected_seccomp_filters {
         return SealFailed;
     }
-    let Ok(client) = agent(&config, owner) else {
+    let Ok(clients) = clients(&config) else {
         return ConfigUnsafe;
     };
-    make_card(&client, &config, job, recipe)
+    make_card(&clients, &config, job, recipe)
 }
 
 /// Called only after the binary seals its memory.

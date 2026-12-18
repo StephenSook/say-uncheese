@@ -36,7 +36,11 @@ fn rejects_bad_argv_before_config() {
 
 #[test]
 fn refuses_wrong_owner_and_group_or_world_write() {
-    let cfg = common::Settings::new("https://localhost", "https://localhost", 8);
+    let cfg = common::Settings::new(
+        "http://host.openshell.internal:8091",
+        "https://localhost",
+        8,
+    );
     let args = &["abc", "foil-v1"];
     assert_eq!(run(args, &cfg.path, cfg.uid ^ 1), ConfigUnsafe);
     for mode in [0o620, 0o602, 0o666, 0o020] {
@@ -80,11 +84,15 @@ fn traced_exec_fails_before_argv() {
 #[cfg(target_os = "linux")]
 #[test]
 fn wrong_filter_count_fails_before_loading_ca() {
-    let cfg = common::Settings::new("https://localhost", "https://localhost", 8);
+    let cfg = common::Settings::new(
+        "http://host.openshell.internal:8091",
+        "https://localhost",
+        8,
+    );
     let mut data: serde_json::Value =
         serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
     data["expected_seccomp_filters"] = (common::filters() + 1).into();
-    data["ca_bundle"] = "/missing-bundle".into();
+    data["picture_ca"] = "/missing-picture".into();
     fs::write(&cfg.path, data.to_string()).unwrap();
     assert_eq!(run(&["abc", "foil-v1"], &cfg.path, cfg.uid), SealFailed);
 }

@@ -8,7 +8,7 @@ use std::{
 
 pub struct Settings {
     pub path: PathBuf,
-    pub ca: PathBuf,
+    pub picture_ca: PathBuf,
     pub uid: u32,
 }
 
@@ -22,30 +22,45 @@ impl Settings {
         ));
         let mut file = fs::File::create_new(&path).unwrap();
         let uid = file.metadata().unwrap().uid();
-        let ca = path.with_extension("pem");
-        let mut bundle = fs::File::create_new(&ca).unwrap();
-        for f in [&file, &bundle] {
-            f.set_permissions(fs::Permissions::from_mode(0o600))
-                .unwrap();
-        }
+        let dir = path.with_extension("material");
+        fs::create_dir(&dir).unwrap();
+        let picture_ca = dir.join("ca.crt");
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
+        let mut f = fs::File::create_new(&picture_ca).unwrap();
+        f.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])
             .unwrap()
             .cert;
-        bundle.write_all(cert.pem().as_bytes()).unwrap();
-        let settings = Self { path, ca, uid };
+        f.write_all(cert.pem().as_bytes()).unwrap();
+        let settings = Self {
+            path,
+            picture_ca,
+            uid,
+        };
+        settings.set_ca_dir_mode(0o555);
         let cfg = serde_json::json!({
             "intake_base":intake, "picture_base":picture,
             "expected_seccomp_filters":filters(),
-            "ca_bundle":settings.ca, "timeout_seconds":3,"max_picture_bytes":limit
+            "picture_ca":settings.picture_ca,
+            "timeout_seconds":3,"max_picture_bytes":limit
         });
         write!(file, "{cfg}").unwrap();
         settings
+    }
+
+    pub fn set_ca_dir_mode(&self, mode: u32) {
+        let dir = self.picture_ca.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
     }
 }
 
 impl Drop for Settings {
     fn drop(&mut self) {
-        fs::remove_file(&self.ca).unwrap();
+        self.set_ca_dir_mode(0o755);
+        fs::remove_file(&self.picture_ca).unwrap();
+        fs::remove_dir(self.picture_ca.parent().unwrap()).unwrap();
         fs::remove_file(&self.path).unwrap();
     }
 }
