@@ -94,3 +94,9 @@ test("cancel a stagger or finish immediately on a live change", () => {
   motion.set(true);
   expect(fn.mock.calls.slice(-2)).toEqual([[4], [5]]);
 });
+
+test("a photo card made after the take-back never gets a sticker", () => {
+  const late = { ...made, seq: 5 };
+  expect(stickerPlan([queued, back, late]).get("a")).toBe("none");
+  expect(stickerPlan([queued, back, late, { ...sent, seq: 6 }]).get("a")).toBe("none");
+});

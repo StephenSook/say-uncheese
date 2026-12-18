@@ -8,8 +8,10 @@ type State = "none" | "placed" | "peeled" | "kept";
 export function stickerPlan(events: readonly WorkshopEvent[]) {
   const plan = new Map<string, State>();
   const photos = new Set<string>(), sent = new Set<string>();
+  let takenBack = false;
   for (const { name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (name === "takeback.committed") {
+      takenBack = true;
       for (const [id, state] of plan) if (state === "placed") plan.set(id, "peeled");
       continue;
     }
@@ -24,7 +26,8 @@ export function stickerPlan(events: readonly WorkshopEvent[]) {
       sent.add(id);
       if (plan.get(id) !== "none") plan.set(id, "kept");
     }
-    if (name === "card.made" && plan.get(id) === "none") {
+    // After the take-back no card can carry the photo, so a late "made" places nothing.
+    if (name === "card.made" && plan.get(id) === "none" && !takenBack) {
       plan.set(id, sent.has(id) ? "kept" : "placed");
     }
   }
