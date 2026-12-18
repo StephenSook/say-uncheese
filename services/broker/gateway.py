@@ -7,9 +7,10 @@ settings at gateway scope (so no sandbox can override them):
 - proposal_approval_mode = manual         (a person decides every request)
 - ocsf_json_enabled = true                (full OCSF JSON events in the logs)
 
-Teardown deletes every sandbox this object created, deletes the three settings,
-stops the gateway and removes its state folder. `leftover_containers()` compares
-Docker's container list with the one taken before boot.
+Teardown removes the state folder only after both children exit.
+`leftover_containers()` compares Docker's container list with the one taken before boot.
+
+LP14b covers quarantine when an allowed write commits after a later withdrawal.
 """
 
 from __future__ import annotations
@@ -21,11 +22,27 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
-from contextlib import contextmanager
+import tomllib
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import grpc
+
+from services.guard import guard, ledger_adapter
+from services.guard.gen import gateway_interceptor_pb2 as pb
+from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
+
+GUARD_BINDINGS = 18
+GUARD_INIT_LINE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
+    r"openshell_gateway_interceptors::plan: gateway interceptors initialized "
+    rf"bindings={GUARD_BINDINGS} profile_sources=0$",
+    re.MULTILINE,
+)
 
 GATEWAY_SETTINGS = {
     "agent_policy_proposals_enabled": "true",
@@ -50,6 +67,22 @@ def ocsf_records(stream: str) -> list[str]:
 
 class GatewayError(RuntimeError):
     """A gateway step failed. The message names the step and the evidence file."""
+
+
+def _interceptor_config(endpoint: str) -> str:
+    manifest = Path(ledger_adapter.__file__).with_name("manifest.toml")
+    (entry,) = tomllib.loads(manifest.read_text())["openshell"]["gateway"]["interceptors"]
+    entry["grpc_endpoint"] = endpoint
+    bindings = entry.pop("bindings")
+    if len(bindings) != GUARD_BINDINGS:
+        raise GatewayError(f"expected {GUARD_BINDINGS} guard bindings in {manifest.name}")
+    # The manifest values are strings and lists of strings, also valid JSON.
+    lines = []
+    for table, rows in (("interceptors", [entry]), ("interceptors.bindings", bindings)):
+        for row in rows:
+            lines.append(f"\n[[openshell.gateway.{table}]]")
+            lines.extend(f"{key} = {json.dumps(value)}" for key, value in row.items())
+    return "\n".join(lines) + "\n"
 
 
 def default_prefix() -> Path:
@@ -77,13 +110,19 @@ class Gateway:
     evidence: Path | None = None
     settings: dict[str, str] = field(default_factory=lambda: dict(GATEWAY_SETTINGS))
     ready_timeout: float = 120.0
+    guard_ledger: Path | None = None
 
     def __post_init__(self) -> None:
         self.prefix = Path(self.prefix)
+        if self.guard_ledger is not None:
+            self.guard_ledger = Path(self.guard_ledger).absolute()
+        self._ledger_path: Path | None = None
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
         self.proc: subprocess.Popen | None = None
+        self._guard: subprocess.Popen | None = None
+        self._decisions: tuple[Path, int] | None = None
         self.sandboxes: list[str] = []
         self.containers_before: set[str] = set()
         self._log = None
@@ -118,20 +157,81 @@ class Gateway:
     def _save(self, name: str, text: str) -> None:
         if self.evidence is not None:
             self.evidence.mkdir(parents=True, exist_ok=True)
-            (self.evidence / name).write_text(text)
+            # Replace old copies so their permissions never apply to new evidence.
+            fd, temporary = tempfile.mkstemp(dir=self.evidence)
+            try:
+                with os.fdopen(fd, "w") as output:
+                    os.fchmod(fd, 0o600)
+                    output.write(text)
+                os.replace(temporary, self.evidence / name)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+
+    def _save_mode(self, guarded: bool) -> None:
+        mode = {"guarded": guarded, "bindings": GUARD_BINDINGS if guarded else 0}
+        self._save("mode.json", json.dumps(mode) + "\n")
+
+    def _reset_mode(self) -> None:
+        # Even if the next write fails, leave no positive record behind.
+        if self.evidence is not None:
+            (self.evidence / "mode.json").unlink(missing_ok=True)
+        self._save_mode(False)
 
     # -- lifecycle ---------------------------------------------------------------
     def start(self) -> Gateway:
-        if self.state is not None or self.proc is not None or self._log is not None:
+        if any(x is not None for x in (self.state, self.proc, self._guard, self._log)):
             raise GatewayError("gateway already owns resources")
+        self._reset_mode()
         try:
+            self._ledger_path = self.guard_ledger.resolve() if self.guard_ledger else None
             return self._start()
         except BaseException as exc:
+            try:
+                self._reset_mode()
+            except Exception as error:
+                exc.add_note(f"Failed to reset gateway mode: {error}")
             # A failed __enter__ never gets a matching __exit__.
             report = self.stop()
             if report["errors"]:
                 exc.add_note(f"Gateway cleanup errors: {report['errors']}")
             raise
+
+    def _start_guard(self, tls: Path) -> str:
+        ledger = self._ledger_path
+        assert self.state is not None and ledger is not None
+        sock = self.state / "guard/guard.sock"
+        sock.parent.mkdir(mode=0o700)
+        endpoint = f"unix://{sock}"
+        config = _interceptor_config(endpoint)
+        # Guard reads fail closed on a missing ledger, even for the first settings write.
+        with ledger_adapter.locked(ledger, initialize=True):
+            # The guard appends beside the ledger. A reused ledger can have older runs.
+            decisions = ledger.with_name("decisions.jsonl")
+            self._decisions = (decisions, decisions.stat().st_size if decisions.exists() else 0)
+        key = tls / "client/tls.key"
+        key.chmod(0o600)
+        env = self.env()
+        env.pop("WITHDRAWAL_GUARD_TOKEN", None)
+        # This checkout is not installed. Use the repo root and ignore Python env and user site.
+        with (self.state / "guard.log").open("w") as log:
+            self._guard = subprocess.Popen(
+                [sys.executable, "-B", "-E", "-s", "-m", "services.guard.guard",
+                 "--ledger", str(ledger), "--listen", endpoint,
+                 "--gateway", f"127.0.0.1:{self.port}", "--gateway-ca", str(tls / "ca.crt"),
+                 "--gateway-client-cert", str(tls / "client/tls.crt"),
+                 "--gateway-client-key", str(key)],
+                cwd=Path(__file__).resolve().parents[2], env=env,
+                stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+            )  # fmt: skip
+        deadline = time.monotonic() + min(self.ready_timeout, 10)
+        while True:
+            if self._guard.poll() is not None:
+                raise GatewayError("guard exited before opening guard socket (guard.log)")
+            if sock.is_socket():
+                return config
+            if time.monotonic() >= deadline:
+                raise GatewayError(f"timed out waiting for guard socket {sock} (guard.log)")
+            time.sleep(0.05)
 
     def _start(self) -> Gateway:
         for b in (self.cli, self.gw_bin):
@@ -148,9 +248,10 @@ class Gateway:
              "--server-san", "host.openshell.internal"],
             env=self.env(), capture_output=True, text=True, timeout=60, check=False,
         )  # fmt: skip
-        self._save("certs.txt", gen.stdout + gen.stderr)
+        self._save("certs.txt", f"generate-certs exit {gen.returncode}\n")
         if gen.returncode != 0:
             raise GatewayError("generate-certs failed (certs.txt)")
+        interceptor = self._start_guard(tls) if self._ledger_path is not None else ""
         toml = self.state / "gateway.toml"
         # ocsf_log: gateway-origin OCSF events (approvals, rejections, who made each
         # change) as JSONL. audit.capture_setting_values records the value each
@@ -166,7 +267,7 @@ class Gateway:
             "capture_setting_values = true\n\n"
             "[openshell.drivers.docker]\n"
             'socket_path = "/var/run/docker.sock"\n'
-            f'supervisor_network_mode = "{network_mode()}"\n'
+            f'supervisor_network_mode = "{network_mode()}"\n' + interceptor
         )
         self._log = open(self.state / "gateway.log", "w")  # noqa: SIM115 (closed in stop)
         self.proc = subprocess.Popen(
@@ -185,9 +286,23 @@ class Gateway:
             if time.monotonic() > deadline:
                 raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
             time.sleep(2)
+        if self._ledger_path is not None:
+            if not self.guard_alive():
+                raise GatewayError("guard unavailable during startup. Check guard.log and restart")
+            log = (self.state / "gateway.log").read_text()
+            if not GUARD_INIT_LINE.search(log):
+                raise GatewayError(
+                    f"gateway.log missing interceptor plan with bindings={GUARD_BINDINGS}"
+                )
         self._ready = True
         for key, value in self.settings.items():
             self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
+        if self._ledger_path is not None:
+            if not self.guarded:
+                raise GatewayError("guard lost during setup. Check guard.log and restart")
+            self._save_mode(True)
+            if not self.guarded:
+                raise GatewayError("guard lost while saving mode. Check guard.log and restart")
         return self
 
     def tail_log(self, n: int = 20) -> str:
@@ -197,6 +312,64 @@ class Gateway:
 
     def global_settings(self) -> str:
         return self.run("settings", "get", "--global").stdout
+
+    def _children_alive(self) -> bool:
+        return all(child is not None and child.poll() is None for child in (self.proc, self._guard))
+
+    def guard_alive(self) -> bool:
+        """Check both children before and after asking the guard to identify itself."""
+        if self.state is None or not self._children_alive():
+            return False
+        sock = self.state / "guard/guard.sock"
+        try:
+            if not sock.is_socket():
+                return False
+            request = pb.DescribeRequest()
+            request.gateway.protocol_version.major = 1
+            request.gateway.supported_capabilities.append(guard.CAPABILITY)
+            with grpc.insecure_channel(f"unix://{sock}") as channel:
+                manifest = rpc.GatewayInterceptorStub(channel).Describe(request, timeout=1)
+        except (OSError, grpc.RpcError):
+            return False
+        return (
+            manifest.name == guard.NAME
+            and manifest.failure_policy == "fail_closed"
+            and len(manifest.bindings) == GUARD_BINDINGS
+            and self._children_alive()
+        )
+
+    @property
+    def guarded(self) -> bool:
+        """Report current readiness. mode.json records the startup check only."""
+        return self._ready and self.guard_alive()
+
+    def _check_ledger(self, ledger: Path | None) -> None:
+        """Keep the owner record accurate if the guard dies during a change.
+
+        The gateway itself refuses every guarded write while the guard is down
+        (fail_closed). This check protects the record of the owner's decision.
+        """
+        if ledger is None or self.guard_ledger is None:
+            raise GatewayError("set guard_ledger and restart the gateway")
+        if ledger != self._ledger_path or ledger != self.guard_ledger.resolve():
+            raise GatewayError("guard_ledger changed. Check the path and restart the gateway")
+        if not self.guarded:
+            raise GatewayError("guard unavailable. Check guard.log and restart the guarded gateway")
+
+    def withdraw(self, host: str, port: int, method: str, path: str, *, reason: str) -> str:
+        ledger = self._ledger_path
+        self._check_ledger(ledger)
+        rule = ledger_adapter.Rule(host, port, method, path)
+        return ledger_adapter.change(
+            ledger, "withdraw", reason, rule=rule, check_guard=self._check_ledger
+        )["id"]
+
+    def restore(self, id: str, *, reason: str) -> str:
+        ledger = self._ledger_path
+        self._check_ledger(ledger)
+        return ledger_adapter.change(
+            ledger, "restore", reason, rule_id=id, check_guard=self._check_ledger
+        )["id"]
 
     def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
         self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
@@ -233,8 +406,6 @@ class Gateway:
         generate-certs writes ca.crt, client/ and server/; the server certificate names
         127.0.0.1, so no target-name override is needed.
         """
-        import grpc
-
         if self.state is None:
             raise GatewayError("gateway not started")
         tls = self.state / "home/.local/state/openshell/tls"
@@ -299,15 +470,19 @@ class Gateway:
                     events.append(obj)
         return events
 
-    def _terminate(self) -> None:
-        if self.proc is None or self.proc.poll() is not None:
+    @staticmethod
+    def _terminate(proc: subprocess.Popen | None) -> None:
+        if proc is None or proc.poll() is not None:
             return
-        os.killpg(self.proc.pid, signal.SIGTERM)
+        # The child can exit between poll and either signal. Still reap it.
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
         try:
-            self.proc.wait(timeout=15)
+            proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-            self.proc.wait(timeout=15)
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=15)
 
     def stop(self) -> dict[str, object]:
         """Try each cleanup step and report failures without copying command output."""
@@ -345,6 +520,20 @@ class Gateway:
                 else:
                     errors.append(f"settings get: exit {out.returncode}")
 
+        def save_decisions():
+            if self._decisions is None:
+                return
+            path, offset = self._decisions
+            if self._guard is not None:
+                report["decisions_copy"] = "deferred until guard exits"
+            elif path.parent.resolve() == self.evidence.resolve():
+                report["decisions_copy"] = "skipped because evidence and ledger share a directory"
+            elif path.exists():
+                with path.open("rb") as source:
+                    source.seek(offset)
+                    self._save(path.name, source.read().decode())
+                report["decisions_copy"] = "saved"
+
         def close_files():
             try:
                 with attempt("close gateway log"):
@@ -352,14 +541,19 @@ class Gateway:
                         self._log.close()
                         self._log = None
                 if self.state is not None and self.evidence is not None:
-                    for name in ("gateway.log", "gateway-ocsf.jsonl"):
+                    for name in ("gateway.log", "gateway-ocsf.jsonl", "guard.log"):
                         with attempt(f"save {name}"):
                             path = self.state / name
                             if path.exists():
                                 self._save(name, path.read_text())
+                    with attempt("save decisions.jsonl"):
+                        save_decisions()
             finally:
-                if self.state is not None:
-                    report["state_removed"] = False
+                for name, child in (("gateway", self.proc), ("guard", self._guard)):
+                    if child is not None:
+                        errors.append(f"{name} still running. Kept {self.state}. Retry stop()")
+                if self.proc is None and self._guard is None and self.state is not None:
+                    self._decisions = None
                     with attempt("remove gateway state"):
                         if self.state.exists():
                             shutil.rmtree(self.state)
@@ -367,6 +561,9 @@ class Gateway:
                             raise OSError("gateway state still exists")
                         report["state_removed"] = True
                         self.state = None
+                if self.state is not None:
+                    report["state_removed"] = False
+                    report["state_retained"] = str(self.state)
 
         try:
             with attempt("poll gateway"):
@@ -377,10 +574,16 @@ class Gateway:
             self.sandboxes.clear()
             try:
                 with attempt("terminate gateway"):
-                    self._terminate()
+                    self._terminate(self.proc)
                 report["gateway_exit"] = None if self.proc is None else self.proc.returncode
                 if report["gateway_exit"] is not None:
                     self.proc = None
+                if self._guard is not None:
+                    with attempt("terminate guard"):
+                        self._terminate(self._guard)
+                    report["guard_exit"] = self._guard.returncode
+                    if self._guard.returncode is not None:
+                        self._guard = None
             finally:
                 close_files()
         return report

@@ -1,3 +1,4 @@
+import json
 import os
 import stat
 import sys
@@ -8,6 +9,10 @@ from unittest.mock import Mock
 import pytest
 
 from services.guard import guard
+from services.guard import ledger_adapter as ledger
+
+from .conftest import MemoryChannel
+from .test_guard import BLOCK, evaluate, network, update
 
 
 @pytest.fixture
@@ -25,6 +30,32 @@ def server(monkeypatch):
 def run(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", ["guard", *map(str, args)])
     guard.main()
+
+
+def test_cli_guard_joins_each_decision_to_its_annotation(monkeypatch, state):
+    channel = MemoryChannel()
+    channel.start = Mock()
+    channel.wait_for_termination = Mock()
+    monkeypatch.setattr(guard.grpc, "server", Mock(return_value=channel))
+    monkeypatch.setattr(guard, "bind_listener", Mock())
+    monkeypatch.setattr(os, "umask", Mock())
+    run(monkeypatch, "--ledger", state)
+    client = guard.rpc.GatewayInterceptorStub(channel)
+    rule_id = ledger.change(state, "withdraw", "take back", rule=BLOCK)["id"]
+    request = update(network())
+    denied = evaluate(client, request)
+    assert not denied.allowed
+    ledger.change(state, "restore", "restore grant", rule_id=rule_id)
+    allowed = evaluate(client, request)
+    assert allowed.allowed
+    log = state.with_name("decisions.jsonl").read_text()
+    first, second = map(json.loads, log.splitlines())
+    assert first["matched_rule_id"] == rule_id
+    for row, reply, decision in ((first, denied, "deny"), (second, allowed, "allow")):
+        assert row["decision_id"] and row["decision_id"] == reply.log_annotations["decision_id"]
+        assert row["binding_id"] == "validate-UpdateConfig"
+        assert row["decision"] == reply.log_annotations["decision"] == decision
+    assert first["decision_id"] != second["decision_id"]
 
 
 def test_default_listener_matches_manifest(monkeypatch, server):
