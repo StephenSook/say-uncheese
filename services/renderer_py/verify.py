@@ -1,4 +1,9 @@
-"""Check one replacement against the recipe approved before the grant."""
+"""Check one replacement against the recipe approved before the grant.
+
+Discard the candidate even when its pixels match. Its encoding can carry hidden
+data. On success, release only the host render in verdict.release_png.
+The command line reports metadata only.
+"""
 
 import argparse
 import json
@@ -6,7 +11,7 @@ import re
 import struct
 import sys
 import zlib
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -37,7 +42,7 @@ HASH_LIMIT = 8
 
 
 def inspect_png(data, size=SIZE):
-    """Return errors and a pixel-only PNG. Never ask Pillow to parse extra chunks."""
+    """Return errors and a stripped candidate for decoding only. Never release it."""
     header = struct.pack(">IIBBBBB", *size, 8, 2, 0, 0, 0)
     stride = size[0] * 3 + 1
     raw_size = stride * size[1]
@@ -88,7 +93,11 @@ def inspect_png(data, size=SIZE):
         pixels = stream.decompress(compressed, raw_size + 1)
     except zlib.error:
         return errors + ["container:deflate"], None
-    if len(pixels) != raw_size or not stream.eof or stream.unused_data or stream.unconsumed_tail:
+    if stream.unused_data:
+        return errors + ["container:deflate-trailing"], None
+    if not stream.eof:
+        return errors + ["container:deflate-incomplete"], None
+    if len(pixels) != raw_size or stream.unconsumed_tail:
         return errors + ["container:extra-or-missing-data"], None
     if any(value > 4 for value in pixels[::stride]):
         return errors + ["container:filter"], None
@@ -159,11 +168,13 @@ def diagnostics(image, compare_photo):
 
 @dataclass(frozen=True)
 class Verdict:
-    """Only the bytes with this digest are covered by the decision."""
+    """png_sha256 identifies the candidate. release_sha256 covers only release_png."""
 
     png_sha256: str
     errors: tuple[str, ...]
     flags: dict
+    release_png: bytes | None = field(default=None, repr=False)
+    release_sha256: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -202,16 +213,21 @@ def check_manifest(record, withdrawn, png_sha256):
 
 
 @lru_cache(maxsize=8)
-def _reference_pixels(approved: BundledRecipe) -> bytes:
-    """Cache only decoded pixels from a successful clean render."""
-    with Image.open(BytesIO(render(approved.recipe)), formats=("PNG",)) as expected:
+def _reference_pixels(approved: BundledRecipe) -> tuple[bytes, bytes]:
+    """Cache the decoded RGB and the host PNG from the same clean render."""
+    png = render(approved.recipe)
+    with Image.open(BytesIO(png), formats=("PNG",)) as expected:
         if expected.mode != "RGB" or expected.size != SIZES[approved.template]:
             raise ValueError("invalid reference image")
-        return expected.tobytes()
+        return expected.tobytes(), png
 
 
 def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_photo=None) -> Verdict:
-    """Check a replacement. The optional picture is only used for advisory flags."""
+    """Check a replacement. The optional picture is only used for advisory flags.
+
+    Discard the candidate. If verdict.ok, release only verdict.release_png.
+    A blocked verdict has neither release bytes nor a release digest.
+    """
     if not isinstance(card_bytes, bytes):
         return Verdict("", ("invalid-card",), {})
     png_sha256 = digest(card_bytes)
@@ -240,7 +256,7 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     except Exception:
         return Verdict(png_sha256, (*errors, "decode"), {})
     try:
-        reference = _reference_pixels(approved)
+        reference, host_png = _reference_pixels(approved)
     except Exception:
         return Verdict(png_sha256, (*errors, "reference-unavailable"), {})
     if rgb != reference:
@@ -255,7 +271,9 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     except Exception:
         # Detector failures must leave the decision unchanged.
         flags = {"phash": "unavailable", "faces": "unavailable"}
-    return Verdict(png_sha256, tuple(errors), flags)
+    if errors:
+        return Verdict(png_sha256, tuple(errors), flags)
+    return Verdict(png_sha256, (), flags, release_png=host_png, release_sha256=digest(host_png))
 
 
 def main():
@@ -271,7 +289,14 @@ def main():
             result = {"ok": False, "check": "container:signature-or-size"}
         else:
             verdict = verify(data, read_json(args.manifest), args.withdrawn)
-            result = {**asdict(verdict), "ok": verdict.ok, "check": verdict.check}
+            result = {
+                "ok": verdict.ok,
+                "check": verdict.check,
+                "errors": verdict.errors,
+                "flags": verdict.flags,
+                "png_sha256": verdict.png_sha256,
+                "release_sha256": verdict.release_sha256,
+            }
     except (OSError, ValueError, RecursionError):
         result = {"ok": False, "check": "unreadable-or-invalid-input"}
     print(json.dumps(result, sort_keys=True))

@@ -159,7 +159,30 @@ def test_bad_streams(clean):
     broken = png[:30] + bytes([png[30] ^ 1]) + png[31:]
     assert gate.inspect_png(broken)[0] == ["container:crc"]
     double = png[:-12] + chunk(b"IDAT", zlib.compress(b"extra")) + png[-12:]
-    assert gate.inspect_png(double)[0] == ["container:extra-or-missing-data"]
+    assert gate.inspect_png(double)[0] == ["container:deflate-trailing"]
+
+
+@pytest.fixture(scope="module")
+def scanlines(clean):
+    with Image.open(BytesIO(clean[1])) as image:
+        rgb = image.tobytes()
+        stride = image.width * 3
+    return b"".join(b"\0" + rgb[i : i + stride] for i in range(0, len(rgb), stride))
+
+
+@pytest.mark.parametrize("problem", ["trailing", "incomplete"])
+def test_deflate_end(clean, photo, scanlines, problem):
+    recipe, png = clean
+    stream = zlib.compress(scanlines)
+    payload = stream + b"extra" if problem == "trailing" else stream[:-1]
+    decoder = zlib.decompressobj()
+    assert decoder.decompress(payload) == scanlines
+    assert decoder.eof == (problem == "trailing")
+    assert decoder.unused_data == (b"extra" if problem == "trailing" else b"")
+    data = png[:33] + chunk(b"IDAT", payload) + png[-12:]
+    result = check(data, recipe, photo)
+    assert not result.ok and result.check == f"container:deflate-{problem}"
+    assert result.release_png is None and result.release_sha256 is None
 
 
 @pytest.mark.parametrize("encoding", ["compression", "split"])
@@ -180,6 +203,41 @@ def test_same_pixels_alternate_encoding(clean, photo, encoding):
         assert candidate.tobytes() == original.tobytes()
     result = check(data, recipe, photo)
     assert result.ok and result.check == "release" and not result.errors
+    assert result.release_png == png and result.release_png != data
+    assert result.release_sha256 == cards.digest(png)
+
+
+def test_stored_block_choice_cannot_change_release(clean, photo, scanlines):
+    recipe, png = clean
+    plain = check(png, recipe, photo)
+    assert plain.ok
+    candidates = []
+    for bit in (0, 1):
+        # Encode a bit by ending the first stored block at a chosen byte.
+        boundary = 100 + bit
+        encoder = zlib.compressobj(level=0)
+        stream = encoder.compress(scanlines[:boundary]) + encoder.flush(zlib.Z_SYNC_FLUSH)
+        stream += encoder.compress(scanlines[boundary:]) + encoder.flush()
+        assert zlib.decompress(stream) == scanlines
+        data = png[:33] + chunk(b"IDAT", stream) + png[-12:]
+        assert data != png
+        result = check(data, recipe, photo)
+        assert result.ok
+        candidates.append(result)
+    assert candidates[0].png_sha256 != candidates[1].png_sha256
+    for result in candidates:
+        assert result.release_png == plain.release_png == png
+        assert result.release_sha256 == plain.release_sha256 == cards.digest(png)
+
+
+def test_blocked_has_no_release(clean, photo):
+    recipe, png = clean
+    result = check(contaminate("crop", png, photo), recipe, photo)
+    assert not result.ok and result.check == "pixels"
+    assert result.release_png is None and result.release_sha256 is None
+    wrong = gate.verify(png, cards.manifest(recipe, b"wrong"), [cards.digest(photo)])
+    assert not wrong.ok and wrong.check == "digest"
+    assert wrong.release_png is None and wrong.release_sha256 is None
 
 
 @pytest.mark.parametrize(
@@ -255,8 +313,10 @@ def test_reference_cache(clean, photo, monkeypatch, tmp_path):
     monkeypatch.setattr(cards, "RECIPES", tmp_path)
     spy = Mock(wraps=cards.render)
     monkeypatch.setattr(gate, "render", spy)
-    assert check(png, recipe, photo).ok
-    assert check(png, recipe, photo).ok
+    first = check(png, recipe, photo)
+    second = check(png, recipe, photo)
+    assert first.ok and second.ok
+    assert first.release_png == png and second.release_png is first.release_png
     spy.assert_called_once_with(recipe)
     path.write_bytes(path.read_bytes() + b"\n")
     assert check(png, recipe, photo).ok
@@ -264,6 +324,10 @@ def test_reference_cache(clean, photo, monkeypatch, tmp_path):
     changed = {**recipe, "greeting": "A new greeting"}
     path.write_text(json.dumps(changed))
     assert check(png, changed, photo).errors == ("pixels",)
+    updated = cards.render(changed)
+    result = check(updated, changed, photo)
+    assert result.ok and result.release_png == updated
+    assert result.release_sha256 == cards.digest(updated)
     assert spy.call_count == 3
 
 
@@ -373,12 +437,16 @@ def test_cli(clean, photo, tmp_path):
         cards.digest(photo),
     ]
     result = subprocess.run(cmd, capture_output=True, check=True)
-    assert json.loads(result.stdout)["ok"] and not result.stderr
+    output = json.loads(result.stdout)
+    assert output["ok"] and not result.stderr
+    assert output["release_sha256"] == cards.digest(clean[1])
+    assert "release_png" not in output
     dirty = png.read_bytes() + photo
     png.write_bytes(dirty)
     record.write_text(json.dumps(cards.manifest(clean[0], dirty)))
     result = subprocess.run(cmd, capture_output=True)
     assert result.returncode == 1 and b"container:trailing" in result.stderr
+    assert json.loads(result.stdout)["release_sha256"] is None
     record.write_text('{"recipe": {}, "recipe": {}}')
     result = subprocess.run(cmd, capture_output=True)
     assert result.returncode == 1 and not json.loads(result.stdout)["ok"]
