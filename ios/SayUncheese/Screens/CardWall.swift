@@ -119,7 +119,8 @@ struct CardTile: View {
                                     } label: {
                                         Color.clear.contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain).accessibilityLabel(tile.version)
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(Words.native.openCard(tile.version))
                                 }
                             }
                     }
