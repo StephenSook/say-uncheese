@@ -593,16 +593,26 @@ class Workshops:
             asset = secrets.token_urlsafe(24)
             while not ASSET.fullmatch(asset):
                 asset = secrets.token_urlsafe(24)
+            if room.origin_id:
+                # An earlier upload failed. Finish removing it before choosing a new ID,
+                # so the cleanup record never stops naming a picture that may exist.
+                _withdraw_origin(self.config.origin_root, room.origin_id)
+                room.origin_id = ""
+            digest = sha256(png).hexdigest()
             # Record the cleanup before the picture exists, so a crash at any later
             # point still leaves the restart enough to remove it.
             room.origin_id = asset
-            room.save_teardown()
+            try:
+                room.save_teardown()
+            except BaseException:
+                room.origin_id = ""
+                raise
             try:
                 self.origin.put(asset, png)
             except BaseException:
                 _withdraw_origin(self.config.origin_root, asset)
                 raise
-            room.digest = sha256(png).hexdigest()
+            room.digest = digest
             room.state = "picture"
             return asset
 

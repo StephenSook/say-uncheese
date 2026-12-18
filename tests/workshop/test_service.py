@@ -1102,6 +1102,19 @@ def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_
         assert kept.accounting(DIGEST, result["revision"])["N"] == 0
 
 
+def test_the_record_exists_before_the_picture_is_stored(service, monkeypatch):
+    service.create("one", None)
+    real_put = service.origin.put
+
+    def put(asset, data):
+        [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+        assert json.loads(record.read_text())["origin"] == asset
+        real_put(asset, data)
+
+    monkeypatch.setattr(service.origin, "put", put)
+    service.put_picture("one", PNG)
+
+
 def test_a_crash_mid_upload_leaves_no_partial_picture_after_restart(service, env, tmp_path):
     service.create("one", None)
     asset = service.put_picture("one", PNG)
@@ -1124,6 +1137,61 @@ def test_a_restart_tolerates_a_missing_origin_folder(service, env, tmp_path):
     shutil.rmtree(PictureApp(config.origin_root).directory)
     with closing(Workshops(config, replace(env, calls=[], stopped=Event()).factory)):
         assert PictureApp(config.origin_root)._path(asset).with_suffix(".gone").exists()
+
+
+def test_a_retry_first_removes_the_failed_upload(service, monkeypatch):
+    from services.workshop import service as module
+
+    service.create("one", None)
+    real_put, real_withdraw = service.origin.put, module._withdraw_origin
+    first = []
+
+    def put_then_fail(asset, data):
+        first.append(asset)
+        real_put(asset, data)
+        raise OSError("disk went away")
+
+    failures = [OSError("still busy")]
+
+    def withdraw_fails_once(root, asset):
+        if failures:
+            raise failures.pop()
+        real_withdraw(root, asset)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.origin, "put", put_then_fail)
+        patch.setattr(module, "_withdraw_origin", withdraw_fails_once)
+        with pytest.raises(OSError):
+            service.put_picture("one", PNG)
+    [failed] = first
+    assert service.origin._path(failed).exists()
+    second = service.put_picture("one", PNG)
+    assert second != failed
+    assert not service.origin._path(failed).exists()
+    assert service.origin._path(failed).with_suffix(".gone").exists()
+    [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["origin"] == second
+
+
+def test_a_failed_record_write_leaves_no_pending_id(service, monkeypatch):
+    from services.workshop.service import _Workshop
+
+    service.create("one", None)
+    real_save = _Workshop.save_teardown
+    with monkeypatch.context() as patch:
+
+        def fail(room, *args, **kwargs):
+            raise OSError("no space")
+
+        patch.setattr(_Workshop, "save_teardown", fail)
+        with pytest.raises(OSError):
+            service.put_picture("one", PNG)
+    folder = service.origin.directory
+    assert not folder.exists() or list(folder.iterdir()) == []
+    asset = service.put_picture("one", PNG)
+    [record] = service.config.evidence_root.glob("tmp*/teardown.json")
+    assert json.loads(record.read_text())["origin"] == asset
+    assert _Workshop.save_teardown is real_save
 
 
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
