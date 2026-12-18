@@ -61,6 +61,17 @@ def test_real_records_and_refusal_sources(attempt):
     assert approved["decided_by"] is None and approved["shown_sha256"] is None
 
 
+def test_snapshot_keeps_close_counts(attempt):
+    path = attempt / "origin-counters.json"
+    counters = json.loads(path.read_text())
+    counters["helpers"]["helper-a"].update(
+        requests=4, closed_first="client", closed_client=1, closed_server=1
+    )
+    path.write_text(json.dumps(counters))
+    (snapshot,) = layer(collect(attempt), "origin")
+    assert snapshot["counters"] == counters
+
+
 def test_current_broker_fields_and_http_refusal(attempt):
     # Adapt the older rows to the current helper's output and exercise a denial.
     approvals = attempt / "approvals.jsonl"

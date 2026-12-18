@@ -12,17 +12,26 @@ class Fact:
     evidence: dict
 
 
-_COUNTS = ("requests", "bytes_sent", "completed")
+_CLOSES = ("closed_client", "closed_server")
+_COUNTS = ("requests", "bytes_sent", "completed", *_CLOSES)
 _WRITES = ("UpdateConfig", "ApproveDraftChunk", "ApproveAllDraftChunks")
+
+
+def _open_count(row):
+    return row["requests"] - row["completed"] - row["closed_client"] - row["closed_server"]
 
 
 def _valid(row):
     return (
         isinstance(row, dict)
         and all(type(row.get(k)) is int and row[k] >= 0 for k in _COUNTS)
-        and row["requests"] >= row["completed"]
+        and _open_count(row) >= 0
         and row.get("closed_first") in ("none", "client", "server")
-        and (row["requests"] > row["completed"] or row["closed_first"] == "none")
+        and (
+            row["closed_client"] == row["closed_server"] == 0
+            if row["closed_first"] == "none"
+            else row["closed_" + row["closed_first"]] > 0
+        )
         and (row["requests"] > 0 or row["bytes_sent"] == 0)
     )
 
@@ -75,6 +84,8 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
             "loaded_hash": loaded_hash,
         }, []
     load = evidence["load"] = hits[0]
+    if any(isinstance(r, dict) and not all(k in r for k in _CLOSES) for r in (before, after)):
+        return evidence | {"reason": "counters lack close counts"}, []
     if (
         not _valid(before)
         or not _valid(after)
@@ -108,7 +119,12 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
     if "reason" in evidence:
         return Fact("not_cut", evidence)
-    evidence["size"] = size
+    open_before = _open_count(before)
+    client = after["closed_client"] - before["closed_client"]
+    server = after["closed_server"] - before["closed_server"]
+    evidence.update(
+        size=size, open_before=open_before, closed_client_delta=client, closed_server_delta=server
+    )
     load = evidence["load"]
     end = min(
         (_first(r) for r in _loads(records) if r is not load and _last(r) >= _first(load)),
@@ -127,7 +143,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         )
     ):
         reason = "inconsistent size or counters"
-    elif before["requests"] == before["completed"]:
+    elif open_before == 0:
         if not deny and before == after:
             return Fact("none_open", evidence)
         reason = "closure conflicts with idle counters"
@@ -135,14 +151,16 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         reason = "no clear stale generation denial under this policy"
     elif before["closed_first"] != "none":
         reason = "origin already recorded an earlier closure"
-    elif (
-        after["closed_first"] == "client"
-        and after["completed"] == before["completed"]
-        and after["bytes_sent"] < after["requests"] * size
-    ):
-        return Fact("cut", evidence)
+    elif after["completed"] != before["completed"]:
+        reason = "a download completed"
+    elif server:
+        reason = "the origin closed a download"
+    elif client != open_before:
+        reason = "a download is still open"
+    elif after["bytes_sent"] >= after["requests"] * size:
+        reason = "the origin sent all bytes"
     else:
-        reason = "no new short client closure"
+        return Fact("cut", evidence)
     return Fact("not_cut", evidence | {"reason": reason})
 
 

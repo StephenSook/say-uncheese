@@ -20,10 +20,12 @@ HOST = "pictures.example.test"
 PATH = JOB["picture_path"]
 HELPER = JOB["helper_id"]
 HASH = LOAD.split("[policy_hash:")[1].split("]")[0]
-DONE = json.loads((FIXTURES / "origin-counters.json").read_text())["helpers"][HELPER]
+LEGACY = json.loads((FIXTURES / "origin-counters.json").read_text())["helpers"][HELPER]
+DONE = LEGACY | {"closed_client": 0, "closed_server": 0}
 SIZE = DONE["bytes_sent"] // DONE["requests"]
 OPEN = DONE | {"completed": DONE["completed"] - 1, "bytes_sent": DONE["bytes_sent"] - 2}
-SHORT = OPEN | {"closed_first": "client", "bytes_sent": OPEN["bytes_sent"] + 1}
+SHORT = OPEN | {"closed_first": "client", "closed_client": 1, "bytes_sent": OPEN["bytes_sent"] + 1}
+TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
 TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH)
 CUT = dict(**TARGET, size=SIZE, before=OPEN, after=SHORT)
 FETCH = dict(**TARGET, path=PATH, before=DONE, after=DONE)
@@ -81,11 +83,53 @@ def test_missing_load_hash(tmp_path, digest):
 
 @pytest.mark.parametrize(
     "after",
-    [DONE, SHORT | {"bytes_sent": DONE["bytes_sent"]}, OPEN, SHORT | {"closed_first": "server"}],
+    [
+        DONE,
+        SHORT | {"bytes_sent": DONE["bytes_sent"]},
+        OPEN,
+        OPEN | {"closed_first": "server", "closed_server": 1},
+    ],
 )
 def test_cut_needs_short_client_close(tmp_path, after):
     result = facts.cut(attempt(tmp_path, LOAD, STALE), **(CUT | {"after": after}))
     assert result.status == "not_cut" and result.evidence["reason"]
+
+
+@pytest.mark.parametrize(
+    ("client", "server", "completed", "status"),
+    [(2, 0, 0, "cut"), (1, 0, 0, "not_cut"), (1, 1, 0, "not_cut"), (0, 0, 2, "not_cut")],
+)
+def test_every_open_download_must_be_cut(tmp_path, client, server, completed, status):
+    after = TWO_OPEN | {
+        "closed_first": "client" if client else "none",
+        "closed_client": client,
+        "closed_server": server,
+        "completed": TWO_OPEN["completed"] + completed,
+        "bytes_sent": TWO_OPEN["requests"] * SIZE if completed else TWO_OPEN["bytes_sent"],
+    }
+    params = CUT | {"before": TWO_OPEN, "after": after}
+    result = facts.cut(attempt(tmp_path, LOAD, STALE), **params)
+    assert result.status == status
+    if client == 1 and not server:
+        assert result.evidence["reason"] == "a download is still open"
+    assert result.evidence["open_before"] == 2
+    assert result.evidence["closed_client_delta"] == client
+    assert result.evidence["closed_server_delta"] == server
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("field", ["closed_client", "closed_server"])
+def test_missing_close_counts(tmp_path, side, field):
+    records = attempt(tmp_path, LOAD, STALE, DENY)
+    for check, params, status in [
+        (facts.cut, CUT, "not_cut"),
+        (facts.fetch, FETCH, "could_not_check"),
+    ]:
+        row = params[side].copy()
+        del row[field]
+        result = check(records, **(params | {side: row}))
+        assert result.status == status
+        assert result.evidence["reason"] == "counters lack close counts"
 
 
 def test_none_open_requires_consistent_evidence(tmp_path):
@@ -106,6 +150,11 @@ def test_none_open_requires_consistent_evidence(tmp_path):
         OPEN | {"requests": "2"},
         OPEN | {"bytes_sent": -1},
         OPEN | {"closed_first": []},
+        OPEN | {"closed_client": True},
+        OPEN | {"closed_server": -1},
+        OPEN | {"closed_server": 1},
+        SHORT | {"closed_client": 2},
+        SHORT | {"closed_first": "server"},
         OPEN | {"completed": OPEN["requests"] + 1},
     ],
 )
@@ -305,7 +354,8 @@ def test_unrelated_record_never_upgrades(examples, data):
 
 
 def test_existing_close_is_not_a_new_cut(tmp_path):
-    params = CUT | {"before": OPEN | {"closed_first": "client"}}
+    before = TWO_OPEN | {"closed_first": "client", "closed_client": 1}
+    params = CUT | {"before": before, "after": before | {"closed_client": 2}}
     result = facts.cut(attempt(tmp_path, LOAD, STALE), **params)
     assert result.status == "not_cut"
     assert "already" in result.evidence["reason"]

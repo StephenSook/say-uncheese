@@ -1007,7 +1007,9 @@ def _snapshot(source, obj):
     if source == "origin-counters.json":
         counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
         counters["helpers"] = {
-            key: _pick(value, "requests bytes_sent completed closed_first")
+            key: _pick(
+                value, "requests bytes_sent completed closed_first closed_client closed_server"
+            )
             for key, value in obj["helpers"].items()
         }
         return _record("origin", "snapshot", source, counters=counters)
