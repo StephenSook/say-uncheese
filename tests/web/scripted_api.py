@@ -54,7 +54,7 @@ class ScriptedWorkshops:
         self.workshops: dict[str, _Workshop] = {}
         self.png = _png()
 
-    def create(self, workshop_id, sender_name):
+    def create(self, workshop_id, sender_name, *, remaining=None):
         self.workshops[workshop_id] = _Workshop(sender_name)
 
     def put_picture(self, workshop_id, png):

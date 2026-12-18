@@ -82,21 +82,28 @@ class Sessions:
             del self._closed[oldest]
         return now
 
-    def _issue(self, kind: str, workshop_id: str) -> str:
+    def _issue(self, kind: str, workshop_id: str) -> tuple[str, float]:
         with self._lock:
             now = self._prune()
             # A token issued during closure must stay invalid after pruning.
             expires = now if workshop_id in self._closed else now + self._ttl
         fields = [kind, workshop_id, str(now), str(expires)]
         raw = _payload(fields) + self._tag(fields)
-        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="), expires
+
+    def open_with_expiry(self) -> tuple[str, str, Callable[[], float]]:
+        """Share the signed deadline and clock with cleanup without sharing the token."""
+        workshop_id = secrets.token_urlsafe(16)
+        token, expires = self._issue("visitor", workshop_id)
+        return workshop_id, token, lambda: expires - self._clock()
 
     def open_workshop(self) -> tuple[str, str]:
-        workshop_id = secrets.token_urlsafe(16)
-        return workshop_id, self._issue("visitor", workshop_id)
+        workshop_id, token, _ = self.open_with_expiry()
+        return workshop_id, token
 
     def owner_token(self, workshop_id: str) -> str:
-        return self._issue("owner", workshop_id)
+        token, _ = self._issue("owner", workshop_id)
+        return token
 
     def close(self, workshop_id: str) -> None:
         with self._lock:

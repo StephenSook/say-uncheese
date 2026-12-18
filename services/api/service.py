@@ -1,5 +1,6 @@
 """The coordinator supplies the workshop operations and their public results."""
 
+from collections.abc import Callable
 from typing import Protocol
 
 from .events import EventLog
@@ -17,10 +18,20 @@ class UnknownCard(Exception):
     """The workshop has no released card with this id."""
 
 
+class UnknownRequest(Exception):
+    """This workshop has no pending request with that id."""
+
+
 class WorkshopService(Protocol):
     """Keep all data scoped to the checked workshop id."""
 
-    def create(self, workshop_id: str, sender_name: str | None) -> None:
+    def create(
+        self,
+        workshop_id: str,
+        sender_name: str | None,
+        *,
+        remaining: Callable[[], float] | None = None,
+    ) -> None:
         """Keep the name verbatim for the receipt only.
 
         Raise Busy at capacity. Evict each workshop when its token expires.
@@ -29,6 +40,7 @@ class WorkshopService(Protocol):
 
     def put_picture(self, workshop_id: str, png: bytes) -> str: ...
     def grant(self, workshop_id: str) -> dict: ...
+    def approve(self, workshop_id: str, request_id: str) -> dict: ...
     def take_back(self, workshop_id: str) -> dict: ...
     def card(self, workshop_id: str, card_id: str) -> bytes | None:
         """Return only released PNG bytes."""

@@ -1,0 +1,1269 @@
+"""Run workshops with real files and no gateway."""
+
+import json
+import re
+import secrets
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from hashlib import sha256
+from threading import Event, current_thread
+
+import pytest
+
+from services.api.app import ApiApp
+from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.session import Sessions
+from services.broker.helpers import Decision
+from services.ledger import Ledger
+from services.picture.server import PictureApp
+from services.renderer_py.render import CARDS, TEMPLATES
+from services.workshop.config import Config
+from services.workshop.environment import AccessRequest
+from services.workshop.service import Workshops
+from tests.api.test_app import ORIGIN, call, workshop
+from tests.api.test_images import PNG
+from tests.workshop.doubles import RecordingEnvironment
+from tests.workshop.test_contract import FIELDS
+
+HELPERS = ["helper-1", "helper-2", "helper-3"]
+DIGEST = sha256(PNG).hexdigest()
+PLAIN = {template: b"plain" for template in TEMPLATES if template not in CARDS}
+
+
+@pytest.fixture
+def env():
+    events = [
+        {"event": "takeback.committed"},
+        {"event": "origin.closed_to_new_requests"},
+        {"event": "policy.loaded", "helper": HELPERS[0]},
+        {"event": "download.none_open", "helper": HELPERS[0]},
+        {"event": "fetch.denied", "helper": HELPERS[0]},
+        {"event": "regrant.refused", "helper": HELPERS[0]},
+        {"event": "card.rebuilt", "helper": HELPERS[0]},
+        {"event": "receipt.ready"},
+    ]
+    return RecordingEnvironment(HELPERS, b"picture-card", PLAIN, events)
+
+
+@pytest.fixture
+def service(tmp_path, env):
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", approval_timeout=3)
+    instance = Workshops(config, env.factory)
+    yield instance
+    instance.close()
+
+
+def start(service, wid):
+    service.create(wid, None)
+    service.put_picture(wid, PNG)
+    service.grant(wid)
+
+
+def drafts(log):
+    found = []
+    for line in log.stream(0, 3):
+        row = json.loads(line)
+        if row["name"] == "access.requested":
+            found.append(row["data"]["request"])
+            if len(found) == len(HELPERS):
+                return found
+    pytest.fail("Missing helper requests")
+
+
+def test_full_workshop(service, env, tmp_path):
+    app = ApiApp(service, Sessions(secrets.token_bytes(32)), ORIGIN)
+    base, auth = workshop(app, sender_name="  snow  ")
+    wid = base.split("/")[-1]
+
+    def post(step, status=200, **fields):
+        body = json.dumps(fields).encode()
+        return call(app, "POST", base + step, status, auth=auth, body=body)[1]
+
+    _, picture = call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
+    origin = picture["asset_id"]
+    assert re.fullmatch("[A-Za-z0-9_-]{32}", origin)
+    assert PictureApp(tmp_path)._path(origin).read_bytes() == PNG
+    post("/grant")
+    requests = drafts(service.events(wid))
+    assert not env.decisions
+    post("/takeback", 409)
+    assert post("/approve", 404, request="unknown1")["error"] == "request"
+    for request in requests:
+        assert post("/approve", request=request) == {"approved": True}
+        assert post("/approve", request=request) == {"approved": True}
+    service.wait_for_jobs(wid, 3)
+    assert env.decisions == dict.fromkeys(HELPERS, Decision(True, "person:visitor:" + wid))
+    jobs = [c for c in env.calls if c[0] == "make"]
+    assert Counter(c[1].helper for c in jobs) == dict.fromkeys(HELPERS, 2)
+    assert {c[1].template for c in jobs} == set(CARDS)
+    assert len({c[2] for c in jobs}) == len(HELPERS)
+    with closing(Ledger(env.path)) as ledger:
+        [sent] = ledger.sent_versions(DIGEST)
+        unsent = ledger.pending()
+    assert len(unsent) == 5
+    assert service.card(wid, f"c{sent}") == env.picture
+    for job in unsent:
+        with pytest.raises(UnknownCard):
+            service.card(wid, f"c{job.version}")
+    assert service.numbers() == {"workshops_open": 1, "cards_made": 6, "takebacks_completed": 0}
+    post("/takeback")
+    _, receipt = call(app, "GET", base + "/receipt", auth=auth)
+    assert receipt["sender_name"] == "  snow  "
+    assert receipt["takeback"] == "complete"
+    assert receipt["state"] == "done"
+    assert receipt["K"] == receipt["N"] == len(unsent)
+    assert receipt["S"] == 1 and receipt["D"] == 0
+    assert ("take_back", DIGEST, origin, HELPERS) in env.calls
+    assert service.numbers()["takebacks_completed"] == 1
+    assert service.card(wid, f"c{sent}") == env.picture
+    for row in receipt["rows"]:
+        version = row["replacement_version_id"]
+        with closing(Ledger(env.path)) as ledger:
+            assert sha256(service.card(wid, f"c{version}")).hexdigest() == ledger.version_digest(
+                version
+            )
+        call(app, "GET", base + f"/cards/c{row['old_version_id']}", 404, auth=auth)
+    _, stream = call(app, "GET", base + "/events?wait=0", auth=auth)
+    events = []
+    for line in stream:
+        for private in (DIGEST, auth.split()[1], "snow"):
+            if private.encode() in line:
+                pytest.fail("Private field in event")
+        row = json.loads(line)
+        assert set(row["data"]) == set(FIELDS[row["name"]].split())
+        events.append(row)
+    names = [row["name"] for row in events]
+    assert names.count("card.made") == names.count("card.fetching") == 6
+    assert names.count("grant.loaded") == 3
+    assert names.count("card.queued") == 8
+    assert names.count("card.rebuilt") == 5
+    assert names.count("receipt.ready") == 1
+    assert events[-1]["data"] == {"status": "complete"}
+    assert names[0] == "workshop.ready" and names[-1] == "receipt.ready"
+    assert "download.cut" not in names and "download.none_open" in names
+    queued = {row["data"]["card"]: row["data"] for row in events if row["name"] == "card.queued"}
+    made = [row["data"]["card"] for row in events if row["name"] == "card.made"]
+    assert made[0] == f"c{sent}"
+    releases = [e["data"] for e in events if e["name"] == "card.released"]
+    assert releases == [{"card": made[0], "recipient": "mock-recipient"}]
+    for card, data in queued.items():
+        if not data["picture"]:
+            assert service.card(wid, card) == PLAIN[data["template"]]
+
+
+def test_state_guards(service):
+    service.create("one", None)
+    with pytest.raises(Busy):
+        service.create("two", None)
+    with pytest.raises(WrongState):
+        service.grant("one")
+    with pytest.raises(WrongState):
+        service.approve("one", "unknown1")
+    service.put_picture("one", PNG)
+    with pytest.raises(WrongState):
+        service.put_picture("one", PNG)
+    with pytest.raises(WrongState):
+        service.take_back("one")
+    assert service.numbers() == {"workshops_open": 1, "cards_made": 0, "takebacks_completed": 0}
+
+
+def test_boot_failure(service, env):
+    env.boot_error = OSError("boot failed")
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    assert list(service.events("one").stream(0, 0)) == []
+    assert not service.numbers()["cards_made"]
+
+
+def test_expire_on_token_deadline(service, env):
+    now = [10.0]
+    app = ApiApp(service, Sessions(secrets.token_bytes(32), 4, lambda: now[0]), ORIGIN)
+    base, auth = workshop(app)
+    now[0] += 4
+    call(app, "GET", base + "/receipt", 401, auth=auth)
+    assert service.status()["workshops_open"] == 0
+    wait_for_eviction(service, base.split("/")[-1])
+    assert env.calls.count(("teardown",)) == 1
+    workshop(app)
+    assert env.calls.count(("teardown",)) == 1
+
+
+def test_timeout(tmp_path, env):
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", approval_timeout=0.02)
+    with closing(Workshops(config, env.factory)) as service:
+        start(service, "one")
+        service.wait_for_jobs("one", 3)
+        assert env.decisions == dict.fromkeys(HELPERS, Decision(False, "timeout:one"))
+        with pytest.raises(UnknownRequest):
+            service.approve("one", drafts(service.events("one"))[0])
+        assert not service.numbers()["cards_made"]
+        assert all(b"grant.loaded" not in line for line in service.events("one").stream(0, 0))
+
+
+def test_expiry_does_not_block_other_workshops(tmp_path, env):
+    other = replace(env, calls=[], stopped=Event())
+    began, finish = Event(), Event()
+
+    def teardown():
+        began.set()
+        assert finish.wait(3)
+        return {}
+
+    env.teardown = teardown
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    factory = {"one": env.factory, "two": other.factory}
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 5
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None)
+        remaining = 0
+        with ThreadPoolExecutor(2) as pool:
+            cleanup = pool.submit(service.status)
+            try:
+                assert began.wait(1)
+                assert cleanup.result(timeout=1)["workshops_open"] == 1
+                live = pool.submit(service.receipt, "two")
+                assert live.result(timeout=1)["state"] == "new"
+            finally:
+                finish.set()
+            assert cleanup.result()["workshops_open"] == 1
+
+
+def test_foreign_draft_and_expiry_while_waiting(tmp_path, env):
+    other = replace(env, calls=[], decisions={}, stopped=Event())
+    factory = {"one": env.factory, "two": other.factory}
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        start(service, "one")
+        start(service, "two")
+        first = drafts(service.events("one"))
+        second = drafts(service.events("two"))
+        with pytest.raises(UnknownRequest):
+            service.approve("two", first[0])
+        assert set(first).isdisjoint(second)
+        assert env.path != other.path
+        for request in first:
+            service.approve("one", request)
+        service.wait_for_jobs("one", 3)
+        assert service.numbers()["cards_made"] == 6
+        with closing(Ledger(env.path)) as ledger:
+            [sent] = ledger.sent_versions(DIGEST)
+        with pytest.raises(UnknownCard):
+            service.card("two", f"c{sent}")
+        service.close()
+        assert service.numbers()["cards_made"] == 6
+    assert other.decisions == dict.fromkeys(HELPERS, Decision(False, "timeout:two"))
+    assert env.calls.count(("teardown",)) == other.calls.count(("teardown",)) == 1
+
+
+def test_broker_scope_and_incomplete_rebuild(service, env):
+    env.events.extend(
+        [
+            {"event": "download.cut", "helper": HELPERS[0], "workshop": "other"},
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "policy.loaded", "helper": HELPERS[2]},
+            {"event": "download.cut", "helper": HELPERS[1], "unsupported": True},
+            {"event": "download.cut", "helper": HELPERS[2]},
+            {"event": "card.none_unsent", "helper": HELPERS[1]},
+        ]
+    )
+    env.status = "incomplete"
+    rebuild = env.rebuild
+
+    def mismatched(asset, revision):
+        results = rebuild(asset, revision)
+        results[0] = replace(results[0], card_bytes=b"different")
+        return results
+
+    env.rebuild = mismatched
+    start(service, "one")
+    for request in drafts(service.events("one")):
+        service.approve("one", request)
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["takeback"] == "incomplete"
+    assert service.numbers()["takebacks_completed"] == 0
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    [failed] = [e["data"] for e in events if e["name"] == "card.not_rebuilt"]
+    assert failed["reason"] == "unverified"
+    cards = {item["card"]: item for item in receipt["cards"]}
+    assert cards[failed["card"]] == dict(**failed, state="not_rebuilt")
+    with pytest.raises(UnknownCard):
+        service.card("one", failed["card"])
+    assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
+    assert "card.none_unsent" not in [e["name"] for e in events]
+
+
+def test_expire_without_more_requests(service, env):
+    app = ApiApp(service, Sessions(secrets.token_bytes(32), 0.1), ORIGIN)
+    workshop(app)
+    assert env.stopped.wait(2)
+    service.close()
+    assert env.calls.count(("teardown",)) == 1
+
+
+def wait_for_eviction(service, wid):
+    with service._lock:
+        assert service._lock.wait_for(lambda: wid not in service._rooms, timeout=3)
+
+
+def test_teardown_failure_does_not_strand_other_rooms(tmp_path, env, caplog):
+    other = replace(env, calls=[], stopped=Event())
+    factory = {"one": env.factory, "two": other.factory}
+
+    allow, attempted = Event(), Event()
+    threads = []
+    teardown = env.teardown
+
+    def broken():
+        threads.append(current_thread())
+        attempted.set()
+        if not allow.is_set():
+            raise OSError("gateway detail")
+        return teardown()
+
+    env.teardown = broken
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None)
+        log = service.events("one")
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 1
+            assert attempted.wait(1)
+            assert service.numbers()["workshops_open"] == 1
+            assert service.receipt("two")["state"] == "new"
+            with pytest.raises(Busy):
+                service.create("three", None)
+            assert not list(log.stream(0, 0))
+        finally:
+            allow.set()
+        wait_for_eviction(service, "one")
+        assert len(threads) >= 2 and len(set(threads)) == 1
+        assert threads[0] is not current_thread()
+        assert "cleanup failed" in caplog.text and "gateway detail" not in caplog.text
+        service.create("one", None)
+    assert other.stopped.is_set()
+
+
+def test_origin_id_works_in_card_job(service, monkeypatch):
+    from services.broker.grants import PICTURE_PATH
+    from services.broker.helpers import CardJob
+
+    service.create("one", None)
+    candidates = iter(prefix + "a" * 31 for prefix in "_-A")
+
+    def generate(size):
+        assert size == 24
+        return next(candidates)
+
+    monkeypatch.setattr(secrets, "token_urlsafe", generate)
+    asset = service.put_picture("one", PNG)
+    job = CardJob("job-1", HELPERS[0], "agent:main:test", asset, DIGEST, CARDS[0])
+    assert PICTURE_PATH.fullmatch(job.picture_path)
+
+
+def ready(service, wid="one"):
+    start(service, wid)
+    requests = drafts(service.events(wid))
+    for request in requests:
+        service.approve(wid, request)
+    service.wait_for_jobs(wid, 3)
+    return requests
+
+
+@pytest.mark.parametrize("step", ["take_back", "rebuild"])
+def test_retry_withdrawal(service, env, step):
+    ready(service)
+    original = getattr(env, step)
+
+    def interrupt(*args):
+        setattr(env, step, original)
+        if step == "take_back":
+            original(*args)  # The withdrawal already landed.
+        raise OSError("interrupted")
+
+    setattr(env, step, interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        service.take_back("one")
+    assert service.receipt("one")["state"] == "ready"
+    assert service.take_back("one")["status"] == "complete"
+    assert sum(call[0] == "take_back" for call in env.calls) == 2
+    assert service.receipt("one")["state"] == "done"
+    lines = list(service.events("one").stream(0, 0))
+    assert sum(b"takeback.committed" in line for line in lines) == 1
+
+
+def test_withdraw_after_worker_failure(service, env):
+    def fail(*args):
+        raise OSError("interrupted")
+
+    env.make_card = fail
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    take_back = env.take_back
+    env.take_back = fail
+    with pytest.raises(OSError, match="interrupted"):
+        service.take_back("one")
+    assert service.receipt("one")["state"] == "failed"
+    env.take_back = take_back
+    assert service.take_back("one")["status"] == "complete"
+    [call] = [call for call in env.calls if call[0] == "take_back"]
+    assert call[3] == HELPERS
+
+
+def test_invalid_rebuild_does_not_publish_partial_results(service, env):
+    ready(service)
+    rebuild = env.rebuild
+
+    def missing(asset, revision):
+        results = rebuild(asset, revision)
+        env.rebuild = lambda *_: results
+        return results[:-1]
+
+    env.rebuild = missing
+    with pytest.raises(ValueError, match="Missing replacement"):
+        service.take_back("one")
+    assert not any(b"card.rebuilt" in line for line in service.events("one").stream(0, 0))
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert len({c["card"] for c in receipt["cards"]}) == len(receipt["cards"])
+
+
+@pytest.mark.parametrize("step", ["factory", "rebuild"])
+def test_environment_does_not_lock_requests(tmp_path, env, step):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+
+    def block():
+        began.set()
+        assert finish.wait(3)
+
+    def factory(wid, path):
+        if wid == "one":
+            return env.factory(wid, path)
+        block()
+        return other.factory(wid, path)
+
+    rebuild = env.rebuild
+
+    def paused(*args):
+        block()
+        return rebuild(*args)
+
+    env.rebuild = paused
+    with closing(Workshops(config, factory)) as service, ThreadPoolExecutor(2) as pool:
+        ready(service)
+        with closing(Ledger(env.path)) as ledger:
+            [sent] = ledger.sent_versions(DIGEST)
+
+        def check():
+            assert service.status()["workshops_open"] == 1
+            assert service.receipt("one")["state"] == (
+                "ready" if step == "factory" else "taking_back"
+            )
+            assert service.card("one", f"c{sent}") == env.picture
+            with pytest.raises(WrongState):
+                service.approve("one", "unknown1")
+            if step == "factory":
+                for wid in ("two", "three"):
+                    with pytest.raises(Busy):
+                        service.create(wid, None)
+
+        if step == "factory":
+            task = pool.submit(service.create, "two", None)
+        else:
+            task = pool.submit(service.take_back, "one")
+        try:
+            assert began.wait(1)
+            pool.submit(check).result(timeout=1)
+        finally:
+            finish.set()
+        task.result()
+
+
+def test_factory_failure_releases_directory_and_reservation(service, env):
+    def fail(wid, path):
+        assert path.is_file()
+        raise OSError("factory failed")
+
+    service.factory = fail
+    with pytest.raises(OSError, match="factory failed"):
+        service.create("one", None)
+    assert not list(service.config.evidence_root.iterdir())
+    service.factory = env.factory
+    service.create("one", None)
+    assert service.status()["workshops_open"] == 1
+
+
+def test_early_timer_rearms(service, env):
+    delays = iter([0.01, 0.02, 0])
+    service.create("one", None, remaining=lambda: next(delays, 0))
+    assert env.stopped.wait(1)
+
+
+def test_slow_worker_does_not_strand_cleanup(tmp_path, env, caplog):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+
+    def boot():
+        began.set()
+        assert finish.wait(4)
+        return HELPERS
+
+    env.boot = boot
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    factory = {"one": env.factory, "two": other.factory}
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None, remaining=lambda: remaining)
+        service.put_picture("one", PNG)
+        service.grant("one")
+        assert began.wait(1)
+        remaining = 0
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                assert pool.submit(service.numbers).result(timeout=1)["workshops_open"] == 0
+                assert other.stopped.wait(1)
+                assert "worker still running" in caplog.text
+                assert not env.stopped.is_set()
+            finally:
+                finish.set()
+        assert env.stopped.wait(2)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "download.not_cut",
+        "fetch.not_denied",
+        "fetch.could_not_check",
+        "regrant.allowed",
+        "regrant.could_not_check",
+    ],
+)
+def test_negative_facts(service, env, name):
+    env.events.extend(
+        [
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": name, "helper": HELPERS[1], "evidence": {"detail": "private"}},
+        ]
+    )
+    env.status = "incomplete"
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == name] == [{"helper": HELPERS[1]}]
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded", "already_taken_back"])
+def test_receipt_status(service, env, status):
+    env.status = status
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == "receipt.ready"] == [{"status": status}]
+
+
+def test_invalid_status_is_private(service, env):
+    env.status = "gateway detail"
+    ready(service)
+    with pytest.raises(ValueError):
+        service.take_back("one")
+    assert "takeback" not in service.receipt("one")
+    assert not any(b"receipt.ready" in line for line in service.events("one").stream(0, 0))
+
+
+def test_current_facts_on_page(service, env):
+    helper = HELPERS[1]
+    env.events.extend(
+        [
+            {"event": "takeback.resumed"},
+            {"event": "policy.loaded", "helper": helper},
+            {"event": "download.cut", "helper": helper},
+            {"event": "quarantine.repushed", "helper": helper},
+            {"event": "download.not_cut", "helper": helper},
+            {"event": "download.not_cut", "helper": helper},
+            {"event": "takeback.resumed", "asset": "other"},
+            {"event": "quarantine.repushed", "helper": helper, "revision": -1},
+        ]
+    )
+    env.status = "incomplete"
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [
+        (e["name"], e["data"])
+        for e in events
+        if e["name"].startswith(("download.", "fetch.", "regrant.", "policy.", "takeback."))
+    ] == [("policy.loaded", {"helper": helper}), ("download.not_cut", {"helper": helper})]
+
+
+@pytest.mark.parametrize(
+    "status", [None, "incomplete", "superseded", "complete", "already_taken_back"]
+)
+def test_eviction_storage(service, env, status, caplog):
+    caplog.set_level("INFO", logger="services.workshop.service")
+    env.picture = PNG
+    ready(service)
+    room = service._room("one")
+    picture = service.origin._path(room.origin_id)
+    assert picture.read_bytes() == PNG
+    with closing(Ledger(env.path)) as ledger:
+        assert ledger.db.execute("SELECT 1 FROM versions WHERE candidate=?", (PNG,)).fetchone()
+    if status:
+        env.status = status
+        service.take_back("one")
+    service.close()
+    assert not picture.exists()
+    if status in ("complete", "already_taken_back"):
+        assert env.path.is_file()
+        with closing(Ledger(env.path)) as ledger:
+            assert not ledger.db.execute(
+                "SELECT 1 FROM versions WHERE candidate IS NOT NULL"
+            ).fetchone()
+    else:
+        assert not env.path.parent.exists()
+        assert "Removed workshop picture and ledger" in caplog.text
+        assert room.origin_id not in caplog.text
+    assert not room.released
+
+
+def test_cleanup_retries_file_removal_once_teardown_succeeds(service, env, monkeypatch):
+    import shutil
+
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    folder = env.path.parent
+    remove = shutil.rmtree
+    failed = Event()
+
+    def interrupt(path, *args, **kwargs):
+        if path == folder and not failed.is_set():
+            failed.set()
+            raise OSError("busy")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", interrupt)
+    service.close()
+    assert failed.is_set()
+    wait_for_eviction(service, "one")
+    assert not folder.exists()
+    assert not service.origin._path(asset).exists()
+    assert env.calls.count(("teardown",)) == 1
+
+
+def test_repeat_approval_after_jobs(service):
+    requests = ready(service)
+    for request in requests:
+        assert service.approve("one", request) == {"approved": True}
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert Counter(e["data"]["request"] for e in events if e["name"] == "grant.loaded") == Counter(
+        requests
+    )
+
+
+def test_none_unsent_checks_each_helper(service, env):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    room = service._room("one")
+
+    def prepare():
+        with closing(Ledger(room.path)) as ledger:
+            sent = room.queue(ledger, HELPERS[0], CARDS[0], True)
+            ledger.render(sent, lambda _: env.picture)
+            ledger.collect(sent)
+            room.release(ledger, sent)
+            room.queue(ledger, HELPERS[1], CARDS[0], True)
+        return {}
+
+    room.prepare = prepare
+    env.events.extend(
+        [
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "card.none_unsent", "helper": HELPERS[0]},
+            {"event": "card.none_unsent", "helper": HELPERS[1]},
+        ]
+    )
+    service.grant("one")
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == "card.none_unsent"] == [
+        {"helper": HELPERS[0]}
+    ]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("host", "other.example.org"),
+        ("path", "/p/other"),
+        ("method", "POST"),
+        ("binary", "worker"),
+        ("binary", "/bin/*"),
+        ("binary", "/bin/" + DIGEST),
+        ("helper", HELPERS[1]),
+        ("request_id", "short"),
+        ("request_id", "bad id here"),
+        ("request_id", "a" * 65),
+        ("request_id", None),
+        ("request_id", DIGEST),
+        ("request_id", "replayed"),
+    ],
+)
+def test_reject_invalid_draft(service, field, value):
+    service.create("one", None)
+    origin = service.put_picture("one", PNG)
+    room = service._room("one")
+    room.state = "granting"
+    room.config = replace(room.config, approval_timeout=0.01)
+    request = AccessRequest(
+        "replayed",
+        HELPERS[0],
+        "GET",
+        room.config.picture_host,
+        f"/p/{origin}",
+        "/bin/worker",
+        "shown",
+    )
+    if value == "replayed":
+        assert not room.decide(HELPERS[0], request).approve
+    before = list(room.log.stream(0, 0))
+    with pytest.raises(ValueError, match="fresh draft"):
+        room.decide(HELPERS[0], replace(request, **{field: value}))
+    assert not room.pending
+    assert list(room.log.stream(0, 0)) == before
+
+
+def test_second_job_uses_existing_approval(service):
+    requests = ready(service)
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert len(requests) == len(HELPERS)
+    for helper in HELPERS:
+        names = [e["name"] for e in events if e["data"].get("helper") == helper]
+        assert names.count("access.requested") == names.count("grant.loaded") == 1
+        assert names.count("card.made") == 2
+
+
+def test_concurrent_grants_and_eviction(service, env):
+    remaining = 10
+    service.create("one", None, remaining=lambda: remaining)
+    service.put_picture("one", PNG)
+    began, finish = Event(), Event()
+
+    def boot():
+        began.set()
+        assert finish.wait(4)
+        return HELPERS
+
+    env.boot = boot
+    with ThreadPoolExecutor(2) as pool:
+        calls = [pool.submit(service.grant, "one") for _ in range(2)]
+        try:
+            assert began.wait(1)
+            errors = [call.exception(timeout=1) for call in calls]
+            assert errors.count(None) == 1
+            assert sum(isinstance(error, WrongState) for error in errors) == 1
+            assert service.receipt("one")["state"] == "granting"
+            remaining = 0
+            assert service.status()["workshops_open"] == 0
+            assert not env.stopped.wait(0.2)
+            assert env.path.exists()
+        finally:
+            finish.set()
+    wait_for_eviction(service, "one")
+    assert env.calls.count(("teardown",)) == 1
+    assert not env.path.parent.exists()
+
+
+def test_concurrent_take_back_approval_and_eviction(service, env):
+    requests = ready(service)
+    room = service._room("one")
+    began, finish = Event(), Event()
+    take_back = env.take_back
+
+    def paused(*args):
+        began.set()
+        assert finish.wait(4)
+        return take_back(*args)
+
+    env.take_back = paused
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(service.take_back, "one")
+        try:
+            assert began.wait(1)
+            with pytest.raises(WrongState):
+                pool.submit(service.take_back, "one").result(timeout=1)
+            with pytest.raises(WrongState):
+                service.approve("one", "unknown1")
+            assert service.approve("one", requests[0]) == {"approved": True}
+            room.remaining = lambda: 0
+            assert service.status()["workshops_open"] == 0
+            assert not env.stopped.wait(0.2)
+            assert env.path.exists()
+        finally:
+            finish.set()
+        assert first.result(timeout=2)["status"] == "complete"
+    wait_for_eviction(service, "one")
+    assert [c[0] for c in env.calls if c[0] in ("take_back", "rebuild", "teardown")] == [
+        "take_back",
+        "rebuild",
+        "teardown",
+    ]
+    assert service.numbers()["takebacks_completed"] == 1
+    assert env.path.is_file()
+
+
+def test_partial_boot_keeps_known_helpers_for_withdrawal(service, env):
+    env.helpers = HELPERS[:2]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    service.take_back("one")
+    [args] = [c for c in env.calls if c[0] == "take_back"]
+    assert args[3] == env.helpers
+
+
+def test_api_retry_after_broker_error(service, env):
+    app = ApiApp(service, Sessions(secrets.token_bytes(32)), ORIGIN)
+    base, auth = workshop(app)
+    wid = base.split("/")[-1]
+    service.put_picture(wid, PNG)
+    service.grant(wid)
+    for request in drafts(service.events(wid)):
+        service.approve(wid, request)
+    service.wait_for_jobs(wid, 3)
+    take_back = env.take_back
+
+    def interrupt(*args):
+        env.take_back = take_back
+        raise OSError("gateway detail")
+
+    env.take_back = interrupt
+    _, error = call(app, "POST", base + "/takeback", 500, auth=auth)
+    assert error["error"] == "internal" and "gateway detail" not in str(error)
+    _, result = call(app, "POST", base + "/takeback", auth=auth)
+    assert result["status"] == "complete"
+
+
+def test_pin_every_template_before_grant(service, env, monkeypatch):
+    from services.renderer_py.render import approved_recipe
+
+    grant = Ledger.grant
+
+    def check(ledger, asset):
+        assert ledger.revision == 0
+        for template in TEMPLATES:
+            saved = ledger.pinned_recipe(template, asset)
+            assert saved and json.loads(saved) == approved_recipe(template)
+        return grant(ledger, asset)
+
+    monkeypatch.setattr(Ledger, "grant", check)
+    ready(service)
+    service.take_back("one")
+    with closing(Ledger(env.path)) as ledger:
+        report = ledger.accounting(DIGEST, ledger.revision)
+        assert report["K"] == report["N"] > 0
+        for row in report["rows"]:
+            assert row["release_check"] is True
+            assert row["status"] == "passed"
+
+
+@pytest.mark.parametrize("step", ["start", "boot"])
+def test_no_helpers_withdrawal(service, env, step):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    path = service.origin._path(asset)
+    assert path.read_bytes() == PNG
+    if step == "start":
+
+        def fail():
+            raise RuntimeError("cannot start")
+
+        service._room("one").worker.start = fail
+        with pytest.raises(RuntimeError, match="cannot start"):
+            service.grant("one")
+    else:
+        env.boot_error = OSError("not started")
+        service.grant("one")
+        service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    result = service.take_back("one")
+    assert result["status"] == service.receipt("one")["takeback"] == "no_helpers"
+    assert not path.exists() and path.with_suffix(".gone").exists()
+    with closing(Ledger(env.path)) as ledger:
+        assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
+    assert not any(c[0] in ("take_back", "rebuild") for c in env.calls)
+    assert service.numbers()["takebacks_completed"] == 0
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [(r["name"], r["data"]) for r in rows] == [
+        ("takeback.committed", {"revision": result["revision"]}),
+        ("receipt.ready", {"status": "no_helpers"}),
+    ]
+
+
+def test_partial_boot_exception_keeps_bindings(service, env):
+    from services.workshop.environment import PartialBoot
+
+    env.boot_error = PartialBoot(HELPERS[:2])
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    service.take_back("one")
+    assert [c[3] for c in env.calls if c[0] == "take_back"] == [HELPERS[:2]]
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded"])
+def test_retry_only_publishes_current_attempt(service, env, status):
+    env.helpers = HELPERS[:2]
+    env.status = status
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["takeback"] == status
+    assert receipt["state"] == "failed"
+    assert not service.numbers()["takebacks_completed"]
+    log = service.events("one")
+    before = [json.loads(line) for line in log.stream(0, 0)]
+    assert "fetch.denied" in [row["name"] for row in before]
+    env.events.extend(
+        [
+            {"event": "takeback.resumed"},
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "download.cut", "helper": HELPERS[1]},
+        ]
+    )
+    env.status = "complete"
+    service.take_back("one")
+    after = [json.loads(line) for line in log.stream(before[-1]["seq"], 0)]
+    assert [(r["name"], r["data"]) for r in after] == [
+        ("policy.loaded", {"helper": HELPERS[1]}),
+        ("download.cut", {"helper": HELPERS[1]}),
+        ("receipt.ready", {"status": "complete"}),
+    ]
+    assert service.receipt("one")["state"] == "done"
+    assert service.numbers()["takebacks_completed"] == 1
+    with pytest.raises(WrongState):
+        service.take_back("one")
+
+
+def test_close_removes_origin_while_boot_is_blocked(service, env):
+    began, finish = Event(), Event()
+
+    def boot():
+        began.set()
+        assert finish.wait(5)
+        return HELPERS
+
+    env.boot = boot
+    start(service, "one")
+    path = service.origin._path(service._room("one").origin_id)
+    try:
+        assert began.wait(1)
+        assert path.read_bytes() == PNG
+        service.close()
+        assert not path.exists()
+        assert not env.stopped.is_set()
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+
+
+def test_hung_teardown_does_not_block_expiry(tmp_path, env):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+
+    def hang():
+        env.calls.append(("hang",))
+        began.set()
+        assert finish.wait(5)
+        return {}
+
+    env.teardown = hang
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    factory = {"one": env.factory, "two": other.factory}
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        for wid in factory:
+            service.create(wid, None, remaining=lambda: remaining)
+        path = service.origin._path(service.put_picture("two", PNG))
+        assert path.read_bytes() == PNG
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 0
+            assert began.wait(1)
+            assert other.stopped.wait(1)
+            assert not path.exists()
+            wait_for_eviction(service, "two")
+            assert "one" in service._rooms
+            assert env.calls.count(("hang",)) == 1
+        finally:
+            finish.set()
+        wait_for_eviction(service, "one")
+
+
+def test_close_records_unfinished_teardown_for_restart(service, env, tmp_path):
+    import shutil
+
+    began, finish = Event(), Event()
+
+    def hang():
+        began.set()
+        assert finish.wait(6)
+        return {}
+
+    env.teardown = hang
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    snapshot = tmp_path / "restart"
+    try:
+        service.close()
+        assert began.is_set()
+        assert not service.origin._path(asset).exists()
+        shutil.copytree(service.config.evidence_root, snapshot)
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+    recovered = replace(env, calls=[], stopped=Event())
+    config = replace(service.config, evidence_root=snapshot)
+    with closing(Workshops(config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(2)
+        wait_for_eviction(restarted, "one")
+        assert recovered.path == snapshot / env.path.parent.name / "ledger.db"
+        assert not recovered.path.exists()
+    assert recovered.calls == [("create", "one"), ("teardown",)]
+    with closing(Workshops(config, recovered.factory)):
+        pass
+    assert recovered.calls.count(("teardown",)) == 1
+
+
+def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
+    from pathlib import Path
+
+    began, finish = Event(), Event()
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    with closing(Workshops(config, env.factory)) as service, ThreadPoolExecutor(1) as pool:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None)
+        path = service.origin._path(service.put_picture("one", PNG))
+        unlink = Path.unlink
+
+        def paused(target, **kwargs):
+            if target == path:
+                began.set()
+                assert finish.wait(4)
+            return unlink(target, **kwargs)
+
+        monkeypatch.setattr(Path, "unlink", paused)
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 1
+            assert began.wait(1)
+            asset = pool.submit(service.put_picture, "two", PNG).result(timeout=1)
+            assert service.origin._path(asset).read_bytes() == PNG
+        finally:
+            finish.set()
+
+
+def test_recovery_keeps_completed_evidence_without_counting_again(service, env):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    result = service.take_back("one")
+    began, finish = Event(), Event()
+
+    def hang():
+        began.set()
+        assert finish.wait(5)
+        return {}
+
+    env.teardown = hang
+    try:
+        service.close()
+        assert began.is_set()
+        record = env.path.parent / "teardown.json"
+        saved = record.read_bytes()
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+    assert not record.exists()
+    record.write_bytes(saved)
+    recovered = replace(env, calls=[], stopped=Event())
+    with closing(Workshops(service.config, recovered.factory)) as restarted:
+        assert recovered.stopped.wait(1)
+        wait_for_eviction(restarted, "one")
+        assert restarted.numbers()["takebacks_completed"] == 0
+        assert env.path.is_file() and not record.exists()
+        with closing(Ledger(env.path)) as ledger:
+            assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_receipt_requires_verified_replacements(service, env, status):
+    from services.workshop.environment import RebuildOutcome
+
+    def staged(asset, revision):
+        results = []
+        with closing(Ledger(env.path)) as ledger:
+            for job in ledger.pending():
+                ledger.render(job.version, lambda _: b"unverified")
+                ledger.collect(job.version)
+                if status == "failed":
+                    ledger.mark_failed(job.version)
+                results.append(RebuildOutcome(job.version, job.replaces, None, status))
+        return results
+
+    ready(service)
+    env.rebuild = staged
+    env.status = "incomplete"
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["K"] == 0 and receipt[status] == receipt["N"] > 0
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    reasons = {
+        e["data"]["card"]: e["data"]["reason"] for e in events if e["name"] == "card.not_rebuilt"
+    }
+    cards = {item["card"]: item for item in receipt["cards"]}
+    for row in receipt["rows"]:
+        replacement = f"c{row['replacement_version_id']}"
+        assert reasons[replacement] == status
+        for card in (replacement, f"c{row['old_version_id']}"):
+            assert cards[card] == dict(card=card, state="not_rebuilt", reason=status)
+            with pytest.raises(UnknownCard):
+                service.card("one", card)
+
+
+@pytest.mark.parametrize("interrupt", ["first", "all"])
+def test_retry_after_delivery(service, env, monkeypatch, interrupt):
+    ready(service)
+    send = Ledger.send
+    rebuild = env.rebuild
+
+    def after_first(ledger, version, fence):
+        send(ledger, version, fence)
+        raise OSError("lost outcome")
+
+    def after_all(*args):
+        rebuild(*args)
+        raise OSError("lost outcome")
+
+    with monkeypatch.context() as patch:
+        if interrupt == "first":
+            patch.setattr(Ledger, "send", after_first)
+        else:
+            patch.setattr(env, "rebuild", after_all)
+        with pytest.raises(OSError, match="lost outcome"):
+            service.take_back("one")
+    with closing(Ledger(env.path)) as ledger:
+        report = ledger.accounting(DIGEST, ledger.revision)
+        assert report["N"] > 1
+        assert report["K"] == (1 if interrupt == "first" else report["N"])
+    assert service.receipt("one")["state"] == "ready"
+    assert service.take_back("one")["status"] == "complete"
+    receipt = service.receipt("one")
+    assert receipt["N"] == receipt["K"] == report["N"]
+    assert len({r["card"] for r in receipt["cards"]}) == len(receipt["cards"])
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    rebuilt = [e["data"]["card"] for e in events if e["name"] == "card.rebuilt"]
+    assert len(rebuilt) == len(set(rebuilt)) == report["N"]
+    with closing(Ledger(env.path)) as ledger:
+        sent = Counter(v for v, _, _ in ledger.releases())
+        for row in receipt["rows"]:
+            version = row["replacement_version_id"]
+            assert sent[version] == 1
+            data = service.card("one", f"c{version}")
+            assert sha256(data).hexdigest() == ledger.version_digest(version)
+
+
+def test_boot_runs_without_grant_lock(service, env):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    room = service._room("one")
+    observed = Event()
+    acquired = []
+    start_worker = room.worker.start
+
+    def boot():
+        acquired.append(room.changed.acquire(blocking=False))
+        if acquired[-1]:
+            room.changed.release()
+        observed.set()
+        return []
+
+    def start_and_wait():
+        start_worker()
+        assert observed.wait(1)
+
+    env.boot = boot
+    room.worker.start = start_and_wait
+    service.grant("one")
+    service.wait_for_jobs("one", 3)
+    assert acquired == [True]
+
+
+def test_expiry_during_worker_start(service, env):
+    remaining = 10
+    service.create("one", None, remaining=lambda: remaining)
+    asset = service.put_picture("one", PNG)
+    room = service._room("one")
+    began, finish = Event(), Event()
+    start_worker = room.worker.start
+
+    def paused():
+        began.set()
+        assert finish.wait(4)
+        start_worker()
+
+    room.worker.start = paused
+    with ThreadPoolExecutor(2) as pool:
+        grant = pool.submit(service.grant, "one")
+        try:
+            assert began.wait(1)
+            remaining = 0
+            assert service.status()["workshops_open"] == 0
+            with room.changed:
+                assert room.changed.wait_for(lambda: room.retired, timeout=1)
+            assert not service.origin._path(asset).exists()
+            assert not env.stopped.wait(0.2)
+        finally:
+            finish.set()
+        grant.result()
+    wait_for_eviction(service, "one")
+    assert ("boot",) not in env.calls
+
+
+def test_take_back_checks_state_under_lock(service, env, monkeypatch):
+    env.helpers = HELPERS[:1]
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    room = service._room("one")
+    require = room.require
+    checked = Event()
+
+    def competing_reader():
+        if not room.changed.acquire(blocking=False):
+            return False
+        room.changed.release()
+        return True
+
+    def inspect(*states):
+        require(*states)
+        assert not pool.submit(competing_reader).result(timeout=1)
+        checked.set()
+
+    with ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(room, "require", inspect)
+        service.take_back("one")
+    assert checked.is_set()

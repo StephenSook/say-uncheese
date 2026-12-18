@@ -13,7 +13,8 @@ Reloading the page loses the in-memory token.
 
 Check the workshop ID that owns the requested data before reading or changing it.
 Use the visitor check for events, receipts, card downloads, take-back, picture
-uploads and grants. Keep each lookup and change inside the checked workshop.
+uploads, grants and approvals. Look up the pending request only in the checked
+workshop. Each approval applies once to the draft the visitor saw.
 Set `Cache-Control: private, no-store` on private responses, including errors.
 
 | Result | Meaning |

@@ -298,6 +298,36 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], se
     return kinds, clean, settled
 
 
+def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
+    """Return the latest supported observations after each helper's last load."""
+    attempt = _current_attempt(events)
+    kinds, _, _ = _helper_state(attempt)
+    loaded = kinds.keys() & set(helper_ids)
+    seen = set()
+    rows = []
+    for row in reversed(attempt):
+        helper, name = row.get("helper"), row.get("event")
+        if helper not in loaded:
+            continue
+        if name in LOADS:
+            loaded.remove(helper)
+        elif name in FACT_NAMES and (name, helper) not in seen:
+            seen.add((name, helper))
+            if not row.get("unsupported"):
+                rows.append(row)
+    return rows[::-1]
+
+
+def current_progress(events: list[dict]) -> list[dict]:
+    """Keep the current attempt's commit and one load notice per helper."""
+    notices = {}
+    for row in _current_attempt(events):
+        name = row.get("event")
+        if name in ("takeback.committed", "policy.loaded") and not row.get("unsupported"):
+            notices[name, row.get("helper")] = row
+    return list(notices.values())
+
+
 def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool) -> list[str]:
     """Problems with the causal order of one attempt's events; empty means it held.
 
@@ -956,12 +986,14 @@ class GatewayPolicies:
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
             timeout=min(timeout, 120.0),
         )  # fmt: skip
-        # Only a whole stdout line counts, so an error message that quotes the phrase
-        # (or a phrase split across stdout and stderr) is never a confirmation.
-        for line in out.stdout.splitlines():
-            loaded = LOADED_LINE.fullmatch(line.strip())
-            if loaded and int(loaded[2]) >= int(loaded[1]):
-                return int(loaded[1])
+        # OpenShell 0.1.12 prints its confirmation on stderr (OS04 live run, 2026-12-18).
+        # Only a whole line of one stream counts, so an error message that quotes the
+        # phrase (or a phrase split across stdout and stderr) is never a confirmation.
+        for stream in (out.stdout, out.stderr):
+            for line in (stream or "").splitlines():
+                loaded = LOADED_LINE.fullmatch(line.strip())
+                if loaded and int(loaded[2]) >= int(loaded[1]):
+                    return int(loaded[1])
         raise subprocess.CalledProcessError(
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
