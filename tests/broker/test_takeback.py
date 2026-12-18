@@ -664,6 +664,9 @@ def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
         ("\u2713 Policy version 7 loaded (active version: 6)\n", ""),
         ("", "Expected Policy version 7 loaded but timed out\n"),
         ("", "\u2713 Policy version 7 loaded (active version: 6)\n"),
+        ("Error: wanted 'Policy version 7 loaded (active version: 7)' first\n", ""),
+        ("", "Error: wanted 'Policy version 7 loaded (active version: 7)' first\n"),
+        ("loaded (active version: 7)\n", "Policy version 7 \n"),
     ],
 )
 def test_push_accepts_only_a_whole_loaded_line(tmp_path, stdout, stderr):
