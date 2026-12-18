@@ -1,0 +1,8 @@
+# Public files whose words are claims. One glob per line, relative to the repo root.
+README.md
+JUDGES.md
+docs/*.md
+deploy/README.md
+web/src/c/words.ts
+ios/SayUncheese/Words.swift
+android/app/src/main/java/app/sayuncheese/android/ui/Words.kt
