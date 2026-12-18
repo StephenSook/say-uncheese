@@ -1,6 +1,7 @@
 """Run the same command checks on both origins."""
 
 import hashlib
+import re
 import runpy
 import secrets
 import select
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.picture.wsgi import request
+from tests.picture.wsgi import ASSET, request
 
 DATA = b"test asset"
 
@@ -22,23 +23,65 @@ class OriginCLI:
     def setup_cli(self, tmp_path, monkeypatch):
         self.module = f"services.{self.app.kind}"
         self.root = tmp_path / "state"
+        self.root.mkdir()
         self.source = tmp_path / "source"
         self.source.write_bytes(DATA)
         self.command = [sys.executable, "-B", "-m", self.module]
         self.serve = ["serve", "--root", str(self.root)]
         monkeypatch.setenv(self.app.token_env, secrets.token_hex(16))
 
-    def put(self, source):
-        args = ["put", "--root", self.root, "--asset-id", "card", "--file", source]
+    def put(self, source, asset=ASSET):
+        args = ["put", "--root", self.root, "--file", source]
+        if asset is not None:
+            args.extend(["--asset-id", asset])
         return subprocess.run(self.command + args, capture_output=True, text=True, timeout=5)
 
     def test_put(self, monkeypatch):
         monkeypatch.delenv(self.app.token_env)
         result = self.put(self.source)
         assert result.returncode == 0, result.stderr
-        assert result.stdout == f"put card {hashlib.sha256(DATA).hexdigest()}\n"
+        assert result.stdout == f"put {ASSET} {hashlib.sha256(DATA).hexdigest()}\n"
         assert not result.stderr
-        assert b"".join(request(self.app(self.root), self.app.prefix + "card", helper="a")) == DATA
+        assert b"".join(request(self.app(self.root), self.app.prefix + ASSET, helper="a")) == DATA
+
+    @pytest.mark.parametrize("asset", [None, "auto"])
+    def test_auto_id(self, asset):
+        result = self.put(self.source, asset)
+        assert result.returncode == 0
+        _, generated, digest = result.stdout.split()
+        assert re.fullmatch(r"[A-Za-z0-9_-]{32}", generated)
+        assert digest == hashlib.sha256(DATA).hexdigest()
+        assert (
+            b"".join(request(self.app(self.root), self.app.prefix + generated, helper="a")) == DATA
+        )
+
+    @pytest.mark.parametrize("asset", ["a" * 21, ASSET + ".jpg"])
+    def test_refuse_id(self, asset):
+        result = self.put(self.source, asset)
+        assert result.returncode != 0
+        assert "--asset-id" in result.stderr and "22" in result.stderr
+        assert not result.stdout and not list(self.root.iterdir())
+
+    def test_generated_prefix(self, monkeypatch, capsys):
+        args = [self.module, "put", "--root", str(self.root), "--file", str(self.source)]
+        monkeypatch.setattr(sys, "argv", args)
+        generated = "_-" + "a" * 30
+        with patch("secrets.token_urlsafe", return_value=generated) as generate:
+            runpy.run_module(self.module, run_name="__main__")
+        generate.assert_called_once_with(24)
+        assert capsys.readouterr().out.split()[1] == generated
+        app = self.app(self.root)
+        assert b"".join(request(app, app.prefix + generated, helper="a")) == DATA
+
+    def test_refuse_wrong_owner(self, monkeypatch, capsys):
+        args = [self.module, "put", "--root", str(self.root), "--file", str(self.source)]
+        monkeypatch.setattr(sys, "argv", [*args, "--asset-id", ASSET])
+        monkeypatch.setattr("os.geteuid", lambda: self.root.stat().st_uid + 1)
+        with pytest.raises(SystemExit) as error:
+            runpy.run_module(self.module, run_name="__main__")
+        assert error.value.code != 0
+        assert f"sudo -u uncheese-{self.app.kind} " in capsys.readouterr().err
+        assert not list(self.root.iterdir())
 
     @pytest.mark.parametrize("problem", ["symlink", "max_bytes"])
     def test_refuse_file(self, tmp_path, problem):
@@ -52,7 +95,7 @@ class OriginCLI:
         assert result.returncode != 0
         assert problem in result.stderr
         assert not result.stdout
-        assert not self.root.exists()
+        assert not list(self.root.iterdir())
 
     def run_serve(self, *args):
         with patch.object(sys, "argv", [self.module, *self.serve, *args]):
@@ -99,8 +142,8 @@ class OriginCLI:
 
     def test_head(self):
         app = self.app(self.root)
-        app.put("card", DATA)
-        env = {"REQUEST_METHOD": "HEAD", "PATH_INFO": app.prefix + "card"}
+        app.put(ASSET, DATA)
+        env = {"REQUEST_METHOD": "HEAD", "PATH_INFO": app.prefix + ASSET}
         assert not request(app, env["PATH_INFO"], 400, method="HEAD")
         env["HTTP_X_HELPER_ID"] = "a"
         headers = []
@@ -120,7 +163,7 @@ class OriginCLI:
                 line = worker.stdout.readline()
                 assert line.startswith("listening on 127.0.0.1:")
                 port = int(line.rsplit(":", 1)[1])
-                path = self.app.prefix + "card"
+                path = self.app.prefix + ASSET
                 for url, headers, status, body in [
                     ("/health", {}, 200, b"ok"),
                     (path, {}, 400, None),

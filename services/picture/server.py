@@ -9,6 +9,8 @@ import os
 import re
 import socket
 import time
+from bisect import bisect_left
+from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from socketserver import ThreadingMixIn
@@ -16,7 +18,9 @@ from tempfile import NamedTemporaryFile
 from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-_ASSET = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+_ASSET = r"[A-Za-z0-9_-]{22,100}"
+# Keep previously issued IDs addressable for withdrawal and existing downloads.
+_STORED = rf"(?:{_ASSET}|[A-Za-z0-9][A-Za-z0-9_.-]{{0,99}})"
 _HELPER = r"[A-Za-z0-9_-]{1,64}"
 _HELP = b"Set X-Helper-Id to 1-64 ASCII letters, digits, underscores or hyphens."
 
@@ -40,6 +44,46 @@ class _Counts:
     bytes_sent: int = 0
     completed: int = 0
     closed_first: str = "none"
+
+
+class _Helpers:
+    """One asset's counters. The origin lock protects all updates."""
+
+    SAMPLE = 1024
+
+    def __init__(self):
+        self.rows = {}
+        self.other = _Counts()
+        self.sample = []
+        self.estimated = False
+
+    def row(self, helper):
+        if helper in self.rows or len(self.rows) < 64:
+            return self.rows.setdefault(helper, _Counts())
+
+        # Keep only the smallest distinct hashes. Storing every overflow ID
+        # would let public requests grow a second unbounded table.
+        value = hash(helper) + (1 << 63)
+        index = bisect_left(self.sample, value)
+        if index == len(self.sample) or self.sample[index] != value:
+            self.sample.insert(index, value)
+            if len(self.sample) > self.SAMPLE:
+                self.sample.pop()
+                self.estimated = True
+        return self.other
+
+    def report(self):
+        rows = {
+            "id:other" if name == "other" else name: asdict(row) for name, row in self.rows.items()
+        }
+        if self.other.requests:
+            rows["other"] = asdict(self.other)
+        folded = len(self.sample)
+        if self.estimated:
+            # The largest retained hash tells us what fraction we kept.
+            estimate = round((self.SAMPLE - 1) * (1 << 64) / self.sample[-1])
+            folded = min(self.other.requests, max(self.SAMPLE + 1, estimate))
+        return {"helpers": rows, "folded_ids": folded, "folded_ids_estimated": self.estimated}
 
 
 class _Download:
@@ -99,7 +143,7 @@ class Origin:
         self.chunk_size = chunk_size
         self.delay = delay
         self.lock = Lock()
-        self.counts = {}
+        self.counts = defaultdict(_Helpers)
 
     def _path(self, asset_id):
         # Hex keeps IDs distinct even on case-insensitive disks.
@@ -108,7 +152,9 @@ class Origin:
     def put(self, asset_id: str, data: bytes):
         """Place a new asset. A withdrawn ID cannot be reused."""
         if not re.fullmatch(_ASSET, asset_id):
-            raise ValueError("Use a short filename for asset_id, starting with a letter or digit.")
+            raise ValueError(
+                "Use --asset-id auto or a random asset_id of 22 to 100 chars from [A-Za-z0-9_-]."
+            )
         if len(data) > self.max_bytes:
             raise ValueError("Reduce the asset to max_bytes or fewer bytes.")
         path = self._path(asset_id)
@@ -141,11 +187,10 @@ class Origin:
             if not marker.exists() and not path.is_file():
                 return _response(start_response, "404 Not Found")
             if action == "counters":
-                helpers = self.counts.get(asset_id, {})
                 report = {
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
-                    "helpers": {key: asdict(row) for key, row in helpers.items()},
+                    **self.counts[asset_id].report(),
                 }
                 data = json.dumps(report).encode()
                 return _response(start_response, "200 OK", data, "application/json")
@@ -165,10 +210,10 @@ class Origin:
         path = environ["PATH_INFO"]
         if method == "GET" and path == "/health":
             return _response(start_response, "200 OK", b"ok")
-        admin = re.fullmatch(rf"/admin/({_ASSET})/([^/]+)", path)
+        admin = re.fullmatch(rf"/admin/({_STORED})/([^/]+)", path)
         if admin and admin[2] in self.actions:
             return self._admin(environ, start_response, admin[1], admin[2])
-        match = re.fullmatch(rf"{self.prefix}({_ASSET})", path)
+        match = re.fullmatch(rf"{self.prefix}({_STORED})", path)
         if not match:
             return _response(start_response, "404 Not Found")
         if method not in {"GET", "HEAD"}:
@@ -194,8 +239,7 @@ class Origin:
                 data = source.read_bytes()
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
-            helpers = self.counts.setdefault(asset_id, {})
-            stream = _Download(self, data, helpers.setdefault(helper, _Counts()))
+            stream = _Download(self, data, self.counts[asset_id].row(helper))
         write = start_response("200 OK", _headers(len(data), "application/octet-stream"))
         stream.write_to(write)
         return []

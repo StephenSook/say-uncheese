@@ -4,6 +4,7 @@ import argparse
 import errno
 import hashlib
 import os
+import secrets
 import stat
 
 from services.picture.server import PictureApp
@@ -31,7 +32,7 @@ def main(app_class, default_port):
     commands = parser.add_subparsers(dest="command", required=True)
     put = commands.add_parser("put")
     put.add_argument("--root", required=True)
-    put.add_argument("--asset-id", required=True)
+    put.add_argument("--asset-id", default="auto", help="Generate a random ID by default.")
     put.add_argument("--file", required=True)
     serve = commands.add_parser("serve", allow_abbrev=False)
     serve.add_argument("--root", required=True)
@@ -45,10 +46,16 @@ def main(app_class, default_port):
 
     try:
         if args.command == "put":
+            if os.geteuid() != os.stat(args.root).st_uid:
+                parser.error(
+                    f"Run put as the owner of --root. Use sudo -u uncheese-{app_class.kind} "
+                    f"/usr/bin/python3 -B -m services.{app_class.kind} put ..."
+                )
+            asset_id = secrets.token_urlsafe(24) if args.asset_id == "auto" else args.asset_id
             app = app_class(args.root)
             data = _read_asset(args.file, app.max_bytes)
-            app.put(args.asset_id, data)
-            print(f"put {args.asset_id} {hashlib.sha256(data).hexdigest()}")
+            app.put(asset_id, data)
+            print(f"put {asset_id} {hashlib.sha256(data).hexdigest()}")
             return
 
         if args.host not in {"127.0.0.1", "::1"} and not args.allow_public_bind:

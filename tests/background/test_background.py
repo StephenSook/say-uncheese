@@ -4,7 +4,7 @@ import pytest
 
 from services.background.server import BackgroundApp
 from services.picture.server import PictureApp
-from tests.picture.wsgi import counters, paused_download, request
+from tests.picture.wsgi import ASSET, counters, paused_download, request
 
 
 def test_background_survives_picture_takeback(tmp_path, monkeypatch):
@@ -12,16 +12,16 @@ def test_background_survives_picture_takeback(tmp_path, monkeypatch):
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", admin)
     picture = PictureApp(tmp_path, chunk_size=2)
     background = BackgroundApp(tmp_path)
-    picture.put("snow.png", b"portrait")
-    background.put("snow.png", b"snow")
-    stream = paused_download(picture, "/p/snow.png", helper="elf")
+    picture.put(ASSET, b"portrait")
+    background.put(ASSET, b"snow")
+    stream = paused_download(picture, f"/p/{ASSET}", helper="elf")
     assert next(stream) == b"po"
-    request(picture, "/admin/snow.png/takeback", method="POST", auth=admin)
-    request(picture, "/p/snow.png", 410, helper="elf")
-    assert b"".join(request(background, "/b/snow.png", helper="elf")) == b"snow"
+    request(picture, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    request(picture, f"/p/{ASSET}", 410, helper="elf")
+    assert b"".join(request(background, f"/b/{ASSET}", helper="elf")) == b"snow"
     assert b"".join(stream) == b"rtrait"
-    request(background, "/p/snow.png", 404, helper="elf")
-    request(picture, "/b/snow.png", 404, helper="elf")
+    request(background, f"/p/{ASSET}", 404, helper="elf")
+    request(picture, f"/b/{ASSET}", 404, helper="elf")
 
 
 def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
@@ -30,12 +30,12 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
     monkeypatch.setenv("BACKGROUND_ADMIN_TOKEN", admin)
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", other)
     app = BackgroundApp(tmp_path, chunk_size=2)
-    app.put("card", b"snow")
+    app.put(ASSET, b"snow")
     request(app, "/health")
-    request(app, "/admin/card/takeback", 404, method="POST", auth=admin)
+    request(app, f"/admin/{ASSET}/takeback", 404, method="POST", auth=admin)
     for credential in (None, other):
-        request(app, "/admin/card/counters", 401, auth=credential)
-        request(app, "/admin/card/purge", 401, method="POST", auth=credential)
+        request(app, f"/admin/{ASSET}/counters", 401, auth=credential)
+        request(app, f"/admin/{ASSET}/purge", 401, method="POST", auth=credential)
 
     def write(chunk):
         if chunk == b"ow":
@@ -43,7 +43,7 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
         assert chunk == b"sn"
 
     with pytest.raises(BrokenPipeError):
-        request(app, "/b/card", helper="elf", write=write)
+        request(app, f"/b/{ASSET}", helper="elf", write=write)
     report = counters(app, admin)
     assert report["helpers"]["elf"] == {
         "requests": 1,
@@ -51,8 +51,8 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
         "completed": 0,
         "closed_first": "client",
     }
-    request(app, "/admin/card/purge", method="POST", auth=admin)
-    request(app, "/b/card", 410, helper="elf")
+    request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
+    request(app, f"/b/{ASSET}", 410, helper="elf")
     assert counters(app, admin) == report
 
 
@@ -61,10 +61,10 @@ def test_background_validates_name_size_and_helper(tmp_path):
     with pytest.raises(ValueError, match="asset_id"):
         app.put("../snow", b"snow")
     with pytest.raises(ValueError, match="max_bytes"):
-        app.put("snow", b"large")
-    app.put("snow", b"snow")
+        app.put(ASSET, b"large")
+    app.put(ASSET, b"snow")
     for helper in (None, "bad id"):
-        error = b"".join(request(app, "/b/snow", 400, helper=helper))
+        error = b"".join(request(app, f"/b/{ASSET}", 400, helper=helper))
         assert b"X-Helper-Id" in error
-    request(app, "/b/snow", 405, method="POST")
-    assert b"".join(request(app, "/b/snow", helper="elf")) == b"snow"
+    request(app, f"/b/{ASSET}", 405, method="POST")
+    assert b"".join(request(app, f"/b/{ASSET}", helper="elf")) == b"snow"
