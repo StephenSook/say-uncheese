@@ -35,6 +35,10 @@ def _error(status, error, fix, headers=()):
     return _json({"error": error, "fix": fix}, status, headers)
 
 
+def _busy():
+    return _error(503, "busy", "Try again in a few seconds.", (("Retry-After", "2"),))
+
+
 class _BadRequest(Exception):
     def __init__(self, field, fix, status=400):
         self.response = _error(status, field, fix)
@@ -136,7 +140,7 @@ class ApiApp:
         except WrongState:
             result = _error(409, "wrong_state", "Complete the previous workshop step first.")
         except Busy:
-            result = _error(503, "busy", "Try again in a few seconds.")
+            result = _busy()
         except Exception:
             result = _error(500, "internal", "Try the request again.")
         headers = [*_HEADERS, ("Vary", "Origin"), *result.headers]

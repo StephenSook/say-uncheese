@@ -1,6 +1,7 @@
 """Build every picture in memory."""
 
 import struct
+import tracemalloc
 import zlib
 from io import BytesIO
 from unittest.mock import patch
@@ -119,3 +120,17 @@ def test_excess_inflate_stops_after_one_extra_byte():
         check(data)
     decoder.assert_not_called()
     assert len(stream.unconsumed_tail) > len(compressed) // 2
+
+
+def test_peak_decode_memory():
+    ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 2048, 2048, 16, 6, 0, 0, 0))
+    compressed = zlib.compress(bytes(2048 * (1 + 2048 * 8)))
+    data = SIGNATURE + ihdr + chunk(b"IDAT", compressed) + END
+    tracemalloc.start()
+    try:
+        assert check(data) is data
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    print(f"Peak traced bytes: {peak}")
+    assert peak < 40 * 1024 * 1024

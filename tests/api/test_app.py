@@ -5,6 +5,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from socketserver import ThreadingMixIn
+from threading import Barrier, Event
 from unittest.mock import Mock, patch
 
 import pytest
@@ -258,6 +259,34 @@ def test_service_errors(app):
         app.service.events = Mock(side_effect=error("private detail"))
         _, result = call(app, "GET", base + "/events", code, auth=auth)
         assert "private detail" not in str(result)
+
+
+def test_third_decode_busy(app):
+    from services.api import images
+
+    base, auth = workshop(app)
+    entered = Barrier(3, timeout=3)
+    release = Event()
+    inspect = images._inspect
+
+    def hold(data):
+        if data == PNG:
+            entered.wait()
+            assert release.wait(8)
+        inspect(data)
+
+    with patch.object(images, "_inspect", hold), ThreadPoolExecutor(2) as pool:
+        decoding = [pool.submit(images.validate_png, PNG) for _ in range(2)]
+        try:
+            entered.wait()
+            headers, error = call(
+                app, "POST", base + "/picture", 503, auth=auth, body=b"x", CONTENT_TYPE="image/png"
+            )
+            assert error["error"] == "busy"
+            assert int(headers["Retry-After"]) > 0
+        finally:
+            release.set()
+        assert all(job.result() == PNG for job in decoding)
 
 
 @pytest.mark.parametrize(

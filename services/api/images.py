@@ -3,11 +3,16 @@
 import struct
 import zlib
 from io import BytesIO
+from threading import BoundedSemaphore
 
 from PIL import Image
 
+from .service import Busy
+
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PIXELS = 2048 * 2048
+_BLOCK = 64 * 1024
+_DECODE_SLOTS = BoundedSemaphore(2)
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # Start column, start row, column step and row step for each Adam7 pass.
 _ADAM7 = (
@@ -43,13 +48,21 @@ def _raw_size(header: bytes) -> int:
 
 def _check_stream(compressed: bytearray, size: int) -> None:
     stream = zlib.decompressobj()
+    count = 0
     try:
-        count = len(stream.decompress(compressed, size + 1))
+        for offset in range(0, len(compressed), _BLOCK):
+            pending = compressed[offset : offset + _BLOCK]
+            while pending:
+                limit = min(_BLOCK, size + 1 - count)
+                count += len(stream.decompress(pending, max_length=limit))
+                if count > size:
+                    raise ValueError("inflate")
+                if stream.unused_data:
+                    raise ValueError("deflate")
+                pending = stream.unconsumed_tail
     except zlib.error:
         raise ValueError("deflate") from None
-    if count > size:
-        raise ValueError("inflate")
-    if count != size or not stream.eof or stream.unused_data:
+    if count != size or not stream.eof:
         raise ValueError("deflate")
 
 
@@ -103,10 +116,15 @@ def _inspect(data: bytes) -> None:
 
 def validate_png(data: bytes) -> bytes:
     """Raise ValueError with a public reason code for an invalid picture."""
-    _inspect(data)
+    if not _DECODE_SLOTS.acquire(timeout=5):
+        raise Busy
     try:
-        with Image.open(BytesIO(data), formats=("PNG",)) as image:
-            image.load()
-    except Exception:
-        raise ValueError("decode") from None
-    return data
+        _inspect(data)
+        try:
+            with Image.open(BytesIO(data), formats=("PNG",)) as image:
+                image.load()
+        except Exception:
+            raise ValueError("decode") from None
+        return data
+    finally:
+        _DECODE_SLOTS.release()

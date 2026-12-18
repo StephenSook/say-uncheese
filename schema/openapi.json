@@ -1009,6 +1009,12 @@
       "Error503": {
         "description": "The workshop is busy or the result is not ready.",
         "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
           "Cache-Control": {
             "$ref": "#/components/headers/Private"
           },
