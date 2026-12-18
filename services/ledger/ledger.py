@@ -87,6 +87,14 @@ class Ledger:
             self.db.rollback()
             raise
 
+    @contextmanager
+    def holding_writes(self):
+        """Hold the writer slot until the block ends: no grant, take-back or restore lands
+        meanwhile. For a caller that must act outside the ledger (delete bytes) only while
+        what it read here still holds. Read inside it; do not call a writing method."""
+        with self._write():
+            yield
+
     @property
     def revision(self):
         return self.db.execute(
