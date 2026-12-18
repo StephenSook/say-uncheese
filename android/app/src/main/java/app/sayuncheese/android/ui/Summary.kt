@@ -5,13 +5,17 @@ import app.sayuncheese.android.ui.Words.receipt
 import kotlinx.serialization.json.*
 
 class Summary(data: Receipt) {
+    val equation = checkLine(data)
+    private val settled = equation != null && listOfNotNull(data.pending, data.unverified)
+        .all { count(it) == 0L }
     val headline = when (data.takeback) {
-        "complete", "already_taken_back", "no_helpers" -> Words.common.takenBack
+        "complete", "already_taken_back", "no_helpers" ->
+            if (settled) Words.common.takenBack else receipt.incomplete
         "incomplete" -> receipt.incomplete
         "superseded" -> receipt.superseded
         else -> receipt.unknown
     }
-    val retry = data.takeback == "incomplete"
+    val retry = headline == receipt.incomplete
     private val fields = linkedMapOf(
         receipt.N to data.N, receipt.K to data.K, receipt.F to data.F,
         receipt.pending to data.pending, receipt.unverified to data.unverified,
@@ -35,7 +39,6 @@ class Summary(data: Receipt) {
         return terms.joinToString(" ${receipt.plus} ") + " ${receipt.equals} $n"
     }
 
-    val equation = checkLine(data)
     val visible = if (equation == null) null else buildMap<String, Long> {
         val hideZero = setOf(receipt.pending, receipt.unverified, receipt.U_changed, receipt.U_unknown)
         for ((label, field) in fields) {

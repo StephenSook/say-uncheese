@@ -90,7 +90,7 @@ class WorkshopModel : ViewModel() {
     }
 
     fun retry() = action {
-        if (receipt?.takeback != "incomplete") return@action
+        if (!Summary(receipt ?: return@action).retry) return@action
         api.takeback(checkNotNull(session))
         readReceipt()
     }
