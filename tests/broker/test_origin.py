@@ -1,6 +1,8 @@
 """The picture origin's admin API over HTTP on connected socket pairs."""
 
+import secrets
 import socket
+import traceback
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingMixIn
@@ -13,7 +15,7 @@ from services.broker.origin import OriginAdmin, OriginError
 from services.picture.server import PictureApp
 
 ASSET = "fixture-asset-00000001"
-TOKEN = "admin-token-for-tests-only"
+TOKEN = secrets.token_urlsafe()
 
 
 class _Quiet(WSGIRequestHandler):
@@ -97,7 +99,7 @@ def test_counters_are_read(origin):
 def test_wrong_token_is_an_error_with_the_status(origin):
     _, url = origin
     with pytest.raises(OriginError, match="takeback: HTTP 401"):
-        OriginAdmin(url, "wrong").takeback(ASSET)
+        OriginAdmin(url, secrets.token_urlsafe()).takeback(ASSET)
 
 
 def test_unknown_asset_is_an_error(origin):
@@ -141,6 +143,29 @@ def test_empty_token_is_refused():
 
 def test_token_is_not_in_repr():
     assert TOKEN not in repr(OriginAdmin("http://127.0.0.1:8090", TOKEN))
+
+
+@pytest.mark.parametrize("bad", ["\n", " ", "é"])
+def test_malformed_token_is_refused_without_disclosure(bad):
+    left, right = secrets.token_hex(8), secrets.token_hex(8)
+    with pytest.raises(ValueError) as caught:
+        OriginAdmin("http://127.0.0.1:8090", left + bad + right)
+    error = caught.value
+    assert str(error) == "Invalid origin admin token."
+    for text in (str(error), repr(error), "".join(traceback.format_exception(error))):
+        leaked = left in text or right in text
+        assert not leaked
+
+
+@pytest.mark.parametrize("length", [15, 513])
+def test_token_outside_length_limits(length):
+    with pytest.raises(ValueError, match="token"):
+        OriginAdmin("http://127.0.0.1:8090", "a" * length)
+
+
+@pytest.mark.parametrize("length", [16, 512])
+def test_token_at_length_limits(length):
+    OriginAdmin("http://127.0.0.1:8090", "Az9._~+/=-".ljust(length, "a"))
 
 
 class _Redirect(BaseHTTPRequestHandler):

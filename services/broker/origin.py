@@ -72,8 +72,10 @@ class OriginAdmin:
     timeout: float = 10.0
 
     def __post_init__(self) -> None:
-        if not self.token:
-            raise ValueError("Set the origin admin token.")
+        if not isinstance(self.token, str) or not re.fullmatch(
+            r"[A-Za-z0-9._~+/=-]{16,512}", self.token
+        ):
+            raise ValueError("Invalid origin admin token.")
         object.__setattr__(self, "base_url", _check_base(self.base_url))
 
     @classmethod
