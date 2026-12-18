@@ -2,14 +2,16 @@
 
 import fcntl
 import json
+import os
 import secrets
+import subprocess
 import sys
 from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import grpc
 import pytest
@@ -18,7 +20,7 @@ from services.broker import settle
 from services.broker.gateway import Gateway, GatewayError
 from services.broker.grants import Approved, Approver, Shown
 from services.broker.helpers import Decision
-from services.broker.openclaw_profile import HelperProfile
+from services.broker.openclaw_profile import HelperProfile, _unpack_capped, ollama_route
 from services.broker.origin import OriginAdmin
 from services.broker.takeback import check_order
 from services.evidence.collector import WORKER
@@ -541,6 +543,129 @@ def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
         env.teardown()
     env.teardown()
     env.gateway.stop.assert_called_once()
+
+
+def test_live_cli_does_not_inherit_deploy_settings(stack, monkeypatch):
+    monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
+    stack.env.boot()
+    try:
+        if "SOME_DEPLOY_SECRET" in stack.env.profile.env():
+            pytest.fail("Live child inherited the deployment setting")
+    finally:
+        stack.env.teardown()
+
+
+@pytest.mark.parametrize("child", ["gateway", "profile", "docker", "zstd"])
+def test_child_environment_is_allowlisted(monkeypatch, tmp_path, child):
+    monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
+    monkeypatch.setenv("LC_PRIVATE", "present")
+    monkeypatch.setenv("DOCKER_CONTEXT", "test")
+    monkeypatch.setenv("LC_TIME", "C")
+    monkeypatch.setenv("OPENCLAW_BIN", str(tmp_path / "openclaw"))
+    monkeypatch.setenv("OPENSHELL_GATEWAY", "unrelated")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    gw = Gateway()
+    gw.state = tmp_path
+    profile = HelperProfile(gw, ollama_route(), "image", tmp_path / "base")
+    profile.dir = tmp_path
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(subprocess, "run", run)
+    if child == "zstd":
+        run = MagicMock()
+        run.return_value.__enter__.return_value.stdout.read.return_value = b""
+        monkeypatch.setattr(subprocess, "Popen", run)
+        _unpack_capped(b"")
+    elif child == "docker":
+        gw.sandboxes.append("box")
+        run.return_value.stdout = "container"
+        gw.supervisor_ocsf_events("box")
+        assert [call.args[0][1] for call in run.call_args_list] == ["ps", "ps", "logs"]
+    elif child == "profile":
+        profile.run("sandbox", "list")
+    else:
+        gw.run("status")
+    assert run.called
+    for call in run.call_args_list:
+        values = call.kwargs.get("env")
+        if values is None:
+            pytest.fail("Child inherits the parent environment")
+        forbidden = {
+            "SOME_DEPLOY_SECRET",
+            "LC_PRIVATE",
+            "PRIVATE_ADMIN",
+            "SAY_UNCHEESE_SESSION_KEY",
+            "OPENSHELL_GATEWAY",
+        }
+        if forbidden.intersection(values):
+            pytest.fail("Unexpected parent setting in child")
+        assert values["PATH"] == os.environ["PATH"]
+        assert values["DOCKER_CONTEXT"] == "test" and values["LC_TIME"] == "C"
+        assert values["TMPDIR"] == str(tmp_path)
+        if child in ("gateway", "profile"):
+            assert values["HOME"] == str(tmp_path / "home")
+            assert values["OPENSHELL_LOCAL_TLS_DIR"].startswith(values["HOME"] + "/")
+            assert values["OPENSHELL_TELEMETRY_ENABLED"] == "false"
+            assert values["OPENCLAW_BIN"] == str(tmp_path / "openclaw")
+
+
+@pytest.mark.parametrize("bad", ["missing", "directory", "no_exec", "group", "world", "owner"])
+def test_unsafe_gateway_cli_is_refused(stack, monkeypatch, bad):
+    cli = stack.settings.gateway_cli
+    if bad == "missing":
+        cli.unlink()
+    elif bad == "directory":
+        monkeypatch.setenv("SAY_UNCHEESE_GATEWAY_CLI", str(cli.parent))
+    elif bad == "owner":
+        original = Path.stat
+
+        def other_owner(path, **kwargs):
+            info = original(path, **kwargs)
+            if path == cli:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
+            return info
+
+        monkeypatch.setattr(Path, "stat", other_owner)
+    else:
+        cli.chmod({"no_exec": 0o600, "group": 0o720, "world": 0o702}[bad])
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+def test_missing_cli_under_configured_prefix_is_refused(stack, monkeypatch, tmp_path):
+    monkeypatch.delenv("SAY_UNCHEESE_GATEWAY_CLI")
+    monkeypatch.setenv("OPENSHELL_PREFIX", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+def test_gateway_cli_is_rechecked_at_boot(stack):
+    stack.settings.gateway_cli.chmod(0o777)
+    try:
+        with pytest.raises(ValueError, match="GATEWAY_CLI"):
+            stack.env.boot()
+        assert stack.env.gateway.state is None
+    finally:
+        stack.env.teardown()
+
+
+@pytest.mark.parametrize("layout", ["same", "origin_inside", "evidence_inside", "alias"])
+def test_overlapping_roots_are_refused(stack, monkeypatch, tmp_path, layout):
+    origin = stack.settings.config.origin_root
+    evidence = stack.settings.config.evidence_root
+    if layout == "same":
+        evidence = origin
+    elif layout == "origin_inside":
+        origin = evidence / "private"
+    elif layout == "evidence_inside":
+        evidence = origin / "sub" / ".." / "files"
+    else:
+        alias = tmp_path / "alias"
+        alias.symlink_to(origin, target_is_directory=True)
+        evidence = alias / "files"
+    monkeypatch.setenv("SAY_UNCHEESE_ORIGIN_ROOT", str(origin))
+    monkeypatch.setenv("SAY_UNCHEESE_EVIDENCE_ROOT", str(evidence))
+    with pytest.raises(ValueError, match="ORIGIN_ROOT.*EVIDENCE_ROOT"):
+        LiveSettings.from_env()
 
 
 @pytest.mark.parametrize("count", ["0", "4", "abc"])

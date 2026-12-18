@@ -31,7 +31,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from services.broker.gateway import Gateway
+from services.broker.gateway import Gateway, child_env
 
 REPO = Path(__file__).resolve().parents[2]
 TEMPLATE = REPO / "openclaw/profile/config.json5.tmpl"
@@ -100,7 +100,10 @@ def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
         src.write(packed)
         src.flush()
         with subprocess.Popen(
-            ["zstd", "-dcq", src.name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            ["zstd", "-dcq", src.name],
+            env=child_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         ) as proc:
             out = proc.stdout.read(TRANSCRIPT_EVENT_MAX + 1)
             cut = len(out) > TRANSCRIPT_EVENT_MAX

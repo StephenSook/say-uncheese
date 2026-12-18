@@ -51,6 +51,39 @@ GATEWAY_SETTINGS = {
     "ocsf_json_enabled": "true",
 }
 
+_CHILD_SETTINGS = {
+    "PATH",
+    "TMPDIR",
+    "LANG",
+    "LANGUAGE",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "LC_ADDRESS",
+    "LC_IDENTIFICATION",
+    "LC_MEASUREMENT",
+    "LC_NAME",
+    "LC_PAPER",
+    "LC_TELEPHONE",
+    "OPENSHELL_PREFIX",
+    "OPENCLAW_BIN",
+    "SAY_UNCHEESE_OPENCLAW_EXTENSIONS",
+}
+
+
+def child_env() -> dict[str, str]:
+    """Inherit only runtime settings. The gateway supplies its own home and TLS paths."""
+    private = os.environ.get("SAY_UNCHEESE_PICTURE_TOKEN_ENV")
+    return {
+        name: os.environ[name]
+        for name in os.environ
+        if name != private and (name in _CHILD_SETTINGS or name.startswith("DOCKER_"))
+    }
+
 
 # A supervisor's full OCSF event line: RFC 3339 UTC time, the token, one JSON object.
 OCSF_JSON_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z OCSF-JSON (\{.*\})$")
@@ -134,14 +167,12 @@ class Gateway:
         if self.state is None:
             raise GatewayError("gateway not started")
         home = self.state / "home"
-        env = dict(os.environ)
+        env = child_env()
         env.update(
             HOME=str(home),
             OPENSHELL_TELEMETRY_ENABLED="false",
             OPENSHELL_LOCAL_TLS_DIR=str(home / ".local/state/openshell/tls"),
         )
-        env.pop("OPENSHELL_GATEWAY", None)
-        env.pop("OPENSHELL_GATEWAY_ENDPOINT", None)
         return env
 
     def run(self, *args: str, check: bool = True, timeout: float = 120.0, gw: bool = True):
@@ -221,7 +252,6 @@ class Gateway:
         key = tls / "client/tls.key"
         key.chmod(0o600)
         env = self.env()
-        env.pop("WITHDRAWAL_GUARD_TOKEN", None)
         # This checkout is not installed. Use the repo root and ignore Python env and user site.
         with (self.state / "guard.log").open("w") as log:
             self._guard = subprocess.Popen(
@@ -468,7 +498,7 @@ class Gateway:
             ["docker", "ps", "-aq", "--no-trunc",
              "--filter", "label=openshell.ai/isolation-role=supervisor",
              "--filter", f"label=openshell.ai/sandbox-name={sandbox}"],
-            capture_output=True, text=True, timeout=30, check=False,
+            env=child_env(), capture_output=True, text=True, timeout=30, check=False,
         )  # fmt: skip
         if out.returncode != 0:
             raise GatewayError(f"docker ps failed: {out.stderr.strip()[-200:]}")
@@ -486,7 +516,12 @@ class Gateway:
         events: list[dict] = []
         for cid in self.supervisor_containers(sandbox):
             out = subprocess.run(
-                ["docker", "logs", cid], capture_output=True, text=True, timeout=60, check=False
+                ["docker", "logs", cid],
+                env=child_env(),
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
             )
             if out.returncode != 0:
                 raise GatewayError(f"docker logs failed for {cid} (exit {out.returncode})")
@@ -633,6 +668,7 @@ class Gateway:
 def docker_container_ids() -> list[str]:
     out = subprocess.run(
         ["docker", "ps", "-aq", "--no-trunc"],
+        env=child_env(),
         capture_output=True,
         text=True,
         timeout=30,

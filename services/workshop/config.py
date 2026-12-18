@@ -56,10 +56,16 @@ class Config:
             timeout = float(os.environ.get("SAY_UNCHEESE_APPROVAL_TIMEOUT", cls.approval_timeout))
         except ValueError:
             raise ValueError(_TIMEOUT) from None
+        origin = _root("SAY_UNCHEESE_ORIGIN_ROOT").resolve()
+        evidence = _root("SAY_UNCHEESE_EVIDENCE_ROOT").resolve()
+        if origin.is_relative_to(evidence) or evidence.is_relative_to(origin):
+            raise ValueError(
+                "Set SAY_UNCHEESE_ORIGIN_ROOT and SAY_UNCHEESE_EVIDENCE_ROOT to separate trees."
+            )
         return cls(
-            _root("SAY_UNCHEESE_ORIGIN_ROOT"),
+            origin,
             os.environ.get("SAY_UNCHEESE_PICTURE_HOST", ""),
-            _root("SAY_UNCHEESE_EVIDENCE_ROOT"),
+            evidence,
             capacity,
             timeout,
         )

@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -74,13 +75,30 @@ def _port(value, prefix):
     return int(port)
 
 
+def _check_cli(cli: Path) -> None:
+    try:
+        info = cli.stat()
+    except OSError:
+        raise ValueError("Set SAY_UNCHEESE_GATEWAY_CLI to an existing executable.") from None
+    if (
+        not cli.is_absolute()
+        or not stat.S_ISREG(info.st_mode)
+        or not os.access(cli, os.X_OK)
+        or info.st_uid not in (0, os.getuid())
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise ValueError(
+            "Set SAY_UNCHEESE_GATEWAY_CLI to an absolute executable file owned by you or root. "
+            "Remove group and world write access."
+        )
+
+
 @dataclass(frozen=True)
 class LiveSettings:
     config: Config
     gateway_cli: Path
     gateway_port: int
     admin: OriginAdmin
-    token_env: str
     background_host: str
     intake_port: int
     model: str
@@ -104,34 +122,20 @@ class LiveSettings:
         replace(config, picture_host=background)  # Apply the same public DNS checks.
         token_env = setting("PICTURE_TOKEN_ENV", "PICTURE_ADMIN_TOKEN")
         cli = Path(setting("GATEWAY_CLI", str(default_prefix() / "bin/openshell")))
-        if not cli.is_absolute():
-            raise ValueError("Use an absolute gateway CLI path.")
+        # Check explicit paths now. Boot also checks the local default before use.
+        if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
+            _check_cli(cli)
         return cls(
             config,
             cli,
             _port(setting("GATEWAY_ENDPOINT", "https://127.0.0.1:17691"), "https://127.0.0.1:"),
             OriginAdmin.from_env(token_env=token_env),
-            token_env,
             background,
             _port(setting("INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
             setting("LOCAL_MODEL", "granite4:small-h"),
             setting("SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
         )
-
-
-class _LiveGateway(Gateway):
-    def env(self):
-        env = super().env()
-        for key in (
-            self.token_env,
-            "PICTURE_ADMIN_TOKEN",
-            "SAY_UNCHEESE_SESSION_KEY",
-            "REQUESTY_API_KEY",
-            "WITHDRAWAL_GUARD_TOKEN",
-        ):
-            env.pop(key, None)
-        return env
 
 
 class _DeliveryLedger(Ledger):
@@ -155,14 +159,13 @@ class LiveEnvironment:
         self.host = settings.config.picture_host
         self.admin = settings.admin
         self.root = path.parent
-        self.gateway = _LiveGateway(
+        self.gateway = Gateway(
             port=settings.gateway_port,
             prefix=settings.gateway_cli.parent.parent,
             guard_ledger=path,
             evidence=self.root / "gateway",
         )
         self.gateway.cli = settings.gateway_cli
-        self.gateway.token_env = settings.token_env
         self.intake = IntakeApp(self.root / "intake", socket_timeout=30)
         self.server = self.thread = None
         self.base = self.root / "helper.base.yaml"
@@ -210,6 +213,7 @@ class LiveEnvironment:
         )
 
     def boot(self) -> list[str]:
+        _check_cli(self.gateway.cli)
         self._policies()
         self.gateway.start()
         self.server = make_server(
