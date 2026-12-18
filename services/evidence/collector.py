@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -91,7 +91,23 @@ def _parse(source, data, parser, *, text=False):
         reason = "invalid_utf8"
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
-    return [_gap(source, reason)]
+    gap = _gap(source, reason)
+    if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
+        # A loose decode may only block a window. Never publish its fields.
+        try:
+            data = json.loads(data)
+        except (ValueError, RecursionError):
+            return [gap]
+    if parser is _transcript and isinstance(data, dict):
+        # A bad session, role or unrelated deep field cannot erase a visible call.
+        time = data.get("created_at")
+        event = data.get("event")
+        msg = event.get("message") if isinstance(event, dict) else None
+        blocks = msg.get("content") if isinstance(msg, dict) else None
+        if type(time) is int and -(2**63) <= time < 2**63 and isinstance(blocks, list):
+            if any(isinstance(b, dict) and b.get("type") == "toolCall" for b in blocks):
+                gap.update(time_ms=time, blocks_window=True)
+    return [gap]
 
 
 def _array(stream, name, parser):
@@ -237,7 +253,10 @@ def _transcript(source, row):
                 records.append(entry("call", block["id"], tool=name, command=command, result=None))
         except (_Invalid, KeyError, TypeError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, _Invalid) else "invalid_block"
-            records.append(_gap(source, reason, time) | {"block_index": index})
+            gap = _gap(source, reason, time) | {"block_index": index}
+            if isinstance(block, dict) and block.get("type") == "toolCall":
+                gap["blocks_window"] = True
+            records.append(gap)
     if role == "toolResult":
         details = msg.get("details")
         if not isinstance(details, dict):
@@ -306,54 +325,78 @@ def _active(call, time):
     return call["time_ms"] <= time <= call.get("end_ms", time)
 
 
-def _window(calls, event, time):
-    matches = [c for c in calls if _active(c, time)]
+def _times(event):
+    return {event["time_ms"], event.get("sandbox_time_ms", event["time_ms"])}
+
+
+def _window(calls, event):
+    times = _times(event)
+    matches = [c for c in calls if any(_active(c, t) for t in times)]
     if len(matches) > 1:
         event["unjoined_reason"] = "overlapping_calls"
     elif matches and "end_ms" in matches[0] and matches[0]["tool"] == "exec":
-        return matches[0]
+        if all(_active(matches[0], t) for t in times):
+            return matches[0]
+        event["unjoined_reason"] = "mirror_outside_window"
     return None
 
 
-def _access(events, calls, ask, path):
+def _access(events, calls, transcript, ask, path):
     """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
     proposals = [r for r in events if r["event"] == "PROPOSED"]
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
+    asks = [c for c in calls if c.get("command") == ask and c.get("tool") == "exec"]
+    # Count before checking mirrors, overlaps or output. Losing one possible
+    # link to a conflict must never make a different proposal unique.
+    trusted = [
+        p
+        for p in proposals
+        if not p["source"].startswith("sandbox-logs.txt:")
+        and p.get("process") == WORKER
+        and p.get("path") == path
+    ]
+    candidates = Counter(id(call) for call in asks for p in trusted if _active(call, p["time_ms"]))
+
+    problems = []
+    for call in asks:
+        if candidates[id(call)] > 1:
+            problems.append(_gap(call["source"], "ambiguous_proposal", call["time_ms"]))
     claims = Counter()
-    for call in calls:
-        if call["tool"] != "exec" or call["command"] != ask or "end_ms" not in call:
+    # An orphaned result can still contradict another claim. A duplicate
+    # result must not clear a veto by breaking its own call pairing.
+    for row in transcript:
+        if row["event"] != "result" and row.get("command") != ask:
             continue
-        for line in call["result"].split("\n"):
+        for line in (row.get("result") or "").split("\n"):
             if line.startswith("chunk="):
                 claims[line.removeprefix("chunk=")] += 1
 
     links = {}
-    for proposal in proposals:
+    for proposal in trusted:
         chunk = proposal["chunk_id"]
         if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1:
             continue
-        if proposal.get("process") != WORKER or proposal.get("path") != path:
-            continue
-        time = proposal.get("proposal_time_ms", proposal["time_ms"])
-        call = _window(calls, proposal, time)
-        if not call or call["command"] != ask or claims[chunk] > 1:
+        call = _window(calls, proposal)
+        if not call or candidates[id(call)] != 1:
             continue
         source = proposal.get("proposal_source")
+        output = [s for s in call["result"].split("\n") if s.startswith("chunk=")]
+        if claims[chunk] > 1 or (output and output != [f"chunk={chunk}"]):
+            problems.append(_problem(proposal, "conflicting_output"))
+            continue
         if source:
             rule = "openshell_proposal_window"
         else:
             # Do not fall back when a conflicting text proposal exists.
             if any(p["source"].startswith("sandbox-logs.txt:") for p in proposals):
                 continue
-            output = [s for s in call["result"].split("\n") if s.startswith("chunk=")]
-            if output != [f"chunk={chunk}"]:
+            if not output:
+                problems.append(_problem(proposal, "missing_output"))
                 continue
             rule, source = "agent_output_window", proposal["source"]
-        links[chunk] = call, rule, source, time
+        links[chunk] = call, rule, source, max(_times(proposal))
 
-    problems = []
-    counts = Counter(id(link[0]) for link in links.values())
     for event in events:
         if event["event"] not in {"PROPOSED", "APPROVED", "REJECTED"} or "unjoined_reason" in event:
             continue
@@ -373,18 +416,15 @@ def _access(events, calls, ask, path):
         if chunk not in links or "unjoined_reason" in event:
             continue
         call, rule, source, time = links[chunk]
-        if event is not proposal and any(
-            c is not call and _active(c, event["time_ms"]) for c in calls
-        ):
-            event["unjoined_reason"] = "overlapping_calls"
-            continue
-        if counts[id(call)] == 1 and (event["event"] == "PROPOSED" or event["time_ms"] >= time):
-            _link(event, call, rule)
-            event["proposal_source"] = source
+        if event is not proposal:
+            if min(_times(event)) < time or _window(calls, event) is not call:
+                continue
+        _link(event, call, rule)
+        event["proposal_source"] = source
     events.extend(problems)
 
 
-def _join(events, calls, job):
+def _join(events, transcript, job):
     if job["event"] != "job":
         return
     job_id, path = job["job_id"], job["picture_path"]
@@ -394,8 +434,8 @@ def _join(events, calls, job):
         "cd skills/make-card && python3 make_card.py" + args,
     }
     ask = f"python3 -B skills/openshell-request-access/ask_access.py --method GET --path {path}"
-    calls = [c for c in calls if c["event"] == "call"]
-    _access(events, calls, ask, path)
+    calls = [c for c in transcript if c["event"] == "call" or c.get("blocks_window")]
+    _access(events, calls, transcript, ask, path)
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
     for event in events:
         if "unjoined_reason" in event:
@@ -406,9 +446,16 @@ def _join(events, calls, job):
             rule = "window_no_process"
         else:
             continue
-        call = _window(calls, event, event["time_ms"])
+        call = _window(calls, event)
         if call and call["command"] in commands:
             _link(event, call, rule)
+    events.extend(
+        [
+            _gap(r["source"], r["unjoined_reason"], r["time_ms"])
+            for r in events
+            if r.get("unjoined_reason") in {"overlapping_calls", "mirror_outside_window"}
+        ]
+    )
 
 
 _LOG = re.compile(
@@ -621,12 +668,24 @@ def _sandbox(source, line):
         raise _Invalid("invalid_http") from exc
 
 
+_TARGET_FIELDS = ("host", "port", "process", "pid", "method", "path")
+
+
+def _signature(row):
+    names = ("origin", "layer", "event", "chunk_id")
+    if row["event"] != "REJECTED":
+        names += _TARGET_FIELDS
+    return tuple(row.get(k) for k in names)
+
+
 def _deduplicate(rows, field):
-    """Count a source decision once. Conflicting copies cannot prove a refusal."""
+    """Keep conflicts visible so their mirrors cannot become standalone evidence."""
     first = {}
     result = []
     for row in rows:
         key = row.get(field)
+        if not key and row.get("layer") in (NETWORK, HTTP, CONFIG) and row["event"] != "gap":
+            key = _signature(row), row["time_ms"]
         if not key:
             result.append(row)
             continue
@@ -640,6 +699,8 @@ def _deduplicate(rows, field):
             result.append(
                 _gap(row["source"], reason, row["time_ms"]) | {"first": original["source"]}
             )
+            if field == "log" and row["event"] == "PROPOSED":
+                original["unjoined_reason"] = reason
         else:
             reason = "conflicting_" + field
             result.append(row)
@@ -650,53 +711,60 @@ def _deduplicate(rows, field):
 
 
 def _events(structured, sandbox):
-    # A single text line can mirror one structured event, allowing for ms rounding.
-    fields = (
-        "origin",
-        "layer",
-        "event",
-        "host",
-        "port",
-        "process",
-        "pid",
-        "method",
-        "path",
-        "chunk_id",
-    )
-
-    def signature(row):
-        return tuple(row.get(k) for k in fields)
-
-    mirrors = defaultdict(deque)
+    # Match in both directions before consuming any row. Optional rejection
+    # details may disprove a pairing but cannot select one.
+    mirrors = defaultdict(list)
     for event in _deduplicate(structured, "uid"):
-        if event["event"] != "gap" and "unjoined_reason" not in event:
-            mirrors[signature(event), event["time_ms"]].append(event)
+        if event["event"] != "gap":
+            mirrors[_signature(event), event["time_ms"]].append(event)
         yield event
-    for row in sandbox:
-        if row["event"] == "gap" or "unjoined_reason" in row:
+
+    pairs = []
+    uses = Counter()
+    for row in _deduplicate(sandbox, "log"):
+        if row["event"] == "gap":
             yield row
             continue
-        for delta in (0, -1, 1):
-            key = signature(row), row["time_ms"] + delta
-            if mirrors.get(key):
-                event = mirrors[key].popleft()
-                row["time_ms"] = event["time_ms"]
-                event["sandbox_source"] = row["source"]
-                for name in ("actor", "rejection_reason", "outcome"):
-                    if name in event and name in row and event[name] != row[name]:
-                        yield _problem(
-                            event,
-                            "conflicting_" + name,
-                            values=[event[name], row[name]],
-                            other=row["source"],
-                        )
-                if "unjoined_reason" not in event:
-                    event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
-                    if event.get("outcome") == "duplicate":
-                        event.pop("refused_by", None)
-                break
-        else:
+        signature = _signature(row)
+        matches = [
+            event
+            for delta in (0, -1, 1)
+            for event in mirrors.get((signature, row["time_ms"] + delta), ())
+        ]
+        if not matches:
             yield row
+            continue
+        pairs.append((row, matches))
+        uses.update(id(e) for e in matches)
+
+    for row, matches in pairs:
+        if len(matches) != 1 or uses[id(matches[0])] != 1:
+            for event in matches:
+                event["unjoined_reason"] = "ambiguous_mirror"
+                event.pop("refused_by", None)
+            yield _gap(row["source"], "ambiguous_mirror", row["time_ms"])
+            continue
+        event = matches[0]
+        event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
+        row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
+        if "unjoined_reason" in row:
+            event["unjoined_reason"] = row["unjoined_reason"]
+            event.pop("refused_by", None)
+        for name in ("actor", "rejection_reason", "outcome", *_TARGET_FIELDS):
+            if name in event and name in row and event[name] != row[name]:
+                yield _problem(
+                    event,
+                    "conflicting_" + name,
+                    values=[event[name], row[name]],
+                    other=row["source"],
+                )
+        if "unjoined_reason" not in event:
+            event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
+            if event["event"] == "REJECTED":
+                # A target visible only in text can still contradict the proposal.
+                event.update(_pick(row, " ".join(_TARGET_FIELDS)))
+            if event.get("outcome") == "duplicate":
+                event.pop("refused_by", None)
 
 
 def _guard(source, obj, time):
@@ -734,9 +802,10 @@ def _guards(gateway, events):
             requests[event["request_id"]].append(event)
     logs = _read(gateway / "gateway.log", _annotation)
     by_id = defaultdict(list)
+    request_counts = Counter(log.get("request_id") for log in logs)
     for log in logs:
         matches = requests.get(log.get("request_id"), [])
-        if len(matches) == 1:
+        if len(matches) == 1 and request_counts[log["request_id"]] == 1:
             log.update(
                 gateway_ocsf_source=matches[0]["source"],
                 gateway_status=matches[0]["status"],
