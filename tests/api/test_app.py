@@ -396,3 +396,66 @@ def test_early_http_errors_are_private():
     assert b"X-Content-Type-Options: nosniff\r\n" in raw
     assert b"Content-Type: application/json\r\n" in raw
     assert set(json.loads(raw.split(b"\r\n\r\n")[1])) == {"error", "fix"}
+
+
+def test_total_body_deadline(app):
+    now = 0
+
+    class SlowBody(BytesIO):
+        def read1(self, size):
+            nonlocal now
+            now += 11
+            return self.read(1)
+
+    stream = SlowBody(b"{}")
+    connection = Mock()
+    connection.gettimeout.return_value = 30
+    with patch("services.api.app.time") as timer:
+        timer.monotonic.side_effect = lambda: now
+        _, error = call(
+            app,
+            "POST",
+            ROOT,
+            400,
+            CONTENT_LENGTH="2",
+            **{"wsgi.input": stream, "api.connection": connection},
+        )
+    assert error["error"] == "body"
+    assert [c.args[0] for c in connection.settimeout.call_args_list] == [20, 9, 30]
+    assert not app.service.senders
+
+
+def test_read_partial_body(app):
+    stream = Mock(spec=["read"])
+    stream.read.side_effect = [b"{", b"}"]
+    call(app, "POST", ROOT, 201, CONTENT_LENGTH="2", **{"wsgi.input": stream})
+    assert [c.args[0] for c in stream.read.call_args_list] == [2, 1]
+
+
+def test_request_thread_cap():
+    from services.api.app import _QuietHandler, _ThreadedServer
+
+    address = ("127.0.0.1", 0)
+    with (
+        _ThreadedServer(address, _QuietHandler, bind_and_activate=False) as server,
+        patch.object(ThreadingMixIn, "process_request") as start,
+        patch.object(ThreadingMixIn, "process_request_thread") as worker,
+    ):
+        for _ in range(64):
+            server.process_request(Mock(), address)
+        assert start.call_count == 64
+        request = Mock()
+        server.process_request(request, address)
+        assert start.call_count == 64
+        request.recv.assert_not_called()
+        request.makefile.assert_not_called()
+        request.close.assert_called_once()
+        headers, body = request.sendall.call_args.args[0].split(b"\r\n\r\n")
+        assert b"503 Service Unavailable" in headers
+        assert b"Retry-After: " in headers
+        assert b"Content-Type: application/json" in headers
+        assert set(json.loads(body)) == {"error", "fix"}
+        server.process_request_thread(Mock(), address)
+        worker.assert_called_once()
+        server.process_request(Mock(), address)
+        assert start.call_count == 65

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from http import HTTPStatus
 from socketserver import ThreadingMixIn
+from threading import BoundedSemaphore
 from urllib.parse import parse_qs, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
@@ -58,13 +59,34 @@ def _body(env, media, limit):
         return b""
     if env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != media:
         raise _BadRequest("Content-Type", f"Use {media}.", 415)
+    stream = env["wsgi.input"]
+    # BufferedReader.read can make many receives under the same socket timeout.
+    read = getattr(stream, "read1", stream.read)
+    connection = env.get("api.connection")
+    previous = connection.gettimeout() if connection else None
+    deadline = time.monotonic() + 20
+    data = bytearray()
     try:
-        data = env["wsgi.input"].read(size)
+        while len(data) < size:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            if connection:
+                connection.settimeout(remaining)
+            part = read(min(65536, size - len(data)))
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if not part:
+                raise _BadRequest("Content-Length", "Match the number of bytes sent.")
+            data.extend(part)
+    except TimeoutError:
+        raise _BadRequest("body", "Send the whole body within 20 seconds.") from None
     except OSError:
-        data = None
-    if data is None or len(data) != size:
-        raise _BadRequest("Content-Length", "Match the number of bytes sent.")
-    return data
+        raise _BadRequest("Content-Length", "Match the number of bytes sent.") from None
+    finally:
+        if connection:
+            connection.settimeout(previous)
+    return bytes(data)
 
 
 def _unique(pairs):
@@ -241,9 +263,47 @@ class ApiApp:
 class _ThreadedServer(ThreadingMixIn, WSGIServer):
     daemon_threads = True
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._slots = BoundedSemaphore(64)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            result = _busy()
+            headers = "".join(f"{k}: {v}\r\n" for k, v in (*_HEADERS, *result.headers))
+            response = (
+                f"HTTP/1.0 503 Service Unavailable\r\n{headers}"
+                f"Content-Type: {result.media}\r\nContent-Length: {len(result.body)}\r\n"
+                "Connection: close\r\n\r\n"
+            )
+            try:
+                request.setblocking(False)
+                request.sendall(response.encode("ascii") + result.body)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
 
 class _QuietHandler(WSGIRequestHandler):
     timeout = 30
+
+    def get_environ(self):
+        env = super().get_environ()
+        env["api.connection"] = self.connection
+        return env
 
     def send_error(self, code, message=None, explain=None):
         # Parse errors can precede both the WSGI call and HTTP version detection.

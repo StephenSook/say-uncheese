@@ -3,7 +3,7 @@
   "info": {
     "title": "Say Uncheese workshop API",
     "version": "1.0.0",
-    "description": "Send a Content-Length with every POST. The configured page origin can preflight each path with OPTIONS for Authorization and Content-Type. A successful preflight returns 204."
+    "description": "Send a Content-Length with every POST and finish the body within 20 seconds. The configured page origin can preflight each path with OPTIONS for Authorization and Content-Type. A successful preflight returns 204."
   },
   "paths": {
     "/v1/workshops": {
@@ -589,6 +589,9 @@
           },
           "500": {
             "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         }
       }
