@@ -8,6 +8,9 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from services.broker.grants import ENDPOINT_FIELDS
+from services.guard.gen.sandbox_pb2 import NetworkEndpoint
+
 POLICY = {"PROPOSED", "APPROVED", "REJECTED", "LOADED"}
 NETWORK = "openshell_network"
 HTTP = "openshell_http"
@@ -802,7 +805,11 @@ def _refusal_layer(action, field, reason):
     pair = field, reason
     if pair == ("application_error", "Gateway cannot apply this rule."):
         return "gateway"
-    if pair in _DRAFT_REFUSALS or reason == "Unexpected endpoint option.":
+    if pair in _DRAFT_REFUSALS or (
+        reason == "Unexpected endpoint option."
+        and field in NetworkEndpoint.DESCRIPTOR.fields_by_name
+        and field not in ENDPOINT_FIELDS
+    ):
         return "approver"
     if action == "approve_refused":
         if pair == ("review_token", "The live policy changed."):
@@ -849,6 +856,9 @@ def _approval(source, obj):
             row["joined"] = False
             return [row, _problem(row, "unknown_refusal")]
     elif action == "declined":
+        for name in ("chunk_id", "shown_sha256", "decided_by"):
+            if not isinstance(row.get(name), str) or not row[name].strip():
+                return [row, _problem(row, "incomplete_decline", missing=[name])]
         row["refused_by"] = "approver"
     return row
 
@@ -859,21 +869,33 @@ def _approvals(rows):
     repeats = {}
     for row in rows:
         chunk = row.get("chunk_id")
-        if "refusal" not in row or "unjoined_reason" in row or chunk is None:
+        decline = row["event"] == "declined"
+        if ("refusal" not in row and not decline) or "unjoined_reason" in row or chunk is None:
             yield row
             continue
         digest = row["shown_sha256"]
-        if not isinstance(chunk, str) or (digest is not None and not isinstance(digest, str)):
+        path = row.get("path")
+        if any(v is not None and not isinstance(v, str) for v in (chunk, digest, path)):
             yield _gap(row["source"], "invalid_record", row["time_ms"])
             continue
-        refusal = row["refusal"]
-        key = row["event"], chunk, refusal["field"], refusal["reason"], digest
+        if not chunk.strip():
+            yield row
+            continue
+        key = row["event"], chunk, digest
+        if not decline:
+            refusal = row["refusal"]
+            key += (path, refusal["field"], refusal["reason"])
         if key not in first:
             first[key] = row
             row["attempts"] = 1
             yield row
             continue
         original = first[key]
+        names = ("decided_by", "path", "sandbox", "picture_path", "policy_version", "refusal")
+        conflict = next((k for k in names if original.get(k) != row.get(k)), None)
+        if conflict:
+            yield _problem(original, "conflicting_" + conflict, other=row["source"])
+            continue
         original["attempts"] += 1
         if key not in repeats:
             reason = "repeated_refusal" if "refused_by" in row else "repeated_gateway_error"

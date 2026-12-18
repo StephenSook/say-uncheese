@@ -990,7 +990,12 @@ def test_refusal_polls_keep_distinct_checks(attempt):
     row = rows(path)[1] | {"event": "approve_refused"}
     check = {"field": "prover", "reason": "Policy did not pass."}
     option = {"field": "tls", "reason": "Unexpected endpoint option."}
-    checks = [check, check | {"reason": "Check could not run."}, option, option | {"field": "tcp"}]
+    checks = [
+        check,
+        check | {"reason": "Check could not run."},
+        option,
+        option | {"field": "access"},
+    ]
     attempts = [row | {"refusal": item} for item in checks]
     attempts.append(attempts[-1] | {"event": "draft_refused"})
     write_rows(path, attempts * 2)
@@ -1245,3 +1250,87 @@ def test_time_bounds(attempt, case):
     assert verify(build_chain(records)) is None
     (gap,) = gaps(records, path.name)
     assert gap["gap"] == "invalid_time" and gap["count"] == 1
+
+
+def test_watcher_refused_identity(attempt):
+    from services.broker.grants import Refused, Shown
+    from services.broker.helpers import ApprovalWatcher
+
+    refusal = Refused("chunk_id", "Expected one pending draft.", "Refresh.")
+    drafts = [Shown("same", "", "", c * 64, refusal, "/p/" + c) for c in "ab"]
+
+    class Pending:
+        def pending(self, sandbox):
+            return drafts
+
+    path = attempt / "approvals.jsonl"
+    path.write_text("")
+    watcher = ApprovalWatcher(Pending(), "test", "/p/a", path, decide=pytest.fail)
+    assert watcher.poll_once() is None
+    assert [r.get("shown_sha256") for r in rows(path)] == [d.shown_sha256 for d in drafts]
+    assert [r["path"] for r in collect(attempt) if r.get("refused_by") == "approver"] == [
+        d.path for d in drafts
+    ]
+
+
+@pytest.mark.parametrize("case", ["legacy", "blank", "spaces", "path", "digest"])
+def test_refused_identity(attempt, case):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[1]
+    row.update(
+        event="draft_refused",
+        refusal={"field": "chunk_id", "reason": "Expected one pending draft."},
+    )
+    if case != "legacy":
+        row["shown_sha256"] = "a" * 64
+    if case in ("blank", "spaces"):
+        row["chunk_id"] = "" if case == "blank" else "  "
+        other = row
+    elif case == "digest":
+        other = row | {"shown_sha256": "b" * 64}
+    else:
+        other = row | {"path": "/p/other"}
+    write_rows(path, [row, other])
+    decisions = layer(collect(attempt), "approver")
+    assert [r.get("refused_by") for r in decisions] == ["approver", "approver"]
+
+
+@pytest.mark.parametrize("event", ["declined", "approve_refused"])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_decision_identity(attempt, event, conflict):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[1] | dict(event=event, decided_by="owner", shown_sha256="a" * 64)
+    if event == "approve_refused":
+        row["refusal"] = {"field": "prover", "reason": "Policy did not pass."}
+    other = row | {"decided_by": "other"} if conflict else row
+    write_rows(path, [row, other])
+    records = collect(attempt)
+    decisions = layer(records, "approver")
+    assert sum("refused_by" in r for r in decisions) == (0 if conflict else 1)
+    (gap,) = gaps(records, path.name)
+    assert gap["count"] == 1
+    assert gap["gap"] == ("conflicting_decided_by" if conflict else "repeated_refusal")
+    assert verify(build_chain(records)) is None
+
+
+@pytest.mark.parametrize("field", ["host", "advisor_proposed", "tcp"])
+def test_impossible_option(attempt, field):
+    path = attempt / "approvals.jsonl"
+    refusal = {"field": field, "reason": "Unexpected endpoint option."}
+    write_rows(path, [rows(path)[1] | dict(event="draft_refused", refusal=refusal)])
+    records = collect(attempt)
+    (decision,) = layer(records, "approver")
+    assert "refused_by" not in decision
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "unknown_refusal"
+
+
+def test_decline_conflict_keeps_repeat_count(attempt):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[1] | dict(event="declined", decided_by="owner", shown_sha256="a" * 64)
+    write_rows(path, [row, row | {"path": "/p/other"}, row, row | {"decided_by": ""}])
+    records = collect(attempt)
+    assert not any(r.get("refused_by") for r in layer(records, "approver"))
+    assert Counter(r["gap"] for r in gaps(records, path.name)) == Counter(
+        ["conflicting_path", "repeated_refusal", "incomplete_decline"]
+    )
