@@ -47,3 +47,11 @@ class ReceiptScreenTimingTest {
 class HoldButtonTimingTest {
     @Test fun timings() = checkTiming("HoldButton", "D.holdConfirm:7 WebTiming.tapLimit WebTiming.confirmWindow")
 }
+
+class BoilMarksTimingTest {
+    @Test fun timings() = checkTiming("BoilMarks", "D.drawIn:2 D.marksBoil:3 easeSnap")
+}
+
+class DrawScreenTimingTest {
+    @Test fun timings() = checkTiming("DrawScreen", "BoilMarks reducedMotion")
+}
