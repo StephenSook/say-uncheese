@@ -14,8 +14,8 @@ COPY card-worker/Cargo.toml card-worker/Cargo.lock ./
 COPY card-worker/src ./src
 # Cargo.toml names its [[test]] targets, so the manifest only parses with them present.
 COPY card-worker/tests ./tests
-# Empty for production. The Mac loop test passes insecure-http-for-tests so the
-# picture leg can use a plain-HTTP origin on the host.
+# Empty for production. insecure-http-for-tests exists only for the worker's own
+# loopback tests; the picture leg in every image is HTTPS.
 ARG WORKER_FEATURES=""
 RUN cargo build --release --locked ${WORKER_FEATURES:+--features "$WORKER_FEATURES"} \
  && cp target/release/card-worker /card-worker \
@@ -28,23 +28,32 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=worker --chown=0:0 --chmod=0711 /card-worker /usr/local/libexec/say-uncheese/card-worker
 
-# Worker configuration, root-owned and read-only. With no PICTURE_BASE the
-# config is not written and the worker refuses to run (CONFIG_UNSAFE), so a
-# plain `docker build sandbox` still gives a working helper image for tests.
+# Worker and access-skill configuration, root-owned and read-only. With no
+# PICTURE_HOST neither file is written: the worker refuses to run
+# (CONFIG_UNSAFE) and the access skill refuses to file a request, so a plain
+# `docker build sandbox` still gives a working helper image for tests.
 # The intake leg is plain HTTP to the gateway host, inspected by OpenShell
-# (policy rule card_intake); the picture leg is TLS through OpenShell's own CA.
+# (policy rule card_intake). The picture leg is HTTPS through OpenShell's own
+# CA to a public host: OpenShell never lets an approved advisor proposal reach
+# a private address, so the picture origin is public (docs: network rules,
+# "Restrict Destination Addresses").
 ARG INTAKE_BASE="http://host.openshell.internal:8091"
-ARG PICTURE_BASE=""
+ARG PICTURE_HOST=""
+ARG PICTURE_PORT="443"
 ARG EXPECTED_SECCOMP_FILTERS="6"
 ARG MAX_PICTURE_BYTES="10485760"
 ARG TIMEOUT_SECONDS="20"
 RUN install -d -o root -g root -m 0755 /etc/say-uncheese \
- && if [ -n "$PICTURE_BASE" ]; then \
+ && if [ -n "$PICTURE_HOST" ]; then \
+      case "$PICTURE_HOST$PICTURE_PORT" in *[!a-z0-9.-]*) echo "PICTURE_HOST or PICTURE_PORT has an unsafe character" >&2; exit 1;; esac; \
+      if [ "$PICTURE_PORT" = "443" ]; then base="https://$PICTURE_HOST"; else base="https://$PICTURE_HOST:$PICTURE_PORT"; fi; \
       printf '{"intake_base": "%s", "picture_base": "%s", "picture_ca": "/run/openshell-supervisor-ca/material/ca.crt", "expected_seccomp_filters": %s, "max_picture_bytes": %s, "timeout_seconds": %s}\n' \
-        "$INTAKE_BASE" "$PICTURE_BASE" "$EXPECTED_SECCOMP_FILTERS" "$MAX_PICTURE_BYTES" "$TIMEOUT_SECONDS" \
+        "$INTAKE_BASE" "$base" "$EXPECTED_SECCOMP_FILTERS" "$MAX_PICTURE_BYTES" "$TIMEOUT_SECONDS" \
         > /etc/say-uncheese/worker.json \
-   && chown root:root /etc/say-uncheese/worker.json \
-   && chmod 0644 /etc/say-uncheese/worker.json; \
+   && printf '{"worker_binary": "/usr/local/libexec/say-uncheese/card-worker", "picture_host": "%s", "port": %s}\n' \
+        "$PICTURE_HOST" "$PICTURE_PORT" > /etc/say-uncheese/access.json \
+   && chown root:root /etc/say-uncheese/worker.json /etc/say-uncheese/access.json \
+   && chmod 0644 /etc/say-uncheese/worker.json /etc/say-uncheese/access.json; \
     fi
 
 ENV TMPDIR=/tmp
