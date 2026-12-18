@@ -1,0 +1,118 @@
+"""The picture origin's admin API, as the take-back uses it (plan task LP14 wiring).
+
+`OriginAdmin` implements the take-back's `Picture` protocol: `takeback` closes the
+origin to new requests (open responses keep running, so OpenShell, not our app, cuts an
+open download), `purge` deletes the bytes, and `counters` reads what each helper fetched.
+
+The admin token is a bearer secret. It is sent only to a loopback address over plain
+HTTP (the origin listens on 127.0.0.1 behind Caddy) or to an HTTPS origin, never through
+a proxy, and never after a redirect.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+_ASSET = re.compile(r"[A-Za-z0-9_-]{22,100}")
+_LIMIT = 1024 * 1024  # bytes of admin response read at most
+
+
+class OriginError(RuntimeError):
+    """The origin refused or could not be reached. The message names the action."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # urllib then raises HTTPError with the redirect status
+
+
+def _build_opener() -> urllib.request.OpenerDirector:
+    # An empty ProxyHandler stops urllib reading proxy settings from the environment.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+_OPENER = _build_opener()
+
+
+def _loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return host is not None and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_base(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.username or parts.password or parts.query or parts.fragment:
+        raise ValueError("Use an origin URL with no user, query or fragment.")
+    if parts.path not in ("", "/"):
+        raise ValueError("Use the origin's base URL with no path.")
+    if parts.scheme == "https" and parts.hostname:
+        return url.rstrip("/")
+    if parts.scheme == "http" and _loopback(parts.hostname):
+        return url.rstrip("/")
+    raise ValueError("Use https, or http to a loopback address, for the origin admin URL.")
+
+
+@dataclass(frozen=True)
+class OriginAdmin:
+    base_url: str
+    token: str = field(repr=False)
+    timeout: float = 10.0
+
+    def __post_init__(self) -> None:
+        if not self.token:
+            raise ValueError("Set the origin admin token.")
+        object.__setattr__(self, "base_url", _check_base(self.base_url))
+
+    @classmethod
+    def from_env(
+        cls, url_env: str = "SAY_UNCHEESE_PICTURE_ADMIN", token_env: str = "PICTURE_ADMIN_TOKEN"
+    ) -> OriginAdmin:
+        url, token = os.environ.get(url_env, ""), os.environ.get(token_env, "")
+        if not url:
+            raise ValueError(f"Set {url_env} to the origin admin URL.")
+        return cls(url, token)
+
+    def _call(self, method: str, asset_id: str, action: str, timeout: float | None) -> bytes:
+        if not isinstance(asset_id, str) or not _ASSET.fullmatch(asset_id):
+            raise ValueError("Use the origin's asset id (22 to 100 of A-Z, a-z, 0-9, _ and -).")
+        request = urllib.request.Request(
+            f"{self.base_url}/admin/{asset_id}/{action}",
+            method=method,
+            data=b"" if method == "POST" else None,
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        wait = self.timeout if timeout is None else max(0.001, min(timeout, self.timeout))
+        try:
+            with _OPENER.open(request, timeout=wait) as got:
+                return got.read(_LIMIT + 1)[:_LIMIT]
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise OriginError(f"{action}: HTTP {error.code}") from None
+        except (urllib.error.URLError, OSError) as error:
+            raise OriginError(f"{action}: unreachable ({type(error).__name__})") from None
+
+    def takeback(self, asset_id: str, timeout: float | None = None) -> None:
+        """Close the origin to new requests for this asset. Idempotent at the origin."""
+        self._call("POST", asset_id, "takeback", timeout)
+
+    def purge(self, asset_id: str, timeout: float | None = None) -> None:
+        """Delete the asset's bytes. Idempotent: a missing file is already purged."""
+        self._call("POST", asset_id, "purge", timeout)
+
+    def counters(self, asset_id: str, timeout: float | None = None) -> dict:
+        """Per-helper requests, bytes sent, completions and who closed first."""
+        data = json.loads(self._call("GET", asset_id, "counters", timeout))
+        if not isinstance(data, dict):
+            raise OriginError("counters: not a JSON object")
+        return data

@@ -1,0 +1,217 @@
+"""The picture origin's admin API over real loopback HTTP (services/broker/origin.py)."""
+
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+
+import pytest
+
+from services.broker.origin import OriginAdmin, OriginError
+from services.picture.server import PictureApp
+
+ASSET = "fixture-asset-00000001"
+TOKEN = "admin-token-for-tests-only"
+
+
+class _Quiet(WSGIRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class _Threaded(WSGIServer):
+    daemon_threads = True
+
+
+@contextmanager
+def serving(app):
+    server = make_server("127.0.0.1", 0, app, _Threaded, _Quiet)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture
+def origin(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"picture bytes")
+    with serving(app) as url:
+        yield app, url
+
+
+def picture_status(app, url):
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(f"{url}/p/{ASSET}", headers={"X-Helper-Id": "helper-a"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as got:
+            return got.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_takeback_closes_new_requests_and_keeps_bytes(origin):
+    app, url = origin
+    admin = OriginAdmin(url, TOKEN)
+    assert picture_status(app, url) == 200
+    admin.takeback(ASSET)
+    assert picture_status(app, url) == 410
+    assert app._path(ASSET).exists()
+
+
+def test_purge_deletes_bytes_and_is_idempotent(origin):
+    app, url = origin
+    admin = OriginAdmin(url, TOKEN)
+    admin.takeback(ASSET)
+    admin.purge(ASSET)
+    assert not app._path(ASSET).exists()
+    admin.purge(ASSET)  # a resumed take-back purges again
+    assert picture_status(app, url) == 410
+
+
+def test_counters_are_read(origin):
+    app, url = origin
+    picture_status(app, url)
+    got = OriginAdmin(url, TOKEN).counters(ASSET)
+    assert got["chunk_size"] == app.chunk_size
+    assert isinstance(got, dict)
+
+
+def test_wrong_token_is_an_error_with_the_status(origin):
+    _, url = origin
+    with pytest.raises(OriginError, match="takeback: HTTP 401"):
+        OriginAdmin(url, "wrong").takeback(ASSET)
+
+
+def test_unknown_asset_is_an_error(origin):
+    _, url = origin
+    with pytest.raises(OriginError, match="purge: HTTP 404"):
+        OriginAdmin(url, TOKEN).purge("fixture-asset-00000009")
+
+
+@pytest.mark.parametrize("asset", ["", "short", "../etc", "a/b" + "x" * 30, "x" * 101, "é" * 30])
+def test_bad_asset_id_never_reaches_the_network(asset):
+    admin = OriginAdmin("http://127.0.0.1:9", TOKEN)
+    with pytest.raises(ValueError, match="asset id"):
+        admin.takeback(asset)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com",
+        "http://10.0.0.5:8090",
+        "ftp://127.0.0.1",
+        "http://127.0.0.1:8090/admin",
+        "https://user:pw@example.com",
+        "",
+    ],
+)
+def test_token_only_travels_to_loopback_or_https(url):
+    with pytest.raises(ValueError):
+        OriginAdmin(url, TOKEN)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8090", "http://[::1]:8090", "https://o.example"])
+def test_allowed_base_urls(url):
+    assert OriginAdmin(url, TOKEN).base_url == url
+
+
+def test_empty_token_is_refused():
+    with pytest.raises(ValueError, match="token"):
+        OriginAdmin("http://127.0.0.1:8090", "")
+
+
+def test_token_is_not_in_repr():
+    assert TOKEN not in repr(OriginAdmin("http://127.0.0.1:8090", TOKEN))
+
+
+class _Redirect(BaseHTTPRequestHandler):
+    seen: list[str] = []
+
+    def do_POST(self):
+        _Redirect.seen.append(self.headers.get("Authorization", ""))
+        self.send_response(307)
+        self.send_header("Location", "http://127.0.0.1:9/elsewhere")
+        self.end_headers()
+
+    def do_GET(self):
+        _Redirect.seen.append(self.headers.get("Authorization", ""))
+        self.send_response(302)
+        self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/followed")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_redirect_is_never_followed():
+    _Redirect.seen.clear()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        admin = OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN)
+        with pytest.raises(OriginError, match="takeback: HTTP 307"):
+            admin.takeback(ASSET)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert _Redirect.seen == [f"Bearer {TOKEN}"]
+
+
+def test_get_redirect_is_never_followed():
+    # urllib follows a 302 on GET by default; the second request would carry the token.
+    _Redirect.seen.clear()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        admin = OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN)
+        with pytest.raises(OriginError, match="counters: HTTP 302"):
+            admin.counters(ASSET)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert _Redirect.seen == [f"Bearer {TOKEN}"]
+
+
+def test_proxy_settings_are_ignored(origin, monkeypatch):
+    # A default ProxyHandler reads the environment when the opener is built, and would
+    # send the request (and the token) to the proxy on port 9.
+    import urllib.request
+
+    from services.broker import origin as module
+
+    _, url = origin
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with module._build_opener().open(urllib.request.Request(f"{url}/health"), timeout=5) as got:
+        assert got.status == 200
+
+
+def test_unreachable_origin_is_an_error():
+    with pytest.raises(OriginError, match="takeback: unreachable"):
+        OriginAdmin("http://127.0.0.1:9", TOKEN, timeout=2).takeback(ASSET)
+
+
+def test_from_env(monkeypatch):
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_ADMIN", "http://127.0.0.1:8090/")
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
+    admin = OriginAdmin.from_env()
+    assert admin.base_url == "http://127.0.0.1:8090"
+
+
+def test_from_env_requires_both(monkeypatch):
+    monkeypatch.delenv("SAY_UNCHEESE_PICTURE_ADMIN", raising=False)
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_PICTURE_ADMIN"):
+        OriginAdmin.from_env()
