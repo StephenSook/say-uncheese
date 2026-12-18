@@ -32,7 +32,7 @@ def validate(data):
     for name in colors:
         if name not in data["palette"]:
             raise ValueError(f"unknown color {name}")
-    for name, time in data["durations"].items():
+    for name, time in (data["durations"] | data["webDurations"]).items():
         if not 0 <= time["reduced"] <= time["ms"]:
             raise ValueError(f"invalid duration {name}")
 
@@ -58,6 +58,30 @@ def members(data, section):
     for name, value in sorted(data[section].items()):
         first, *rest = name.split("-")
         yield first + "".join(part.capitalize() for part in rest), value
+
+
+def typescript(data):
+    curves = {}
+    for name, points in sorted(data["curves"].items()):
+        x1, y1, x2, y2 = points
+        curves[name.removeprefix("ease-")] = {
+            "points": [x1, y1, x2, y2],
+            "css": f"cubic-bezier({', '.join(map(str, points))})",
+        }
+    times = dict(members(data, "durations")) | dict(members(data, "webDurations"))
+    groups = {
+        "colors": {key: v["hex"] for key, v in members(data, "palette")},
+        "curves": curves,
+        "springs": {key: {"k": v["k"], "c": v["c"]} for key, v in members(data, "springs")},
+        "durations": {key: v["ms"] for key, v in times.items()},
+        "reduced": {key: v["reduced"] for key, v in times.items()},
+    }
+    lines = [f"// {HEADER}"]
+    for group, values in groups.items():
+        lines.append(f"export const {group} = {{")
+        lines.extend(f"  {key}: {json.dumps(v)}," for key, v in values.items())
+        lines.append("} as const;")
+    return "\n".join([*lines, ""])
 
 
 def swift(data):
@@ -143,20 +167,25 @@ def main():
         data = json.loads((DESIGN / "tokens.json").read_text(encoding="utf-8"))
         validate(data)
         contrast_ok = not args.check or check_contrast(data)
-        outputs = {"tokens.css": css(data), "Tokens.swift": swift(data), "Tokens.kt": kotlin(data)}
+        generated = DESIGN / "generated"
+        outputs = {
+            generated / "tokens.css": css(data),
+            generated / "Tokens.swift": swift(data),
+            generated / "Tokens.kt": kotlin(data),
+            ROOT / "web/src/base/tokens.gen.ts": typescript(data),
+        }
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"design/tokens.json: {error}", file=sys.stderr)
         return 1
     stale = False
-    for name, text in sorted(outputs.items()):
-        path = DESIGN / "generated" / name
+    for path, text in sorted(outputs.items()):
         content = text.encode("utf-8")
         if args.check:
             if not path.is_file() or path.read_bytes() != content:
                 print(f"stale: {path.relative_to(ROOT)}", file=sys.stderr)
                 stale = True
         else:
-            path.parent.mkdir(exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
     return int(stale or not contrast_ok)
 
