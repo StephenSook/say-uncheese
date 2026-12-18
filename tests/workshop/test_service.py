@@ -919,3 +919,38 @@ def test_partial_boot_exception_keeps_bindings(service, env):
     assert service.receipt("one")["state"] == "failed"
     service.take_back("one")
     assert [c[3] for c in env.calls if c[0] == "take_back"] == [HELPERS[:2]]
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded"])
+def test_retry_only_publishes_current_attempt(service, env, status):
+    env.helpers = HELPERS[:2]
+    env.status = status
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["takeback"] == status
+    assert receipt["state"] == "failed"
+    assert not service.numbers()["takebacks_completed"]
+    log = service.events("one")
+    before = [json.loads(line) for line in log.stream(0, 0)]
+    assert "fetch.denied" in [row["name"] for row in before]
+    env.events.extend(
+        [
+            {"event": "takeback.resumed"},
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "download.cut", "helper": HELPERS[1]},
+        ]
+    )
+    env.status = "complete"
+    service.take_back("one")
+    after = [json.loads(line) for line in log.stream(before[-1]["seq"], 0)]
+    assert [(r["name"], r["data"]) for r in after] == [
+        ("policy.loaded", {"helper": HELPERS[1]}),
+        ("download.cut", {"helper": HELPERS[1]}),
+        ("receipt.ready", {"status": "complete"}),
+    ]
+    assert service.receipt("one")["state"] == "done"
+    assert service.numbers()["takebacks_completed"] == 1
+    with pytest.raises(WrongState):
+        service.take_back("one")

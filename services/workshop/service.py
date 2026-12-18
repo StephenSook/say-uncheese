@@ -320,7 +320,7 @@ class _Workshop:
                     self.log.append(name, data)
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
                 self.completed = outcome.status in ("complete", "already_taken_back")
-                self.state = "done"
+                self.state = "done" if self.completed else previous
                 self.log.append("receipt.ready", {"status": outcome.status})
                 return {"status": outcome.status, "revision": outcome.revision}
         except Exception:
