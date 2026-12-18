@@ -582,6 +582,7 @@ def test_guard_stop_saves_only_run_evidence_after_kill(gateway, guarded):
     guarded.wait.side_effect = exit_guard
     report = gateway.stop()
     assert report["errors"] == []
+    assert report["decisions_copy"] == "saved"
     assert (gateway.evidence / "decisions.jsonl").read_text() == line
     assert (gateway.evidence / "guard.log").read_text() == "guard started\n"
     assert "private generator output" not in (gateway.evidence / "certs.txt").read_text()

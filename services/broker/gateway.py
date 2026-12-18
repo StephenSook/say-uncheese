@@ -532,6 +532,7 @@ class Gateway:
                 with path.open("rb") as source:
                     source.seek(offset)
                     self._save(path.name, source.read().decode())
+                report["decisions_copy"] = "saved"
 
         def close_files():
             try:
