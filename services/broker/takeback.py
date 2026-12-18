@@ -19,7 +19,10 @@ so no other caller can write between its steps.
    the denied refetch with the refused re-grant, and the rebuild. A re-grant result counts
    only while the guard is alive; otherwise it is `could_not_check`. A confirming fact
    with no evidence is recorded as unsupported and does not count toward `complete`.
-6. Quarantine is LP14b.
+6. Quarantine (`services/broker/settle.py`). Each helper with a clean readback stays
+   alive with no grant until no guarded write is in flight, no draft is pending and two
+   readbacks agree; a grant that comes back late is pushed away again. A helper that
+   cannot settle holds the deletion and the run ends `incomplete`.
 7. Delete. Origin bytes are purged only after every helper, since its latest load in this
    attempt, had a clean readback and all of its facts, and only while the ledger's writer
    slot is held and it still holds exactly the rules this run checked: a restore (or a new rule)
@@ -78,6 +81,17 @@ CONFIRMED = {"download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"}
 FACT_KINDS = {"download", "fetch", "regrant", "card"}
 STARTS = ("takeback.committed", "takeback.resumed")
 DELETIONS = ("picture.purged", "sandbox.destroyed")
+QUARANTINE = {
+    "quarantine.settled",
+    "quarantine.could_not_settle",
+    "quarantine.draft_rejected",
+    "quarantine.write_in_flight",
+    "quarantine.late_grant_found",
+    "quarantine.repushed",
+    "quarantine.readback_unusable",
+}
+# Quarantine events that mean the helper is not settled (any more).
+UNSETTLING = {"quarantine.could_not_settle", "quarantine.late_grant_found", "quarantine.repushed"}
 READBACKS = {
     "policy.clean",
     "policy.readback_unusable",
@@ -89,6 +103,7 @@ KNOWN_EVENTS = {
     *DELETIONS,
     *FACT_NAMES,
     *READBACKS,
+    *QUARANTINE,
     "origin.closed_to_new_requests",
     "record.unreadable_lines",
     "policy.loaded",
@@ -140,6 +155,17 @@ class Picture(Protocol):
     def purge(self, asset_id: str) -> None: ...
 
 
+class Quarantine(Protocol):
+    def settle(
+        self,
+        sandbox: str,
+        policy_path: Path,
+        rules: list[dict],
+        revision: int,
+        record: Callable[..., Any],
+    ) -> str: ...
+
+
 class Facts(Protocol):
     def cut(self, helper: HelperBinding) -> Observation: ...
     def denial(self, helper: HelperBinding) -> tuple[Observation, Observation]: ...
@@ -187,12 +213,13 @@ def _current_attempt(events: list[dict]) -> list[dict]:
     return []
 
 
-def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str]]:
+def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], set[str]]:
     """Per helper: the fact kinds recorded since its latest load, and whether its latest
     readback was clean."""
     loaded: set[str] = set()
     kinds: dict[str, set[str]] = {}
     latest: dict[str, str] = {}
+    settled: set[str] = set()
     for e in events:
         helper, name = e.get("helper"), e.get("event")
         if helper is None:
@@ -203,12 +230,17 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str]]:
             loaded.add(helper)
             latest.pop(helper, None)
             kinds[helper] = set()
+            settled.discard(helper)
+        elif name == "quarantine.settled" and helper in loaded:
+            settled.add(helper)
+        elif name in UNSETTLING:
+            settled.discard(helper)
         elif name in READBACKS and helper in loaded:
             latest[helper] = name
         elif name in FACT_NAMES and helper in loaded:
             kinds.setdefault(helper, set()).add(name.split(".")[0])
     clean = {h for h, name in latest.items() if name == "policy.clean"}
-    return kinds, clean
+    return kinds, clean, settled
 
 
 def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool) -> list[str]:
@@ -237,17 +269,19 @@ def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool
             loaded.add(helper)
         elif (name in FACT_NAMES or name in READBACKS) and helper not in loaded:
             problems.append(f"{name} for {helper} came before its policy.loaded")
-    kinds, _ = _helper_state(attempt)
+    kinds, _, _ = _helper_state(attempt)
     for helper in helper_ids:
         if kinds.get(helper, set()) != FACT_KINDS:
             problems.append(f"{helper} is missing a fact: has {sorted(kinds.get(helper, set()))}")
     for i, name in enumerate(names):
         if name in DELETIONS:
-            kinds_before, clean_before = _helper_state(attempt[:i])
+            kinds_before, clean_before, settled_before = _helper_state(attempt[:i])
             if any(kinds_before.get(h, set()) != FACT_KINDS for h in helper_ids):
                 problems.append(f"{name} came before every helper's three facts")
             if any(h not in clean_before for h in helper_ids):
                 problems.append(f"{name} came before every helper's clean readback")
+            if any(h not in settled_before for h in helper_ids):
+                problems.append(f"{name} came before every helper's quarantine settled")
     return problems
 
 
@@ -326,6 +360,7 @@ class TakeBack:
     facts: Facts
     guard_alive: Callable[[], bool]
     evidence: Path
+    quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
 
     def __post_init__(self) -> None:
@@ -637,6 +672,15 @@ class TakeBack:
             return "restored"
         return "same" if now == rules else "changed"
 
+    def _quarantine(self, helper: _Bound, rules: list[dict]) -> bool:
+        def record(name: str, **fields) -> None:
+            if name not in QUARANTINE:
+                raise ValueError(f"unknown quarantine event {name!r}")
+            self._event(name, helper=helper.helper_id, **fields)
+
+        got = self.quarantine.settle(helper.sandbox, helper.policy, rules, self.revision, record)
+        return got == "settled"
+
     def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
         """Delete the origin bytes if this attempt's order allows it, while holding the
         ledger's writer slot, and only while the ledger holds exactly `rules` for this withdrawal.
@@ -660,7 +704,9 @@ class TakeBack:
         clean = [self._cut(b, rules) for b in binds]
         facts = [f for b in binds for f in self._gather(b)]
         names = [n if backed or n not in CONFIRMED else f"{n} (no evidence)" for n, backed in facts]
-        outcome = self._purge(origin_id, binds, rules) if all(clean) else "not_clean"
+        # Only helpers with a clean readback are held; an unclean one already stops the run.
+        settled = all(clean) and all([self._quarantine(b, rules) for b in binds])
+        outcome = self._purge(origin_id, binds, rules) if settled else "not_settled"
         after = self._rules_now(rules)
         if "restored" in (outcome, after):
             self._event("takeback.superseded")
@@ -668,7 +714,7 @@ class TakeBack:
         if "changed" in (outcome, after):
             self._event("takeback.rules_changed")
             return "incomplete", names
-        complete = all(clean) and all(n in CONFIRMED and backed for n, backed in facts)
+        complete = settled and all(n in CONFIRMED and backed for n, backed in facts)
         return ("complete" if complete else "incomplete"), names
 
     # -- the whole take-back -----------------------------------------------------------

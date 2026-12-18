@@ -100,6 +100,22 @@ class FakeFacts:
         return tb.Observation("not_rebuilt", {"reason": "renderer failed"})
 
 
+class FakeQuarantine:
+    """Settles every helper at once, unless told which sandboxes cannot settle."""
+
+    def __init__(self, stuck=()):
+        self.stuck = set(stuck)
+        self.calls = []
+
+    def settle(self, sandbox, policy_path, rules, revision, record):
+        self.calls.append(sandbox)
+        if sandbox in self.stuck:
+            record("quarantine.could_not_settle", reason="deadline passed")
+            return "could_not_settle"
+        record("quarantine.settled", version=99, repushes=0)
+        return "settled"
+
+
 @pytest.fixture
 def ledger(tmp_path):
     with closing(Ledger(tmp_path / "work.sqlite")) as db:
@@ -124,6 +140,7 @@ def make(tmp_path, ledger, hs, **kw):
         facts=kw.pop("facts", None) or FakeFacts(log),
         guard_alive=kw.pop("guard_alive", lambda: True),
         evidence=kw.pop("evidence", tmp_path / "takeback"),
+        quarantine=kw.pop("quarantine", None) or FakeQuarantine(),
     )
     return run, log, policies
 
@@ -164,6 +181,7 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
         {"event": "takeback.committed"},
         {"event": "policy.loaded", "helper": "a"},
         {"event": "policy.clean", "helper": "a"},
+        {"event": "quarantine.settled", "helper": "a"},
         {"event": "download.cut", "helper": "a"},
         {"event": step},
         {"event": "fetch.denied", "helper": "a"},
@@ -1098,6 +1116,7 @@ def test_a_deletion_before_every_clean_readback_fails_the_order():
         {"event": "policy.loaded", "helper": "a"},
         {"event": "policy.still_grants", "helper": "a"},
         *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
         {"event": "picture.purged"},
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
@@ -1297,3 +1316,109 @@ def test_a_fresh_looking_revision_keeps_the_earlier_attempts_in_the_report(tmp_p
     late, _, _ = make(tmp_path, Racing(), hs, policies=policies)
     again = late.run(ASSET, ORIGIN, RULE, hs)
     assert again.events[: len(first.events)] == first.events
+
+
+# --- LP14b: the quarantine between the facts and the deletion ------------------------
+
+
+def test_the_quarantine_runs_after_the_facts_and_before_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, _ = make(tmp_path, ledger, hs)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    ev = names(report)
+    settled = [i for i, e in enumerate(ev) if e == "quarantine.settled"]
+    assert len(settled) == 2
+    assert min(settled) > max(i for i, e in enumerate(ev) if e == "card.rebuilt")
+    assert max(settled) < ev.index("picture.purged")
+    assert tb.check_order(report.events, ["helper-0", "helper-1"]) == []
+
+
+def test_a_helper_that_cannot_settle_holds_the_deletion(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=FakeQuarantine(stuck=["sb-1"]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert "quarantine.could_not_settle" in names(report)
+
+
+def test_no_quarantine_runs_for_an_unclean_helper(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    quarantine = FakeQuarantine()
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, quarantine=quarantine)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    assert quarantine.calls == []
+
+
+def test_a_deletion_before_the_quarantine_settles_fails_the_order():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "quarantine.late_grant_found", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert problems == ["picture.purged came before every helper's quarantine settled"]
+
+
+def test_the_quarantine_can_only_write_quarantine_events(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Forging(FakeQuarantine):
+        def settle(self, sandbox, policy_path, rules, revision, record):
+            record("picture.purged")
+            return "settled"
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Forging())
+    with pytest.raises(ValueError, match="unknown quarantine event"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_the_quarantine_gets_this_withdrawal_and_every_rule(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    seen = []
+
+    class Watching(FakeQuarantine):
+        def settle(self, sandbox, policy_path, rules, revision, record):
+            seen.append((sandbox, Path(policy_path).read_text(), rules, revision))
+            return super().settle(sandbox, policy_path, rules, revision, record)
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    ((sandbox, text, rules, revision),) = seen
+    assert (sandbox, text, revision) == ("sb-0", "version: 1\n", report.revision)
+    assert [(r["host"], r["path"]) for r in rules] == [(HOST, PATH)]
+
+
+def test_a_new_load_after_settling_needs_a_new_settle():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert problems == ["picture.purged came before every helper's quarantine settled"]
+
+
+def test_a_settle_before_any_load_does_not_count():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's quarantine settled" in problems
