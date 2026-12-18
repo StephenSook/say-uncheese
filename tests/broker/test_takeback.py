@@ -188,13 +188,21 @@ def test_a_fact_before_its_policy_load_fails_the_order():
     assert tb.check_order(events, ["a"])
 
 
-def test_purge_is_refused_until_every_helper_has_its_three_facts(tmp_path, ledger):
-    hs = helpers(tmp_path)
-    run, log, _ = make(tmp_path, ledger, hs)
-    run.commit(ASSET, ORIGIN, RULE, hs)
-    with pytest.raises(tb.OrderError):
-        run.purge(ORIGIN, hs)
-    assert ("origin.purge", ORIGIN) not in log
+def test_a_purge_before_every_helper_has_its_facts_fails_the_order():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's three facts" in problems
+
+
+def test_run_is_the_only_way_to_change_the_record():
+    # Round 3: a direct commit, cut, gather or purge could write between run()'s steps.
+    for name in ("commit", "cut", "gather", "purge"):
+        assert not hasattr(tb.TakeBack, name), name
 
 
 def test_a_second_take_back_changes_nothing(tmp_path, ledger):
@@ -468,7 +476,9 @@ def test_a_receipt_for_fewer_helpers_never_finishes_a_larger_retry(tmp_path, led
     policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[1].sandbox])
     run, log, _ = make(tmp_path, ledger, hs, policies=policies)
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
-    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):
+        run.run(ASSET, ORIGIN, RULE, hs[:1])
+    assert ("origin.purge", ORIGIN) not in log
     again = run.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
     assert [e["helper"] for e in again.events if e["event"] == "policy.still_grants"][-1] == (
@@ -646,13 +656,15 @@ def test_invented_fact_names_do_not_count():
     assert any("picture.purged" in p for p in problems)
 
 
-def test_purge_cannot_be_unlocked_by_a_helper_named_like_an_event(tmp_path, ledger):
-    hs = [tb.HelperBinding("receipt.ready", "sb-0", tmp_path / "p.yaml")]
-    run, log, _ = make(tmp_path, ledger, hs)
-    run.commit(ASSET, ORIGIN, RULE, hs)
-    with pytest.raises(tb.OrderError):
-        run.purge(ORIGIN, hs)
-    assert ("origin.purge", ORIGIN) not in log
+def test_purge_cannot_be_unlocked_by_a_helper_named_like_an_event():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "receipt.ready", "helper": "x"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["receipt.ready"], finished=False)
+    assert any("missing a fact" in p for p in problems)
+    assert any(p.startswith("picture.purged came before") for p in problems)
 
 
 # --- Claude review round 2 on PR 21 ------------------------------------------------
@@ -674,8 +686,11 @@ def test_a_receipt_only_finishes_a_retry_with_the_same_inputs(tmp_path, ledger, 
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
     rule, origin, now = RULE, ORIGIN, hs
     if change == "sandbox":
-        now = [rebind(hs[0], sandbox="sb-new")]
-    elif change == "policy":
+        # A helper moved to another sandbox: the old one may still hold the grant.
+        with pytest.raises(ValueError, match="helper-0 in sb-0"):
+            run.run(ASSET, origin, rule, [rebind(hs[0], sandbox="sb-new")])
+        return
+    if change == "policy":
         other = tmp_path / "changed.yaml"
         other.write_text("version: 1\n# changed\n")
         now = [rebind(hs[0], replacement_policy=other)]
@@ -695,20 +710,24 @@ def test_a_newer_contradicting_attempt_outranks_an_older_complete_receipt(tmp_pa
     assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
     policies.keep.add(hs[0].sandbox)  # the grant came back on helper-0
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
-    again = run.run(ASSET, ORIGIN, RULE, hs[:1])
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):
+        run.run(ASSET, ORIGIN, RULE, hs[:1])
+    again = run.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
 
 
-def test_a_direct_purge_after_a_dirty_readback_is_refused(tmp_path, ledger):
+def test_a_grant_back_after_a_complete_receipt_runs_the_steps_again(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
-    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    policies = FakePolicies([h.sandbox for h in hs])
     run, log, _ = make(tmp_path, ledger, hs, policies=policies)
-    run.commit(ASSET, ORIGIN, RULE, hs)
-    assert run.cut(hs[0], RULE) is False
-    run.gather(hs[0])
-    with pytest.raises(tb.OrderError, match="clean readback"):
-        run.purge(ORIGIN, hs)
-    assert ("origin.purge", ORIGIN) not in log
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    policies.policy["sb-0"].network_policies["picture"].CopyFrom(picture_rule())
+    policies.keep.add("sb-0")
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "incomplete"
+    (start,) = [e for e in again.events if e["event"] == "takeback.resumed"]
+    assert start["reason"] == "helper-0: live policy still grants the picture"
+    assert log.count(("origin.purge", ORIGIN)) == 1
 
 
 def test_a_purge_in_an_earlier_attempt_never_blocks_a_larger_helper_set(tmp_path, ledger):
@@ -752,6 +771,7 @@ def test_a_deeply_nested_line_never_blocks_a_retry(tmp_path, ledger):
     "fields,reason",
     [
         ({"configuration_error": "bad"}, "configuration error"),
+        ({"requested": ""}, "no workspace"),
         ({"configuration_admitted": False}, "configuration not admitted"),
         ({"workspace": "other"}, "another workspace"),
         ({"no_policy": True}, "no policy"),
@@ -763,10 +783,11 @@ def test_a_deeply_nested_line_never_blocks_a_retry(tmp_path, ledger):
 def test_readback_refuses_what_the_gateway_did_not_admit(fields, reason):
     base = dict(configuration_admitted=True, policy_source=sb.POLICY_SOURCE_SANDBOX, workspace="w1")
     no_policy = fields.pop("no_policy", False)
+    requested = fields.pop("requested", "w1")
     config = sb.GetSandboxConfigResponse(**{**base, **fields})
     if not no_policy:
         config.policy.SetInParent()
-    assert tb.readback_problem(config, "w1") == reason
+    assert tb.readback_problem(config, requested) == reason
     good = sb.GetSandboxConfigResponse(**base)
     good.policy.SetInParent()
     assert tb.readback_problem(good, "w1") is None
@@ -804,10 +825,13 @@ def test_evidence_that_cannot_be_stored_is_summarised(tmp_path, ledger):
 
     run, log, _ = make(tmp_path, ledger, hs, facts=Odd([]))
     report = run.run(ASSET, ORIGIN, RULE, hs)
-    assert report.status == "complete"
+    # Evidence that cannot be stored backs nothing; a large one keeps its hash, so it does.
+    assert report.status == "incomplete"
     by_name = {e["event"]: e for e in report.events}
     assert by_name["download.cut"]["evidence"] == {"unserializable": "dict"}
+    assert by_name["download.cut"]["unsupported"] is True
     assert set(by_name["card.rebuilt"]["evidence"]) == {"too_large", "sha256"}
+    assert "unsupported" not in by_name["card.rebuilt"]
 
 
 def test_a_held_lock_times_out_instead_of_hanging(tmp_path, ledger):
@@ -841,7 +865,9 @@ def test_a_later_attempt_that_crashed_outranks_an_older_complete_receipt(tmp_pat
     with pytest.raises(RuntimeError):
         run.run(ASSET, ORIGIN, RULE, hs)  # helper-0 still grants, then a crash, no receipt
     policies.push = real_push
-    again = run.run(ASSET, ORIGIN, RULE, hs[:1])
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):
+        run.run(ASSET, ORIGIN, RULE, hs[:1])
+    again = run.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
 
 
@@ -865,5 +891,272 @@ def test_a_torn_start_row_never_hides_the_next_attempt_from_a_later_retry(tmp_pa
         run.run(ASSET, ORIGIN, RULE, hs)  # its start row must survive the torn line
     policies.push = real_push
     fresh, _, _ = make(tmp_path, ledger, hs, policies=policies)  # a new process reads the file
-    again = fresh.run(ASSET, ORIGIN, RULE, hs[:1])
+    with pytest.raises(ValueError, match="helper-1 in sb-1"):  # its start row survived
+        fresh.run(ASSET, ORIGIN, RULE, hs[:1])
+    again = fresh.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
+
+
+# --- Codex review round 3 on PR 21 -------------------------------------------------
+
+
+def test_a_retry_with_another_rule_still_checks_the_first(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    again = run.run(ASSET, ORIGIN, dict(RULE, path="/p/drawing-2"), hs)
+    assert again.status == "incomplete"  # the readback still grants /p/drawing-1
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_an_unreadable_line_after_a_complete_receipt_runs_the_steps_again(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write('{"event":"takeback.resumed",\n')  # a start row nobody can read
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert len(policies.pushes) == 2
+
+
+@pytest.mark.parametrize("after", ["policy.still_grants", "origin.closed_to_new_requests"])
+def test_any_event_after_a_complete_receipt_runs_the_steps_again(tmp_path, ledger, after):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    done = run.run(ASSET, ORIGIN, RULE, hs)
+    row = {"event": after, "workshop": "w-test", "asset": ASSET, "revision": done.revision}
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write(json.dumps(dict(row, helper="helper-0")) + "\n")
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and len(policies.pushes) == 2
+
+
+def test_the_run_uses_the_helpers_and_policy_bytes_it_started_with(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    original = hs[0].replacement_policy.read_bytes()
+    policies = FakePolicies(["sb-0", "sb-1"])
+
+    class Meddling(FakeFacts):
+        def rebuild(self, helper):
+            hs[0] = rebind(hs[0], sandbox="sb-1")  # the caller's list changes mid-run
+            Path(helper.replacement_policy).write_text("version: 2\n")  # and our copy
+            hs[0].replacement_policy.write_text("version: 3\n")  # and the caller's file
+            return super().rebuild(helper)
+
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=Meddling([]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert receipt["helpers"] == {"helper-0": tb._digest(b"helper-0", b"sb-0", original)}
+    assert [sandbox for sandbox, _ in policies.pushes] == ["sb-0"]
+    with pytest.raises(ValueError, match="helper-0 in sb-0"):
+        run.run(ASSET, ORIGIN, RULE, hs)  # the changed list drops sb-0
+
+
+def test_a_replaced_gateway_is_read_live_before_any_repeat(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    run.policies = FakePolicies(["sb-0"])  # a new gateway; its sb-0 still has the picture
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert run.policies.pushes == [("sb-0", "helper.base.yaml")]
+
+
+def test_a_restore_during_the_run_ends_it_superseded_with_nothing_deleted(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Restoring(FakeFacts):
+        def rebuild(self, helper):
+            (row,) = ledger.list_withdrawn()
+            ledger.restore(ASSET, row["withdrawal_revision"])
+            return super().rebuild(helper)
+
+    run, log, _ = make(tmp_path, ledger, hs, facts=Restoring([]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "superseded"
+    assert ("origin.purge", ORIGIN) not in log
+    assert "takeback.superseded" in names(report)
+
+
+def test_facts_before_a_later_load_do_not_unlock_a_deletion():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's three facts" in problems
+
+
+def test_a_confirming_fact_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Bare(FakeFacts):
+        def cut(self, helper):
+            return tb.Observation("cut", {})
+
+        def denial(self, helper):
+            return tb.Observation("denied", {}), tb.Observation("refused", {})
+
+        def rebuild(self, helper):
+            return tb.Observation("rebuilt", {})
+
+    run, log, _ = make(tmp_path, ledger, hs, facts=Bare([]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert receipt["facts"] == [
+        "download.cut (no evidence)",
+        "fetch.denied (no evidence)",
+        "regrant.refused (no evidence)",
+        "card.rebuilt (no evidence)",
+    ]
+
+
+def test_a_gateway_older_than_the_last_push_is_not_taken_on_trust(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    fresh = FakePolicies(["sb-0"])
+    fresh.policy["sb-0"] = sb.SandboxPolicy(version=1)  # no grant, but older than our push
+    run.policies = fresh
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed
+    (start,) = [e for e in again.events if e["event"] == "takeback.resumed"]
+    assert start["reason"] == "helper-0: live policy older than the one pushed"
+
+
+def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    original = hs[0].replacement_policy.read_bytes()
+    pushed = []
+
+    class Recording(FakePolicies):
+        def push(self, sandbox, policy_path):
+            pushed.append(Path(policy_path).read_bytes())
+            return super().push(sandbox, policy_path)
+
+    class Changing:
+        """The ledger, plus a caller who edits the policy file right after the snapshot."""
+
+        def __getattr__(self, name):
+            return getattr(ledger, name)
+
+        def list_withdrawn(self):
+            hs[0].replacement_policy.write_text("version: 9\n")
+            return ledger.list_withdrawn()
+
+    run, log, _ = make(tmp_path, Changing(), hs, policies=Recording(["sb-0"]))
+    run.run(ASSET, ORIGIN, RULE, hs)
+    assert pushed == [original]
+
+
+def test_a_restore_right_after_the_purge_is_reported_superseded(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    real = run.picture.purge
+
+    def purge_then_restore(origin_id):
+        real(origin_id)
+        (row,) = ledger.list_withdrawn()
+        ledger.restore(ASSET, row["withdrawal_revision"])
+
+    run.picture.purge = purge_then_restore
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "superseded"
+
+
+# --- breaks that survived the first round-3 pass ---------------------------------------
+
+
+def test_another_workshops_clean_receipt_never_answers_for_this_one(tmp_path, ledger):
+    folder = tmp_path / "shared"
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    first, _, _ = make(tmp_path, ledger, hs, evidence=folder, workshop="w-a", policies=policies)
+    assert first.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    second, _, _ = make(tmp_path, ledger, hs, evidence=folder, workshop="w-b", policies=policies)
+    again = second.run(ASSET, ORIGIN, RULE, hs)  # the live policy is clean already
+    assert again.changed and again.status == "complete"  # but w-b gathers its own facts
+
+
+def test_a_deletion_before_every_clean_readback_fails_the_order():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.still_grants", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert problems == ["picture.purged came before every helper's clean readback"]
+
+
+def test_the_purge_step_checks_the_order_as_if_it_had_happened(tmp_path, ledger):
+    # Defense in depth: run() only purges after every fact, so call the step directly.
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    run.events = [{"event": "takeback.committed"}, {"event": "policy.loaded", "helper": "helper-0"}]
+    run.attempt_start = 0
+    bound = run._snapshot(hs)
+    with pytest.raises(tb.OrderError, match="three facts"):
+        run._purge(ORIGIN, bound)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_a_repeat_with_an_unusable_live_readback_runs_again(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    policies.problem["sb-0"] = "configuration not admitted"
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed
+    (start,) = [e for e in again.events if e["event"] == "takeback.resumed"]
+    assert start["reason"] == "helper-0: configuration not admitted"
+
+
+def test_an_incomplete_receipt_with_a_clean_policy_runs_again(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=FakeFacts([], cut=False))
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    run.facts = FakeFacts([])
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+
+
+def test_a_receipt_with_no_start_before_it_never_finishes_a_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    record = tmp_path / "takeback/events.jsonl"
+    receipt = [x for x in record.read_text().splitlines() if '"receipt.ready"' in x]
+    record.write_text("\n".join(receipt) + "\n")  # the receipt alone
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+
+
+def test_a_repeat_checks_every_withdrawn_rule_live(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    second = dict(RULE, path="/p/drawing-2")
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    assert run.run(ASSET, ORIGIN, second, hs).status == "complete"  # the ledger holds both
+    policies.policy["sb-0"].network_policies["picture"].CopyFrom(picture_rule())  # drawing-1
+    again = run.run(ASSET, ORIGIN, second, hs)
+    assert again.changed
+    (start,) = [e for e in again.events if e["event"] == "takeback.resumed"][-1:]
+    assert start["reason"] == "helper-0: live policy still grants the picture"
