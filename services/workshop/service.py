@@ -72,6 +72,8 @@ class _Workshop:
         self.pending: dict[str, _Draft] = {}
         self.seen: set[str] = set()
         self.approved: set[str] = set()
+        self.approved_requests: set[str] = set()
+        self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
         self.released: dict[str, bytes] = {}
         self.made = 0
@@ -113,12 +115,15 @@ class _Workshop:
 
     def approve(self, key):
         with self.changed:
+            if key in self.approved_requests:
+                return {"approved": True}
             draft = self.pending.get(key)
             if not draft and key in self.seen:
                 raise UnknownRequest
             self.require("granting")
-            if not draft or draft.approved or time.monotonic() >= draft.deadline:
+            if not draft or time.monotonic() >= draft.deadline:
                 raise UnknownRequest
+            self.approved_requests.add(key)
             draft.approved = True
             self.changed.notify_all()
             return {"approved": True}
@@ -126,6 +131,8 @@ class _Workshop:
     def queue(self, ledger, helper, template, picture):
         version = ledger.queue(template, [self.digest] if picture else [], ledger.revision)
         self.versions.append(version)
+        if picture:
+            self.picture_versions.setdefault(helper, set()).add(version)
         self.log.append(
             "card.queued",
             dict(card=f"c{version}", helper=helper, template=template, picture=picture),
@@ -236,7 +243,7 @@ class _Workshop:
             raise ValueError("Missing replacement outcomes.")
         return accounting, releases, events
 
-    def publish(self, outcome):
+    def publish(self, outcome, accounting):
         rows = [
             row
             for row in outcome.events
@@ -249,9 +256,13 @@ class _Workshop:
                 self.log.append("takeback.committed", {"revision": outcome.revision})
             elif row.get("helper") in self.helpers:
                 self.log.append("policy.loaded", {"helper": row["helper"]})
+        sent = {r["version_id"] for r in accounting["S_rows"]}
         for row in current_facts(rows, self.helpers):
-            if row["event"] in _HELPER_EVENTS:
-                self.log.append(row["event"], {"helper": row["helper"]})
+            name, helper = row["event"], row["helper"]
+            if name == "card.none_unsent" and self.picture_versions.get(helper, set()) - sent:
+                continue
+            if name in _HELPER_EVENTS:
+                self.log.append(name, {"helper": helper})
 
     def take_back(self):
         with self.changed:
@@ -271,7 +282,7 @@ class _Workshop:
                     dict(card=f"c{version}", state=ledger.card_state(version))
                     for version in versions
                 ]
-                self.publish(outcome)
+                self.publish(outcome, accounting)
                 self.released.update(releases)
                 for name, data in events:
                     self.log.append(name, data)

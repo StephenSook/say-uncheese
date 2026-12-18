@@ -1330,7 +1330,7 @@
         }
       },
       "Error404": {
-        "description": "Card not released, request unknown or decided, or path unknown.",
+        "description": "Card not released, request unknown or timed out, or path unknown.",
         "headers": {
           "Cache-Control": {
             "$ref": "#/components/headers/Private"

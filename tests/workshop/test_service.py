@@ -91,7 +91,7 @@ def test_full_workshop(service, env, tmp_path):
     assert post("/approve", 404, request="unknown1")["error"] == "request"
     for request in requests:
         assert post("/approve", request=request) == {"approved": True}
-        post("/approve", 404, request=request)
+        assert post("/approve", request=request) == {"approved": True}
     service.wait_for_jobs(wid, 3)
     assert env.decisions == dict.fromkeys(HELPERS, Decision(True, "person:visitor:" + wid))
     jobs = [c for c in env.calls if c[0] == "make"]
@@ -288,9 +288,7 @@ def test_broker_scope_and_incomplete_rebuild(service, env):
     with pytest.raises(UnknownCard):
         service.card("one", failed["card"])
     assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
-    assert [e["data"] for e in events if e["name"] == "card.none_unsent"] == [
-        {"helper": HELPERS[1]}
-    ]
+    assert "card.none_unsent" not in [e["name"] for e in events]
 
 
 def test_expire_without_more_requests(service, env):
@@ -656,3 +654,44 @@ def test_cleanup_retries_file_removal_once_teardown_succeeds(service, env, monke
     assert not folder.exists()
     assert not service.origin._path(asset).exists()
     assert env.calls.count(("teardown",)) == 1
+
+
+def test_repeat_approval_after_jobs(service):
+    requests = ready(service)
+    for request in requests:
+        assert service.approve("one", request) == {"approved": True}
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert Counter(e["data"]["request"] for e in events if e["name"] == "grant.loaded") == Counter(
+        requests
+    )
+
+
+def test_none_unsent_checks_each_helper(service, env):
+    service.create("one", None)
+    service.put_picture("one", PNG)
+    room = service._room("one")
+
+    def prepare():
+        with closing(Ledger(room.path)) as ledger:
+            sent = room.queue(ledger, HELPERS[0], CARDS[0], True)
+            ledger.render(sent, lambda _: env.picture)
+            ledger.collect(sent)
+            room.release(ledger, sent)
+            room.queue(ledger, HELPERS[1], CARDS[0], True)
+        return {}
+
+    room.prepare = prepare
+    env.events.extend(
+        [
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "card.none_unsent", "helper": HELPERS[0]},
+            {"event": "card.none_unsent", "helper": HELPERS[1]},
+        ]
+    )
+    service.grant("one")
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [e["data"] for e in events if e["name"] == "card.none_unsent"] == [
+        {"helper": HELPERS[0]}
+    ]

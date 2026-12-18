@@ -44,7 +44,8 @@ Show the visitor each `access.requested` draft. When they approve it, send
 `Content-Type: application/json`. Send only `{"request":"<id>"}`. Copy the
 request ID from the event. It must match `^[A-Za-z0-9_-]{8,64}$`.
 
-Success returns 200 and `{"approved":true}`. An unknown or decided request
+Success returns 200 and `{"approved":true}`. Repeating an approval in the same
+workshop returns the same result. An unknown or timed-out request
 returns 404 with `error` set to `request`. A wrong workshop state returns 409.
 A token for a different workshop returns 403. The page can preflight with OPTIONS.
 
