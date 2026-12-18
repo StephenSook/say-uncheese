@@ -23,10 +23,16 @@ expect() {  # expect <want-exit> <label> <dir> [<text the output must contain>]
 expect 0 "real policies pass" "$root/policy"
 
 plant() {  # plant <label> <old text> <new text> <expected message>; empty <old> appends
+  plant_in reference.yaml "$@"
+}
+
+plant_in() {  # plant_in <file under policy/> <label> <old text> <new text> <expected message>
+  local file="$1"
+  shift
   fixture=$((fixture + 1))
   local d="$work/policy-$fixture"
   cp -R "$root/policy" "$d" || exit 1
-  python3 -I -B - "$d/reference.yaml" "$2" "$3" <<'PY' || exit 1
+  python3 -I -B - "$d/$file" "$2" "$3" <<'PY' || exit 1
 import sys
 from pathlib import Path
 p, old, new = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -49,6 +55,20 @@ plant "wildcard path outside boundary/" "path: /health" "path: /b/*" "wildcard p
 plant "non-GET method" "method: GET" "method: POST" "method must be GET"
 plant "root process" 'run_as_user: "1000"' 'run_as_user: "0"' "run as a non-root id"
 plant "L4 rule" "protocol: rest" "protocol: tcp" "protocol must be rest"
+
+# The card intake is the one leg allowed a POST and a wildcard path, and only exactly as written.
+worker="/usr/local/libexec/say-uncheese/card-worker"
+extra="          - allow:${nl}              method: DELETE${nl}              path: /intake/*${nl}"
+plant_in helper.base.yaml "intake extra rule" "    binaries:${nl}      - path: $worker" \
+  "${extra}    binaries:${nl}      - path: $worker" "intake rules must be exactly"
+plant_in helper.base.yaml "intake other binary" "path: $worker" "path: /usr/bin/python3" \
+  "intake binaries must be exactly"
+plant_in helper.base.yaml "intake rules on another host" "host: host.openshell.internal" \
+  "host: other.internal" "method must be GET"
+plant_in helper.base.yaml "intake rules on another port" "port: 8091" "port: 8092" \
+  "method must be GET"
+plant_in boundary/no-photo.yaml "boundary intake extra rule" "    binaries:${nl}      - path: $worker" \
+  "${extra}    binaries:${nl}      - path: $worker" "intake rules must be exactly"
 
 empty="$work/empty"
 mkdir "$empty" || exit 1

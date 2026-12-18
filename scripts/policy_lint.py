@@ -11,6 +11,8 @@ Fails (exit 1) on:
 - any template: a `template`, `workload_template`, `extends`, `include` or `path_template`
   key, or a `{{ }}` / `${ }` placeholder in any value
 - a wildcard host anywhere, a wildcard path outside `boundary/`, or a non-literal binary
+- the one exception, the card intake (`host.openshell.internal:8091`): it may POST and use a
+  wildcard path, but only with exactly INTAKE_RULES and only for the card worker binary
 - fewer than 3 policy files walked (an empty walk is not a pass)
 """
 
@@ -26,6 +28,11 @@ TEMPLATE_KEYS = {"template", "workload_template", "extends", "include", "path_te
 PLACEHOLDER = re.compile(r"\{\{|\$\{")
 WILDCARD = re.compile(r"[*?\[\]]")
 MIN_FILES = 3
+# The card worker GETs its job plan and POSTs its card to the host intake. Nothing else on
+# that endpoint, and no other program, may use it.
+INTAKE = ("host.openshell.internal", 8091)
+INTAKE_RULES = {("GET", "/intake/*/plan"), ("POST", "/intake/*")}
+INTAKE_BINARIES = ["/usr/local/libexec/say-uncheese/card-worker"]
 
 
 def walk(node, path=""):
@@ -90,6 +97,21 @@ def lint(path: Path, root: Path) -> list[str]:
             rules = ep.get("rules") or []
             if not rules:
                 errors.append(f"{rel}: {at}: no rules; list each allowed method and path")
+            if (host, ep.get("port")) == INTAKE and not ep.get("ports"):
+                found = [((r or {}).get("allow") or {}) for r in rules]
+                pairs = [(a.get("method"), a.get("path")) for a in found]
+                if sorted(pairs) != sorted(INTAKE_RULES) or any(
+                    set(a) - {"method", "path"} for a in found
+                ):
+                    errors.append(
+                        f"{rel}: {at}: intake rules must be exactly {sorted(INTAKE_RULES)}"
+                    )
+                bins = [str((b or {}).get("path", "")) for b in (rule or {}).get("binaries") or []]
+                if bins != INTAKE_BINARIES:
+                    errors.append(
+                        f"{rel}: {where}: intake binaries must be exactly {INTAKE_BINARIES}"
+                    )
+                continue
             for j, r in enumerate(rules):
                 allow = (r or {}).get("allow") or {}
                 if allow.get("method") != "GET":
