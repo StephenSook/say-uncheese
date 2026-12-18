@@ -1,20 +1,27 @@
-"""Call the host intake directly, without a listening socket."""
+"""Test intake directly and use a threaded WSGI server for HTTP framing."""
 
+import hmac
 import json
+import socket
+import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.client import HTTPResponse
 from io import BytesIO
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from stat import S_IMODE
-from threading import Barrier
-from unittest.mock import patch
+from threading import Barrier, Event, Thread
+from unittest.mock import Mock, patch
+from wsgiref.simple_server import make_server
 
 import pytest
 from PIL import Image
 
+from services.card_intake import server
 from services.card_intake.server import IntakeApp
-from services.renderer_py.render import approved_recipe, render
+from services.renderer_py.render import approved_recipe, manifest, render
 
 JOB = "job-123"
 PATH = f"/intake/{JOB}"
@@ -93,16 +100,30 @@ def test_routes(tmp_path):
     request(app, "GET", "/intake/unknown/plan", 404)
     request(app, "POST", "/intake/unknown", 404)
     request(app, "POST", PATH + "/register", 404)
+    request(app, "GET", "/intake/Bad/plan", 404)
+
+
+@pytest.mark.parametrize("method", ["HEAD", "PUT"])
+@pytest.mark.parametrize("path", [PATH, PATH + "/plan"])
+def test_unsupported_method(app, method, path):
+    request(app, method, path, 405)
 
 
 def test_serve_uses_threads(tmp_path):
     app = IntakeApp(tmp_path)
     with patch("services.card_intake.server.make_server") as factory:
         app.serve("localhost", 0)
-    host, port, target, server, _handler = factory.call_args.args
+    host, port, target, server_class, handler = factory.call_args.args
     assert (host, port, target) == ("localhost", 0, app)
-    assert issubclass(server, ThreadingMixIn)
+    assert issubclass(server_class, ThreadingMixIn)
+    assert server_class.daemon_threads
+    assert handler is server._QuietHandler
     factory.return_value.__enter__.return_value.serve_forever.assert_called_once()
+
+
+def test_default_timeouts(tmp_path):
+    assert server._QuietHandler.timeout == 30
+    assert IntakeApp(tmp_path).acquire_timeout == 30
 
 
 def picture(fmt="PNG"):
@@ -116,6 +137,77 @@ def app(tmp_path):
     app = IntakeApp(tmp_path)
     app.register(JOB, HELPER, PICTURE, iter(["globe-v1", "envelope-v1", "tag-v1"]))
     return app
+
+
+@pytest.fixture(scope="module")
+def connect(tmp_path_factory):
+    app = IntakeApp(tmp_path_factory.mktemp("intake"), socket_timeout=1)
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"])
+    address = ("127.0.0.1", 0)
+    try:
+        httpd = make_server(*address, app, server._ThreadedServer, server._QuietHandler)
+    except PermissionError:
+        # A sandbox may deny bind. Give the same server connected sockets directly.
+        warnings.warn("Loopback bind denied. Testing WSGI over socket pairs.", stacklevel=2)
+        with server._ThreadedServer(
+            address, server._QuietHandler, bind_and_activate=False
+        ) as httpd:
+            httpd.server_name, httpd.server_port = address
+            httpd.setup_environ()
+            httpd.set_app(app)
+
+            def pair():
+                client, peer = socket.socketpair()
+                httpd.process_request(peer, address)
+                return client
+
+            yield pair
+        return
+    with httpd:
+        thread = Thread(target=httpd.serve_forever)
+        thread.start()
+        try:
+            yield lambda: socket.create_connection(httpd.server_address, timeout=4)
+        finally:
+            httpd.shutdown()
+            thread.join()
+
+
+def raw_request(connect, data, status, *, eof=False):
+    with connect() as client:
+        client.settimeout(4)
+        client.sendall(data)
+        if eof:
+            client.shutdown(socket.SHUT_WR)
+        with HTTPResponse(client) as response:
+            response.begin()
+            assert response.status == status
+            assert response.getheader("Cache-Control") == "no-store"
+            return response.read()
+
+
+@pytest.mark.parametrize(
+    ("length", "eof", "field"),
+    [(1, False, "body"), (999, True, "Content-Length"), (999, False, "Content-Length")],
+    ids=["short-declaration", "early-eof", "read-timeout"],
+)
+def test_socket_length(connect, length, eof, field):
+    headers = (
+        f"POST {PATH} HTTP/1.0\r\n"
+        f"X-Helper-Id: {HELPER}\r\n"
+        "X-Recipe-Id: globe-v1\r\n"
+        "X-Photo: present\r\n"
+        "Content-Type: application/octet-stream\r\n"
+        f"Content-Length: {length}\r\n\r\n"
+    )
+    body = raw_request(connect, headers.encode() + picture(), 400, eof=eof)
+    check_error(json.loads(body), field)
+
+
+@pytest.mark.parametrize("status", [400, 414])
+def test_http_error_no_store(connect, status):
+    line = b"bad request" if status == 400 else b"GET /" + b"x" * 65530
+    raw_request(connect, line + b"\r\n", status)
 
 
 def post(app, body=b"", status=201, path=PATH, **changes):
@@ -158,7 +250,7 @@ def check_error(data, field):
         ({"CONTENT_LENGTH": "-1"}, "Content-Length"),
         ({"CONTENT_LENGTH": "1.5"}, "Content-Length"),
         ({"CONTENT_LENGTH": "0"}, "Content-Length"),
-        ({"CONTENT_LENGTH": "1"}, "Content-Length"),
+        ({"CONTENT_LENGTH": "1"}, "body"),
         ({"CONTENT_LENGTH": "999"}, "Content-Length"),
     ],
 )
@@ -170,7 +262,6 @@ def test_bad_body(app, tmp_path):
     check_error(post(app, b"not a picture", 400), "body")
     check_error(post(app, picture("GIF"), 400), "body")
     check_error(post(app, status=400, HTTP_X_PHOTO="present"), "Content-Length")
-    check_error(post(app, b"extra", 400, HTTP_X_PHOTO="none", CONTENT_LENGTH="0"), "Content-Length")
     assert not list(tmp_path.rglob("*"))
 
 
@@ -181,7 +272,25 @@ def test_no_planned_picture(tmp_path):
 
 
 def test_other_helper(app):
-    check_error(post(app, status=403, HTTP_X_HELPER_ID="other"), "X-Helper-Id")
+    with patch.object(hmac, "compare_digest", wraps=hmac.compare_digest) as compare:
+        check_error(post(app, status=403, HTTP_X_HELPER_ID="other"), "X-Helper-Id")
+    compare.assert_called_once_with("other", HELPER)
+
+
+@pytest.mark.parametrize("size", [5, 10 * 1024 * 1024])
+def test_accepted_length(app, size):
+    body = bytes(size)
+    with (
+        patch.object(server, "decode_photo") as decode,
+        patch.object(server, "render", return_value=b"png"),
+    ):
+        result = post(app, body, CONTENT_LENGTH=f"{size:04d}")
+    decode.assert_called_once_with(body)
+    assert result["photo_sha256"] == sha256(body).hexdigest()
+
+
+def test_over_default_limit(app):
+    post(app, bytes(10 * 1024 * 1024 + 1), 413)
 
 
 def test_body_limit(tmp_path):
@@ -234,22 +343,66 @@ def test_clean_card(tmp_path):
     assert record["photo_sha256"] is None
 
 
-def test_concurrent_versions(app):
-    ready = Barrier(2)
+def test_concurrent_versions(app, monkeypatch):
+    ready = Barrier(8)
+    versions = server._versions
+    recipe = approved_recipe("globe-v1")
 
-    def submit(recipe):
+    def slow_versions(folder):
+        snapshot = versions(folder)
+        time.sleep(0.02)
+        return snapshot
+
+    def submit(index):
+        png = bytes([index])
         ready.wait(timeout=5)
-        return post(app, HTTP_X_RECIPE_ID=recipe)
+        return app._store(JOB, png, manifest(recipe, png))
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(submit, ["envelope-v1", "tag-v1"]))
+    monkeypatch.setattr(server, "_versions", slow_versions)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(submit, range(8)))
     cards = app.cards(JOB)
-    assert [card["version"] for card in cards] == [1, 2]
-    assert sorted(result["version"] for result in results) == [1, 2]
-    for result in results:
-        card = cards[result["version"] - 1]
-        assert card["recipe_id"] == result["recipe_id"]
-        assert sha256(Path(card["path"]).read_bytes()).hexdigest() == result["card_sha256"]
+    assert [card["version"] for card in cards] == sorted(results) == list(range(1, 9))
+    for index, version in enumerate(results):
+        card = cards[version - 1]
+        assert Path(card["path"]).read_bytes() == bytes([index])
+        assert card["card_sha256"] == sha256(bytes([index])).hexdigest()
+
+
+def test_busy_before_body_read(tmp_path, monkeypatch):
+    app = IntakeApp(tmp_path, acquire_timeout=0.05)
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"])
+    ready = Barrier(3)
+    release = Event()
+    store = app._store
+
+    def wait_to_store(*args):
+        ready.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return store(*args)
+
+    monkeypatch.setattr(app, "_store", wait_to_store)
+    monkeypatch.setattr(server, "render", lambda *args: b"png")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(post, app, picture()) for _ in range(2)]
+        try:
+            ready.wait(timeout=5)
+            stream = Mock(spec=["read"])
+            stream.read.return_value = b""
+            result = post(app, picture(), 503, **{"wsgi.input": stream})
+            stream.read.assert_not_called()
+            check_error(result, None)
+            assert result["fix"] == "Retry in a few seconds."
+            request(app, "GET", PATH + "/plan", 200)
+        finally:
+            release.set()
+        assert sorted(task.result()["version"] for task in pending) == [1, 2]
+
+
+def test_internal_error(app, capsys):
+    with patch.object(server, "render", side_effect=RuntimeError("private detail")):
+        assert post(app, status=500) == {"error": "internal error"}
+    assert capsys.readouterr().err.strip() == "RuntimeError"
 
 
 def test_interrupted_upload(app):
@@ -264,7 +417,7 @@ def test_interrupted_upload(app):
 
 def test_failed_publish_leaves_no_version(app, tmp_path):
     with patch.object(Path, "rename", side_effect=OSError("write failed")):
-        post(app, picture(), 500)
+        assert post(app, picture(), 500) == {"error": "internal error"}
     assert not list((tmp_path / "jobs" / JOB).iterdir())
     assert app.cards(JOB) == []
     assert post(app)["version"] == 1

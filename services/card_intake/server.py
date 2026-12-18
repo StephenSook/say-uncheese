@@ -1,14 +1,21 @@
-"""Render cards on the host. Only finished cards and manifests go to disk."""
+"""Render cards on the host. Only finished cards and manifests go to disk.
 
+Run a single process. The version lock works only in that process, and the
+broker registers jobs in the same process. We drop photo bytes after each
+request, but Python does not zero freed memory.
+"""
+
+import hmac
 import json
 import os
 import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from services.renderer_py.render import (
@@ -42,19 +49,6 @@ def _error(start_response, field, fix, status="400 Bad Request"):
     return _response(start_response, status, {"error": status, "field": field, "fix": fix})
 
 
-def _read_body(stream, size):
-    # A socket can block if we read past Content-Length. Only check for
-    # extra bytes when the server has already buffered the whole request.
-    if getattr(stream, "seekable", lambda: False)():
-        start = stream.tell()
-        end = stream.seek(0, os.SEEK_END)
-        stream.seek(start)
-        if end - start != size:
-            return None
-    data = stream.read(size)
-    return data if len(data) == size else None
-
-
 def _write(path, data):
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
         out.write(data)
@@ -72,9 +66,14 @@ class _Job:
 
 
 class IntakeApp:
-    def __init__(self, root: Path, *, max_bytes=10 * 1024 * 1024):
+    def __init__(
+        self, root: Path, *, max_bytes=10 * 1024 * 1024, socket_timeout=None, acquire_timeout=30
+    ):
         self.root = Path(root)
         self.max_bytes = max_bytes
+        self.socket_timeout = socket_timeout
+        self.acquire_timeout = acquire_timeout
+        self.slots = BoundedSemaphore(2)
         self.lock = Lock()
         self.jobs: dict[str, _Job] = {}
 
@@ -137,7 +136,7 @@ class IntakeApp:
         helper = environ.get("HTTP_X_HELPER_ID", "")
         if not _HELPER.fullmatch(helper):
             return _error(start_response, "X-Helper-Id", "Send a valid helper id.")
-        if helper != job.helper_id:
+        if not hmac.compare_digest(helper, job.helper_id):
             return _error(
                 start_response, "X-Helper-Id", "Use the plan's helper id.", "403 Forbidden"
             )
@@ -161,16 +160,28 @@ class IntakeApp:
         size = int(length)
         if (photo == "present") != (size > 0):
             return _error(start_response, "Content-Length", "Send bytes only for a present photo.")
+        if not self.slots.acquire(timeout=self.acquire_timeout):
+            return _error(
+                start_response, None, "Retry in a few seconds.", "503 Service Unavailable"
+            )
         try:
-            body = _read_body(environ["wsgi.input"], size)
+            return self._create_card(environ["wsgi.input"], size, start_response, job_id, recipe_id)
+        finally:
+            self.slots.release()
+
+    def _create_card(self, stream, size, start_response, job_id, recipe_id):
+        # Reading past Content-Length can block. If the declared length cuts
+        # the photo short, the decoder reports the error on the body.
+        try:
+            body = stream.read(size)
         except OSError:
             body = None
-        if body is None:
+        if body is None or len(body) != size:
             return _error(start_response, "Content-Length", "Match the number of bytes sent.")
 
         recipe = approved_recipe(recipe_id)
         sha = None
-        if photo == "present":
+        if size:
             try:
                 decode_photo(body).close()
             except Exception:
@@ -196,6 +207,15 @@ class IntakeApp:
         )
 
     def __call__(self, environ, start_response):
+        try:
+            return self._dispatch(environ, start_response)
+        except Exception as exc:
+            print(type(exc).__name__, file=sys.stderr)
+            return _response(
+                start_response, "500 Internal Server Error", {"error": "internal error"}
+            )
+
+    def _dispatch(self, environ, start_response):
         match = re.fullmatch(r"/intake/([^/]+)(/plan)?", environ["PATH_INFO"])
         if not match:
             return _response(start_response, "404 Not Found")
@@ -211,10 +231,7 @@ class IntakeApp:
         if plan:
             data = {"job_id": job_id, "helper_id": job.helper_id, "picture_path": job.picture_path}
             return _response(start_response, "200 OK", data)
-        try:
-            return self._post(environ, start_response, job_id, job)
-        except (OSError, ValueError):
-            return _response(start_response, "500 Internal Server Error")
+        return self._post(environ, start_response, job_id, job)
 
     def serve(self, host, port):
         with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:
@@ -222,10 +239,27 @@ class IntakeApp:
 
 
 class _ThreadedServer(ThreadingMixIn, WSGIServer):
-    pass
+    daemon_threads = True
 
 
 class _QuietHandler(WSGIRequestHandler):
+    timeout = 30
+
+    def setup(self):
+        timeout = self.server.get_app().socket_timeout
+        if timeout is not None:
+            self.timeout = timeout
+        super().setup()
+
+    def send_error(self, code, message=None, explain=None):
+        # Early parse errors can leave the version at HTTP/0.9, which omits headers.
+        self.request_version = self.protocol_version
+        self.send_response(code)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, format, *args):
         pass
 
