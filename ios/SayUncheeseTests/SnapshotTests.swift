@@ -3,6 +3,21 @@ import XCTest
 @testable import SayUncheese
 
 final class SnapshotTests: XCTestCase {
+    private let groups = [
+        ["download.cut", "fetch.denied", "regrant.refused"],
+        ["download.not_cut", "fetch.not_denied", "regrant.allowed"],
+        ["download.none_open", "fetch.could_not_check"]
+    ]
+
+    func testExamplesCoverEveryVerdict() throws {
+        var kinds = Set<Verdict>()
+        for (index, facts) in groups.enumerated() {
+            let wall = try example(index, facts)
+            for tile in wall.tiles { kinds.formUnion(wall.stamps(for: tile)) }
+        }
+        XCTAssertEqual(kinds, Set(Verdict.allCases))
+    }
+
     @MainActor
     func testPhoneScreens() async throws {
         guard let raw = ProcessInfo.processInfo.environment["UNCHEESE_SNAPSHOT_DIR"],
@@ -15,15 +30,8 @@ final class SnapshotTests: XCTestCase {
         })
         try await folder.save("loader", PostmarkLoader(ready: {}, skip: {}))
         try await folder.save("draw", DrawView { _ in })
-        var kinds = Set<Verdict>()
-        let groups = [
-            ["download.cut", "fetch.denied", "regrant.refused"],
-            ["download.not_cut", "fetch.not_denied", "regrant.allowed"],
-            ["download.none_open", "fetch.could_not_check"]
-        ]
         for (index, facts) in groups.enumerated() {
             let wall = try example(index, facts)
-            for tile in wall.tiles { kinds.formUnion(wall.stamps(for: tile)) }
             try await folder.save("wall-\(index)", wallScreen(wall, asking: false))
             if index == 0 {
                 var before = WallState()
@@ -31,7 +39,6 @@ final class SnapshotTests: XCTestCase {
                 try await folder.save("hold-confirm", wallScreen(before, asking: true))
             }
         }
-        XCTAssertEqual(kinds, Set(Verdict.allCases))
         var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         for name in ["receipt-pass", "receipt-warning"] {
             try await folder.save(name, ScrollView { ReceiptView(summary: ReceiptSummary(receipt), retry: {}).padding() })
@@ -53,7 +60,7 @@ final class SnapshotTests: XCTestCase {
         try apply("takeback.committed", ["revision": 2])
         for fact in facts { try apply(fact, ["helper": "helper-1"]) }
         if index == 1 { try apply("card.rebuilt", ["card": "c2", "replaces": "c1"]) }
-        if index == 2 { try apply("card.not_rebuilt", ["card": "c1", "reason": "not_ready"]) }
+        if index == 2 { try apply("card.not_rebuilt", ["card": "c2", "replaces": "c1", "reason": "not_ready"]) }
         return wall
     }
 
