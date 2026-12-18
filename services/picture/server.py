@@ -1,4 +1,6 @@
-"""Picture origin. Set PICTURE_ADMIN_TOKEN and send it as a bearer credential."""
+"""Take-back refuses new picture requests and leaves admitted downloads running.
+An OpenShell policy push cuts an open transfer, which can finish without the push.
+"""
 
 import hmac
 import json
@@ -7,9 +9,9 @@ import os
 import re
 import time
 from dataclasses import asdict, dataclass
-from functools import partial
 from pathlib import Path
 from socketserver import ThreadingMixIn
+from tempfile import NamedTemporaryFile
 from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
@@ -50,29 +52,17 @@ class _Download:
         counts.requests += 1
         if not data:
             counts.completed += 1
-            counts.closed_first = "none"
 
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        if self.offset == len(self.data):
-            raise StopIteration
-        return self._deliver()
-
-    def _deliver(self, write=None):
+    def _deliver(self, write):
         if self.offset and self.origin.delay:
             time.sleep(self.origin.delay)
         chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
-        if write is not None:
-            write(chunk)
+        write(chunk)
         self.offset += len(chunk)
         with self.origin.lock:
             self.counts.bytes_sent += len(chunk)
             if self.offset == len(self.data):
                 self.counts.completed += 1
-                self.counts.closed_first = "none"
-        return chunk
 
     def write_to(self, write):
         # wsgiref can fail on the last write. Count only writes that returned.
@@ -89,7 +79,8 @@ class _Download:
     def close(self, reason="client"):
         if self.offset < len(self.data):
             with self.origin.lock:
-                self.counts.closed_first = reason
+                if self.counts.closed_first == "none":
+                    self.counts.closed_first = reason
         self.data = b""
         self.offset = 0
 
@@ -122,10 +113,18 @@ class Origin:
         path = self._path(asset_id)
         with self.lock:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            if path.with_suffix(".gone").exists():
+            marker = path.with_suffix(".gone")
+            if marker.exists() or path.exists():
                 raise FileExistsError("Use a new asset_id.")
-            with path.open("xb") as file:
-                file.write(data)
+            with NamedTemporaryFile(dir=self.directory, delete_on_close=False) as file:
+                if file.write(data) != len(data):
+                    raise OSError("Incomplete asset write.")
+                file.flush()
+                os.fsync(file.fileno())
+                file.close()
+                if marker.exists():
+                    raise FileExistsError("Use a new asset_id.")
+                os.link(file.name, path)
 
     def _admin(self, environ, start_response, asset_id, action):
         token = os.environ.get(self.token_env, "")
@@ -149,12 +148,18 @@ class Origin:
                 }
                 data = json.dumps(report).encode()
                 return _response(start_response, "200 OK", data, "application/json")
-            marker.touch()
+            with marker.open("ab") as file:
+                os.fsync(file.fileno())
             if action == "purge":
                 path.unlink(missing_ok=True)
+            directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         return _response(start_response, "200 OK")
 
-    def __call__(self, environ, start_response, *, write_through=False):
+    def __call__(self, environ, start_response):
         method = environ["REQUEST_METHOD"]
         path = environ["PATH_INFO"]
         if method == "GET" and path == "/health":
@@ -186,14 +191,11 @@ class Origin:
             helpers = self.counts.setdefault(asset_id, {})
             stream = _Download(self, data, helpers.setdefault(helper, _Counts()))
         write = start_response("200 OK", _headers(len(data), "application/octet-stream"))
-        if write_through:
-            stream.write_to(write)
-            return []
-        return stream
+        stream.write_to(write)
+        return []
 
     def serve(self, host, port):
-        handler = partial(self, write_through=True)
-        with make_server(host, port, handler, _ThreadedServer, _QuietHandler) as server:
+        with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:
             server.serve_forever()
 
 

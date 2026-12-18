@@ -3,7 +3,7 @@ import secrets
 import pytest
 
 from services.picture.server import PictureApp
-from tests.picture.wsgi import counters, request
+from tests.picture.wsgi import counters, paused_download, request
 
 
 def test_health_and_no_uploads(tmp_path):
@@ -90,9 +90,9 @@ def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
     monkeypatch.setattr("time.sleep", delays.append)
     app = PictureApp(tmp_path, chunk_size=2, delay=0.25)
     app.put("card", b"abcde")
-    stream = request(app, "/p/card", helper="elf")
+    stream = paused_download(app, "/p/card", helper="elf")
     assert next(stream) == b"ab"
-    assert delays == []
+    assert delays == [0.25]
     report = counters(app, admin)
     assert report["chunk_size"] == 2 and report["delay"] == 0.25
     assert report["helpers"]["elf"]["bytes_sent"] == 2
@@ -112,12 +112,19 @@ def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
 def test_close_at_chunk_boundary(tmp_path, admin, chunks):
     app = PictureApp(tmp_path, chunk_size=2)
     app.put("card", b"abcd")
-    stream = request(app, "/p/card", helper="elf")
-    for _ in range(chunks):
-        next(stream)
-    stream.close()
-    stream.close()
-    assert list(stream) == []
+    written = []
+
+    def write(chunk):
+        if len(written) == chunks:
+            raise BrokenPipeError
+        written.append(chunk)
+
+    if chunks < 2:
+        with pytest.raises(BrokenPipeError):
+            request(app, "/p/card", helper="elf", write=write)
+    else:
+        request(app, "/p/card", helper="elf", write=write)
+    assert written == [b"ab", b"cd"][:chunks]
     assert counters(app, admin)["helpers"]["elf"] == {
         "requests": 1,
         "bytes_sent": chunks * 2,
@@ -162,7 +169,7 @@ def test_failed_final_write_does_not_count(tmp_path, admin):
 
     env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
     with pytest.raises(BrokenPipeError):
-        app(env, lambda status, headers: write, write_through=True)
+        app(env, lambda status, headers: write)
     assert written == [b"ab"]
     assert counters(app, admin)["helpers"]["elf"] == {
         "requests": 1,
@@ -181,9 +188,7 @@ def test_invalid_pace(tmp_path, options):
 def test_empty_body_completes_once(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put("card", b"")
-    stream = request(app, "/p/card", helper="elf")
-    assert list(stream) == []
-    stream.close()
+    assert request(app, "/p/card", helper="elf") == []
     assert counters(app, admin)["helpers"]["elf"] == {
         "requests": 1,
         "bytes_sent": 0,
@@ -208,5 +213,56 @@ def test_local_write_error_is_not_a_client_cut(tmp_path, admin):
 
     env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
     with pytest.raises(RuntimeError, match="local writer failed"):
-        app(env, lambda status, headers: fail, write_through=True)
+        app(env, lambda status, headers: fail)
     assert counters(app, admin)["helpers"]["elf"]["closed_first"] == "server"
+
+
+def test_only_count_returned_writes(tmp_path, admin):
+    app = PictureApp(tmp_path, chunk_size=2)
+    app.put("card", b"abc")
+    written = []
+
+    def write(chunk):
+        row = counters(app, admin)["helpers"]["elf"]
+        assert row["bytes_sent"] == len(b"".join(written))
+        assert row["completed"] == 0
+        written.append(chunk)
+
+    env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/p/card", "HTTP_X_HELPER_ID": "elf"}
+    body = app(env, lambda status, headers: write)
+    assert written == [b"ab", b"c"]
+    assert list(body) == []
+    assert counters(app, admin)["helpers"]["elf"]["completed"] == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "reason"),
+    [
+        (BrokenPipeError, None, "client"),
+        (BrokenPipeError, RuntimeError, "client"),
+        (RuntimeError, BrokenPipeError, "server"),
+    ],
+)
+def test_first_close_survives_retry(tmp_path, admin, first, later, reason):
+    app = PictureApp(tmp_path, chunk_size=2)
+    app.put("card", b"abc")
+
+    def attempt(error):
+        def write(chunk):
+            if chunk == b"c":
+                raise error
+
+        with pytest.raises(error):
+            request(app, "/p/card", helper="elf", write=write)
+
+    attempt(first)
+    if later is None:
+        assert b"".join(request(app, "/p/card", helper="elf")) == b"abc"
+    else:
+        attempt(later)
+    assert counters(app, admin)["helpers"]["elf"] == {
+        "requests": 2,
+        "bytes_sent": 5 if later is None else 4,
+        "completed": int(later is None),
+        "closed_first": reason,
+    }

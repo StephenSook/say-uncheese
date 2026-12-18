@@ -4,7 +4,7 @@ import pytest
 
 from services.background.server import BackgroundApp
 from services.picture.server import PictureApp
-from tests.picture.wsgi import counters, request
+from tests.picture.wsgi import counters, paused_download, request
 
 
 def test_background_survives_picture_takeback(tmp_path, monkeypatch):
@@ -14,7 +14,7 @@ def test_background_survives_picture_takeback(tmp_path, monkeypatch):
     background = BackgroundApp(tmp_path)
     picture.put("snow.png", b"portrait")
     background.put("snow.png", b"snow")
-    stream = request(picture, "/p/snow.png", helper="elf")
+    stream = paused_download(picture, "/p/snow.png", helper="elf")
     assert next(stream) == b"po"
     request(picture, "/admin/snow.png/takeback", method="POST", auth=admin)
     request(picture, "/p/snow.png", 410, helper="elf")
@@ -36,9 +36,14 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
     for credential in (None, other):
         request(app, "/admin/card/counters", 401, auth=credential)
         request(app, "/admin/card/purge", 401, method="POST", auth=credential)
-    body = request(app, "/b/card", helper="elf")
-    assert next(body) == b"sn"
-    body.close()
+
+    def write(chunk):
+        if chunk == b"ow":
+            raise BrokenPipeError
+        assert chunk == b"sn"
+
+    with pytest.raises(BrokenPipeError):
+        request(app, "/b/card", helper="elf", write=write)
     report = counters(app, admin)
     assert report["helpers"]["elf"] == {
         "requests": 1,
