@@ -9,7 +9,8 @@ const names = {
   "card.fetching": true, "card.made": true, "card.released": true,
   "takeback.committed": true, "policy.loaded": true, "download.cut": true,
   "fetch.denied": true, "regrant.refused": true, "card.rebuilt": true,
-  "card.not_rebuilt": true, "receipt.ready": true,
+  "card.not_rebuilt": true, "receipt.ready": true, "download.none_open": true,
+  "card.none_unsent": true,
 } satisfies Record<WireEvent["name"], true>;
 
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i;

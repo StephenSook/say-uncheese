@@ -19,7 +19,8 @@ export interface paths {
          */
         post: operations["create"];
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["createPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -36,7 +37,8 @@ export interface paths {
         /** Store the original drawing */
         post: operations["picture"];
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["picturePreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -53,7 +55,8 @@ export interface paths {
         /** Grant access to the picture */
         post: operations["grant"];
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["grantPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -70,7 +73,8 @@ export interface paths {
         /** Take the picture back */
         post: operations["take_back"];
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["take_backPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -87,7 +91,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["eventsPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -104,7 +109,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["cardPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -121,7 +127,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["receiptPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -138,7 +145,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["healthPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -155,7 +163,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["statusPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -172,7 +181,8 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
+        /** Answer a CORS preflight */
+        options: operations["numbersPreflight"];
         head?: never;
         patch?: never;
         trace?: never;
@@ -186,7 +196,7 @@ export interface components {
             token: string;
         };
         Create: {
-            /** @description Use up to 80 printable characters, with 1 to 40 after trimming spaces. The receipt keeps the original spaces. */
+            /** @description Use up to 80 printable characters, with 1 to 40 after trimming spaces. The server also rejects any non-printable character the pattern misses. The receipt keeps the original spaces. */
             sender_name?: string;
         };
         Picture: {
@@ -203,7 +213,7 @@ export interface components {
         Event: {
             seq: number;
             /** @enum {string} */
-            name: "card.fetching" | "card.made" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "fetch.denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.refused" | "takeback.committed" | "workshop.ready";
+            name: "card.fetching" | "card.made" | "card.none_unsent" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "download.none_open" | "fetch.denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.refused" | "takeback.committed" | "workshop.ready";
             /**
              * Format: date-time
              * @description UTC event time.
@@ -341,6 +351,21 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description Allow the configured page origin to call this path. */
+        Preflight: {
+            headers: {
+                /** @description The configured page origin. */
+                "Access-Control-Allow-Origin"?: string;
+                "Access-Control-Allow-Methods"?: string;
+                "Access-Control-Allow-Headers"?: "Authorization, Content-Type";
+                "Access-Control-Max-Age"?: "600";
+                Vary?: "Origin";
+                "Cache-Control": components["headers"]["Private"];
+                "X-Content-Type-Options": components["headers"]["NoSniff"];
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
     };
     parameters: never;
     requestBodies: never;
@@ -388,6 +413,19 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    createPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     picture: {
         parameters: {
             query?: never;
@@ -426,6 +464,21 @@ export interface operations {
             415: components["responses"]["Error415"];
             500: components["responses"]["Error500"];
             503: components["responses"]["Error503"];
+        };
+    };
+    picturePreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
         };
     };
     grant: {
@@ -468,6 +521,21 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    grantPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     take_back: {
         parameters: {
             query?: never;
@@ -508,6 +576,21 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    take_backPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     events: {
         parameters: {
             query?: {
@@ -532,7 +615,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/x-ndjson": components["schemas"]["Event"][];
+                    "application/x-ndjson": string;
                 };
             };
             400: components["responses"]["Error400"];
@@ -543,6 +626,21 @@ export interface operations {
             409: components["responses"]["Error409"];
             500: components["responses"]["Error500"];
             503: components["responses"]["Error503"];
+        };
+    };
+    eventsPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
         };
     };
     card: {
@@ -577,6 +675,22 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    cardPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                card: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     receipt: {
         parameters: {
             query?: never;
@@ -608,6 +722,21 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    receiptPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -632,6 +761,19 @@ export interface operations {
             405: components["responses"]["Error405"];
             500: components["responses"]["Error500"];
             503: components["responses"]["Error503"];
+        };
+    };
+    healthPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
         };
     };
     status: {
@@ -661,6 +803,19 @@ export interface operations {
             503: components["responses"]["Error503"];
         };
     };
+    statusPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
     numbers: {
         parameters: {
             query?: never;
@@ -686,6 +841,19 @@ export interface operations {
             409: components["responses"]["Error409"];
             500: components["responses"]["Error500"];
             503: components["responses"]["Error503"];
+        };
+    };
+    numbersPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
         };
     };
 }
