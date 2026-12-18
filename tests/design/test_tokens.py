@@ -191,6 +191,7 @@ def test_css_covers_every_duration_in_both_modes():
         assert actual == sorted((key, str(time[field])) for key, time in times.items())
 
 
-def test_ci_snippet_runs_the_check():
-    snippet = (ROOT / "ci-snippets/FE01.yml").read_text()
-    assert yaml.safe_load(snippet)[0]["run"] == "python -I scripts/gen_tokens.py --check"
+def test_ci_runs_the_check():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    runs = [step.get("run") for step in workflow["jobs"]["python"]["steps"]]
+    assert "python -I scripts/gen_tokens.py --check" in runs
