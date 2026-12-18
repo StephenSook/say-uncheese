@@ -1106,6 +1106,27 @@ def test_policy_conflict_without_call(attempt):
     assert gap["gap"] == "conflicting_path" and gap["source"] == "sandbox-logs.txt:3"
 
 
+@pytest.mark.parametrize(
+    ("name", "extra"),
+    [
+        ("endpoints", "other.example.test:443 protocol=rest"),
+        ("binaries", "/tmp/other"),
+        ("binaries", WORKER),
+    ],
+)
+def test_repeated_draft_group(attempt, name, extra):
+    log = attempt / "sandbox-logs.txt"
+    lines = log.read_text().splitlines()
+    lines[2] += f" {name}=[{extra}]"
+    log.write_text("\n".join(lines))
+    records = collect(attempt)
+    approved = layer(records, "openshell_policy")[1]
+    assert not approved["joined"]
+    (gap,) = gaps(records, log.name)
+    assert gap["source"] == approved["source"] == "sandbox-logs.txt:3"
+    assert gap["gap"] == approved["unjoined_reason"] == "conflicting_" + name
+
+
 def test_multiple_draft_targets(attempt):
     log = attempt / "sandbox-logs.txt"
     lines = log.read_text().splitlines()

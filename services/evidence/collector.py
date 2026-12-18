@@ -421,6 +421,9 @@ def _policy(row, chunk, *, sandbox_log=False, info=True):
         if sandbox_log and action == "PROPOSED":
             row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
     elif draft:
+        for name in ("endpoints", "binaries"):
+            if text.count(f"{name}=[") > 1:
+                return [row, _problem(row, "conflicting_" + name)]
         allows = re.findall(r"allow=\[(\S+) ([^\s\]]+)\]", text)
         for method, path in allows:
             for name, value in (("method", method), ("path", path)):
