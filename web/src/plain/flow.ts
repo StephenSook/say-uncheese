@@ -72,9 +72,9 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     const rebuilt = name === "card.rebuilt";
     if (rebuilt && current) return next;
     next.tiles = state.tiles.map(tile => {
-      if (tile.id !== (rebuilt ? replaces : card)) return tile;
+      if (tile.id !== (replaces ?? card)) return tile;
       const stamps = tile.stamps.filter(s => s !== "Has your photo" && s !== "Not rebuilt yet");
-      return { ...tile, id: card, picture: !rebuilt && tile.picture,
+      return { ...tile, id: rebuilt ? card : tile.id, picture: !rebuilt && tile.picture,
         stamps: [...stamps, rebuilt ? "Rebuilt" : "Not rebuilt yet"] };
     });
     return next;

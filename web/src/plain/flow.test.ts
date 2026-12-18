@@ -69,13 +69,16 @@ test.each([
   }
 });
 
-test("replace only the named tile and retain its helper actions", () => {
+test.each([
+  { card: "c9", replaces: "c2", reason: "failed" },
+  { card: "c2", reason: "failed" },
+])("keep a failed rebuild on its original tile for %j", failure => {
   let state = send(cards, "card.made", { card: "c1", helper });
   state = send(state, "card.made", { card: "c2", helper: "helper-2" });
   state = send(state, "download.cut", { helper });
   state = send(state, "regrant.refused", { helper });
   state = send(state, "card.rebuilt", { card: "c3", replaces: "c1" });
-  state = send(state, "card.not_rebuilt", { card: "c2", reason: "failed" });
+  state = send(state, "card.not_rebuilt", failure);
   expect(state.tiles.map(t => [t.id, t.stamps])).toEqual([
     ["c3", ["Stopped by OpenShell", "Refused", "Rebuilt"]], ["c2", ["Not rebuilt yet"]],
   ]);
