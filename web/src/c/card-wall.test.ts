@@ -134,3 +134,17 @@ test("a failed rebuild without replaces still marks the card it names", () => {
   const state = wallState([first, made, back, event("card.not_rebuilt", { card: "c1", reason: "failed" }, 7)]);
   expect(state.tiles[0]).toMatchObject({ id: "c1", state: "not_rebuilt" });
 });
+
+test("a late release applied live after the rebuild still leaves the card Sent", () => {
+  const s = setup(true);
+  [first, made, back, rebuilt].forEach(s.apply);
+  expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
+  s.apply(event("card.released", { card: "c1" }, 5));
+  const tile = s.root.querySelector("li[data-state]") as HTMLElement;
+  expect(tile.dataset.state).toBe("sent");
+  expect(tile.textContent).toContain("Sent");
+  expect(s.root.querySelector("[data-stamp=rebuilt]")).toBeNull();
+  s.apply(event("card.released", { card: "c1" }, 5));
+  expect(s.root.querySelectorAll("li[data-state]")).toHaveLength(1);
+  s.destroy();
+});

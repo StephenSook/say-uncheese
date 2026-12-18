@@ -163,12 +163,15 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
   const views = new Map<string, ReturnType<typeof makeTile>>();
   const sweeper = createSweeper(id => views.get(id));
   const history: WallEvent[] = [];
+  const seen = new Set<number>();
   const announced = new Set<string>();
   const empty = new Set<string>();
   let destroyed = false;
 
   function apply(event: WallEvent) {
-    if (destroyed || !Number.isSafeInteger(event.seq) || event.seq <= (history.at(-1)?.seq ?? 0)) return;
+    // Keep every new sequence number, even a late one: wallState replays the history in order.
+    if (destroyed || !Number.isSafeInteger(event.seq) || event.seq < 1 || seen.has(event.seq)) return;
+    seen.add(event.seq);
     history.push(event);
     const { tiles, noneUnsent } = wallState(history);
     for (const tile of tiles) {
@@ -210,6 +213,7 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
       for (const view of views.values()) view.destroy();
       views.clear();
       history.length = 0;
+      seen.clear();
       list.remove();
       live.remove();
     },
