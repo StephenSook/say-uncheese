@@ -574,6 +574,8 @@ def _structured(source, obj):
             obj.get("message"),
             request_id=meta.get("correlation_uid"),
             status=obj["status"],
+            status_detail=obj.get("status_detail"),
+            operation=obj.get("api", {}).get("operation"),
         )
     fields = {"uid": meta.get("uid")}
     if kind == "Device Config State Change":
@@ -625,7 +627,19 @@ def _sandbox(source, line):
         # Anchor the process at the first token. Never search a suffix for a PID.
         process, arrow, target = rest.partition(" -> ")
         match = re.fullmatch(r"([^\s()]++)\(([0-9]++)\)", process)
-        if not match or not arrow or " -> " in target:
+        # A stale tunnel closes without naming a process.
+        if (
+            not arrow
+            and decision == "deny"
+            and re.fullmatch(
+                r"[\w.-]+:[0-9]+ \[policy:[^\]]+\] \[reason:L7 tunnel closed "
+                r"before inspection because policy changed: policy generation is stale "
+                r"\[captured_generation:[0-9]+ current_generation:[0-9]+\]\]",
+                rest,
+            )
+        ):
+            target = rest
+        elif not match or not arrow or " -> " in target:
             raise _Invalid("invalid_network")
         try:
             endpoint = urlsplit("//" + target.partition(" ")[0])
@@ -640,8 +654,8 @@ def _sandbox(source, line):
                 text,
                 host=endpoint.hostname,
                 port=endpoint.port,
-                process=match[1],
-                pid=int(match[2]),
+                process=match[1] if match else "",
+                pid=int(match[2]) if match else None,
             )
         except ValueError as exc:
             raise _Invalid("invalid_network") from exc
@@ -789,7 +803,8 @@ def _annotation(source, line):
 
 def _decision(source, obj):
     row = _guard(source, obj, _ms(obj["time"]))
-    row.update(_pick(obj, "time binding_id method phase decision matched_rule_id ledger_revision"))
+    fields = "time binding_id method phase decision matched_rule_id ledger_revision sandbox"
+    row.update(_pick(obj, fields))
     if row["event"] == "deny":
         row["refused_by"] = "guard"
     return row
@@ -997,7 +1012,7 @@ def _snapshot(source, obj):
         }
         return _record("origin", "snapshot", source, counters=counters)
     if source == "summary.json":
-        event, keys = "ledger", "job_id ledger_version ledger_digest_matches card_sha256"
+        event, keys = "ledger", "job_id ledger_version ledger_digest_matches card_sha256 sandbox"
     elif source == "log-settle.json":
         event, keys = "log_settle", "waited reads allow_lines"
     else:

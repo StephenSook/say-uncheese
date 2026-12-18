@@ -1526,3 +1526,44 @@ def test_mirror_outside_call_counts_gap(attempt):
     (http,) = layer(records, "openshell_http")
     assert not http["joined"]
     assert any(r.get("gap") == "mirror_outside_window" for r in records)
+
+
+def test_tunnel_closure_without_process(attempt):
+    text = (FIXTURES / "takeback.txt").read_text()
+    (attempt / "sandbox-logs.txt").write_text(text)
+    (attempt / "ocsf-events.json").write_text("[]")
+    records = collect(attempt)
+    (load,) = layer(records, "openshell_policy")
+    (deny,) = layer(records, "openshell_network")
+    assert deny["event"] == "deny" and deny["refused_by"] == "openshell_network"
+    assert deny["host"] == "pictures.example.test" and deny["port"] == 443
+    assert deny["message"] == text.split("[MED] ")[1].strip()
+    assert deny["time_ms"] > load["time_ms"]
+    assert not deny["joined"] and not deny.get("process") and not deny.get("pid")
+
+
+@pytest.mark.parametrize(
+    "change", [("DENIED", "ALLOWED"), (":443", ":99999"), ("DENIED", "DENIED x")]
+)
+def test_invalid_tunnel_closure_is_a_gap(attempt, change):
+    line = (FIXTURES / "takeback.txt").read_text().splitlines()[1]
+    (attempt / "sandbox-logs.txt").write_text(line.replace(*change))
+    (attempt / "ocsf-events.json").write_text("[]")
+    records = collect(attempt)
+    assert not layer(records, "openshell_network")
+    assert [r["gap"] for r in gaps(records, "sandbox-logs.txt")] == ["invalid_network"]
+
+
+def test_preserve_regrant_scope_and_gateway_outcome(attempt):
+    gateway = attempt / "gateway"
+    decisions = gateway / "decisions.jsonl"
+    write_rows(decisions, [rows(decisions)[0] | {"sandbox": "box-a"}])
+    summary = attempt / "summary.json"
+    summary.write_text(json.dumps(json.loads(summary.read_text()) | {"sandbox": "box-b"}))
+    records = collect(attempt, gateway)
+    (guard,) = layer(records, "guard")
+    (request,) = layer(records, "gateway")
+    assert guard["sandbox"] == "box-a"
+    assert next(r for r in records if r["event"] == "ledger")["sandbox"] == "box-b"
+    assert request["operation"] == guard["method"]
+    assert request["status_detail"] == "rejected:permission_denied"
