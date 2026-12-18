@@ -56,6 +56,11 @@ plant "non-GET method" "method: GET" "method: POST" "method must be GET"
 plant "root process" 'run_as_user: "1000"' 'run_as_user: "0"' "run as a non-root id"
 plant "L4 rule" "protocol: rest" "protocol: tcp" "protocol must be rest"
 
+plant_in reference.yaml "rule not a mapping" "          - allow:${nl}              method: GET${nl}              path: /health${nl}" \
+  "          - [GET, /health]${nl}" "each rule must be"
+plant_in reference.yaml "binary not a mapping" "      - path: /usr/bin/python3.12" "      - /usr/bin/python3.12" \
+  "each binary must be"
+
 # The card intake is the one leg allowed a POST and a wildcard path, and only exactly as written.
 worker="/usr/local/libexec/say-uncheese/card-worker"
 extra="          - allow:${nl}              method: DELETE${nl}              path: /intake/*${nl}"
@@ -67,6 +72,18 @@ plant_in helper.base.yaml "intake rules on another host" "host: host.openshell.i
   "host: other.internal" "method must be GET"
 plant_in helper.base.yaml "intake rules on another port" "port: 8091" "port: 8092" \
   "method must be GET"
+# Odd shapes are refused by message, never by a crash.
+plant_in helper.base.yaml "intake rule not a mapping" "          - allow:${nl}              method: GET${nl}              path: /intake/*/plan${nl}" \
+  "          - [GET, /intake/*/plan]${nl}" "intake rules must be exactly"
+plant_in helper.base.yaml "intake method not text" "              method: GET${nl}              path: /intake/*/plan" \
+  "              method: 7${nl}              path: /intake/*/plan" "intake rules must be exactly"
+plant_in helper.base.yaml "intake rule extra key" "          - allow:${nl}              method: POST" \
+  "          - deny: {}${nl}            allow:${nl}              method: POST" "intake rules must be exactly"
+plant_in helper.base.yaml "intake binary extra key" "      - path: $worker" \
+  "      - path: $worker${nl}        sha256: abc" "intake binaries must be exactly"
+plant_in helper.base.yaml "intake duplicate rule" "    binaries:${nl}      - path: $worker" \
+  "          - allow:${nl}              method: POST${nl}              path: /intake/*${nl}    binaries:${nl}      - path: $worker" \
+  "intake rules must be exactly"
 plant_in boundary/no-photo.yaml "boundary intake extra rule" "    binaries:${nl}      - path: $worker" \
   "${extra}    binaries:${nl}      - path: $worker" "intake rules must be exactly"
 

@@ -35,6 +35,38 @@ INTAKE_RULES = {("GET", "/intake/*/plan"), ("POST", "/intake/*")}
 INTAKE_BINARIES = ["/usr/local/libexec/say-uncheese/card-worker"]
 
 
+def intake_pairs(rules) -> set | None:
+    """The intake's (method, path) pairs, or None for any shape other than exact allows."""
+    if not isinstance(rules, list):
+        return None
+    pairs = set()
+    for r in rules:
+        if not isinstance(r, dict) or set(r) != {"allow"}:
+            return None
+        allow = r["allow"]
+        if not isinstance(allow, dict) or set(allow) != {"method", "path"}:
+            return None
+        if not all(isinstance(allow[k], str) for k in ("method", "path")):
+            return None
+        pair = (allow["method"], allow["path"])
+        if pair in pairs:
+            return None
+        pairs.add(pair)
+    return pairs
+
+
+def intake_binaries(binaries) -> list | None:
+    """The intake's binary paths, or None for any shape other than `- path: <text>`."""
+    if not isinstance(binaries, list):
+        return None
+    paths = []
+    for b in binaries:
+        if not isinstance(b, dict) or set(b) != {"path"} or not isinstance(b["path"], str):
+            return None
+        paths.append(b["path"])
+    return paths
+
+
 def walk(node, path=""):
     """Yield (dotted_path, key, value) for every mapping entry and list item."""
     if isinstance(node, dict):
@@ -98,22 +130,21 @@ def lint(path: Path, root: Path) -> list[str]:
             if not rules:
                 errors.append(f"{rel}: {at}: no rules; list each allowed method and path")
             if (host, ep.get("port")) == INTAKE and not ep.get("ports"):
-                found = [((r or {}).get("allow") or {}) for r in rules]
-                pairs = [(a.get("method"), a.get("path")) for a in found]
-                if sorted(pairs) != sorted(INTAKE_RULES) or any(
-                    set(a) - {"method", "path"} for a in found
-                ):
+                if intake_pairs(rules) != INTAKE_RULES:
                     errors.append(
                         f"{rel}: {at}: intake rules must be exactly {sorted(INTAKE_RULES)}"
                     )
-                bins = [str((b or {}).get("path", "")) for b in (rule or {}).get("binaries") or []]
-                if bins != INTAKE_BINARIES:
+                if intake_binaries((rule or {}).get("binaries")) != INTAKE_BINARIES:
                     errors.append(
                         f"{rel}: {where}: intake binaries must be exactly {INTAKE_BINARIES}"
                     )
                 continue
             for j, r in enumerate(rules):
-                allow = (r or {}).get("allow") or {}
+                if intake_pairs([r]) is None:
+                    msg = "each rule must be `- allow:` with exactly method and path as text"
+                    errors.append(f"{rel}: {at}.rules[{j}]: {msg}")
+                    continue
+                allow = r["allow"]
                 if allow.get("method") != "GET":
                     errors.append(f"{rel}: {at}.rules[{j}]: method must be GET")
                 p = str(allow.get("path", ""))
@@ -126,7 +157,10 @@ def lint(path: Path, root: Path) -> list[str]:
         if not binaries:
             errors.append(f"{rel}: {where}: no binaries; name the one program allowed")
         for b in binaries:
-            bp = str((b or {}).get("path", ""))
+            if intake_binaries([b]) is None:
+                errors.append(f"{rel}: {where}: each binary must be `- path: <absolute path>`")
+                continue
+            bp = b["path"]
             if not bp.startswith("/") or WILDCARD.search(bp):
                 errors.append(f"{rel}: {where}: binary {bp!r} must be one absolute path")
     return errors
