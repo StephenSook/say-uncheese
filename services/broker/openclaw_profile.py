@@ -42,6 +42,7 @@ EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
+OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
 TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
 TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
@@ -174,6 +175,11 @@ def check(cfg: dict) -> None:
     # allowlist turns every bundled skill off; workspace skills are unaffected.
     if (cfg.get("skills") or {}).get("allowBundled") != []:
         raise ProfileError("bundled skills must be off: set skills.allowBundled to []")
+    # Plugin skills load with their plugin, so plugins whose tools are denied stay off.
+    entries = cfg["plugins"]["entries"]
+    for plugin in OFF_PLUGINS:
+        if entries.get(plugin) != {"enabled": False}:
+            raise ProfileError(f"plugin {plugin} must be off (its skills reach the prompt)")
 
 
 @dataclass

@@ -30,6 +30,9 @@ def test_rendered_profile_passes_the_isolation_check():
     assert "${" not in json.dumps(cfg)
     # Only our two workspace skills reach the prompt (measured: 30 bundled skills drowned them).
     assert cfg["skills"]["allowBundled"] == []
+    # Plugin skills load with their plugin (measured: browser-automation and canvas stayed).
+    for plugin in ("browser", "canvas", "github"):
+        assert cfg["plugins"]["entries"][plugin] == {"enabled": False}
 
 
 def test_value_cannot_inject_configuration():
@@ -72,6 +75,9 @@ def test_unknown_and_empty_values_refused():
         (lambda c: c.pop("skills"), "bundled skills"),
         (lambda c: c["skills"].pop("allowBundled"), "bundled skills"),
         (lambda c: c["skills"].update(allowBundled=["github"]), "bundled skills"),
+        (lambda c: c["plugins"]["entries"]["browser"].update(enabled=True), "plugin browser"),
+        (lambda c: c["plugins"]["entries"].pop("canvas"), "plugin canvas"),
+        (lambda c: c["plugins"]["entries"].pop("github"), "plugin github"),
     ],
 )  # fmt: skip
 def test_check_refuses_each_weakening(mutate, message):
