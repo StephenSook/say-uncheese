@@ -1,0 +1,1 @@
+{"time": "2026-12-18T15:16:27.035740+00:00", "decision_id": "e0283b51736b1797f7bd3fb374b7adb0", "binding_id": "validate-UpdateConfig", "method": "UpdateConfig", "phase": "validate", "decision": "deny", "matched_rule_id": "w-1", "ledger_revision": 2}
