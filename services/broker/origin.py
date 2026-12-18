@@ -126,8 +126,8 @@ class OriginAdmin:
         body = self._call("GET", asset_id, "counters", timeout)
         try:
             data = json.loads(body)
-        except ValueError:  # also UnicodeDecodeError
-            raise OriginError("counters: not JSON") from None
+        except ValueError as error:
+            raise OriginError(f"counters: bad response ({type(error).__name__})") from None
         if not isinstance(data, dict):
             raise OriginError("counters: not a JSON object")
         return data

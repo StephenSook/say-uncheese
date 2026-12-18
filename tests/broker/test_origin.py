@@ -1,9 +1,11 @@
-"""The picture origin's admin API over real loopback HTTP (services/broker/origin.py)."""
+"""The picture origin's admin API over HTTP on connected socket pairs."""
 
-import threading
+import socket
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+from socketserver import ThreadingMixIn
+from unittest.mock import patch
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 import pytest
 
@@ -19,20 +21,29 @@ class _Quiet(WSGIRequestHandler):
         pass
 
 
-class _Threaded(WSGIServer):
+class _Threaded(ThreadingMixIn, WSGIServer):
     daemon_threads = True
 
 
 @contextmanager
-def serving(app):
-    server = make_server("127.0.0.1", 0, app, _Threaded, _Quiet)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
+def serving(handler, app=None):
+    """Run the HTTP handlers without opening a listening port."""
+    address = ("127.0.0.1", 8090)
+    cls = ThreadingHTTPServer if app is None else _Threaded
+    with cls(address, handler, bind_and_activate=False) as server:
+        server.server_name, server.server_port = address
+        if app is not None:
+            server.setup_environ()
+            server.set_app(app)
+
+        def connect(connection):
+            assert (connection.host, connection.port) == address
+            connection.sock, peer = socket.socketpair()
+            connection.sock.settimeout(connection.timeout)
+            server.process_request(peer, address)
+
+        with patch("http.client.HTTPConnection.connect", connect):
+            yield "http://127.0.0.1:8090"
 
 
 @pytest.fixture
@@ -40,7 +51,7 @@ def origin(tmp_path, monkeypatch):
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
     app = PictureApp(tmp_path)
     app.put(ASSET, b"picture bytes")
-    with serving(app) as url:
+    with serving(_Quiet, app) as url:
         yield app, url
 
 
@@ -153,32 +164,20 @@ class _Redirect(BaseHTTPRequestHandler):
 
 def test_redirect_is_never_followed():
     _Redirect.seen.clear()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        admin = OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN)
+    with serving(_Redirect) as url:
+        admin = OriginAdmin(url, TOKEN)
         with pytest.raises(OriginError, match="takeback: HTTP 307"):
             admin.takeback(ASSET)
-    finally:
-        server.shutdown()
-        server.server_close()
     assert _Redirect.seen == [f"Bearer {TOKEN}"]
 
 
 def test_get_redirect_is_never_followed():
     # urllib follows a 302 on GET by default; the second request would carry the token.
     _Redirect.seen.clear()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Redirect)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        admin = OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN)
+    with serving(_Redirect) as url:
+        admin = OriginAdmin(url, TOKEN)
         with pytest.raises(OriginError, match="counters: HTTP 302"):
             admin.counters(ASSET)
-    finally:
-        server.shutdown()
-        server.server_close()
     assert _Redirect.seen == [f"Bearer {TOKEN}"]
 
 
@@ -199,7 +198,10 @@ def test_proxy_settings_are_ignored(origin, monkeypatch):
 
 
 def test_unreachable_origin_is_an_error():
-    with pytest.raises(OriginError, match="takeback: unreachable"):
+    with (
+        patch("socket.create_connection", side_effect=ConnectionRefusedError),
+        pytest.raises(OriginError, match="takeback: unreachable"),
+    ):
         OriginAdmin("http://127.0.0.1:9", TOKEN, timeout=2).takeback(ASSET)
 
 
@@ -232,14 +234,8 @@ class _Raw(BaseHTTPRequestHandler):
 @contextmanager
 def raw_reply(reply: bytes):
     handler = type("_Reply", (_Raw,), {"reply": reply})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield OriginAdmin(f"http://127.0.0.1:{server.server_port}", TOKEN, timeout=5)
-    finally:
-        server.shutdown()
-        server.server_close()
+    with serving(handler) as url:
+        yield OriginAdmin(url, TOKEN, timeout=5)
 
 
 def ok(body: bytes) -> bytes:
@@ -253,10 +249,24 @@ def test_a_garbled_reply_is_an_origin_error_without_its_content():
     assert "garbage-from-peer" not in str(caught.value)
 
 
-def test_counters_that_are_not_json_are_an_origin_error():
-    with raw_reply(ok(b"\xff not json")) as admin:
-        with pytest.raises(OriginError, match="counters: not JSON"):
+@pytest.mark.parametrize(
+    ("body", "error"), [(b"\xff", "UnicodeDecodeError"), (b"not json", "JSONDecodeError")]
+)
+def test_counters_that_are_not_json_are_an_origin_error(body, error):
+    with raw_reply(ok(body)) as admin:
+        with pytest.raises(OriginError) as caught:
             admin.counters(ASSET)
+    assert str(caught.value) == f"counters: bad response ({error})"
+
+
+def test_one_card_reader_uses_admin_errors(monkeypatch):
+    from tests.live.test_one_card import counters
+
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", TOKEN)
+    with raw_reply(ok(b"not json")) as admin:
+        read = counters({"admin": admin.base_url})
+        with pytest.raises(OriginError, match="JSONDecodeError"):
+            read(ASSET)
 
 
 def test_an_oversize_reply_is_an_origin_error():
