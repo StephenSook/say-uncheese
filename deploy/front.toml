@@ -1,0 +1,8 @@
+api_origin = "https://api.34-139-149-224.sslip.io"
+embed_parents = ["https://dev.to"]
+vercel_project = "say-uncheese-web"
+vercel_team = "ssookra-7703s-projects"
+vercel_url = "https://say-uncheese-web.vercel.app"
+netlify_site = "say-uncheese"
+netlify_url = "https://say-uncheese.netlify.app"
+monthly_cap = 12
