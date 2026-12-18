@@ -4,8 +4,11 @@ import json
 import re
 import secrets
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
+from threading import Event
 
 import pytest
 
@@ -16,6 +19,8 @@ from services.broker.helpers import Decision
 from services.ledger import Ledger
 from services.picture.server import PictureApp
 from services.renderer_py.render import CARDS, TEMPLATES
+from services.workshop.config import Config
+from services.workshop.service import Workshops
 from tests.api.test_app import ORIGIN, call, workshop
 from tests.api.test_images import PNG
 from tests.workshop.doubles import RecordingEnvironment
@@ -43,9 +48,6 @@ def env():
 
 @pytest.fixture
 def service(tmp_path, env):
-    from services.workshop.config import Config
-    from services.workshop.service import Workshops
-
     config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", approval_timeout=3)
     instance = Workshops(config, env.factory)
     yield instance
@@ -75,9 +77,8 @@ def test_full_workshop(service, env, tmp_path):
     wid = base.split("/")[-1]
 
     def post(step, status=200, **fields):
-        return call(app, "POST", base + step, status, auth=auth, body=json.dumps(fields).encode())[
-            1
-        ]
+        body = json.dumps(fields).encode()
+        return call(app, "POST", base + step, status, auth=auth, body=body)[1]
 
     _, picture = call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
     origin = picture["asset_id"]
@@ -184,28 +185,18 @@ def test_expire_on_token_deadline(service, env):
 
 
 def test_timeout(tmp_path, env):
-    from services.workshop.config import Config
-    from services.workshop.service import Workshops
-
     config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", approval_timeout=0.02)
     with closing(Workshops(config, env.factory)) as service:
         start(service, "one")
         service.wait_for_jobs("one", 3)
         assert env.decisions == dict.fromkeys(HELPERS, Decision(False, "timeout:one"))
         with pytest.raises(UnknownRequest):
-            service.approve("one", "draft-helper-1")
+            service.approve("one", drafts(service.events("one"))[0])
         assert not service.numbers()["cards_made"]
         assert all(b"grant.loaded" not in line for line in service.events("one").stream(0, 0))
 
 
 def test_expiry_does_not_block_other_workshops(tmp_path, env):
-    from concurrent.futures import ThreadPoolExecutor
-    from dataclasses import replace
-    from threading import Event
-
-    from services.workshop.config import Config
-    from services.workshop.service import Workshops
-
     other = replace(env, calls=[], stopped=Event())
     began, finish = Event(), Event()
 
@@ -231,3 +222,109 @@ def test_expiry_does_not_block_other_workshops(tmp_path, env):
             finally:
                 finish.set()
             assert cleanup.result()["workshops_open"] == 1
+
+
+def test_foreign_draft_and_expiry_while_waiting(tmp_path, env):
+    other = replace(env, calls=[], decisions={}, stopped=Event())
+    factory = {"one": env.factory, "two": other.factory}
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        start(service, "one")
+        start(service, "two")
+        first = drafts(service.events("one"))
+        second = drafts(service.events("two"))
+        with pytest.raises(UnknownRequest):
+            service.approve("two", first[0])
+        assert set(first).isdisjoint(second)
+        assert env.path != other.path
+        for request in first:
+            service.approve("one", request)
+        service.wait_for_jobs("one", 3)
+        assert service.numbers()["cards_made"] == 6
+        with closing(Ledger(env.path)) as ledger:
+            [sent] = ledger.sent_versions(DIGEST)
+        with pytest.raises(UnknownCard):
+            service.card("two", f"c{sent}")
+        service.close()
+        assert service.numbers()["cards_made"] == 6
+    assert other.decisions == dict.fromkeys(HELPERS, Decision(False, "timeout:two"))
+    assert env.calls.count(("teardown",)) == other.calls.count(("teardown",)) == 1
+
+
+def test_broker_scope_and_incomplete_rebuild(service, env):
+    env.events.extend(
+        [
+            {"event": "download.cut", "helper": HELPERS[0], "workshop": "other"},
+            {"event": "download.cut", "helper": HELPERS[1], "unsupported": True},
+            {"event": "download.cut", "helper": HELPERS[2]},
+            {"event": "card.none_unsent", "helper": HELPERS[1]},
+        ]
+    )
+    env.status = "incomplete"
+    rebuild = env.rebuild
+
+    def mismatched(asset, revision):
+        results = rebuild(asset, revision)
+        results[0] = replace(results[0], card_bytes=b"different")
+        return results
+
+    env.rebuild = mismatched
+    start(service, "one")
+    for request in drafts(service.events("one")):
+        service.approve("one", request)
+    service.wait_for_jobs("one", 3)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["takeback"] == "incomplete"
+    assert service.numbers()["takebacks_completed"] == 0
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    [failed] = [e["data"] for e in events if e["name"] == "card.not_rebuilt"]
+    assert failed["reason"] == "unverified"
+    with pytest.raises(UnknownCard):
+        service.card("one", failed["card"])
+    assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
+    assert [e["data"] for e in events if e["name"] == "card.none_unsent"] == [
+        {"helper": HELPERS[1]}
+    ]
+
+
+def test_expire_without_more_requests(service, env):
+    app = ApiApp(service, Sessions(secrets.token_bytes(32), 0.1), ORIGIN)
+    workshop(app)
+    assert env.stopped.wait(2)
+    service.close()
+    assert env.calls.count(("teardown",)) == 1
+
+
+def test_teardown_failure_does_not_strand_other_rooms(tmp_path, env):
+    other = replace(env, calls=[], stopped=Event())
+    factory = {"one": env.factory, "two": other.factory}
+
+    def broken():
+        raise OSError("teardown failed")
+
+    env.teardown = broken
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    service = Workshops(config, lambda wid, path: factory[wid](wid, path))
+    service.create("one", None)
+    service.create("two", None)
+    with pytest.raises(Busy):
+        service.close()
+    assert other.stopped.is_set()
+
+
+def test_origin_id_works_in_card_job(service, monkeypatch):
+    from services.broker.grants import PICTURE_PATH
+    from services.broker.helpers import CardJob
+
+    service.create("one", None)
+    candidates = iter(prefix + "a" * 31 for prefix in "_-A")
+
+    def generate(size):
+        assert size == 24
+        return next(candidates)
+
+    monkeypatch.setattr(secrets, "token_urlsafe", generate)
+    asset = service.put_picture("one", PNG)
+    job = CardJob("job-1", HELPERS[0], "agent:main:test", asset, DIGEST, CARDS[0])
+    assert PICTURE_PATH.fullmatch(job.picture_path)

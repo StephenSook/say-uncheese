@@ -15,7 +15,7 @@ from threading import Condition, Lock, Thread, Timer
 
 from services.api.events import EventLog
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
-from services.broker.helpers import Decision
+from services.broker.helpers import ASSET, Decision
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
@@ -234,7 +234,12 @@ class _Workshop:
                 ledger.accounting(self.digest, outcome.revision)
                 for row in outcome.events:
                     name = row.get("event")
-                    if row.get("unsupported") or row.get("revision") != outcome.revision:
+                    if (
+                        row.get("unsupported")
+                        or row.get("revision") != outcome.revision
+                        or row.get("asset") != self.digest
+                        or row.get("workshop") != self.wid
+                    ):
                         continue
                     if name == "takeback.committed":
                         self.log.append(name, {"revision": outcome.revision})
@@ -295,8 +300,15 @@ class Workshops:
             ]
             for room in rooms:
                 room.expired = True
+        failed = False
         for room in rooms:
-            self._evict(room)
+            try:
+                self._evict(room)
+            except Exception:
+                # Finish the other cleanups without exposing gateway diagnostics.
+                failed = True
+        if failed:
+            raise Busy("Workshop teardown failed.")
 
     def close(self):
         """Drain worker calls and tear down all workshops on process shutdown."""
@@ -335,7 +347,10 @@ class Workshops:
         room = self._room(workshop_id)
         with room.changed:
             room.require("new")
+            # CardJob and the approver both require an alphanumeric first character.
             asset = secrets.token_urlsafe(24)
+            while not ASSET.fullmatch(asset):
+                asset = secrets.token_urlsafe(24)
             self.origin.put(asset, png)
             room.digest = sha256(png).hexdigest()
             room.origin_id = asset

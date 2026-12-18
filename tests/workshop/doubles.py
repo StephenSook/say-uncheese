@@ -28,8 +28,10 @@ class RecordingEnvironment:
     decisions: dict = field(default_factory=dict)
     stopped: Event = field(default_factory=Event)
     path: Path = field(init=False)
+    wid: str = field(init=False)
 
     def factory(self, workshop_id, path):
+        self.wid = workshop_id
         self.path = path
         self.calls.append(("create", workshop_id))
         return self
@@ -44,7 +46,7 @@ class RecordingEnvironment:
         self.calls.append(("make", job, current_thread()))
         if job.helper not in self.decisions:
             request = AccessRequest(
-                f"draft-{job.helper}",
+                f"draft-{self.wid}-{job.helper}",
                 job.helper,
                 "GET",
                 "picture.example.org",
@@ -65,7 +67,8 @@ class RecordingEnvironment:
         self.calls.append(("take_back", asset_id, origin_id, helpers))
         with closing(Ledger(self.path)) as ledger:
             withdrawal = ledger.take_back(asset_id)
-        events = [dict(row, revision=withdrawal.revision, asset=asset_id) for row in self.events]
+        scope = dict(workshop=self.wid, revision=withdrawal.revision, asset=asset_id)
+        events = [scope | row for row in self.events]
         return TakeBackOutcome(withdrawal.revision, self.status, events)
 
     def rebuild(self, asset_id, withdrawal_revision):
