@@ -29,13 +29,14 @@ stage=$1
 shift
 mkdir -m 700 "$stage"
 cd /opt/say-uncheese/app
+# This script arrives on stdin; no command below may read it.
 # The IAP login and the gateway user have separate private directories.
-out=$(sudo -u uncheese-gw mktemp -d)
+out=$(sudo -u uncheese-gw mktemp -d </dev/null)
 trap 'sudo -u uncheese-gw rm -rf -- "${out:?}"' EXIT
 status=0
 sudo -u uncheese-gw env OPENSHELL_PREFIX=/opt/say-uncheese/openshell \
-  /opt/say-uncheese/venv/bin/python -B -m eval.infra_matrix --out "$out" "$@" >/dev/null || status=$?
-sudo -u uncheese-gw tar -C "$out" -cf - . | tar -C "$stage" -xf -
+  /opt/say-uncheese/venv/bin/python -B -m eval.infra_matrix --out "$out" "$@" >/dev/null </dev/null || status=$?
+sudo -u uncheese-gw tar -C "$out" -cf - . </dev/null | tar -C "$stage" -xf -
 exit "$status"
 REMOTE
   copied=0

@@ -313,6 +313,8 @@ if [ "$PWD" != "$FAKE_VM" ]; then
   [[ "$OPENSHELL_PREFIX" == "$FAKE_VM/prefix/openshell" ]]
 fi
 echo "$*" > "$FAKE_VM/ran"
+# A child that reads stdin must not swallow the rest of the remote script.
+if [ -n "${FAKE_READS_STDIN:-}" ]; then cat > /dev/null; fi
 mkdir -p "$5"
 cp "$FAKE_VM/report" "$5/summary.json"
 echo proof > "$5/extra"
@@ -407,3 +409,10 @@ def test_wrapper_local(wrapper, tmp_path):
     assert "PASS pins" in result.stdout and "bindings" not in result.stdout
     assert "--with-guard" not in (tmp_path / "ran").read_text()
     assert not (tmp_path / "calls").exists()
+
+
+def test_wrapper_remote_survives_a_stdin_reader(wrapper, tmp_path):
+    result = wrapper("test-worker", FAKE_READS_STDIN="1")
+    assert result.returncode == 0, result.stderr
+    [summary] = (tmp_path / ".run/infra-matrix").glob("*/summary.json")
+    assert summary.read_bytes() == (tmp_path / "report").read_bytes()
