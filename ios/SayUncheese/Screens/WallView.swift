@@ -5,7 +5,6 @@ struct WallView: View {
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var opened: OpenedCard?
-    @ViewState private var live = WallAnnouncements()
     @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
     @ViewState private var decided = Set<String>()
@@ -80,11 +79,7 @@ struct WallView: View {
             do {
                 try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) {
                     wall.apply($0)
-                    for message in live.consume(wall) {
-                        var announcement = AttributedString(message)
-                        announcement.accessibilitySpeechAnnouncementPriority = .low
-                        AccessibilityNotification.Announcement(announcement).post()
-                    }
+                    announceVerdicts()
                     if case .rebuilt(let item) = $0.data,
                        wall.tiles.contains(where: { $0.id == item.replaces && $0.version == item.card && $0.state == .rebuilt }) {
                         sweeps.enqueue(item.replaces, at: .now, reduced: reduced)
@@ -113,6 +108,14 @@ struct WallView: View {
             } catch {
                 if !Task.isCancelled { receiptFailed = true }
             }
+        }
+    }
+
+    private func announceVerdicts() {
+        for message in workshop.announcements.consume(wall) {
+            var announcement = AttributedString(message)
+            announcement.accessibilitySpeechAnnouncementPriority = .low
+            AccessibilityNotification.Announcement(announcement).post()
         }
     }
 

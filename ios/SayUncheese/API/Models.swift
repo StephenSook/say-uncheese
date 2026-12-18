@@ -2,6 +2,9 @@ import Foundation
 
 struct Workshop: Codable, Sendable {
     let workshop_id, token: String
+    let announcements = WallAnnouncements()
+
+    enum CodingKeys: CodingKey { case workshop_id, token }
 }
 
 struct Picture: Codable { let asset_id: String }

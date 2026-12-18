@@ -36,15 +36,19 @@ extension WallState {
     }
 }
 
-struct WallAnnouncements {
+@MainActor
+final class WallAnnouncements {
     private var announced = [Verdict: Set<String>]()
 
-    mutating func consume(_ wall: WallState) -> [String] {
+    nonisolated init() {}
+
+    func consume(_ wall: WallState) -> [String] {
         var messages = [String]()
         for tile in wall.tiles {
             for kind in wall.stamps(for: tile) {
-                let id = [.sent, .rebuilt, .notRebuilt].contains(kind) ? tile.id : tile.queue.helper
-                if announced[kind, default: []].insert(id).inserted { messages.append(kind.word) }
+                if announced[kind, default: []].insert(tile.id).inserted {
+                    messages.append(Words.native.verdict(tile.version, kind.word))
+                }
             }
         }
         return messages
