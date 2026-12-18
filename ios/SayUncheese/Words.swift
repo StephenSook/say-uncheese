@@ -1,0 +1,62 @@
+enum Words {
+    enum wall {
+        static let cards = "Cards"
+        static let queued = "Queued"
+        static let fetching = "Fetching"
+        static let made = "Made"
+        static let none_unsent = "Nothing unsent"
+    }
+
+    enum stamp {
+        static let cut = "Stopped by OpenShell"
+        static let denied = "Blocked"
+        static let refused = "Refused"
+        static let not_cut = "Not stopped"
+        static let not_denied = "Not blocked"
+        static let allowed = "Let back in"
+        static let unchecked = "Not checked"
+        static let none_open = "Nothing open"
+        static let sent = "Sent"
+        static let rebuilt = "Rebuilt"
+        static let not_rebuilt = "Not rebuilt yet"
+    }
+
+    enum hold {
+        static let label = "Hold to withdraw"
+        static let confirm = "Confirm"
+    }
+
+    enum receipt {
+        static let guide = "No helper started"
+        static let incomplete = "Not finished"
+        static let superseded = "Replaced"
+        static let unknown = "Unknown"
+        static let N = "Cards affected"
+        static let K = "Rebuilt clean"
+        static let F = "Not rebuilt"
+        static let pending = "Pending"
+        static let unverified = "Unverified"
+        static let plus = "+"
+        static let equals = "="
+    }
+
+    enum loader {
+        static let loading = "Loading"
+        static let ready = "Ready"
+        static let guide = "Still loading. Skip?"
+        static let skip = "Skip"
+    }
+
+    enum draw {
+        static let label = "Draw your face"
+        static let clear = "Clear"
+        static let position = "Position"
+        static let guide = "Use the arrow keys to move. Hold Shift to draw."
+    }
+
+    enum common {
+        static let takenBack = "Taken back"
+        static let retry = "Try again"
+        static let guide = "Counts do not add up"
+    }
+}

@@ -1,0 +1,53 @@
+name: SayUncheese
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+targets:
+  SayUncheese:
+    type: application
+    platform: iOS
+    sources: [SayUncheese]
+    configFiles:
+      Debug: Config/Base.xcconfig
+      Release: Config/Base.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sayuncheese.ios
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: SayUncheese/Info.plist
+      properties:
+        CFBundleDisplayName: Say Uncheese
+        API_BASE_URL: $(API_BASE_URL)
+        UILaunchScreen: {}
+        UIAppFonts:
+          - ProtestRiot-Regular.ttf
+          - ShantellSans-Variable.ttf
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+  SayUncheeseTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SayUncheeseTests
+        excludes: [Fixtures]
+      - path: SayUncheeseTests/Fixtures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.sayuncheese.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: SayUncheese
+schemes:
+  SayUncheese:
+    build:
+      targets:
+        SayUncheese: all
+    test:
+      targets: [SayUncheeseTests]
