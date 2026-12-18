@@ -42,13 +42,32 @@ import java.time.OffsetDateTime
     val U_candidates: List<JsonElement> = emptyList(),
     val U_rows: List<JsonObject> = emptyList(),
 ) {
-    internal fun replacements() = buildMap {
-        for (row in rows) {
-            val old = (row["old_version_id"] as? JsonPrimitive)?.longOrNull ?: continue
-            val new = (row["replacement_version_id"] as? JsonPrimitive)?.longOrNull ?: continue
-            if (old > 0 && new > old) put("c$old", "c$new")
+    internal fun replacements(): Map<String, String> {
+        fun id(field: JsonElement?): String? {
+            if (field !is JsonPrimitive || field.isString) return null
+            val number = field.content.toLongOrNull() ?: return null
+            return if (number > 0) "c$number" else null
+        }
+
+        val pairs = rows.map { id(it["old_version_id"]) to id(it["replacement_version_id"]) }
+        val uses = pairs.flatMap { listOfNotNull(it.first, it.second) }.groupingBy { it }.eachCount()
+        return buildMap {
+            for ((old, new) in pairs) {
+                if (old == null || new == null || uses[old] != 1 || uses[new] != 1) continue
+                if (validReplacement(old, new)) put(old, new)
+            }
         }
     }
+}
+
+internal fun validReplacement(original: String, version: String): Boolean {
+    fun number(id: String): Long? {
+        val n = id.removePrefix("c").toLongOrNull() ?: return null
+        return n.takeIf { it > 0 && id == "c$it" }
+    }
+    val old = number(original) ?: return false
+    val new = number(version) ?: return false
+    return new > old
 }
 
 data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
