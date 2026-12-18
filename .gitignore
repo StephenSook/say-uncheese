@@ -12,7 +12,6 @@ service-account*.json
 # Private material never belongs here (research, rivals, owner photo, raw captures)
 research/
 private/
-private-assets/
 assets/owner/
 *.heic
 *.mov
