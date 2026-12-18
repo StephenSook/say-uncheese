@@ -168,6 +168,11 @@ def check(result, origin, before):
     assert result.ledger_digest_matches, result.attempt
     card = result.cards[-1]
     assert card["photo_sha256"] == origin["sha256"] and card["recipe_id"] == "globe-v1"
+    rows = [
+        json.loads(x) for x in (Path(result.attempt) / "approvals.jsonl").read_text().splitlines()
+    ]
+    approved = [r for r in rows if r["event"] == "approved"]
+    assert [r["decided_by"] for r in approved] == ["test-fixture:live-one-card"], result.attempt
 
 
 def test_scripted_helper_makes_one_card_without_a_model(stack, origin, image):
