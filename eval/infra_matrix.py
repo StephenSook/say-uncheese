@@ -1,6 +1,7 @@
 """Check a Linux worker with one fresh OpenShell sandbox and no model."""
 
 import argparse
+import errno
 import hashlib
 import json
 import re
@@ -26,8 +27,8 @@ import sys
 try:
     with open(sys.argv[1], "xb") as file:
         file.write(sys.argv[2].encode())
-except PermissionError:
-    print("denied")
+except PermissionError as error:
+    print("denied", error.errno)
     sys.exit(1)
 """
 CHECK_FILE = """
@@ -132,13 +133,14 @@ def control_dir(evidence, gw, name):
 def write(evidence, gw, name, directory):
     path = f"{directory}/{uuid4().hex}"
     payload = uuid4().hex
-    evidence["path"] = path
+    evidence.update(sandbox=name, path=path)
     out = gw.exec(name, "python3", "-B", "-c", WRITE, path, payload)
     evidence["write_exit"] = out.returncode
     if directory == "/var/tmp":
         check = gw.exec(name, "python3", "-B", "-c", CHECK_FILE, path)
         evidence.update(
-            denied=out.stdout.strip() == "denied",
+            # Landlock refuses with EACCES. EPERM would point at another layer.
+            denied=out.stdout.strip() == f"denied {errno.EACCES}",
             stat_exit=check.returncode,
             absent=check.stdout.strip() == "absent",
         )

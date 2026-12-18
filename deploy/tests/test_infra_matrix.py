@@ -93,7 +93,9 @@ class FakeGateway:
                 return result(1)
             if self.fault in {"outside", "left_file"}:
                 self.writes[path] = cmd[5]
-            return result() if self.fault == "outside" else result(1, "denied\n")
+            if self.fault == "eperm":
+                return result(1, "denied 1\n")
+            return result() if self.fault == "outside" else result(1, "denied 13\n")
         if self.fault == "inside":
             return result(1)
         self.writes[path] = cmd[5]
@@ -174,6 +176,7 @@ def test_matrix_passes(tmp_path, monkeypatch, guarded):
         ("left_file", "write_outside"),
         ("transport", "write_outside"),
         ("no_stat", "write_outside"),
+        ("eperm", "write_outside"),
         ("inside", "write_inside"),
         ("bytes", "write_inside"),
         ("count", "bindings"),
