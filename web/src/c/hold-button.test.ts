@@ -158,3 +158,15 @@ test("expiry and Escape return focus only when Confirm still has it", () => {
   s.destroy();
   vi.advanceTimersByTime(1);
 });
+
+test("destroy clears a Confirm that a parent already removed", () => {
+  const s = setup();
+  s.button.click();
+  const confirm = s.second()!;
+  confirm.remove();
+  s.destroy();
+  confirm.click();
+  expect(s.onConfirm).not.toHaveBeenCalled();
+  // A 1 ms flush, as in the other tests; a leftover 5 s expiry would still be counted after it.
+  vi.advanceTimersByTime(1);
+});
