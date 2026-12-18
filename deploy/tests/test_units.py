@@ -34,10 +34,23 @@ def test_service(kind):
         "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX",
         "CapabilityBoundingSet": "",
         "SystemCallFilter": "@system-service",
+        "MemoryMax": "256M",
+        "TasksMax": "128",
+        "LimitNOFILE": "1024",
+        "SystemCallArchitectures": "native",
+        "UMask": "0077",
+        "ProtectKernelTunables": "yes",
+        "ProtectKernelModules": "yes",
+        "ProtectControlGroups": "yes",
+        "RestrictNamespaces": "yes",
+        "LockPersonality": "yes",
+        "RestrictSUIDSGID": "yes",
+        "ProtectProc": "invisible",
+        "ProcSubset": "pid",
+        "RestrictRealtime": "yes",
         "Restart": "on-failure",
     }
-    for name, value in expected.items():
-        assert service[name] == value
+    assert {name: service.get(name) for name in expected} == expected
     assert shlex.split(service["ExecStart"]) == shlex.split(
         f"/usr/bin/python3 -B -m services.{kind} serve "
         f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}"
@@ -45,7 +58,8 @@ def test_service(kind):
     assert unit["Install"]["WantedBy"] == "multi-user.target"
 
 
-def test_install_twice(tmp_path):
+@pytest.fixture
+def provision(tmp_path):
     script = (DEPLOY / "provision.sh").read_text()
     assert "# Asset origins" in script
     block = script.split("# Asset origins", 1)[1].split("\n", 1)[1].split("# Caddy: TLS")[0]
@@ -58,6 +72,14 @@ SVC_USER=uncheese
 id() { return 1; }
 useradd() { echo "$*" >> users; }
 systemctl() { echo "$*" >> units; }
+sleep() { echo "sleep $*" >> probes; }
+python3() {
+  if [ "$1" != -I ]; then command python3 "$@"; return; fi
+  [[ "$*" == *urllib* ]] || exit 2
+  local url="${!#}"
+  echo "$url" >> probes
+  [[ "$url" != "$down" ]]
+}
 chown() { echo "$*" >> owners; }
 install() {
   echo "$*" >> installs
@@ -75,9 +97,45 @@ install() {
         "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
         "root": str(DEPLOY.parent),
     }
+
+    def run(down=""):
+        return subprocess.run(
+            ["bash", "-c", stubs + block], cwd=tmp_path, env={**env, "down": down}
+        )
+
+    return run
+
+
+def test_restart_twice(tmp_path, provision):
+    for _ in range(2):
+        (tmp_path / "units").write_text("")
+        assert provision().returncode == 0
+        units = (tmp_path / "units").read_text().splitlines()
+        assert units[0] == "daemon-reload"
+        for kind in KINDS:
+            restart = f"restart say-uncheese-{kind}.service"
+            assert units.count(restart) == 1
+
+
+def test_refuse_linked_state(tmp_path, provision):
+    state = tmp_path / "prefix/state/picture"
+    state.mkdir(parents=True)
+    (state / "picture").symlink_to(tmp_path)
+    assert provision().returncode != 0
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_health_timeout(tmp_path, provision, kind):
+    url = f"http://127.0.0.1:{KINDS[kind]}/health"
+    assert provision(url).returncode != 0
+    probes = (tmp_path / "probes").read_text().splitlines()
+    assert probes[probes.index(url) :] == [url, "sleep 1"] * 19 + [url]
+
+
+def test_install_twice(tmp_path, provision):
     snapshots = {}
     for _ in range(2):
-        subprocess.run(["bash", "-c", stubs + block], cwd=tmp_path, env=env, check=True)
+        assert provision().returncode == 0
         units = (tmp_path / "units").read_text()
         assert "daemon-reload" in units
         for kind in KINDS:
@@ -92,13 +150,15 @@ install() {
                 for line in users.splitlines()
             )
             state = tmp_path / "prefix/state" / kind
-            assert state.stat().st_mode & 0o777 == 0o700
-            assert f"-o {user} -g {user} -m 0700 {state}" in (tmp_path / "installs").read_text()
+            installs = (tmp_path / "installs").read_text().splitlines()
+            for directory in (state, state / kind):
+                assert directory.stat().st_mode & 0o777 == 0o700
+                assert f"-d -o {user} -g {user} -m 0700 {directory}" in installs
             unit = f"say-uncheese-{kind}.service"
             assert (tmp_path / "etc/systemd/system" / unit).read_bytes() == (
                 DEPLOY / "systemd" / unit
             ).read_bytes()
-            assert f"enable --now {unit}" in units
+            assert f"enable {unit}" in units
             for source in (DEPLOY.parent / "services" / kind).glob("*.py"):
                 code = tmp_path / "prefix/app/services" / kind / source.name
                 assert code.read_bytes() == source.read_bytes()

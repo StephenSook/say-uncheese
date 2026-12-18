@@ -118,7 +118,15 @@ for kind in picture background; do
   user="$SVC_USER-$kind"
   id -u "$user" >/dev/null 2>&1 || useradd --system --user-group --no-create-home \
     --home-dir /nonexistent --shell /usr/sbin/nologin "$user"
-  install -d -o "$user" -g "$user" -m 0700 "$PREFIX/state/$kind"
+  # Keep the service from replacing the child while root sets its owner.
+  state="$PREFIX/state/$kind"
+  install -d -o root -g root -m 0700 "$state"
+  if [ -L "$state/$kind" ]; then
+    echo "provision: refusing a symlink at $state/$kind" >&2
+    exit 1
+  fi
+  install -d -o "$user" -g "$user" -m 0700 "$state/$kind"
+  install -d -o "$user" -g "$user" -m 0700 "$state"
   install -d -o root -g root -m 0755 "$app/services/$kind"
   install -o root -g root -m 0644 "$root/services/$kind/"*.py "$app/services/$kind/"
 
@@ -141,7 +149,31 @@ for kind in picture background; do
 done
 systemctl daemon-reload
 for kind in picture background; do
-  systemctl enable --now "say-uncheese-$kind.service"
+  systemctl enable "say-uncheese-$kind.service"
+  systemctl restart "say-uncheese-$kind.service"
+done
+
+for port in 8090 8092; do
+  url="http://127.0.0.1:$port/health"
+  for i in $(seq 1 20); do
+    if python3 -I -B -c '
+import sys
+from urllib.request import ProxyHandler, build_opener
+
+try:
+    with build_opener(ProxyHandler({})).open(sys.argv[1], timeout=1) as response:
+        sys.exit(0 if response.status == 200 and response.read(3) == b"ok" else 1)
+except OSError:
+    sys.exit(1)
+' "$url"; then
+      break
+    fi
+    if [ "$i" -eq 20 ]; then
+      echo "provision: $url failed after $i tries" >&2
+      exit 1
+    fi
+    sleep 1
+  done
 done
 
 # Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).

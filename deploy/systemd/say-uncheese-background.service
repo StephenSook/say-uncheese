@@ -16,6 +16,20 @@ ReadWritePaths=/opt/say-uncheese/state/background
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictRealtime=yes
+MemoryMax=256M
+TasksMax=128
+LimitNOFILE=1024
 Restart=on-failure
 
 [Install]
