@@ -1,0 +1,71 @@
+// Vite lists the files at build time. Public assets are served from /art/.
+const paths = new Set(Object.keys(import.meta.glob("/public/art/*.{webp,png,svg}")));
+const drawings = {
+  wordmark: `
+    <rect x="10" y="19" width="80" height="61" rx="7" class="holly"/>
+    <path d="M12 23L50 56L88 23M12 77L38 46M88 77L62 46"/>
+    <path class="gold" d="M50 30L56 43L71 45L60 55L63 70L50 63L37 70L40 55L29 45L44 43Z"/>`,
+  helper: `
+    <path class="snow" d="M20 96Q16 62 48 59Q82 60 81 96Z"/>
+    <path class="holly" d="M56 67L57 94L70 92L66 63Z"/>
+    <path class="holly" d="M23 58Q43 66 74 56L73 69Q46 77 23 69Z"/>
+    <path class="snow" d="M22 31Q9 69 49 65Q85 64 76 29Z"/>
+    <path class="holly" d="M21 34Q25 -7 71 9L88 20L75 22L74 35Z"/>
+    <circle class="snow" cx="87" cy="20" r="8"/>
+    <rect class="snow" x="16" y="24" width="63" height="12" rx="6" transform="rotate(-6 48 30)"/>
+    <path d="M36 46V49M60 43V46M39 56Q48 63 57 55"/>
+    <path class="gold" d="M47 46L57 49L47 53Z"/>
+    <path class="pink" d="M26 53L31 52M65 49L70 48"/>
+    <g transform="rotate(17 87 66)">
+      <path class="gold" d="M81 53L87 38L93 53V90H81Z"/>
+      <path class="pink" d="M81 81H93V90H81Z"/>
+      <path d="M81 53H93M85 44H89"/>
+    </g>
+    <path class="pine" d="M71 83Q66 75 74 75Q74 64 85 66Q98 69 87 84Z"/>`,
+  table: `<path class="gold" d="M2 15Q46 8 98 15V78H2Z"/>
+    <path fill="none" d="M3 42L97 39M14 58L36 57M80 26L91 26"/>`,
+  face: `<path class="pine" d="M50 12L75 46H66L85 71H59V88H41V71H15L34 46H25Z"/>
+    <path class="gold" d="M50 3L55 13L66 14L58 22L60 33L50 28L40 33L42 22L34 14L45 13Z"/>
+    <path d="M34 46Q53 59 68 42"/><circle class="holly" cx="42" cy="60" r="5"/>`,
+  filler: `<circle class="snow" cx="49" cy="58" r="33"/>
+    <circle class="snow" cx="49" cy="31" r="23"/>
+    <path class="holly" d="M26 40Q48 49 70 40V52H26Z"/>
+    <path d="M39 23V26M57 23V26M49 63V65M49 76V78"/>
+    <path class="gold" d="M48 28L64 32L48 36Z"/>`,
+};
+type Slot = keyof typeof drawings;
+
+function file(slot: Slot) {
+  return ["webp", "png", "svg"].map(ext => "/art/" + slot + "." + ext)
+    .find(url => paths.has("/public" + url));
+}
+
+export function art(slot: Slot) {
+  const frame = document.createElement("span");
+  frame.dataset.art = slot;
+  frame.setAttribute("aria-hidden", "true");
+  const fit = slot === "table" ? "none" : "xMidYMid meet";
+  frame.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="${fit}">${drawings[slot]}</svg>`;
+  const url = file(slot);
+  if (url) {
+    const image = new Image();
+    image.alt = "";
+    image.onload = () => frame.replaceChildren(image);
+    image.src = url;
+  }
+  return frame;
+}
+
+export function drawingAssets() {
+  const items = [];
+  for (const slot of ["wordmark", "helper", "table"] as const) {
+    const url = file(slot);
+    if (!url) continue;
+    items.push({ url, async decode() {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+    } });
+  }
+  return items;
+}

@@ -67,6 +67,8 @@ export const words = {
   common: {
     brand: "Say Uncheese",
     restart: "Start over",
+    expired: "Session expired",
+    offline: "Check your connection",
     takenBack: "Taken back",
     retry: "Try again",
     guide: "Counts do not add up",

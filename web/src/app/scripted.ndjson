@@ -1,0 +1,21 @@
+{"seq": 1, "name": "grant.loaded", "time": "2026-12-18T23:43:43.884691+00:00", "data": {}}
+{"seq": 2, "name": "card.queued", "time": "2026-12-18T23:43:43.884834+00:00", "data": {"card_id": "star", "helper": "printer"}}
+{"seq": 3, "name": "card.fetching", "time": "2026-12-18T23:43:43.884849+00:00", "data": {"card_id": "star", "helper": "printer"}}
+{"seq": 4, "name": "card.made", "time": "2026-12-18T23:43:43.884864+00:00", "data": {"card_id": "star", "helper": "printer"}}
+{"seq": 5, "name": "card.released", "time": "2026-12-18T23:43:43.884879+00:00", "data": {"card_id": "star", "helper": "printer"}}
+{"seq": 6, "name": "card.queued", "time": "2026-12-18T23:43:43.884885+00:00", "data": {"card_id": "tree", "helper": "printer"}}
+{"seq": 7, "name": "card.fetching", "time": "2026-12-18T23:43:43.884897+00:00", "data": {"card_id": "tree", "helper": "printer"}}
+{"seq": 8, "name": "card.made", "time": "2026-12-18T23:43:43.884907+00:00", "data": {"card_id": "tree", "helper": "printer"}}
+{"seq": 9, "name": "card.released", "time": "2026-12-18T23:43:43.884911+00:00", "data": {"card_id": "tree", "helper": "printer"}}
+{"seq": 10, "name": "card.queued", "time": "2026-12-18T23:43:43.884915+00:00", "data": {"card_id": "bell", "helper": "printer"}}
+{"seq": 11, "name": "card.fetching", "time": "2026-12-18T23:43:43.884917+00:00", "data": {"card_id": "bell", "helper": "printer"}}
+{"seq": 12, "name": "card.made", "time": "2026-12-18T23:43:43.884921+00:00", "data": {"card_id": "bell", "helper": "printer"}}
+{"seq": 13, "name": "card.released", "time": "2026-12-18T23:43:43.884924+00:00", "data": {"card_id": "bell", "helper": "printer"}}
+{"seq": 14, "name": "takeback.committed", "time": "2026-12-18T23:43:43.884977+00:00", "data": {}}
+{"seq": 15, "name": "policy.loaded", "time": "2026-12-18T23:43:43.884984+00:00", "data": {"helper": "printer", "card_id": "star"}}
+{"seq": 16, "name": "download.cut", "time": "2026-12-18T23:43:43.884987+00:00", "data": {"helper": "printer", "card_id": "star"}}
+{"seq": 17, "name": "fetch.denied", "time": "2026-12-18T23:43:43.884991+00:00", "data": {"helper": "printer", "card_id": "star"}}
+{"seq": 18, "name": "regrant.refused", "time": "2026-12-18T23:43:43.884994+00:00", "data": {"helper": "printer", "card_id": "star"}}
+{"seq": 19, "name": "card.rebuilt", "time": "2026-12-18T23:43:43.884998+00:00", "data": {"card_id": "star", "helper": "printer"}}
+{"seq": 20, "name": "card.rebuilt", "time": "2026-12-18T23:43:43.885002+00:00", "data": {"card_id": "tree", "helper": "printer"}}
+{"seq": 21, "name": "receipt.ready", "time": "2026-12-18T23:43:43.885004+00:00", "data": {}}

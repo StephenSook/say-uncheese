@@ -1,0 +1,291 @@
+import { Api, ApiError, type Workshop } from "../api/client";
+import { follow, type WorkshopEvent } from "../api/events";
+import { showSuccessCursor } from "../c/cursor";
+import { pillBar } from "../c/pill-bar";
+import { createReceipt } from "../c/receipt";
+import { startSmoothScroll } from "../c/smooth-scroll";
+import { words } from "../c/words";
+import { advance, initial, receive, type State } from "../plain/flow";
+import { art } from "./art";
+import { cards, forFlow } from "./cards";
+import { drawing } from "./draw";
+import { welcome } from "./intro";
+import "./app.css";
+
+type Saved = { workshop: Workshop; state: State; events?: WorkshopEvent[] };
+function restore(): Saved | undefined {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
+    if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) return saved;
+  } catch { /* Storage is optional. */ }
+}
+
+// Keep only the fields the wall needs for replacement IDs and helper verdicts.
+function wallEvent({ name, time, seq, data }: WorkshopEvent) {
+  const { card, card_id, helper, helper_id, template, picture, replaces } = data;
+  return { name, time, seq, data: { card, card_id, helper: helper ?? helper_id, template, picture, replaces } };
+}
+
+export function mount(root: HTMLElement) {
+  const saved = restore();
+  const api = new Api(saved?.workshop);
+  let state = saved?.state ?? initial;
+  const events = saved?.events ?? [];
+  const page = new AbortController();
+  const { signal } = page;
+  let stream: AbortController | undefined;
+  let wall: ReturnType<typeof cards> | undefined;
+  let draw: ReturnType<typeof drawing> | undefined;
+  let receipt: ReturnType<typeof createReceipt> | undefined;
+  let intro: ReturnType<typeof welcome>;
+  let cursor: ReturnType<typeof showSuccessCursor> | undefined;
+  let photo: string | undefined;
+  let retrying = false;
+  const urls = new Set<string>();
+  const main = document.createElement("div");
+  main.className = "workshop";
+  const bar = document.createElement("header");
+  bar.append(art("wordmark"), words.common.brand);
+  const title = document.createElement("h1");
+  title.tabIndex = -1;
+  const panel = document.createElement("div");
+  panel.className = "panel";
+  const alert = document.createElement("p");
+  alert.role = "alert";
+  main.append(bar, title, panel, alert);
+  root.replaceChildren(main);
+  const header = pillBar(bar);
+  let scroll: ReturnType<typeof startSmoothScroll> | undefined;
+
+  function save() {
+    if (signal.aborted) return;
+    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state, events })); }
+    catch { /* Continue in memory. */ }
+  }
+
+  function clearReceipt() {
+    receipt?.destroy();
+    receipt = undefined;
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls.clear();
+  }
+
+  function close() {
+    if (signal.aborted) return;
+    page.abort();
+    stream?.abort();
+    intro?.destroy();
+    cursor?.destroy();
+    draw?.destroy();
+    wall?.destroy();
+    clearReceipt();
+    if (photo) URL.revokeObjectURL(photo);
+    scroll?.destroy();
+    header.destroy();
+  }
+
+  function action(label: string, run: () => void) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = run;
+    return button;
+  }
+
+  function fail(error: unknown) {
+    if (signal.aborted) return;
+    alert.textContent = error instanceof ApiError && error.status === 0 ? words.common.offline : words.common.retry;
+    if (error instanceof ApiError && [401, 403].includes(error.status)) {
+      alert.textContent = words.common.expired;
+      close();
+      try { sessionStorage.removeItem("workshop"); } catch { /* Storage is optional. */ }
+      panel.replaceChildren(action(words.common.restart, () => location.reload()));
+    }
+  }
+
+  async function takeBack() {
+    if (!wall || wall.hold.disabled || signal.aborted) return;
+    wall.hold.disabled = true;
+    alert.textContent = "";
+    try {
+      await api.takeBack();
+      if (signal.aborted || state.screen !== "cards" || state.ready) return;
+      state = advance(state, "takeback");
+      showCards();
+    } catch (error) {
+      if (state.screen !== "cards" || signal.aborted) return;
+      wall.hold.disabled = false;
+      fail(error);
+    }
+  }
+
+  async function retry() {
+    if (retrying || signal.aborted) return;
+    const source = wall;
+    retrying = true;
+    alert.textContent = "";
+    try {
+      const latest = await api.receipt();
+      if (signal.aborted || wall !== source) return;
+      if (latest.state !== "ready" && latest.state !== "failed") {
+        if (state.ready) await open();
+        return;
+      }
+      await api.takeBack();
+      if (signal.aborted) return;
+      if (wall !== source) return;
+      clearReceipt();
+      state = { ...state, ready: false, screen: "takeback" };
+      showCards();
+      connect();
+    } catch (error) { fail(error); }
+    finally { retrying = false; }
+  }
+
+  async function open() {
+    if (signal.aborted || !state.ready) return;
+    state = advance(state, "receipt");
+    save();
+    stream?.abort();
+    wall?.destroy();
+    wall = undefined;
+    clearReceipt();
+    main.dataset.screen = "receipt";
+    title.textContent = words.receipt.title;
+    title.focus();
+    alert.textContent = "";
+    panel.replaceChildren();
+    try {
+      const result = await api.receipt();
+      if (signal.aborted) return;
+      receipt = createReceipt(panel, result, { onRetry: retry });
+      const links = document.createElement("div");
+      links.className = "actions";
+      panel.append(links);
+      for (const [index, tile] of state.tiles.entries()) {
+        if (!tile.released) continue;
+        const blob = await api.card(tile.id);
+        if (signal.aborted || !panel.contains(links)) return;
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        urls.add(link.href);
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = words.receipt.card + " " + (index + 1);
+        links.append(link);
+      }
+    } catch (error) {
+      if (signal.aborted || state.screen !== "receipt") return;
+      panel.append(action(words.receipt.open, open));
+      fail(error);
+    }
+  }
+
+  function showCards(event?: WorkshopEvent) {
+    if (!wall) {
+      draw?.destroy();
+      draw = undefined;
+      main.dataset.screen = "cards";
+      title.textContent = words.wall.cards;
+      title.focus();
+      panel.replaceChildren();
+      wall = cards(panel, { takeBack, retry, open });
+    }
+    wall.show(state, events, event);
+    if (state.ready) stream?.abort();
+    save();
+  }
+
+  function connect() {
+    stream?.abort();
+    if (signal.aborted || !api.workshop || state.ready || state.screen === "draw") return;
+    const controller = stream = new AbortController();
+    void follow(api, {
+      after: state.after, signal: controller.signal,
+      onEvent(event) {
+        if (event.name === "grant.loaded") state = advance(state, "grant");
+        state = receive(state, forFlow(event));
+        events.push(wallEvent(event));
+        if (event.name === "takeback.committed") cursor = showSuccessCursor();
+        if (state.screen === "upload") save();
+        else showCards(event);
+      },
+    }).catch(error => { if (!controller.signal.aborted) fail(error); });
+  }
+
+  function uploading() {
+    main.dataset.screen = "upload";
+    alert.textContent = "";
+    const loading = document.createElement("p");
+    loading.role = "status";
+    loading.textContent = words.draw.making;
+    panel.replaceChildren(loading);
+  }
+
+  function retryGrant() {
+    main.dataset.screen = "upload";
+    title.textContent = words.wall.cards;
+    panel.replaceChildren(action(words.draw.make, grant));
+    connect();
+  }
+
+  async function grant() {
+    if (signal.aborted) return;
+    uploading();
+    try {
+      await api.grant();
+      if (signal.aborted || state.screen !== "upload") return;
+      state = advance(state, "grant");
+      showCards();
+      connect();
+    } catch (error) {
+      if (signal.aborted || state.screen !== "upload") return;
+      retryGrant();
+      fail(error);
+    }
+  }
+
+  async function make() {
+    if (!draw || signal.aborted || state.screen !== "draw") return;
+    const content = [...panel.children];
+    state = advance(state, "upload");
+    uploading();
+    try {
+      const png = await draw.exportPng();
+      if (signal.aborted) return;
+      if (!api.workshop) await api.open();
+      if (signal.aborted) return;
+      await api.putPicture(png);
+      if (signal.aborted) return;
+      save();
+      photo = URL.createObjectURL(png);
+      panel.style.setProperty("--sticker-photo", 'url("' + photo + '")');
+      draw.destroy();
+      draw = undefined;
+      await grant();
+    } catch (error) {
+      if (signal.aborted) return;
+      state = initial;
+      main.dataset.screen = "draw";
+      panel.replaceChildren(...content);
+      fail(error);
+    }
+  }
+
+  try {
+    scroll = startSmoothScroll();
+    if (state.screen === "draw") {
+      main.dataset.screen = "draw";
+      draw = drawing(title, panel, make);
+      intro = welcome(main, title);
+    } else if (state.screen === "upload") retryGrant();
+    else if (state.screen === "receipt") void open();
+    else { showCards(); connect(); }
+    window.addEventListener("offline", () => stream?.abort(), { signal });
+    window.addEventListener("online", connect, { signal });
+    return close;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
