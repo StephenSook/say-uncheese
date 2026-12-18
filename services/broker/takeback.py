@@ -47,6 +47,8 @@ FACT_EVENTS = {
     "rebuild": {"rebuilt": "card.rebuilt", "not_rebuilt": "card.not_rebuilt"},
 }
 CONFIRMED = {"download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"}
+FACT_KINDS = {"download", "fetch", "regrant", "card"}
+STARTS = ("takeback.committed", "takeback.resumed")
 DELETIONS = ("picture.purged", "sandbox.destroyed")
 
 
@@ -94,41 +96,52 @@ class Report:
     events: list[dict]
 
 
-def check_order(events: list[dict], helper_ids: list[str]) -> list[str]:
-    """Problems with the causal order of a take-back's events; empty means it held."""
-    names = [e["event"] for e in events]
-    problems: list[str] = []
-    if not names or names[0] != "takeback.committed":
-        problems.append("takeback.committed must come first")
-    if names and names[-1] != "receipt.ready":
-        problems.append("receipt.ready must come last")
-    fact_index: dict[str, list[int]] = {h: [] for h in helper_ids}
-    for i, e in enumerate(events):
-        helper = e.get("helper")
+def _fact_kinds(events: list[dict]) -> dict[str, set[str]]:
+    """Fact kinds each helper has, counting only facts after one of its policy loads."""
+    loaded: set[str] = set()
+    kinds: dict[str, set[str]] = {}
+    for e in events:
+        helper, name = e.get("helper"), e["event"]
         if helper is None:
             continue
-        name = e["event"]
-        if name.startswith(("download.", "fetch.", "regrant.", "card.")):
-            loaded = [
-                j
-                for j, x in enumerate(events[:i])
-                if x["event"] == "policy.loaded" and x.get("helper") == helper
-            ]
-            if not loaded:
-                problems.append(f"{name} for {helper} came before its policy.loaded")
-            fact_index.setdefault(helper, []).append(i)
+        if name == "policy.loaded":
+            loaded.add(helper)
+        elif name.split(".")[0] in FACT_KINDS and helper in loaded:
+            kinds.setdefault(helper, set()).add(name.split(".")[0])
+    return kinds
+
+
+def check_order(events: list[dict], helper_ids: list[str]) -> list[str]:
+    """Problems with the causal order of a take-back's events; empty means it held.
+
+    A retry after a crash appends to the same record, so the rule for a deletion is
+    that every helper already had all of its facts at that point, not that no fact
+    comes after it.
+    """
+    names = [e["event"] for e in events]
+    problems: list[str] = []
+    if not names or names[0] not in STARTS:
+        problems.append("takeback.committed (or takeback.resumed) must come first")
+    if names and names[-1] != "receipt.ready":
+        problems.append("receipt.ready must come last")
+    loaded: set[str] = set()
+    for e in events:
+        helper, name = e.get("helper"), e["event"]
+        if helper is None:
+            continue
+        if name == "policy.loaded":
+            loaded.add(helper)
+        elif name.split(".")[0] in FACT_KINDS and helper not in loaded:
+            problems.append(f"{name} for {helper} came before its policy.loaded")
+    have = _fact_kinds(events)
     for helper in helper_ids:
-        kinds = {
-            events[i]["event"].split(".")[0]
-            for i in fact_index.get(helper, [])
-            if events[i]["event"].startswith(("download.", "fetch.", "regrant.", "card."))
-        }
-        if kinds != {"download", "fetch", "regrant", "card"}:
-            problems.append(f"{helper} is missing a fact: has {sorted(kinds)}")
-    last_fact = max((i for idx in fact_index.values() for i in idx), default=-1)
+        if have.get(helper, set()) != FACT_KINDS:
+            problems.append(f"{helper} is missing a fact: has {sorted(have.get(helper, set()))}")
     for i, name in enumerate(names):
-        if name in DELETIONS and i < last_fact:
-            problems.append(f"{name} came before every helper's three facts")
+        if name in DELETIONS:
+            before = _fact_kinds(events[:i])
+            if any(before.get(h, set()) != FACT_KINDS for h in helper_ids):
+                problems.append(f"{name} came before every helper's three facts")
     return problems
 
 
@@ -144,10 +157,16 @@ class TakeBack:
     def __post_init__(self) -> None:
         self.evidence = Path(self.evidence)
         self.events: list[dict] = []
+        self.revision: int | None = None
 
     # -- the event record ---------------------------------------------------------
     def _event(self, name: str, **fields) -> dict:
-        row = {"event": name, "time": datetime.now(UTC).isoformat(), **fields}
+        row = {
+            "event": name,
+            "revision": self.revision,
+            "time": datetime.now(UTC).isoformat(),
+            **fields,
+        }
         self.events.append(row)
         self.evidence.mkdir(parents=True, exist_ok=True)
         with (self.evidence / "events.jsonl").open("a", encoding="utf-8") as f:
@@ -163,23 +182,44 @@ class TakeBack:
         return name
 
     # -- steps -------------------------------------------------------------------
+    def _saved(self, revision: int) -> list[dict]:
+        """This withdrawal's events from earlier attempts (a retry appends to them)."""
+        path = self.evidence / "events.jsonl"
+        if not path.exists():
+            return []
+        rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
+        return [r for r in rows if r.get("revision") == revision]
+
     def commit(self, asset_id: str, origin_id: str, rule: dict):
-        """`asset_id` is the picture's SHA-256 (the ledger key); `origin_id` its origin id."""
+        """Withdraw in the ledger, then close the origin to new requests.
+
+        `asset_id` is the picture's SHA-256 (the ledger key); `origin_id` its origin id.
+        Returns the ledger result and one of: "fresh" (this call withdrew), "resumed"
+        (the ledger already had this withdrawal but no attempt finished complete, so
+        the steps run again), "done" (an earlier attempt's receipt was complete).
+        """
         before = self.ledger.revision
         result = self.ledger.take_back(asset_id, rule=rule)
         # A repeat returns the earlier withdrawal's revision, which is never above `before`.
-        if result.revision <= before:
-            return result, False
+        fresh = result.revision > before
+        self.revision = result.revision
+        self.events = [] if fresh else self._saved(result.revision)
+        done = any(
+            e["event"] == "receipt.ready" and e.get("status") == "complete" for e in self.events
+        )
+        if done:
+            return result, "done"
         self._event(
-            "takeback.committed",
+            "takeback.committed" if fresh else "takeback.resumed",
             asset_id=asset_id,
-            revision=result.revision,
             superseded=result.superseded,
             replacements=result.replacements,
         )
+        # Idempotent at the origin. A crash may have landed between the ledger commit
+        # and this call, so a resumed take-back closes the origin again.
         self.picture.takeback(origin_id)
         self._event("origin.closed_to_new_requests", origin_id=origin_id)
-        return result, True
+        return result, "fresh" if fresh else "resumed"
 
     def cut(self, helper: HelperBinding, rule: dict) -> bool:
         version = self.policies.push(helper.sandbox, helper.replacement_policy)
@@ -229,13 +269,10 @@ class TakeBack:
     def run(
         self, asset_id: str, origin_id: str, rule: dict, helpers: list[HelperBinding]
     ) -> Report:
-        self.events = []
-        result, changed = self.commit(asset_id, origin_id, rule)
-        if not changed:
-            self._event("takeback.repeat", asset_id=asset_id, revision=result.revision)
-            return Report(
-                asset_id, False, "already_taken_back", result.revision, [], [], self.events
-            )
+        result, state = self.commit(asset_id, origin_id, rule)
+        if state == "done":
+            row = self._event("takeback.repeat", asset_id=asset_id)
+            return Report(asset_id, False, "already_taken_back", result.revision, [], [], [row])
         try:
             clean = [self.cut(h, rule) for h in helpers]
             facts = [n for h in helpers for n in self.gather(h)]

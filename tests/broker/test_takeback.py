@@ -63,8 +63,12 @@ class FakePolicies:
 class FakePicture:
     def __init__(self, log):
         self.log = log
+        self.fail_takeback = 0
 
     def takeback(self, asset_id):
+        if self.fail_takeback:
+            self.fail_takeback -= 1
+            raise ConnectionError("origin unreachable")
         self.log.append(("origin.takeback", asset_id))
 
     def purge(self, asset_id):
@@ -350,3 +354,94 @@ def test_effective_reads_the_version_and_policy_of_the_named_sandbox():
     ((path, request),) = gw.requests
     assert path.endswith("/GetSandboxConfig")
     assert (request.name, request.workspace_scope.workspace) == ("sb-0", "w1")
+
+
+def saved(tmp_path):
+    lines = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+    return [json.loads(x) for x in lines]
+
+
+def test_a_retry_after_a_crash_resumes_and_finishes(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.fail_push = RuntimeError("gateway went away")
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    policies.fail_push = None
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.changed and report.status == "complete"
+    assert policies.pushes == [(h.sandbox, "helper.base.yaml") for h in hs]
+    assert log.count(("origin.takeback", ORIGIN)) == 2 and log[-1] == ("origin.purge", ORIGIN)
+    events = saved(tmp_path)
+    assert "takeback.resumed" in [e["event"] for e in events]
+    assert tb.check_order(events, [h.helper_id for h in hs]) == []
+
+
+def test_a_crash_before_the_origin_closed_is_repaired_on_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    run.picture.fail_takeback = 1
+    with pytest.raises(ConnectionError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ledger.list_withdrawn() and ("origin.takeback", ORIGIN) not in log
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete" and log[0] == ("origin.takeback", ORIGIN)
+
+
+def test_an_incomplete_take_back_runs_again_on_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    policies.keep.clear()
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert ("origin.purge", ORIGIN) in log
+
+
+def test_a_crash_after_the_purge_does_not_block_the_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    real = run._event
+
+    def crash_on_receipt(name, **fields):
+        if name == "receipt.ready":
+            raise OSError("disk full")
+        return real(name, **fields)
+
+    run._event = crash_on_receipt
+    with pytest.raises(OSError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    run._event = real
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert tb.check_order(saved(tmp_path), ["helper-0"]) == []
+
+
+def test_a_new_withdrawal_after_a_restore_starts_its_own_record(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, policies = make(tmp_path, ledger, hs)
+    first = run.run(ASSET, ORIGIN, RULE, hs)
+    ledger.restore(ASSET, first.revision)
+    second = run.run(ASSET, ORIGIN, RULE, hs)
+    assert second.changed and second.status == "complete"
+    assert second.revision > first.revision
+    assert [e["revision"] for e in second.events] == [second.revision] * len(second.events)
+    assert len(policies.pushes) == 2
+
+
+def test_an_old_complete_receipt_never_finishes_a_new_withdrawal(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    first = run.run(ASSET, ORIGIN, RULE, hs)
+    assert first.status == "complete"
+    ledger.restore(ASSET, first.revision)
+    policies.fail_push = RuntimeError("gateway went away")
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    policies.fail_push = None
+    retry = run.run(ASSET, ORIGIN, RULE, hs)
+    assert retry.changed and retry.status == "complete"
+    assert len(policies.pushes) == 2
