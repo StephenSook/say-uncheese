@@ -1,6 +1,8 @@
+# Copy this block to gateway.toml. Run the gateway and guard as the same user.
+# The guard defaults to this socket in a private directory with mode 0700.
 [[openshell.gateway.interceptors]]
 name = "withdrawal-guard"
-grpc_endpoint = "unix:///absolute/private/guard.sock"
+grpc_endpoint = "unix:///run/say-uncheese/guard.sock"
 failure_policy = "fail_closed"
 binding_policy = "exact"
 

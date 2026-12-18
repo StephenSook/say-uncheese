@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ from .gen import gateway_interceptor_pb2_grpc as rpc
 from .gen import openshell_pb2_grpc as gateway_rpc
 
 NAME = "withdrawal-guard"
+DEFAULT_LISTEN = "unix:///run/say-uncheese/guard.sock"
 CAPABILITY = "openshell.gateway-interceptor.contract"
 
 
@@ -119,12 +121,32 @@ def make_server(state=ledger.DEFAULT_LEDGER, reader=None, policy_probe=None):
 
 
 def listen_address(value):
-    if re.fullmatch(r"unix:///[^/\0][^\0]*", value):
+    if re.fullmatch(r"unix:///(?:[^/%?#\0]+/)*[^/%?#\0]+", value) and ".." not in value.split("/"):
         return value
     tcp = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5})", value)
     if tcp and 1 <= int(tcp[1]) <= 65535:
         return value
     raise argparse.ArgumentTypeError("expected unix:///absolute/path.sock or 127.0.0.1:PORT")
+
+
+def bind_listener(server, address):
+    sock = None
+    if address.startswith("unix://"):
+        sock = Path(address.removeprefix("unix://"))
+        sock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        directory = sock.parent.lstat()
+        if (
+            not stat.S_ISDIR(directory.st_mode)
+            or directory.st_uid != os.geteuid()
+            or stat.S_IMODE(directory.st_mode) != 0o700
+        ):
+            raise ValueError("use a private socket directory owned by the guard with mode 0700")
+    if not server.add_insecure_port(address):
+        raise ValueError("cannot bind listener")
+    if sock is not None:
+        if not stat.S_ISSOCK(sock.lstat().st_mode):
+            raise ValueError("expected a Unix socket")
+        sock.chmod(0o600)
 
 
 def reader_channel(target, ca, client_cert=None, client_key=None):
@@ -134,6 +156,8 @@ def reader_channel(target, ca, client_cert=None, client_key=None):
     WITHDRAWAL_GUARD_TOKEN or the operator's mTLS client certificate (the same
     identity the local CLI uses). With neither, it refuses to start.
     """
+    if ca is None:
+        raise ValueError("--gateway requires --gateway-ca")
     token = os.environ.get("WITHDRAWAL_GUARD_TOKEN", "").strip()
     if token and (not token.isascii() or any(not 33 <= ord(c) <= 126 for c in token)):
         raise ValueError("WITHDRAWAL_GUARD_TOKEN has invalid characters")
@@ -148,9 +172,15 @@ def reader_channel(target, ca, client_cert=None, client_key=None):
         or not 1 <= int(target.split(":")[1]) <= 65535
     ):
         raise ValueError("expected a TLS gateway host:port")
+    private_key = None
+    if client_key:
+        with client_key.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_mode & 0o044:
+                raise ValueError("set --gateway-client-key permissions to 0600")
+            private_key = stream.read()
     tls = grpc.ssl_channel_credentials(
-        root_certificates=ca.read_bytes() if ca else None,
-        private_key=client_key.read_bytes() if client_key else None,
+        root_certificates=ca.read_bytes(),
+        private_key=private_key,
         certificate_chain=client_cert.read_bytes() if client_cert else None,
     )
     if not token:
@@ -162,7 +192,15 @@ def reader_channel(target, ca, client_cert=None, client_key=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, default=ledger.DEFAULT_LEDGER)
-    parser.add_argument("--listen", required=True, type=listen_address)
+    parser.add_argument(
+        "--listen",
+        default=DEFAULT_LISTEN,
+        type=listen_address,
+        help="private Unix socket (default %(default)s)",
+    )
+    parser.add_argument(
+        "--allow-loopback-tcp", action="store_true", help="permit --listen 127.0.0.1:PORT"
+    )
     parser.add_argument("--gateway", help="TLS gateway host:port for scoped reads")
     parser.add_argument("--gateway-ca", type=Path, help="PEM trust root for the gateway")
     parser.add_argument("--policy-probe", help="existing sandbox name for checking global policy")
@@ -171,6 +209,10 @@ def main():
     )
     parser.add_argument("--gateway-client-key", type=Path, help="PEM client key for mTLS reads")
     args = parser.parse_args()
+    if not args.listen.startswith("unix://") and not args.allow_loopback_tcp:
+        parser.error("TCP requires --allow-loopback-tcp")
+    if args.gateway and not args.gateway_ca:
+        parser.error("--gateway requires --gateway-ca")
     if args.policy_probe and not args.gateway:
         parser.error("--policy-probe requires --gateway")
     if args.gateway_ca and not args.gateway:
@@ -178,6 +220,7 @@ def main():
     if (args.gateway_client_cert or args.gateway_client_key) and not args.gateway:
         parser.error("--gateway-client-cert and --gateway-client-key require --gateway")
     os.umask(0o077)
+    channel = None
     try:
         channel = (
             reader_channel(
@@ -186,20 +229,19 @@ def main():
             if args.gateway
             else None
         )
-    except (ValueError, OSError) as error:
+        server = make_server(
+            args.ledger,
+            reader=gateway_rpc.OpenShellStub(channel) if channel else None,
+            policy_probe=args.policy_probe,
+        )
+        bind_listener(server, args.listen)
+        server.start()
+        try:
+            server.wait_for_termination()
+        except KeyboardInterrupt:
+            server.stop(2).wait()
+    except (ValueError, OSError, RuntimeError) as error:
         parser.error(str(error))
-    server = make_server(
-        args.ledger,
-        reader=gateway_rpc.OpenShellStub(channel) if channel else None,
-        policy_probe=args.policy_probe,
-    )
-    if not server.add_insecure_port(args.listen):
-        parser.error("cannot bind listener")
-    server.start()
-    try:
-        server.wait_for_termination()
-    except KeyboardInterrupt:
-        server.stop(2).wait()
     finally:
         if channel:
             channel.close()
