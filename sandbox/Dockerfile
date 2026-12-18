@@ -2,10 +2,8 @@
 # Meets OpenClaw's custom image contract: /bin/sh, sleep, python3, GNU coreutils
 # and findutils. No curl or wget. Runs as the non-root ubuntu user.
 #
-# Stage 1 builds the card worker as one static musl binary (measured in spike
-# SP03: "not a dynamic executable", runs on this base). Stage 2 installs it
-# execute-only (0711, root): spike SP08 measured that such a binary runs under
-# Landlock and that the same uid cannot read its /proc files from exec onward.
+# Stage 1 builds two static musl binaries. Stage 2 installs a readable
+# launcher and an execute-only renderer that starts with sealed memory.
 
 FROM rust:1.100-alpine@sha256:68c96a48cf7f805dc474b7f73379b03b79753d9894bf35d2fbdfa5c59b06e8b0 AS worker
 RUN apk add --no-cache musl-dev gcc
@@ -17,16 +15,20 @@ COPY card-worker/tests ./tests
 # Empty for production. insecure-http-for-tests exists only for the worker's own
 # loopback tests; the picture leg in every image is HTTPS.
 ARG WORKER_FEATURES=""
-RUN cargo build --release --locked ${WORKER_FEATURES:+--features "$WORKER_FEATURES"} \
- && cp target/release/card-worker /card-worker \
- && if readelf -l /card-worker | grep -q INTERP; then echo "card-worker is not static" >&2; exit 1; fi
+RUN cargo build --release --locked --bins ${WORKER_FEATURES:+--features "$WORKER_FEATURES"} \
+ && for binary in card-worker card-sealed; do \
+      cp target/release/$binary /$binary || exit 1; \
+      headers="$(readelf -l /$binary)" || exit 1; \
+      case "$headers" in *INTERP*) echo "$binary is not static" >&2; exit 1;; esac; \
+    done
 
 FROM nvcr.io/nvidia/base/ubuntu:24.04@sha256:83f1b064a50512287718d82b40a56aa22f8bf79d3031aa966cc82ae863bfa01d
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=worker --chown=0:0 --chmod=0711 /card-worker /usr/local/libexec/say-uncheese/card-worker
+COPY --from=worker --chown=0:0 --chmod=0755 /card-worker /usr/local/libexec/say-uncheese/card-worker
+COPY --from=worker --chown=0:0 --chmod=0711 /card-sealed /usr/local/libexec/say-uncheese/card-sealed
 
 # Worker and access-skill configuration, root-owned and read-only. With no
 # PICTURE_HOST neither file is written: the worker refuses to run
