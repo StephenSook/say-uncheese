@@ -210,3 +210,15 @@ def test_competing_writers(ledger, tmp_path, first):
     report = ledger.accounting(A, ledger.revision)
     assert report["N"] == (1 if first == "withdraw" else 0)
     assert report["D"] == 0
+
+
+def test_version_digest_is_none_before_render_and_the_card_digest_after(ledger):
+    from hashlib import sha256
+
+    version = ledger.queue("family", (A,), ledger.revision)
+    assert ledger.version_digest(version) is None
+    ledger.render(version, draw)
+    assert ledger.version_digest(version) == sha256(draw(ledger.manifest(version))).hexdigest()
+    assert ledger.version_digest(version + 1000) is None
+    with pytest.raises(ValueError):
+        ledger.version_digest(0)

@@ -284,6 +284,13 @@ class Ledger:
             )
             self._record(version, "render", self.revision)
 
+    def version_digest(self, version):
+        """The rendered card's stored SHA-256, or None before render or for an unknown id."""
+        if type(version) is not int or not 0 < version < 2**63:
+            raise ValueError("version_id must be a positive int")
+        row = self.db.execute("SELECT digest FROM versions WHERE id=?", (version,)).fetchone()
+        return row[0] if row else None
+
     @staticmethod
     def _verified(row):
         data, digest = row
