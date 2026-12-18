@@ -1,5 +1,6 @@
 """Decide take-back facts from one helper's saved attempt."""
 
+import math
 from dataclasses import dataclass
 
 from services.evidence.collector import CONFIG, HTTP, NETWORK, policy_hashes
@@ -138,8 +139,13 @@ def _last(row):
     return max(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"]))
 
 
-def _picture(records, helper_id, host, loaded_hash, before, after):
-    """Include events that could follow the load. Proof needs stricter ordering."""
+def _picture(records, helper_id, host, loaded_hash, since_ms, before, after):
+    """Include events that could follow the load. Proof needs stricter ordering.
+
+    The withdrawn policy can equal the helper's starting policy, so its hash can appear
+    on the first load too. Only loads at or after `since_ms` (the push, in epoch
+    milliseconds) can be the withdrawal's load.
+    """
     evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
     if not _valid_records(records):
         return evidence | {"reason": "invalid evidence records"}, []
@@ -148,8 +154,10 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
         return evidence | {"reason": "no helper binding"}, []
     if not _text(host):
         return evidence | {"reason": "missing host"}, []
+    if type(since_ms) not in (int, float) or not math.isfinite(since_ms) or since_ms < 0:
+        return evidence | {"reason": "invalid push time"}, []
     loads = _loads(records, helper_id)
-    hits = [r for r in loads if _hash_matches(r, loaded_hash)]
+    hits = [r for r in loads if _hash_matches(r, loaded_hash) and _first(r) >= since_ms]
     if len(hits) != 1:
         return evidence | {
             "reason": "missing or ambiguous policy hash",
@@ -214,9 +222,9 @@ def _valid_bytes(row, size):
     return complete <= row["bytes_sent"] <= complete + unfinished * (size - 1)
 
 
-def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
+def cut(records, *, helper_id, host, size, loaded_hash, since_ms, before, after) -> Fact:
     """Require a policy closure and a short transfer at the origin."""
-    evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
+    evidence, events = _picture(records, helper_id, host, loaded_hash, since_ms, before, after)
     if "reason" in evidence:
         return Fact("not_cut", evidence)
     open_before = _open_count(before)
@@ -283,9 +291,9 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     return Fact("not_cut", evidence | {"reason": reason})
 
 
-def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact:
+def fetch(records, *, helper_id, host, path, loaded_hash, since_ms, before, after) -> Fact:
     """A stale tunnel closure describes the old request, not a new fetch."""
-    evidence, events = _picture(records, helper_id, host, loaded_hash, before, after)
+    evidence, events = _picture(records, helper_id, host, loaded_hash, since_ms, before, after)
     evidence["path"] = path
     if "reason" in evidence:
         return Fact("could_not_check", evidence)

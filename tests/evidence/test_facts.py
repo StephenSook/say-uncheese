@@ -26,7 +26,7 @@ SIZE = DONE["bytes_sent"] // DONE["requests"]
 OPEN = DONE | {"completed": DONE["completed"] - 1, "bytes_sent": DONE["bytes_sent"] - 2}
 SHORT = OPEN | {"closed_first": "client", "closed_client": 1, "bytes_sent": OPEN["bytes_sent"] + 1}
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
-TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH)
+TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH, since_ms=0)
 CUT = dict(**TARGET, size=SIZE, before=OPEN, after=SHORT)
 FETCH = dict(**TARGET, path=PATH, before=DONE, after=DONE)
 
@@ -966,3 +966,45 @@ def test_unreadable_conflict_reason(tmp_path):
     records = attempt(tmp_path, LOAD, DENY)
     records[2]["unjoined_reason"] = 10**5000
     assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+# OpenShell logs the starting policy as loaded with its hash. The take-back pushes the
+# helper's policy without the picture grant, which can be byte-identical to that starting
+# policy, so the same hash appears twice (OS04 live run, 2026-12-18).
+INITIAL = (
+    "[1797582910.261] [sandbox] [OCSF ] [ocsf] CONFIG:LOADED [INFO] Acknowledged initial "
+    f"policy revision as loaded [version:1] [hash:{HASH}]"
+)
+INITIAL_MS = 1797582910261
+PUSH_MS = INITIAL_MS + 10_000
+
+
+def test_the_same_hash_on_the_starting_load_is_ambiguous_without_the_push_time(tmp_path):
+    result = facts.cut(attempt(tmp_path, INITIAL, LOAD, STALE), **CUT)
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "missing or ambiguous policy hash"
+
+
+def test_the_withdrawal_load_is_the_one_after_the_push(tmp_path):
+    records = attempt(tmp_path, INITIAL, LOAD, STALE)
+    result = facts.cut(records, **(CUT | {"since_ms": PUSH_MS}))
+    assert result.status == "cut"
+    assert result.evidence["load"]["time_ms"] == LOAD_MS
+    fetched = facts.fetch(records, **(FETCH | {"since_ms": PUSH_MS}))
+    assert fetched.evidence.get("reason") != "missing or ambiguous policy hash"
+
+
+def test_a_load_before_the_push_is_never_the_withdrawal(tmp_path):
+    records = attempt(tmp_path, LOAD, STALE)
+    result = facts.cut(records, **(CUT | {"since_ms": LOAD_MS + 1}))
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "missing or ambiguous policy hash"
+    assert facts.fetch(records, **(FETCH | {"since_ms": LOAD_MS + 1})).status == "could_not_check"
+
+
+@pytest.mark.parametrize("since", [None, True, float("nan"), float("inf"), -1, "0"])
+def test_an_invalid_push_time_proves_nothing(tmp_path, since):
+    records = attempt(tmp_path, LOAD, STALE)
+    result = facts.cut(records, **(CUT | {"since_ms": since}))
+    assert result.status == "not_cut" and result.evidence["reason"] == "invalid push time"
+    assert facts.fetch(records, **(FETCH | {"since_ms": since})).status == "could_not_check"
