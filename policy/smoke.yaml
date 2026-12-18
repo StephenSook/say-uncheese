@@ -1,0 +1,25 @@
+# CI smoke policy: one allowed GET on one path for one binary, nothing else.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc, /var/log]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+network_policies:
+  smoke_allowed:
+    name: smoke_allowed
+    endpoints:
+      - host: httpbingo.org
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /anything/smoke-allowed
+    binaries:
+      - path: /usr/bin/python3.12
