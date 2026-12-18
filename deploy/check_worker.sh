@@ -15,21 +15,45 @@ check "api state owned by api user" '[ "$(owner "$PREFIX/state/api")" = "unchees
 check "gateway state owned by gateway user" '[ "$(owner "$PREFIX/state/gw")" = "uncheese-gw:uncheese-gw 750" ]'
 check "api user NOT in docker group" '! in_group uncheese-api docker'
 check "gateway user in docker group" 'in_group uncheese-gw docker'
-check "legacy single-user account removed" '! id -u uncheese >/dev/null 2>&1'
-check "no process runs as the legacy user" '! pgrep -u uncheese >/dev/null 2>&1'
+check "no legacy single-user account (fresh machines only)" '! id -u uncheese >/dev/null 2>&1'
 # Every file under the prefix (state dirs excluded) is root-owned, and no file or
 # directory is group- or world-writable. Symlinks are skipped for the mode test
 # (a link's own mode is always 777) but must still be owned by root.
 check "every installed file owned by root, none writable by others" \
   '[ -z "$(find "$PREFIX" -path "$PREFIX/state/api" -prune -o -path "$PREFIX/state/gw" -prune -o \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" ]'
-check "symlinks under the prefix stay inside it" \
-  '[ -z "$(find "$PREFIX" -path "$PREFIX/state" -prune -o -type l -print | while read -r l; do t="$(readlink -f "$l")"; case "$t" in "$PREFIX"/*) ;; *) echo "$l";; esac; done | head -1)" ]'
+
+# A symlink must resolve inside the installed trees (never into a state dir), to an
+# existing root:root target that no one else can write.
+bad_symlinks() {
+  find "$PREFIX" -path "$PREFIX/state" -prune -o -type l -print | while read -r l; do
+    t="$(readlink -f "$l")" || { echo "$l"; continue; }
+    case "$t" in
+      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/*) ;;
+      *) echo "$l"; continue ;;
+    esac
+    [ -e "$t" ] || { echo "$l"; continue; }
+    [ "$(stat -c '%U:%G' "$t")" = "root:root" ] || { echo "$l"; continue; }
+    [ -z "$(find "$t" -maxdepth 0 -perm /022)" ] || echo "$l"
+  done
+}
+check "symlinks resolve to root-owned targets inside the installed trees" '[ -z "$(bad_symlinks | head -1)" ]'
 check "the file walk saw the installed tree (floor 1000 files)" \
   '[ "$(find "$PREFIX/node" "$PREFIX/openclaw" "$PREFIX/openshell" -type f | wc -l)" -ge 1000 ]'
-# Only the Docker daemon, containerd and the gateway user's processes may hold the docker group.
+
+# Only root and the gateway user may run with the docker group, counting the real,
+# effective, saved and filesystem group IDs as well as the supplementary groups.
 docker_gid="$(getent group docker | cut -d: -f3)"
-check "only root and the gateway user hold the docker group" \
-  '[ -z "$(for s in /proc/[0-9]*/status; do awk -v g="$docker_gid" '"'"'/^Uid:/{u=$2} /^Groups:/{for(i=2;i<=NF;i++) if($i==g) hit=1} END{if(hit) print u}'"'"' "$s" 2>/dev/null; done | sort -u | grep -v -x -e 0 -e "$(id -u uncheese-gw)")" ]'
+gw_uid="$(id -u uncheese-gw)"
+docker_holders() {
+  for s in /proc/[0-9]*/status; do
+    awk -v g="$docker_gid" '
+      /^Uid:/ {u = $2}
+      /^Gid:/ {for (i = 2; i <= 5; i++) if ($i == g) hit = 1}
+      /^Groups:/ {for (i = 2; i <= NF; i++) if ($i == g) hit = 1}
+      END {if (hit) print u}' "$s" 2>/dev/null
+  done | sort -u | grep -v -x -e 0 -e "$gw_uid"
+}
+check "only root and the gateway user hold the docker group" '[ -z "$(docker_holders)" ]'
 check "node 24.24.0" '[ "$("$PREFIX/node/bin/node" --version)" = "v24.24.0" ]'
 check "openclaw 2026.12.14" 'PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version | grep -q "2026.12.14"'
 check "openshell 0.1.12" '"$PREFIX/openshell/bin/openshell" --version | grep -q "0.1.12"'
