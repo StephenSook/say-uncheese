@@ -75,8 +75,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     struct Release: Codable, Equatable { let card, recipient: String }
     struct Revision: Codable, Equatable { let revision: Int }
     struct Replacement: Codable, Equatable { let card, replaces: String }
-    // replaces names the original card; older payloads without it name the card itself.
-    struct Failure: Codable, Equatable { let card, reason: String; let replaces: String? }
+    struct Failure: Codable, Equatable { let card, replaces, reason: String }
     struct Result: Codable, Equatable { let status: String }
     struct Helpers: Codable, Equatable { let helpers: [String] }
     struct Helper: Codable, Equatable { let helper: String }
@@ -98,27 +97,29 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         seq = try row.decode(Int.self, forKey: .seq)
-        time = try row.decodeIfPresent(String.self, forKey: .time)
-        name = try row.decode(String.self, forKey: .name)
+        time = try? row.decode(String.self, forKey: .time)
+        name = (try? row.decode(String.self, forKey: .name)) ?? ""
+        // A bad payload must still move the stream past this sequence number.
+        data = (try? Self.payload(name, row)) ?? .unknown(name)
+    }
+
+    private static func payload(_ name: String, _ row: KeyedDecodingContainer<CodingKeys>) throws -> Payload {
         func body<T: Decodable>() throws -> T { try row.decode(T.self, forKey: .data) }
         switch name {
-        case "workshop.ready": data = .ready(try body())
-        case "access.requested": data = .requested(try body())
-        case "grant.loaded": data = .granted(try body())
-        case "card.queued": data = .queued(try body())
-        case "card.fetching": data = .fetching(try body())
-        case "card.made": data = .made(try body())
-        case "card.released": data = .released(try body())
-        case "takeback.committed": data = .committed(try body())
-        case "card.rebuilt": data = .rebuilt(try body())
-        case "card.not_rebuilt": data = .notRebuilt(try body())
-        case "receipt.ready": data = .receipt(try body())
+        case "workshop.ready": return .ready(try body())
+        case "access.requested": return .requested(try body())
+        case "grant.loaded": return .granted(try body())
+        case "card.queued": return .queued(try body())
+        case "card.fetching": return .fetching(try body())
+        case "card.made": return .made(try body())
+        case "card.released": return .released(try body())
+        case "takeback.committed": return .committed(try body())
+        case "card.rebuilt": return .rebuilt(try body())
+        case "card.not_rebuilt": return .notRebuilt(try body())
+        case "receipt.ready": return .receipt(try body())
         default:
-            if let fact = HelperFact(rawValue: name) {
-                data = .fact(fact, try body())
-            } else {
-                data = .unknown(name)
-            }
+            guard let fact = HelperFact(rawValue: name) else { return .unknown(name) }
+            return .fact(fact, try body())
         }
     }
 

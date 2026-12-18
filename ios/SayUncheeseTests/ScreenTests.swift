@@ -69,6 +69,40 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(wall.tiles.first?.state, .sent)
     }
 
+    func testBadPayloadsDoNotBlockLaterEvents() throws {
+        var wall = WallState()
+        for item in try events().prefix(29) { wall.apply(item) }
+        let before = wall.tiles
+        for (name, body) in [
+            ("card.rebuilt", #"{"card":"c9"}"#),
+            ("card.released", #"{"card":"c2"}"#),
+            ("card.not_rebuilt", #"{"card":"c2","reason":"failed"}"#),
+            ("receipt.ready", #"{"status":false}"#)
+        ] {
+            let next = wall.lastSeq + 1
+            let item = try event(next, name, body)
+            XCTAssertEqual(item.data, .unknown(name))
+            wall.apply(item)
+            XCTAssertEqual(wall.lastSeq, next)
+            XCTAssertEqual(wall.tiles, before)
+        }
+        for item in try events().dropFirst(33) { wall.apply(item) }
+        XCTAssertEqual(wall.tiles[1].state, .rebuilt)
+        XCTAssertEqual(wall.tiles[1].version, "c9")
+        XCTAssertEqual(wall.receiptStatus, "complete")
+    }
+
+    func testOnlySequenceIsRequiredToAdvance() throws {
+        let decoder = JSONDecoder()
+        let line = #"{"seq":1,"time":false,"name":null}"#
+        let item = try decoder.decode(WorkshopEvent.self, from: Data(line.utf8))
+        XCTAssertEqual(item.seq, 1)
+        XCTAssertEqual(item.data, .unknown(""))
+        for invalid in ["{}", #"{"seq":1.5}"#, #"{"seq":"1"}"#] {
+            XCTAssertThrowsError(try decoder.decode(WorkshopEvent.self, from: Data(invalid.utf8)))
+        }
+    }
+
     func testUnknownReplacementAndGap() throws {
         var wall = WallState()
         for item in try events().prefix(29) { wall.apply(item) }

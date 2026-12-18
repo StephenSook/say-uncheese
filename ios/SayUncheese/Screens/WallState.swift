@@ -73,7 +73,7 @@ struct WallState: Equatable {
             tiles[i].reason = nil
             tiles[i].state = .rebuilt
         case .notRebuilt(let item):
-            guard revision != nil, let i = unsent(item.replaces ?? item.card) else { return }
+            guard revision != nil, let i = unsent(item.replaces) else { return }
             tiles[i].reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].state = .notRebuilt
         case .receipt(let result):

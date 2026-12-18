@@ -51,6 +51,17 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                     // Include the boundary twice and an extra event beyond receipt.ready.
                     let extra = #"{"seq":40,"name":"future","data":{}}"#
                     body = Data(lines.dropFirst(9).joined(separator: [10])) + Data([10]) + Data(extra.utf8)
+                case "14", "15", "33":
+                    var stream = lines
+                    for (index, field) in [(15, "recipient"), (33, "replaces")] {
+                        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: lines[index]) as? [String: Any])
+                        var data = try XCTUnwrap(row["data"] as? [String: String])
+                        XCTAssertNotNil(data.removeValue(forKey: field))
+                        row["data"] = data
+                        stream[index] = try JSONSerialization.data(withJSONObject: row)
+                    }
+                    let cursor = try XCTUnwrap(Int(after))
+                    body = Data(stream.dropFirst(cursor).joined(separator: [10]))
                 default:
                     throw URLError(.badURL)
                 }
@@ -146,6 +157,25 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
         }
+    }
+
+    @MainActor
+    func testFollowSkipsBadPayloadsAndReachesReceipt() async throws {
+        let api = client()
+        let workshop = try await api.create()
+        var wall = WallState()
+        for item in try events().prefix(14) { wall.apply(item) }
+        var skipped = [String]()
+        try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) { event in
+            if case .unknown(let name) = event.data { skipped.append(name) }
+            wall.apply(event)
+        }
+        XCTAssertEqual(skipped, ["card.released", "card.rebuilt"])
+        XCTAssertEqual(wall.tiles[0].state, .made)
+        XCTAssertEqual(wall.tiles[1].state, .made)
+        XCTAssertEqual(wall.tiles[2].version, "c10")
+        XCTAssertEqual(wall.tiles[2].state, .rebuilt)
+        XCTAssertEqual(wall.receiptStatus, "complete")
     }
 
     @MainActor
