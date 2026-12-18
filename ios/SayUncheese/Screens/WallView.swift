@@ -3,6 +3,8 @@ import SwiftUI
 struct WallView: View {
     let api: APIClient
     let workshop: Workshop
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
     @ViewState private var decided = Set<String>()
     @ViewState private var failed = false
@@ -42,13 +44,13 @@ struct WallView: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 14)], spacing: 18) {
                     ForEach(wall.tiles) { tile in
-                        CardTile(tile: tile, api: api, workshop: workshop)
+                        CardTile(tile: tile, start: sweeps.starts[tile.id], api: api, workshop: workshop)
                     }
                 }
             }
             .padding(18)
         }
-        .id(receipt != nil)
+        .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
             if receipt == nil && !receiptFailed {
                 Group {
@@ -81,6 +83,14 @@ struct WallView: View {
             do {
                 try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) {
                     wall.apply($0)
+                    if case .rebuilt(let item) = $0.data,
+                       wall.tiles.contains(where: { $0.id == item.replaces && $0.version == item.card && $0.state == .rebuilt }) {
+                        sweeps.enqueue(item.replaces, at: .now, reduced: reduced)
+                    }
+                    if case .released(let item) = $0.data,
+                       let tile = wall.tiles.first(where: { $0.version == item.card }) {
+                        sweeps.remove(tile.id)
+                    }
                 }
                 receiptRequest += 1
             } catch {
@@ -159,14 +169,15 @@ private struct ApprovalSheet: View {
 
 private struct CardTile: View {
     let tile: WallState.Tile
+    let start: ContinuousClock.Instant?
     let api: APIClient
     let workshop: Workshop
     @ViewState private var artwork: UIImage?
 
     var body: some View {
         VStack(spacing: 12) {
-            Group {
-                if let artwork {
+            RebuildSweep(start: start) { swapped in
+                if let artwork, swapped {
                     Image(uiImage: artwork).resizable().scaledToFit()
                 } else {
                     Image(systemName: tile.queue.picture ? "photo" : "envelope")
