@@ -21,7 +21,7 @@ FIELDS = {
     "fetch.denied": "helper",
     "regrant.refused": "helper",
     "card.rebuilt": "card replaces",
-    "card.not_rebuilt": "card reason",
+    "card.not_rebuilt": "card replaces reason",
     "card.none_unsent": "helper",
     "download.not_cut": "helper",
     "fetch.not_denied": "helper",

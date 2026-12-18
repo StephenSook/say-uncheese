@@ -254,7 +254,8 @@ class _Workshop:
                 events.append(("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}")))
             else:
                 reason = status if status in ("failed", "pending") else "unverified"
-                events.append(("card.not_rebuilt", dict(card=card, reason=reason)))
+                missed = dict(card=card, replaces=f"c{item.replaces}", reason=reason)
+                events.append(("card.not_rebuilt", missed))
                 state = dict(state="not_rebuilt", reason=reason)
             states[item.replaces] = states[item.version] = state
         if pairs:

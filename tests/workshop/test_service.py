@@ -291,7 +291,13 @@ def test_broker_scope_and_incomplete_rebuild(service, env):
     [failed] = [e["data"] for e in events if e["name"] == "card.not_rebuilt"]
     assert failed["reason"] == "unverified"
     cards = {item["card"]: item for item in receipt["cards"]}
-    assert cards[failed["card"]] == dict(**failed, state="not_rebuilt")
+    assert cards[failed["card"]] == dict(
+        card=failed["card"], reason="unverified", state="not_rebuilt"
+    )
+    # The event names the original card too, so a page can mark the card the visitor saw.
+    assert cards[failed["replaces"]] == dict(
+        card=failed["replaces"], reason="unverified", state="not_rebuilt"
+    )
     with pytest.raises(UnknownCard):
         service.card("one", failed["card"])
     assert [e["data"] for e in events if e["name"] == "download.cut"] == [{"helper": HELPERS[2]}]
