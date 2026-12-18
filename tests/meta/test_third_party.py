@@ -1,0 +1,54 @@
+"""Exercise the inventory on untracked files, as well as a clean checkout."""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def test_unlisted_package_and_media(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "services.toml").write_text(
+        '[[service]]\nname="Cloud"\nsource="Vendor"\nlicence="Terms"\ncredit="Compute"\n'
+    )
+    script = scripts / "check_third_party.py"
+
+    def run(mode, status=0):
+        result = subprocess.run(
+            [sys.executable, "-B", str(script), mode], cwd=tmp_path, capture_output=True, text=True
+        )
+        assert result.returncode == status, result.stderr
+        return result.stderr
+
+    shutil.copyfile(Path("scripts") / script.name, script)
+    run("--write")
+    run("--check")
+    lock = tmp_path / "web/package-lock.json"
+    lock.parent.mkdir()
+    pkg = {"node_modules/planted": {"version": "1.2.3", "license": "MIT"}}
+    lock.write_text(json.dumps({"packages": pkg}))
+    assert "stale" in run("--check", 1)
+    run("--write")
+    run("--check")
+    for name, content in {
+        "android/gradle/libs.versions.toml": '[libraries]\nview={module="org:view",version="1"}',
+        "ios/Package.resolved": '{"pins":[{"identity":"kit","state":{"version":"1"}}]}',
+        "ios/Text.woff2": "sample",
+        "art/icon.svg": "sample",
+        "requirements-extra.txt": "absent-fixture==1.0",
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        assert "stale" in run("--check", 1)
+        run("--write")
+        assert "UNKNOWN" in run("--check", 1)
+    report = (tmp_path / "THIRD-PARTY.md").read_text()
+    for name in ("org:view", "kit", "Text.woff2", "icon.svg", "absent-fixture", "planted"):
+        assert name in report
+    (tmp_path / "ios/OFL.txt").write_text("Fixture licence")
+    run("--write")
+    assert "ios/OFL.txt" in (tmp_path / "THIRD-PARTY.md").read_text()
