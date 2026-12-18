@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Provision the Say Uncheese worker (Ubuntu 24.04, x86_64). Safe to re-run.
+# Installs: Docker (Ubuntu package), Caddy (official apt repo) for TLS on 443,
+# pinned OpenShell (scripts/install_openshell.sh), Node 24 (official tarball,
+# SHA-256 checked) and pinned OpenClaw plus its OpenShell plugin.
+# Run on the worker from a checkout of this repo: sudo -E bash deploy/provision.sh
+# Env: VM_HOST (public TLS hostname, required).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+: "${VM_HOST:?set VM_HOST to the public TLS hostname}"
+[ "$(id -u)" -eq 0 ] || { echo "provision: run with sudo" >&2; exit 1; }
+[ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] || { echo "provision: Linux x86_64 only" >&2; exit 1; }
+
+NODE_VERSION="24.24.0"
+OPENCLAW_VERSION="2026.12.14"
+SVC_USER="uncheese"
+PREFIX="/opt/say-uncheese"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q --no-install-recommends \
+  ca-certificates curl gnupg docker.io python3.12 python3.12-venv git jq \
+  debian-keyring debian-archive-keyring apt-transport-https
+
+# Caddy from its official repository.
+if ! command -v caddy >/dev/null 2>&1; then
+  curl -fsSL "https://dl.cloudsmith.io/public/caddy/stable/gpg.key" \
+    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -fsSL "https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt" \
+    > /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -q
+  apt-get install -y -q caddy
+fi
+
+# Service user: owns the app, may use Docker, cannot log in.
+id -u "$SVC_USER" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$SVC_USER"
+usermod -aG docker "$SVC_USER"
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$PREFIX" "$PREFIX/state"
+
+# Pinned OpenShell.
+PREFIX="$PREFIX/openshell" bash "$root/scripts/install_openshell.sh"
+
+# Node 24, verified against the release's SHASUMS256.txt.
+if ! "$PREFIX/node/bin/node" --version 2>/dev/null | grep -q "v$NODE_VERSION"; then
+  work="$(mktemp -d)"
+  tarball="node-v$NODE_VERSION-linux-x64.tar.xz"
+  curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VERSION/$tarball"
+  curl -fsSL -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+  (cd "$work" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -)
+  install -d "$PREFIX/node"
+  tar -xJf "$work/$tarball" -C "$PREFIX/node" --strip-components 1
+fi
+"$PREFIX/node/bin/node" --version
+
+# Pinned OpenClaw.
+PATH="$PREFIX/node/bin:$PATH" npm install -g --prefix "$PREFIX/openclaw" "openclaw@$OPENCLAW_VERSION"
+PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version
+
+# Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
+cat > /etc/caddy/Caddyfile <<CADDY
+{
+	auto_https disable_redirects
+}
+
+$VM_HOST:443 {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
+CADDY
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+systemctl enable --now docker caddy
+systemctl reload caddy
+echo "provision: done for $VM_HOST"
