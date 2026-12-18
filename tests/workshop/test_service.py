@@ -397,3 +397,70 @@ def test_invalid_rebuild_does_not_publish_partial_results(service, env):
     service.take_back("one")
     receipt = service.receipt("one")
     assert len({c["card"] for c in receipt["cards"]}) == len(receipt["cards"])
+
+
+@pytest.mark.parametrize("step", ["factory", "rebuild"])
+def test_environment_does_not_lock_requests(tmp_path, env, step):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+
+    def block():
+        began.set()
+        assert finish.wait(3)
+
+    def factory(wid, path):
+        if wid == "one":
+            return env.factory(wid, path)
+        block()
+        return other.factory(wid, path)
+
+    rebuild = env.rebuild
+
+    def paused(*args):
+        block()
+        return rebuild(*args)
+
+    env.rebuild = paused
+    with closing(Workshops(config, factory)) as service, ThreadPoolExecutor(2) as pool:
+        ready(service)
+        with closing(Ledger(env.path)) as ledger:
+            [sent] = ledger.sent_versions(DIGEST)
+
+        def check():
+            assert service.status()["workshops_open"] == 1
+            assert service.receipt("one")["state"] == (
+                "ready" if step == "factory" else "taking_back"
+            )
+            assert service.card("one", f"c{sent}") == env.picture
+            with pytest.raises(WrongState):
+                service.approve("one", "unknown1")
+            if step == "factory":
+                for wid in ("two", "three"):
+                    with pytest.raises(Busy):
+                        service.create(wid, None)
+
+        if step == "factory":
+            task = pool.submit(service.create, "two", None)
+        else:
+            task = pool.submit(service.take_back, "one")
+        try:
+            assert began.wait(1)
+            pool.submit(check).result(timeout=1)
+        finally:
+            finish.set()
+        task.result()
+
+
+def test_factory_failure_releases_directory_and_reservation(service, env):
+    def fail(wid, path):
+        assert path.is_file()
+        raise OSError("factory failed")
+
+    service.factory = fail
+    with pytest.raises(OSError, match="factory failed"):
+        service.create("one", None)
+    assert not list(service.config.evidence_root.iterdir())
+    service.factory = env.factory
+    service.create("one", None)
+    assert service.status()["workshops_open"] == 1

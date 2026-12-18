@@ -2,6 +2,7 @@
 
 import re
 import secrets
+import shutil
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -195,8 +196,7 @@ class _Workshop:
             with self.changed:
                 self.state = "ready"
 
-    def rebuild(self, ledger, revision):
-        outcomes = self.env.rebuild(self.digest, revision)
+    def rebuild(self, ledger, revision, outcomes):
         accounting = ledger.accounting(self.digest, revision)
         pairs = {
             (r["replacement_version_id"], r["old_version_id"]): r["status"]
@@ -231,9 +231,10 @@ class _Workshop:
             self.state = "taking_back"
         try:
             outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
+            outcomes = self.env.rebuild(self.digest, outcome.revision)
             with closing(Ledger(self.path)) as ledger, self.changed:
                 # Require the withdrawal on this ledger before publishing broker facts.
-                accounting, releases, events = self.rebuild(ledger, outcome.revision)
+                accounting, releases, events = self.rebuild(ledger, outcome.revision, outcomes)
                 versions = self.versions + [r["replacement_version_id"] for r in accounting["rows"]]
                 cards = [
                     dict(card=f"c{version}", state=ledger.card_state(version))
@@ -277,6 +278,7 @@ class Workshops:
         self.factory = factory
         self.origin = PictureApp(config.origin_root)
         self._lock = Lock()
+        self._creating: set[str] = set()
         self._rooms: dict[str, _Workshop] = {}
         self._made = self._completed = 0
 
@@ -322,8 +324,15 @@ class Workshops:
     def create(self, workshop_id, sender_name, *, remaining=None):
         self._expire()
         with self._lock:
-            if workshop_id in self._rooms or len(self._rooms) >= self.config.workshops_max:
+            if (
+                workshop_id in self._rooms
+                or workshop_id in self._creating
+                or len(self._rooms) + len(self._creating) >= self.config.workshops_max
+            ):
                 raise Busy
+            self._creating.add(workshop_id)
+        path = None
+        try:
             root = self.config.evidence_root
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             path = Path(mkdtemp(dir=root)) / "ledger.db"
@@ -336,6 +345,14 @@ class Workshops:
 
             env = self.factory(workshop_id, path)
             room = _Workshop(workshop_id, sender_name, self.config, path, env, remaining)
+        except BaseException:
+            with self._lock:
+                self._creating.remove(workshop_id)
+            if path is not None:
+                shutil.rmtree(path.parent)
+            raise
+        with self._lock:
+            self._creating.remove(workshop_id)
             self._rooms[workshop_id] = room
             room.timer = Timer(remaining(), self._expire)
             room.timer.daemon = True
