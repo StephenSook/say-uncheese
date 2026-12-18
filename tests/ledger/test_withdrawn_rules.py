@@ -111,7 +111,12 @@ def test_retry_rolls_back_all_new_paths_together(ledger):
         (dict(rules=42), "rules"),
         (dict(rules=[RULE, "photo"]), "rules"),
         (dict(rule=[RULE]), "rule"),
-        *[(dict(rule={k: v for k, v in RULE.items() if k != key}), key) for key in RULE],
+        # A missing binary is valid: the withdrawal covers every binary.
+        *[
+            (dict(rule={k: v for k, v in RULE.items() if k != key}), key)
+            for key in RULE
+            if key != "binary"
+        ],
         (dict(rule=dict(RULE, host=1)), "host"),
         (dict(rule=dict(RULE, host="*.invalid")), "host"),
         (dict(rule=dict(RULE, host="https://photos.invalid")), "host"),
@@ -128,6 +133,10 @@ def test_retry_rolls_back_all_new_paths_together(ledger):
         (dict(rule=dict(RULE, path="/photo/{id}")), "path"),
         (dict(rule=dict(RULE, binary=False)), "binary"),
         (dict(rules=[RULE, dict(RULE, binary=" ")]), "binary"),
+        (dict(rule=dict(RULE, binary="python3")), "binary"),
+        (dict(rule=dict(RULE, binary="/usr/bin/../bin/python3")), "binary"),
+        (dict(rule=dict(RULE, path="/%2e%2e/photo")), "path"),
+        (dict(rule=dict(RULE, path="/a//photo")), "path"),
     ],
 )
 def test_invalid_rule_refused_before_write(ledger, args, field):
@@ -135,3 +144,16 @@ def test_invalid_rule_refused_before_write(ledger, args, field):
     with pytest.raises(ValueError, match=field):
         ledger.take_back(A, **args)
     assert ledger.db.total_changes == changes
+
+
+def test_missing_binary_withdraws_every_binary(ledger):
+    rule = {k: v for k, v in RULE.items() if k != "binary"}
+    rev = ledger.take_back(A, rule=rule).revision
+    rows = ledger.list_withdrawn()
+    assert len(rows) == 1 and rows[0]["withdrawal_revision"] == rev
+    assert rows[0]["binary"] in (None, "")
+
+
+def test_host_is_stored_in_lowercase_ascii(ledger):
+    ledger.take_back(A, rule=dict(RULE, host=RULE["host"].upper()))
+    assert ledger.list_withdrawn()[0]["host"] == RULE["host"].lower()
