@@ -41,6 +41,7 @@ def main(app_class, default_port):
     # must keep running while the picture download is cut.
     serve.add_argument("--delay", type=float, default=argparse.SUPPRESS)
     serve.add_argument("--chunk-size", type=int, default=argparse.SUPPRESS)
+    serve.add_argument("--max-transfer-seconds", type=float, default=argparse.SUPPRESS)
     args = parser.parse_args()
 
     try:
@@ -63,7 +64,8 @@ def main(app_class, default_port):
             parser.error(f"Set {app_class.token_env} to at least 32 characters.")
         if not 0 <= args.port <= 65535:
             parser.error("Use a port between 0 and 65535.")
-        options = {k: v for k, v in vars(args).items() if k in {"delay", "chunk_size"}}
+        pacing = {"delay", "chunk_size", "max_transfer_seconds"}
+        options = {k: v for k, v in vars(args).items() if k in pacing}
         app_class(args.root, **options).serve(args.host, args.port)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

@@ -238,7 +238,33 @@ def test_failed_final_write_does_not_count(tmp_path, admin):
     }
 
 
-@pytest.mark.parametrize("options", [{"chunk_size": 0}, {"delay": -1}, {"delay": float("nan")}])
+@pytest.mark.parametrize(
+    ("size", "cap", "expected"),
+    [(0, 1, []), (2, 1, []), (4, 1, [0.5]), (5, 0.5, [0.25, 0.25]), (6, 0, [0.5, 0.5])],
+)
+def test_transfer_cap_limits_only_the_pauses(tmp_path, admin, monkeypatch, size, cap, expected):
+    pauses = []
+    monkeypatch.setattr("time.sleep", pauses.append)
+    app = PictureApp(tmp_path, chunk_size=2, delay=0.5, max_transfer_seconds=cap)
+    app.put(ASSET, bytes(size))
+    assert b"".join(request(app, f"/p/{ASSET}", helper="elf")) == bytes(size)
+    assert pauses == expected
+    report = counters(app, admin)
+    assert report["delay"] == 0.5
+    assert report["max_transfer_seconds"] == cap
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"chunk_size": 0},
+        {"delay": -1},
+        {"delay": float("nan")},
+        {"max_transfer_seconds": -1},
+        {"max_transfer_seconds": float("inf")},
+        {"max_transfer_seconds": float("nan")},
+    ],
+)
 def test_invalid_pace(tmp_path, options):
     with pytest.raises(ValueError):
         PictureApp(tmp_path, **options)

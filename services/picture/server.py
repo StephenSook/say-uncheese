@@ -97,13 +97,17 @@ class _Download:
         self.data = data
         self.counts = counts
         self.offset = 0
+        self.pause = origin.delay
+        chunks = math.ceil(len(data) / origin.chunk_size)
+        if origin.max_transfer_seconds and chunks > 1:
+            self.pause = min(self.pause, origin.max_transfer_seconds / (chunks - 1))
         counts.requests += 1
         if not data:
             counts.completed += 1
 
     def _deliver(self, write):
-        if self.offset and self.origin.delay:
-            time.sleep(self.origin.delay)
+        if self.offset and self.pause:
+            time.sleep(self.pause)
         chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
         write(chunk)
         with self.origin.lock:
@@ -141,11 +145,21 @@ class _Download:
 class Origin:
     """Use one instance per origin. Counters live for the life of this process."""
 
-    def __init__(self, root, *, max_bytes=10 * 1024 * 1024, chunk_size=65536, delay=0.0):
+    def __init__(
+        self,
+        root,
+        *,
+        max_bytes=10 * 1024 * 1024,
+        chunk_size=65536,
+        delay=0.0,
+        max_transfer_seconds: float = 0.0,
+    ):
         if not isinstance(chunk_size, int) or chunk_size <= 0:
             raise ValueError("Use a positive chunk_size in bytes.")
         if delay < 0 or not math.isfinite(delay):
             raise ValueError("Use a finite, nonnegative delay in seconds.")
+        if max_transfer_seconds < 0 or not math.isfinite(max_transfer_seconds):
+            raise ValueError("Use a finite, nonnegative max_transfer_seconds.")
         self.directory = Path(root) / self.kind
         # A link swap must not change the version of a still-running process.
         try:
@@ -155,6 +169,7 @@ class Origin:
         self.max_bytes = max_bytes
         self.chunk_size = chunk_size
         self.delay = delay
+        self.max_transfer_seconds = max_transfer_seconds
         self.lock = Lock()
         self.counts = defaultdict(_Helpers)
 
@@ -203,6 +218,7 @@ class Origin:
                 report = {
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
+                    "max_transfer_seconds": self.max_transfer_seconds,
                     **self.counts[asset_id].report(),
                 }
                 data = json.dumps(report).encode()

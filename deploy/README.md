@@ -6,11 +6,13 @@ Both hosts also serve `GET /health` and `GET /version` (the full commit SHA of
 the running release, or `unknown`). Caddy returns 404 for every other route
 or method, including all admin requests.
 
-Both origins are paced on purpose: each waits 0.5 s between 2 KiB chunks, so a
+Both origins wait up to 0.5 s between 2 KiB chunks, so a
 60 KB drawing takes about 15 s to download and a take-back can land while a helper
 is still downloading. The background download runs on the other host as the
 control that must keep going. Set `PICTURE_DELAY` and `PICTURE_CHUNK_SIZE` (or the
 `BACKGROUND_` pair) in the matching file under `/etc/say-uncheese/` to change it.
+Both origins shorten the pauses for large files to keep total pauses within 20 s per download.
+Set `PICTURE_MAX_TRANSFER_SECONDS` or `BACKGROUND_MAX_TRANSFER_SECONDS` to change the cap (0 removes it).
 
 ### Deploy and roll back
 
