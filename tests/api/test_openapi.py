@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from services.api.events import EVENT_NAMES
+from services.api.events import EVENT_NAMES, EventLog
 from services.api.routes import ROUTES
 
 FILE = Path(__file__).resolve().parents[2] / "schema" / "openapi.json"
@@ -122,6 +122,15 @@ def test_event_and_error_schema():
     assert event["properties"]["time"]["format"] == "date-time"
     assert event["properties"]["data"]["type"] == "object"
     assert set(schemas["Error"]["required"]) == {"error", "fix"}
+
+
+@pytest.mark.parametrize("name", ["download.none_open", "card.none_unsent"])
+def test_takeback_event_names(name):
+    log = EventLog()
+    log.append(name, {})
+    [line] = log.stream(after=0, wait=0)
+    assert json.loads(line)["name"] == name
+    assert name in contract()["components"]["schemas"]["Event"]["properties"]["name"]["enum"]
 
 
 def matches_sender_schema(name):

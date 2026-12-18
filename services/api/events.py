@@ -17,10 +17,12 @@ EVENT_NAMES = frozenset(
         "takeback.committed",
         "policy.loaded",
         "download.cut",
+        "download.none_open",
         "fetch.denied",
         "regrant.refused",
         "card.rebuilt",
         "card.not_rebuilt",
+        "card.none_unsent",
         "receipt.ready",
     }
 )

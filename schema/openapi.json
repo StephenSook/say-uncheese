@@ -1016,11 +1016,13 @@
             "enum": [
               "card.fetching",
               "card.made",
+              "card.none_unsent",
               "card.not_rebuilt",
               "card.queued",
               "card.rebuilt",
               "card.released",
               "download.cut",
+              "download.none_open",
               "fetch.denied",
               "grant.loaded",
               "policy.loaded",
