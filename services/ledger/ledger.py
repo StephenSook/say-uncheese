@@ -70,9 +70,26 @@ class Ledger:
             self.db.execute("PRAGMA synchronous=FULL")
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript(SCHEMA)
+            self._migrate_release_protocol()
         except BaseException:
             self.close()
             raise
+
+    def _migrate_release_protocol(self):
+        # CREATE TABLE IF NOT EXISTS leaves older tables untouched.
+        def missing():
+            return not self.db.execute(
+                "SELECT 1 FROM pragma_table_info('versions') WHERE name='release_protocol'"
+            ).fetchone()
+
+        if missing():
+            with self._write():
+                if missing():  # Another opener may have upgraded the file.
+                    self.db.execute(
+                        """ALTER TABLE versions ADD COLUMN release_protocol TEXT CHECK (
+                               release_protocol IS NULL OR (release_check IS 1 AND state='sent')
+                           )"""
+                    )
 
     def close(self):
         self.db.close()

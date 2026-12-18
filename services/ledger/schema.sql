@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS versions (
     candidate BLOB,
     digest TEXT,
     release_check INTEGER,
+    release_protocol TEXT CHECK (
+        release_protocol IS NULL OR (release_check IS 1 AND state='sent')
+    ),
     CHECK ((replaces IS NULL) = (withdrawal_revision IS NULL)),
     CHECK (release_check IS NULL OR (state='sent' AND release_check IN (0,1)))
 );

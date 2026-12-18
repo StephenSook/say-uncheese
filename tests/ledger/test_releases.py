@@ -8,7 +8,7 @@ from hashlib import sha256
 import pytest
 
 from services.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, legacy_workshop, ready, rows
 
 
 @pytest.fixture
@@ -24,6 +24,32 @@ def replacement(db):
     db.render(new, draw)
     db.collect(new)
     return old, new, db.authorize(new, db.revision)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_release_protocol_requires_positive_sent_check(tmp_path, legacy):
+    path = tmp_path / "protocol.sqlite"
+    if legacy:
+        legacy_workshop(path)
+    with closing(Ledger(path)) as db:
+        if legacy:
+            assert rows(db, "SELECT release_check, release_protocol FROM versions WHERE id=2") == [
+                (1, None)
+            ]
+        version = ready(db, [])
+        mark = "UPDATE versions SET release_protocol='host-render-v2' WHERE id=?"
+        with pytest.raises(sqlite3.IntegrityError):
+            db.db.execute(mark, (version,))
+        db.send(version, db.authorize(version, db.revision))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.db.execute(mark, (version,))
+        db.record_release_check(version, False)
+        with pytest.raises(sqlite3.IntegrityError):
+            db.db.execute(mark, (version,))
+    with closing(Ledger(path)) as reader:
+        assert rows(reader, "SELECT release_protocol FROM versions WHERE id=?", version) == [
+            (None,)
+        ]
 
 
 def test_legacy_send_cannot_be_certified_after_release(ledger):
