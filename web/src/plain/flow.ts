@@ -11,7 +11,14 @@ const actions = {
 } as const;
 type Action = typeof actions[keyof typeof actions];
 export type Stamp = Action | "Has your photo" | "Rebuilt" | "Not rebuilt yet";
-export type Tile = { id: string; helper?: string; picture: boolean; released: boolean; stamps: Stamp[] };
+export type Tile = {
+  id: string;
+  original?: { id: string; picture: boolean };
+  helper?: string;
+  picture: boolean;
+  released: boolean;
+  stamps: Stamp[];
+};
 export type State = {
   screen: "draw" | "upload" | "cards" | "takeback" | "receipt";
   after: number;
@@ -67,15 +74,16 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
 
   if (typeof card !== "string" || !/^c[1-9]\d*$/.test(card)) return next;
   if (name === "card.made") next.pending = state.pending?.filter(p => p.helper !== helper);
-  const current = state.tiles.find(t => t.id === card);
+  const current = state.tiles.find(t => t.id === card || t.original?.id === card);
   if (name === "card.rebuilt" || name === "card.not_rebuilt") {
     const rebuilt = name === "card.rebuilt";
     if (rebuilt && current) return next;
     next.tiles = state.tiles.map(tile => {
-      if (tile.id !== (replaces ?? card)) return tile;
+      if (tile.released || tile.id !== (replaces ?? card)) return tile;
       const stamps = tile.stamps.filter(s => s !== "Has your photo" && s !== "Not rebuilt yet");
-      return { ...tile, id: rebuilt ? card : tile.id, picture: !rebuilt && tile.picture,
-        stamps: [...stamps, rebuilt ? "Rebuilt" : "Not rebuilt yet"] };
+      if (!rebuilt) return { ...tile, stamps: [...stamps, "Not rebuilt yet"] };
+      const original = tile.original ?? { id: tile.id, picture: tile.picture };
+      return { ...tile, original, id: card, picture: false, stamps: [...stamps, "Rebuilt"] };
     });
     return next;
   }
@@ -84,10 +92,13 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     id: card, helper: typeof helper === "string" ? helper : undefined,
     picture: name !== "card.queued" || data.picture === true, released: false, stamps: [],
   };
-  const result = name === "card.queued" ? tile : {
-    ...(tile.picture ? add(tile, "Has your photo") : tile),
-    released: tile.released || name === "card.released",
-  };
+  let result = tile;
+  if (name === "card.released") {
+    const { id, picture } = tile.original ?? tile;
+    result = { id, picture, helper: tile.helper, released: true, stamps: picture ? ["Has your photo"] : [] };
+  } else if (name === "card.made" && tile.picture) {
+    result = add(tile, "Has your photo");
+  }
   next.tiles = current ? state.tiles.map(t => t === current ? result : t) : [...state.tiles, result];
   return next;
 }

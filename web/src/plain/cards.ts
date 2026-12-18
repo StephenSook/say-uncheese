@@ -19,10 +19,9 @@ export function wall() {
         item.append(document.createTextNode(""));
         list.append(item);
       }
-      if (item.getAttribute("data-card") !== tile.id) {
-        item.setAttribute("data-card", tile.id);
-        item.firstChild!.textContent = "Card " + (index + 1) + " (" + tile.id + ")";
-      }
+      item.setAttribute("data-card", tile.id);
+      const title = "Card " + (index + 1) + " (" + tile.id + ")" + (tile.released ? " Sent" : "");
+      if (item.firstChild!.textContent !== title) item.firstChild!.textContent = title;
       for (const child of Array.from(item.children)) {
         if (!tile.stamps.some(s => s === child.getAttribute("data-stamp"))) child.remove();
       }

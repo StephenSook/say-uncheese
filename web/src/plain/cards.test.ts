@@ -1,8 +1,38 @@
 import { expect, test, vi } from "vitest";
 import { Api } from "../api/client";
+import type { WorkshopEvent } from "../api/events";
 import { wall } from "./cards";
 import { initial, receive, type State } from "./flow";
 import { receipt } from "./receipt";
+
+const release = ["card.released", { card: "c1", recipient: "mock-recipient" }] as const;
+const commit = ["takeback.committed", { revision: 1 }] as const;
+const cut = ["download.cut", { helper: "helper-1" }] as const;
+const rebuilt = ["card.rebuilt", { card: "c9", replaces: "c1" }] as const;
+const failed = ["card.not_rebuilt", { card: "c9", replaces: "c1", reason: "failed" }] as const;
+
+test.each([
+  ["cut after release", [release, commit, cut]],
+  ["rebuild after release", [release, commit, rebuilt]],
+  ["failed rebuild after release", [release, commit, failed]],
+  ["release after early cut", [cut, release]],
+  ["release after committed cut", [commit, cut, release]],
+  ["release after rebuild", [commit, rebuilt, release]],
+  ["release after failed rebuild", [commit, failed, release]],
+] as const)("keep one sent original on the wall for %s", (_, sequence) => {
+  const view = wall();
+  let state = initial;
+  function show(name: WorkshopEvent["name"], data: Record<string, unknown>) {
+    state = receive(state, { seq: state.after + 1, time: "", name, data });
+    view.show(state.tiles);
+  }
+  show("card.made", { card: "c1", helper: "helper-1" });
+  for (const [name, data] of sequence) show(name, data);
+  expect(state.tiles).toMatchObject([{ id: "c1", released: true, picture: true, stamps: ["Has your photo"] }]);
+  expect(view.list.children).toHaveLength(1);
+  expect(view.list.querySelector('[data-card="c1"]')?.textContent).toContain("Sent");
+  expect(view.list.querySelectorAll("[data-stamp]")).toHaveLength(1);
+});
 
 test("replace the right card in place without replaying the helper's stamps", () => {
   const view = wall();
