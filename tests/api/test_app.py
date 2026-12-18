@@ -518,3 +518,16 @@ def test_path_bounds(app):
         call(app, "GET", path + "0", 401)
         call(app, "GET", path + "aZ_-" * 16, 401)
         call(app, "GET", path, 404)
+
+
+def test_preflight_max_age(app):
+    headers, _ = call(app, "OPTIONS", ROOT, 204, HTTP_ORIGIN=ORIGIN)
+    assert headers["Access-Control-Max-Age"] == "600"
+
+
+def test_bearer_challenge(app):
+    base, _ = workshop(app)
+    _, other = workshop(app)
+    path = base + "/receipt"
+    assert call(app, "GET", path, 401)[0]["WWW-Authenticate"] == "Bearer"
+    assert "WWW-Authenticate" not in call(app, "GET", path, 403, auth=other)[0]

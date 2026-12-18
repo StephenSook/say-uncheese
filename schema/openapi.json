@@ -3,7 +3,7 @@
   "info": {
     "title": "Say Uncheese workshop API",
     "version": "1.0.0",
-    "description": "Send a Content-Length with every POST and finish the body within 20 seconds. The configured page origin can preflight each path with OPTIONS for Authorization and Content-Type. A successful preflight returns 204."
+    "description": "Send a Content-Length with every POST and finish the body within 20 seconds. The configured page origin can preflight each path with OPTIONS for Authorization and Content-Type. A successful preflight returns 204 with Access-Control-Max-Age set to 600 seconds."
   },
   "paths": {
     "/v1/workshops": {
@@ -866,6 +866,12 @@
       "Error401": {
         "description": "Invalid session.",
         "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string",
+              "const": "Bearer"
+            }
+          },
           "Cache-Control": {
             "$ref": "#/components/headers/Private"
           },
@@ -920,6 +926,11 @@
       "Error405": {
         "description": "Method not allowed.",
         "headers": {
+          "Allow": {
+            "schema": {
+              "type": "string"
+            }
+          },
           "Cache-Control": {
             "$ref": "#/components/headers/Private"
           },

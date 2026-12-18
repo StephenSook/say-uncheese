@@ -195,6 +195,7 @@ class ApiApp:
                     headers=(
                         ("Access-Control-Allow-Methods", route.method),
                         ("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+                        ("Access-Control-Max-Age", "600"),
                     ),
                 )
             if method != route.method:
@@ -204,8 +205,12 @@ class ApiApp:
                     env.get("HTTP_AUTHORIZATION"), match["id"], route.need
                 )
                 if verdict.status != 200:
+                    challenge = (("WWW-Authenticate", "Bearer"),) if verdict.status == 401 else ()
                     return _error(
-                        verdict.status, verdict.reason, "Use this workshop's bearer token."
+                        verdict.status,
+                        verdict.reason,
+                        "Use this workshop's bearer token.",
+                        challenge,
                     )
             return getattr(self, route.handler)(env, *match.groups())
         return _error(404, "path", "Use a listed API path.")

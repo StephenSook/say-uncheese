@@ -95,3 +95,10 @@ def test_path_schema():
             if param["in"] == "path":
                 low = 16 if param["name"] == "id" else 1
                 assert param["schema"]["pattern"] == rf"^[A-Za-z0-9_-]{{{low},64}}$"
+
+
+def test_response_headers():
+    responses = contract()["components"]["responses"]
+    assert responses["Error405"]["headers"]["Allow"]["schema"]["type"] == "string"
+    assert responses["Error401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
+    assert responses["Error503"]["headers"]["Retry-After"]["schema"]["minimum"] == 1
