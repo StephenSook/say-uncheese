@@ -43,6 +43,7 @@ class FakePolicies:
         self.pushes = []
         self.fail_push = None
         self.stale = set()
+        self.problem = {}
 
     def push(self, sandbox, policy_path):
         if self.fail_push:
@@ -55,9 +56,8 @@ class FakePolicies:
         return new.version
 
     def effective(self, sandbox):
-        if sandbox in self.stale:
-            return self.policy[sandbox].version - 1, self.policy[sandbox]
-        return self.policy[sandbox].version, self.policy[sandbox]
+        version = self.policy[sandbox].version - (1 if sandbox in self.stale else 0)
+        return tb.Readback(version, self.policy[sandbox], self.problem.get(sandbox))
 
 
 class FakePicture:
@@ -163,6 +163,7 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
     events = [
         {"event": "takeback.committed"},
         {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
         {"event": "download.cut", "helper": "a"},
         {"event": step},
         {"event": "fetch.denied", "helper": "a"},
@@ -170,8 +171,8 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
         {"event": "card.rebuilt", "helper": "a"},
         {"event": "receipt.ready"},
     ]
-    problems = tb.check_order(events, ["a"])
-    assert any(step in p for p in problems), problems
+    # The readback was clean, so only the facts rule can flag this deletion.
+    assert tb.check_order(events, ["a"]) == [f"{step} came before every helper's three facts"]
 
 
 def test_a_fact_before_its_policy_load_fails_the_order():
@@ -190,7 +191,7 @@ def test_a_fact_before_its_policy_load_fails_the_order():
 def test_purge_is_refused_until_every_helper_has_its_three_facts(tmp_path, ledger):
     hs = helpers(tmp_path)
     run, log, _ = make(tmp_path, ledger, hs)
-    run.commit(ASSET, ORIGIN, RULE)
+    run.commit(ASSET, ORIGIN, RULE, hs)
     with pytest.raises(tb.OrderError):
         run.purge(ORIGIN, hs)
     assert ("origin.purge", ORIGIN) not in log
@@ -200,11 +201,12 @@ def test_a_second_take_back_changes_nothing(tmp_path, ledger):
     hs = helpers(tmp_path)
     run, log, policies = make(tmp_path, ledger, hs)
     run.run(ASSET, ORIGIN, RULE, hs)
-    before = (len(log), len(policies.pushes))
+    before = (log.count(("origin.purge", ORIGIN)), len(policies.pushes))
     again = run.run(ASSET, ORIGIN, RULE, hs)
     assert not again.changed and again.status == "already_taken_back"
     assert names(again) == ["takeback.repeat"]
-    assert (len(log), len(policies.pushes)) == before
+    # Closing the origin again is idempotent; nothing is pushed or deleted.
+    assert (log.count(("origin.purge", ORIGIN)), len(policies.pushes)) == before
 
 
 def test_a_crash_after_the_commit_leaves_nothing_releasable(tmp_path, ledger):
@@ -320,7 +322,11 @@ class FakeGateway:
             def unary_unary(self, path, request_serializer=None, response_deserializer=None, **kw):
                 def call(request, timeout=None, **kw):
                     gateway.requests.append((path, request))
-                    reply = sb.GetSandboxConfigResponse(version=gateway.version)
+                    reply = sb.GetSandboxConfigResponse(
+                        version=gateway.version,
+                        configuration_admitted=True,
+                        policy_source=sb.POLICY_SOURCE_SANDBOX,
+                    )
                     reply.policy.network_policies["picture"].CopyFrom(picture_rule())
                     return reply
 
@@ -350,16 +356,22 @@ def test_push_without_a_loaded_line_is_an_error(tmp_path):
 
 def test_effective_reads_the_version_and_policy_of_the_named_sandbox():
     gw = FakeGateway(SET_OUTPUT, version=4)
-    version, policy = tb.GatewayPolicies(gw, workspace="w1").effective("sb-0")
-    assert version == 4 and tb.still_granted(policy, RULE) == ["picture"]
+    got = tb.GatewayPolicies(gw, workspace="w1").effective("sb-0")
+    assert got.version == 4 and got.problem is None
+    assert tb.still_granted(got.policy, RULE) == ["picture"]
     ((path, request),) = gw.requests
     assert path.endswith("/GetSandboxConfig")
     assert (request.name, request.workspace_scope.workspace) == ("sb-0", "w1")
 
 
 def saved(tmp_path):
-    lines = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
-    return [json.loads(x) for x in lines]
+    rows = []
+    for line in (tmp_path / "takeback/events.jsonl").read_text().splitlines():
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue  # a torn line a test planted
+    return rows
 
 
 def test_a_retry_after_a_crash_resumes_and_finishes(tmp_path, ledger):
@@ -637,7 +649,221 @@ def test_invented_fact_names_do_not_count():
 def test_purge_cannot_be_unlocked_by_a_helper_named_like_an_event(tmp_path, ledger):
     hs = [tb.HelperBinding("receipt.ready", "sb-0", tmp_path / "p.yaml")]
     run, log, _ = make(tmp_path, ledger, hs)
-    run.commit(ASSET, ORIGIN, RULE)
+    run.commit(ASSET, ORIGIN, RULE, hs)
     with pytest.raises(tb.OrderError):
         run.purge(ORIGIN, hs)
     assert ("origin.purge", ORIGIN) not in log
+
+
+# --- Claude review round 2 on PR 21 ------------------------------------------------
+
+
+def rebind(h, **kw):
+    return tb.HelperBinding(
+        kw.get("helper_id", h.helper_id),
+        kw.get("sandbox", h.sandbox),
+        kw.get("replacement_policy", h.replacement_policy),
+    )
+
+
+@pytest.mark.parametrize("change", ["sandbox", "policy", "rule", "origin"])
+def test_a_receipt_only_finishes_a_retry_with_the_same_inputs(tmp_path, ledger, change):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies(["sb-0", "sb-new"])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    rule, origin, now = RULE, ORIGIN, hs
+    if change == "sandbox":
+        now = [rebind(hs[0], sandbox="sb-new")]
+    elif change == "policy":
+        other = tmp_path / "changed.yaml"
+        other.write_text("version: 1\n# changed\n")
+        now = [rebind(hs[0], replacement_policy=other)]
+    elif change == "rule":
+        rule = dict(RULE, path="/p/drawing-2")
+    else:
+        origin = "drawing-1-copy"
+    again = run.run(ASSET, origin, rule, now)
+    assert again.changed and again.status == "complete"
+    assert len(policies.pushes) == 2
+
+
+def test_a_newer_contradicting_attempt_outranks_an_older_complete_receipt(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    policies.keep.add(hs[0].sandbox)  # the grant came back on helper-0
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    again = run.run(ASSET, ORIGIN, RULE, hs[:1])
+    assert again.changed and again.status == "incomplete"
+
+
+def test_a_direct_purge_after_a_dirty_readback_is_refused(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    run.commit(ASSET, ORIGIN, RULE, hs)
+    assert run.cut(hs[0], RULE) is False
+    run.gather(hs[0])
+    with pytest.raises(tb.OrderError, match="clean readback"):
+        run.purge(ORIGIN, hs)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_a_purge_in_an_earlier_attempt_never_blocks_a_larger_helper_set(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert log.count(("origin.purge", ORIGIN)) == 2
+
+
+def test_a_torn_last_line_never_swallows_the_next_attempt(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.fail_push = RuntimeError("gateway went away")
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write('{"event":"takeback.comm')  # a crash mid-write, no newline
+    policies.fail_push = None
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert tb.check_order(saved(tmp_path), ["helper-0"]) == []
+
+
+def test_a_deeply_nested_line_never_blocks_a_retry(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.fail_push = RuntimeError("gateway went away")
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write("[" * 200_000 + "\n")
+    policies.fail_push = None
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+
+
+@pytest.mark.parametrize(
+    "fields,reason",
+    [
+        ({"configuration_error": "bad"}, "configuration error"),
+        ({"configuration_admitted": False}, "configuration not admitted"),
+        ({"workspace": "other"}, "another workspace"),
+        ({"no_policy": True}, "no policy"),
+        ({"policy_source": sb.POLICY_SOURCE_GLOBAL}, "not the sandbox's own policy"),
+        ({"global_policy_version": 3}, "not the sandbox's own policy"),
+        ({"policy_source": sb.POLICY_SOURCE_UNSPECIFIED}, "not the sandbox's own policy"),
+    ],
+)
+def test_readback_refuses_what_the_gateway_did_not_admit(fields, reason):
+    base = dict(configuration_admitted=True, policy_source=sb.POLICY_SOURCE_SANDBOX, workspace="w1")
+    no_policy = fields.pop("no_policy", False)
+    config = sb.GetSandboxConfigResponse(**{**base, **fields})
+    if not no_policy:
+        config.policy.SetInParent()
+    assert tb.readback_problem(config, "w1") == reason
+    good = sb.GetSandboxConfigResponse(**base)
+    good.policy.SetInParent()
+    assert tb.readback_problem(good, "w1") is None
+
+
+def test_an_unusable_readback_keeps_the_take_back_incomplete(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs])
+    policies.problem[hs[0].sandbox] = "configuration not admitted"
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "policy.readback_unusable" in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_an_empty_helper_list_is_refused(tmp_path, ledger):
+    run, log, _ = make(tmp_path, ledger, [])
+    with pytest.raises(ValueError, match="every helper"):
+        run.run(ASSET, ORIGIN, RULE, [])
+    assert log == []
+
+
+def test_evidence_that_cannot_be_stored_is_summarised(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    loop = {}
+    loop["self"] = loop
+
+    class Odd(FakeFacts):
+        def cut(self, helper):
+            return tb.Observation("cut", loop)
+
+        def rebuild(self, helper):
+            return tb.Observation("rebuilt", {"blob": "x" * (tb.EVIDENCE_LIMIT + 1)})
+
+    run, log, _ = make(tmp_path, ledger, hs, facts=Odd([]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    by_name = {e["event"]: e for e in report.events}
+    assert by_name["download.cut"]["evidence"] == {"unserializable": "dict"}
+    assert set(by_name["card.rebuilt"]["evidence"]) == {"too_large", "sha256"}
+
+
+def test_a_held_lock_times_out_instead_of_hanging(tmp_path, ledger):
+    import fcntl
+
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    run.lock_timeout = 0.2
+    (tmp_path / "takeback").mkdir()
+    with (tmp_path / "takeback/.lock").open("a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(TimeoutError):
+            run.run(ASSET, ORIGIN, RULE, hs)
+    assert log == []
+
+
+def test_a_later_attempt_that_crashed_outranks_an_older_complete_receipt(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    policies.keep.add(hs[0].sandbox)  # the grant came back on helper-0
+    real_push = policies.push
+
+    def push(sandbox, path):
+        if sandbox == hs[1].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_push(sandbox, path)
+
+    policies.push = push
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)  # helper-0 still grants, then a crash, no receipt
+    policies.push = real_push
+    again = run.run(ASSET, ORIGIN, RULE, hs[:1])
+    assert again.changed and again.status == "incomplete"
+
+
+def test_a_torn_start_row_never_hides_the_next_attempt_from_a_later_retry(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs])
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert run.run(ASSET, ORIGIN, RULE, hs[:1]).status == "complete"
+    with (tmp_path / "takeback/events.jsonl").open("a") as f:
+        f.write('{"event":"takeback.resu')  # a crash while writing an attempt's start row
+    policies.keep.add(hs[0].sandbox)  # the grant came back on helper-0
+    real_push = policies.push
+
+    def push(sandbox, path):
+        if sandbox == hs[1].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_push(sandbox, path)
+
+    policies.push = push
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)  # its start row must survive the torn line
+    policies.push = real_push
+    fresh, _, _ = make(tmp_path, ledger, hs, policies=policies)  # a new process reads the file
+    again = fresh.run(ASSET, ORIGIN, RULE, hs[:1])
+    assert again.changed and again.status == "incomplete"
