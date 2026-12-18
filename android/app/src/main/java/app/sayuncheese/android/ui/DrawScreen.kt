@@ -142,7 +142,6 @@ private class Drawing {
 fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray) -> Unit) {
     val drawing = remember { Drawing() }
     Page {
-        Label("Say Uncheese")
         val still = reducedMotion()
         Row(verticalAlignment = Alignment.CenterVertically) {
             BoilMarks(Mark.Star, still, Modifier.size(32.dp))

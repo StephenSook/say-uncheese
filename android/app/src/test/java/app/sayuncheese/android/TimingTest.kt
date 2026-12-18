@@ -63,3 +63,11 @@ class PostmarkLoaderTimingTest {
 class WindowDiveTimingTest {
     @Test fun timings() = checkTiming("WindowDive", "D.introDive:6 D.introPageEntrance D.revealOpacity WebTiming.introSafety easeDive:2 easeSnap")
 }
+
+class SnowButtonTimingTest {
+    @Test fun timings() = checkTiming("SnowButton", "D.press D.fillRise D.fillFall:2 D.fillLabelDelay WebTiming.icicleGrowMin WebTiming.icicleRestMin WebTiming.icicleRestMax WebTiming.icicleGrowMax easeSnap:2 easeExit:3 easeOvershoot")
+}
+
+class PillBarTimingTest {
+    @Test fun timings() = checkTiming("PillBar", "D.headerPill WebTiming.pillScroll easeSnap")
+}

@@ -20,10 +20,12 @@ internal val corners = RoundedCornerShape(14.dp, 11.dp, 15.dp, 10.dp)
 
 @Composable
 internal fun Page(content: @Composable ColumnScope.() -> Unit) {
-    Box(Modifier.fillMaxSize().background(P.paperEggnog).safeDrawingPadding(), Alignment.TopCenter) {
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxSize().background(P.paperEggnog).safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        PillBar(scroll)
         Column(
-            Modifier.widthIn(max = 560.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(20.dp),
+            Modifier.widthIn(max = 704.dp).fillMaxWidth().verticalScroll(scroll).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             content = content,
@@ -47,13 +49,7 @@ internal fun Label(label: String, color: Color = P.inkChimney) {
 
 @Composable
 internal fun Action(label: String, fill: Color = P.inkChimney, onClick: () -> Unit) {
-    Box(
-        Modifier.sizeIn(minHeight = 48.dp, minWidth = 48.dp)
-            .background(fill, corners).border(3.dp, P.inkChimney, corners)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label }.padding(16.dp, 12.dp),
-        contentAlignment = Alignment.Center,
-    ) { Label(label, if (fill == P.inkChimney) P.paperEggnog else P.inkChimney) }
+    SnowButton(label, icicles = fill == P.goldTinsel, onClick = onClick)
 }
 
 @Composable
