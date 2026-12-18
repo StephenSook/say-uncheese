@@ -51,11 +51,38 @@ def test_service(kind):
         "Restart": "on-failure",
     }
     assert {name: service.get(name) for name in expected} == expected
+    # Only the picture origin is paced, so a take-back can land while a download is open.
+    # The env file may override the defaults (systemd applies EnvironmentFile after Environment).
+    pacing = (
+        " --delay ${PICTURE_DELAY} --chunk-size ${PICTURE_CHUNK_SIZE}" if kind == "picture" else ""
+    )
     assert shlex.split(service["ExecStart"]) == shlex.split(
         f"/usr/bin/python3 -B -m services.{kind} serve "
-        f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}"
+        f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}{pacing}"
     )
+    if kind == "picture":
+        assert shlex.split(service["Environment"]) == [
+            "PICTURE_DELAY=0.5",
+            "PICTURE_CHUNK_SIZE=2048",
+        ]
+    else:
+        assert "Environment" not in service
     assert unit["Install"]["WantedBy"] == "multi-user.target"
+
+
+def test_picture_pacing_defaults_reach_the_origin(tmp_path):
+    """The unit's default pacing values parse and slow a 60 KB drawing to at least 10 s."""
+    from services.picture.server import PictureApp
+
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.optionxform = str
+    unit.read_string((DEPLOY / "systemd" / "say-uncheese-picture.service").read_text())
+    env = dict(item.split("=", 1) for item in shlex.split(unit["Service"]["Environment"]))
+    app = PictureApp(
+        tmp_path, delay=float(env["PICTURE_DELAY"]), chunk_size=int(env["PICTURE_CHUNK_SIZE"])
+    )
+    chunks = -(-60_000 // app.chunk_size)
+    assert (chunks - 1) * app.delay >= 10
 
 
 @pytest.fixture
