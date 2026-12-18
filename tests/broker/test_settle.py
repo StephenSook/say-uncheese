@@ -496,3 +496,35 @@ def test_a_stale_readback_that_grants_does_not_use_up_a_push():
     )
     assert got == st.SETTLED and gw.pushes == 0
     assert "quarantine.late_grant_found" not in names(events)
+
+
+def stamped(line, when):
+    return line.replace("2026-12-18T16:33:05.980756Z", when)
+
+
+def timed(did, rev, when):
+    row = json.loads(decision(did, rev))
+    row["time"] = when
+    return json.dumps(row)
+
+
+def test_a_decision_from_before_the_gateway_log_began_is_not_in_flight(tmp_path):
+    rows = [
+        timed("old", 1, "2026-12-18T16:00:00+00:00"),  # an earlier gateway process
+        timed("new", 1, "2026-12-18T16:40:00+00:00"),
+        decision("untimed", 1),
+    ]
+    first = stamped(answered("r9"), "2026-12-18T16:30:00.000000Z")
+    d, g = logs(tmp_path, rows, [first])
+    assert st.writes_in_flight(d, g, 2) == ["new", "untimed"]
+
+
+def test_an_empty_gateway_log_keeps_every_decision(tmp_path):
+    d, g = logs(tmp_path, [timed("old", 1, "2026-12-18T16:00:00+00:00")], [])
+    assert st.writes_in_flight(d, g, 2) == ["old"]
+
+
+def test_a_decision_time_without_a_zone_still_counts(tmp_path):
+    first = stamped(answered("r9"), "2026-12-18T16:30:00.000000Z")
+    d, g = logs(tmp_path, [timed("naive", 1, "2026-12-18T16:00:00")], [first])
+    assert st.writes_in_flight(d, g, 2) == ["naive"]

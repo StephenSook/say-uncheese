@@ -24,6 +24,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -45,6 +46,26 @@ _EVALUATED = re.compile(
     r'log_annotations=\{[^}]*"decision_id": "(?P<did>[0-9a-f]+)"'
 )
 _RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
+# Every gateway log line starts with its UTC time, for example 2026-12-18T16:33:05.980756Z.
+_STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s")
+
+
+def _time(value) -> datetime | None:
+    try:
+        got = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return got if got is not None and got.tzinfo is not None else None
+
+
+def _log_start(text: str) -> datetime | None:
+    """The time of the first stamped line: when the current gateway process began
+    writing this log."""
+    for line in text.splitlines():
+        stamp = _STAMP.match(line)
+        if stamp:
+            return _time(stamp[1])
+    return None
 
 
 class Readbacks(Protocol):
@@ -75,7 +96,15 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
     own evaluation line, on the same path. A decision the gateway has not logged yet, a
     request id seen on more than one evaluation or response, and a row that cannot be
     read all count as in flight: the quarantine waits rather than guess.
+
+    One exception keeps a restarted gateway from stalling every take-back: a decision
+    whose time is earlier than the first line of the current gateway log was made for
+    an earlier gateway process, and its request ended with that process. A decision
+    with no readable time still counts.
     """
+    log = Path(gateway_log)
+    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+    start = _log_start(text)
     allowed: list[str] = []
     for line in Path(decisions).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
@@ -90,14 +119,15 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
             continue
         if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
             rev = row.get("ledger_revision")
+            made = _time(row.get("time"))
+            if start is not None and made is not None and made < start:
+                continue  # decided for an earlier gateway process
             if not isinstance(rev, int) or rev <= revision:
                 allowed.append(str(row.get("decision_id")))
     if not allowed:
         return []
     evaluations: dict[str, list[tuple[int, str, str]]] = {}  # rid -> (line, path, did)
     responses: dict[str, list[tuple[int, str]]] = {}  # rid -> (line, path)
-    log = Path(gateway_log)
-    text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
     for number, line in enumerate(text.splitlines()):
         span = _REQUEST.search(line)
         if not span:
