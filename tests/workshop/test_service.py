@@ -1199,6 +1199,35 @@ def test_receipt_requires_verified_replacements(service, env, status):
                 service.card("one", card)
 
 
+def test_matching_bytes_without_a_passed_release_check_are_not_rebuilt(service, env):
+    from services.workshop.environment import RebuildOutcome
+
+    data = b"looks-clean"
+
+    def staged(asset, revision):
+        results = []
+        with closing(Ledger(env.path)) as ledger:
+            for job in ledger.pending():
+                ledger.render(job.version, lambda _: data)
+                ledger.collect(job.version)
+                assert ledger.version_digest(job.version) == sha256(data).hexdigest()
+                results.append(RebuildOutcome(job.version, job.replaces, data, None))
+        return results
+
+    ready(service)
+    env.rebuild = staged
+    env.status = "incomplete"
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["K"] == 0 and receipt["pending"] == receipt["N"] > 0
+    cards = {item["card"]: item for item in receipt["cards"]}
+    for row in receipt["rows"]:
+        card = f"c{row['replacement_version_id']}"
+        assert cards[card] == dict(card=card, state="not_rebuilt", reason="pending")
+        with pytest.raises(UnknownCard):
+            service.card("one", card)
+
+
 @pytest.mark.parametrize("interrupt", ["first", "all"])
 def test_retry_after_delivery(service, env, monkeypatch, interrupt):
     ready(service)
