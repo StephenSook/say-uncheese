@@ -12,10 +12,16 @@ test("restore the wall and cursor together and link only released cards with loc
   const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) => {
     cursor.push(after);
     return new ReadableStream({ start(c) {
-      const names = after ? ["takeback.committed", "card.rebuilt", "receipt.ready"]
-        : ["card.made", "card.released"];
-      names.forEach((name, i) => {
-        const event = { seq: after + i + 1, name, time: new Date().toISOString(), data: { card_id: "one" } };
+      const rows = after ? [
+        ["takeback.committed", { revision: 1 }], ["card.rebuilt", { card: "c3", replaces: "c2" }],
+        ["receipt.ready", { status: "incomplete" }],
+      ] : [
+        ["card.made", { card: "c1", helper: "helper-1" }],
+        ["card.released", { card: "c1", recipient: "mock-recipient" }],
+        ["card.made", { card: "c2", helper: "helper-2" }],
+      ];
+      rows.forEach(([name, data], i) => {
+        const event = { seq: after + i + 1, name, time: new Date().toISOString(), data };
         c.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
       });
     } });
@@ -28,13 +34,14 @@ test("restore the wall and cursor together and link only released cards with loc
   stop();
   const close = mount(root);
   await vi.waitFor(() => expect(root.textContent).toContain("Open receipt"));
-  expect(root.querySelectorAll("li")).toHaveLength(1);
+  expect(root.querySelectorAll("li")).toHaveLength(2);
   expect(root.textContent).toContain("Rebuilt");
   expect(events).toHaveBeenCalledTimes(2);
-  expect(cursor).toEqual([0, 2]);
+  expect(cursor).toEqual([0, 3]);
   root.querySelector("button")!.click();
   await vi.waitFor(() => expect(root.querySelector("a")?.href).toBe("blob:card"));
   expect(root.textContent).toMatch(/rebuilt.*1/i);
+  expect(root.textContent).toContain("Take-back incomplete");
   expect(url).toHaveBeenCalledOnce();
   close();
   sessionStorage.clear();
@@ -52,9 +59,13 @@ test("recover offline take-back without allowing a late POST to close the receip
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ totals: { rebuilt: 1 } });
   const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) =>
     new ReadableStream({ start(c) {
-      const names = after ? ["card.rebuilt", "receipt.ready"] : ["card.made", "takeback.committed"];
-      names.forEach((name, i) => {
-        const row = { seq: after + i + 1, name, time: new Date().toISOString(), data: { card: "a" } };
+      const rows = after ? [
+        ["card.rebuilt", { card: "c2", replaces: "c1" }], ["receipt.ready", { status: "complete" }],
+      ] : [
+        ["card.made", { card: "c1", helper: "helper-1" }], ["takeback.committed", { revision: 1 }],
+      ];
+      rows.forEach(([name, data], i) => {
+        const row = { seq: after + i + 1, name, time: new Date().toISOString(), data };
         c.enqueue(new TextEncoder().encode(JSON.stringify(row) + "\n"));
       });
     } }));

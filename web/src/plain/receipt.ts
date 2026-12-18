@@ -1,10 +1,16 @@
 import type { Api } from "../api/client";
 import type { Tile } from "./flow";
 
-export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal) {
+export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, status?: string) {
   const result = await api.receipt();
   const totals = result.totals && typeof result.totals === "object" ? result.totals : result;
   const section = document.createElement("section");
+  const outcome = status ?? result.takeback;
+  if (outcome !== "complete" && outcome !== "already_taken_back") {
+    const notice = document.createElement("p");
+    notice.textContent = outcome === "no_helpers" ? "No helper started" : "Take-back incomplete";
+    section.append(notice);
+  }
   for (const [name, count] of Object.entries(totals)) {
     if (typeof count !== "number") continue;
     const row = document.createElement("p");

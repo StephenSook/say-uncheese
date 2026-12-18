@@ -1,20 +1,23 @@
 import type { WorkshopEvent } from "../api/events";
 
-const stamps = {
-  "card.made": "Has your photo",
-  "card.released": "Has your photo",
-  "card.rebuilt": "Rebuilt",
-  "card.not_rebuilt": "Not rebuilt yet",
+const actions = {
   "download.cut": "Stopped by OpenShell",
   "regrant.refused": "Refused",
+  "download.not_cut": "Not stopped",
+  "regrant.allowed": "Not refused",
+  "fetch.not_denied": "Not blocked",
+  "fetch.could_not_check": "Couldn't check",
+  "regrant.could_not_check": "Couldn't check",
 } as const;
-export type Stamp = typeof stamps[keyof typeof stamps];
-export type Tile = { id: string; helper?: string; released: boolean; stamps: Stamp[] };
+type Action = typeof actions[keyof typeof actions];
+export type Stamp = Action | "Has your photo" | "Rebuilt" | "Not rebuilt yet";
+export type Tile = { id: string; helper?: string; picture: boolean; released: boolean; stamps: Stamp[] };
 export type State = {
   screen: "draw" | "upload" | "cards" | "takeback" | "receipt";
   after: number;
   tiles: Tile[];
   ready: boolean;
+  status?: string;
 };
 
 export const initial: State = { screen: "draw", after: 0, tiles: [], ready: false };
@@ -27,33 +30,50 @@ export function advance(state: State, action: "upload" | "grant" | "takeback" | 
   return state;
 }
 
-function update(tile: Tile, name: WorkshopEvent["name"], helper?: string): Tile {
-  const result = { ...tile, helper: helper ?? tile.helper, released: tile.released || name === "card.released" };
-  if (!Object.hasOwn(stamps, name)) return result;
-  const stamp = stamps[name as keyof typeof stamps];
-  if (tile.stamps.includes(stamp)) return result;
-  // Keep the helper's actions when the photo status changes.
-  const actions = tile.stamps.filter(s => s === "Stopped by OpenShell" || s === "Refused");
-  const prior = stamp === "Stopped by OpenShell" || stamp === "Refused" ? tile.stamps : actions;
-  return { ...result, stamps: [...prior, stamp] };
+function add(tile: Tile, stamp: Stamp): Tile {
+  return tile.stamps.includes(stamp) ? tile : { ...tile, stamps: [...tile.stamps, stamp] };
 }
 
 export function receive(state: State, { seq, data, name }: WorkshopEvent): State {
   if (seq !== state.after + 1) return state;
   const next = { ...state, after: seq };
   if (name === "takeback.committed") return advance(next, "takeback");
-  if (name === "receipt.ready") return { ...next, ready: true };
-
-  const card = data.card_id ?? data.card;
-  const source = data.helper_id ?? data.helper;
-  const helper = typeof source === "string" ? source : undefined;
-  const id = typeof card === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(card) ? card : undefined;
-  if (id && !state.tiles.some(t => t.id === id)) {
-    const tile = update({ id, released: false, stamps: [] }, name, helper);
-    return { ...next, tiles: [...state.tiles, tile] };
+  if (name === "receipt.ready") {
+    const status = typeof data.status === "string" ? data.status : "incomplete";
+    return { ...next, ready: true, status };
   }
-  if (!id && !helper) return next;
-  next.tiles = state.tiles.map(tile =>
-    (id ? tile.id === id : tile.helper === helper) ? update(tile, name, helper) : tile);
+
+  const { card, helper, replaces } = data;
+  if (Object.hasOwn(actions, name)) {
+    const stamp = actions[name as keyof typeof actions];
+    if (typeof helper !== "string") return next;
+    next.tiles = state.tiles.map(tile =>
+      tile.helper === helper && tile.picture && !tile.released ? add(tile, stamp) : tile);
+    return next;
+  }
+
+  if (typeof card !== "string" || !/^c[1-9]\d*$/.test(card)) return next;
+  const current = state.tiles.find(t => t.id === card);
+  if (name === "card.rebuilt" || name === "card.not_rebuilt") {
+    const rebuilt = name === "card.rebuilt";
+    if (rebuilt && current) return next;
+    next.tiles = state.tiles.map(tile => {
+      if (tile.id !== (rebuilt ? replaces : card)) return tile;
+      const stamps = tile.stamps.filter(s => s !== "Has your photo" && s !== "Not rebuilt yet");
+      return { ...tile, id: card, picture: !rebuilt && tile.picture,
+        stamps: [...stamps, rebuilt ? "Rebuilt" : "Not rebuilt yet"] };
+    });
+    return next;
+  }
+  if (name !== "card.queued" && name !== "card.made" && name !== "card.released") return next;
+  const tile: Tile = current ?? {
+    id: card, helper: typeof helper === "string" ? helper : undefined,
+    picture: name !== "card.queued" || data.picture === true, released: false, stamps: [],
+  };
+  const result = name === "card.queued" ? tile : {
+    ...(tile.picture ? add(tile, "Has your photo") : tile),
+    released: tile.released || name === "card.released",
+  };
+  next.tiles = current ? state.tiles.map(t => t === current ? result : t) : [...state.tiles, result];
   return next;
 }

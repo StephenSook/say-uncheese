@@ -3,21 +3,25 @@ import type { Stamp, Tile } from "./flow";
 const icons: Record<Stamp, string> = {
   "Has your photo": "▣", "Rebuilt": "✓", "Not rebuilt yet": "…",
   "Stopped by OpenShell": "⊘", "Refused": "✕",
+  "Not stopped": "▲", "Not refused": "◆", "Not blocked": "■", "Couldn't check": "?",
 };
 
 export function wall() {
   const list = document.createElement("ul");
   list.setAttribute("aria-live", "polite");
   list.setAttribute("aria-label", "Cards");
-  const entries = new Map<string, HTMLLIElement>();
   function show(tiles: Tile[]) {
     for (const [index, tile] of tiles.entries()) {
-      let item = entries.get(tile.id);
+      // Rebuilds change the version in a slot, never the order of the wall.
+      let item = list.children.item(index);
       if (!item) {
         item = document.createElement("li");
-        item.textContent = "Card " + (index + 1);
+        item.append(document.createTextNode(""));
         list.append(item);
-        entries.set(tile.id, item);
+      }
+      if (item.getAttribute("data-card") !== tile.id) {
+        item.setAttribute("data-card", tile.id);
+        item.firstChild!.textContent = "Card " + (index + 1) + " (" + tile.id + ")";
       }
       for (const child of Array.from(item.children)) {
         if (!tile.stamps.some(s => s === child.getAttribute("data-stamp"))) child.remove();
@@ -26,6 +30,7 @@ export function wall() {
         if (item.querySelector('[data-stamp="' + stamp + '"]')) continue;
         const label = document.createElement("span");
         label.dataset.stamp = stamp;
+        if (stamp.startsWith("Not ") || stamp === "Couldn't check") label.style.color = "#942b15";
         const icon = document.createElement("i");
         icon.setAttribute("aria-hidden", "true");
         icon.textContent = icons[stamp] + " ";

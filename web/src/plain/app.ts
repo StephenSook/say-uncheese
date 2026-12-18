@@ -73,7 +73,7 @@ export function mount(root: HTMLElement) {
     title.focus();
     panel.replaceChildren();
     try {
-      const view = await receipt(api, state.tiles, page.signal);
+      const view = await receipt(api, state.tiles, page.signal, state.status);
       if (!page.signal.aborted) panel.replaceChildren(view);
     } catch (error) {
       panel.append(open);
