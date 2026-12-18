@@ -410,7 +410,7 @@ def test_gateway_failure_and_duplicate_are_not_refusals(attempt):
 def test_actual_refusals(attempt):
     path = attempt / "approvals.jsonl"
     row = rows(path)[0]
-    row.update(event="draft_refused", refusal={"field": "path", "reason": "Wrong path."})
+    row.update(event="draft_refused", refusal={"field": "path", "reason": "Wrong picture path."})
     write_rows(path, [row])
     replace(attempt / "sandbox-logs.txt", "already", "not")
     records = collect(attempt)
@@ -991,3 +991,14 @@ def test_gateway_cannot_report_changed_policy_during_draft_review(attempt):
     records = collect(attempt)
     assert "refused_by" not in layer(records, "approver")[0]
     assert gaps(records, path.name)
+
+
+@pytest.mark.parametrize("event", ["draft_refused", "approve_refused"])
+def test_legacy_path_is_unknown(attempt, event):
+    path = attempt / "approvals.jsonl"
+    refusal = {"field": "path", "reason": "Wrong path."}
+    write_rows(path, [rows(path)[1] | {"event": event, "refusal": refusal}])
+    records = collect(attempt)
+    assert "refused_by" not in layer(records, "approver")[0]
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "unknown_refusal"

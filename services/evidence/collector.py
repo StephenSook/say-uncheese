@@ -683,7 +683,6 @@ _DRAFT_REFUSALS = {
     ("rules", "Expected one allow rule."),
     ("method", "Only reads are allowed."),
     ("path", "Wrong picture path."),
-    ("path", "Wrong path."),  # Also accepted by the existing path refusal test.
     ("allow", "Unexpected matchers."),
     ("binaries", "Wrong binary list."),
     ("chunk_id", "Expected one pending draft."),
