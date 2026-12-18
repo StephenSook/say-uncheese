@@ -1,0 +1,3 @@
+# SHA-256 of the official Linux amd64 tar.gz. An empty digest blocks execution.
+version = "2.11.9"
+sha256 = ""
