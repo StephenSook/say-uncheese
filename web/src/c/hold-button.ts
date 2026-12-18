@@ -32,9 +32,11 @@ export function createHoldButton(button: HTMLButtonElement, {
   function dismiss(focus = true) {
     if (!confirm.parentNode) return;
     window.clearTimeout(expiry);
+    // Return focus only from Confirm itself, never from a control the visitor moved to.
+    const owned = document.activeElement === confirm;
     confirm.remove();
     confirm.onclick = null;
-    if (focus) button.focus();
+    if (focus && owned) button.focus();
   }
 
   function offer() {

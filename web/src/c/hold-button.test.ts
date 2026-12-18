@@ -139,3 +139,22 @@ test("destroy removes the extra button, its activation and its timeout", () => {
   expect(s.onConfirm).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1);
 });
+
+test("expiry and Escape return focus only when Confirm still has it", () => {
+  const s = setup();
+  // Placed before the hold button, so second() still finds Confirm right after it.
+  const elsewhere = document.createElement("button");
+  document.body.prepend(elsewhere);
+  s.button.click();
+  elsewhere.focus();
+  vi.advanceTimersByTime(5000);
+  expect(s.second()).toBeNull();
+  expect(document.activeElement).toBe(elsewhere);
+  s.button.click();
+  elsewhere.focus();
+  elsewhere.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(s.second()).toBeNull();
+  expect(document.activeElement).toBe(elsewhere);
+  s.destroy();
+  vi.advanceTimersByTime(1);
+});
