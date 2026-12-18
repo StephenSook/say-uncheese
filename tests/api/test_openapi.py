@@ -75,9 +75,11 @@ def test_operation_contracts():
         if route.path.endswith("/events"):
             media = "application/x-ndjson"
             assert {p["name"] for p in params if p["in"] == "query"} == {"after", "wait"}
-            assert (
-                success["content"][media]["schema"]["items"]["$ref"] == "#/components/schemas/Event"
-            )
+            schema = success["content"][media]["schema"]
+            assert schema["type"] == "string"
+            assert "one Event JSON object per line" in schema["description"]
+            assert schema["x-item-schema"] == {"$ref": "#/components/schemas/Event"}
+            assert "items" not in schema
         assert set(success["content"]) == {media}
         for code, response in responses.items():
             if int(code) >= 400:

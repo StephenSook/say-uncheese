@@ -486,8 +486,9 @@
             "content": {
               "application/x-ndjson": {
                 "schema": {
-                  "type": "array",
-                  "items": {
+                  "type": "string",
+                  "description": "The stream contains one Event JSON object per line.",
+                  "x-item-schema": {
                     "$ref": "#/components/schemas/Event"
                   }
                 }

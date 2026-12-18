@@ -4,6 +4,7 @@ import json
 import secrets
 import socket
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from http.client import HTTPConnection
 from io import BytesIO
 from queue import Queue
@@ -381,6 +382,34 @@ def test_wait_budget(app, query, wait):
     with patch.object(log, "stream", return_value=iter(())) as stream:
         call(app, "GET", base + "/events" + query, auth=auth)
         stream.assert_called_once_with(0, wait, clock=app.clock)
+
+
+def test_event_stream_contract(app):
+    base, auth = workshop(app)
+    log = app.service.events(base.split("/")[-1])
+    names = ["workshop.ready", "grant.loaded", "card.queued"]
+    for name in names:
+        log.append(name, {})
+    headers, stream = call(app, "GET", base + "/events?wait=0", auth=auth)
+    assert headers["Content-Type"] == "application/x-ndjson"
+    lines = b"".join(stream).decode("utf-8").split("\n")
+    assert lines.pop() == ""
+    assert len(lines) == len(names)
+
+    spec = contract()
+    response = spec["paths"][ROOT + "/{id}/events"]["get"]["responses"]["200"]
+    schema = response["content"][headers["Content-Type"]]["schema"]
+    assert schema["x-item-schema"]["$ref"] == "#/components/schemas/Event"
+    event = spec["components"]["schemas"]["Event"]
+    assert event["additionalProperties"] is False
+    for seq, line in enumerate(lines, start=1):
+        record = json.loads(line)
+        assert record.keys() == set(event["required"])
+        assert record["name"] in event["properties"]["name"]["enum"]
+        assert record["name"] == names[seq - 1]
+        assert type(record["seq"]) is int and record["seq"] == seq
+        assert datetime.fromisoformat(record["time"]).tzinfo == UTC
+        assert isinstance(record["data"], dict)
 
 
 def test_stream_and_resume(app):
