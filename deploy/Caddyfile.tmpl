@@ -26,11 +26,19 @@ pictures.${VM_HOST}:443 {
 		path /health
 		expression `{http.request.orig_uri.path} == '/health'`
 	}
+	@version {
+		method GET
+		path /version
+		expression `{http.request.orig_uri.path} == '/version'`
+	}
 	route {
 		reverse_proxy @asset 127.0.0.1:8090 {
 			header_up -X-Forwarded-*
 		}
 		reverse_proxy @health 127.0.0.1:8090 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @version 127.0.0.1:8090 {
 			header_up -X-Forwarded-*
 		}
 		respond 404
@@ -52,11 +60,19 @@ backgrounds.${VM_HOST}:443 {
 		path /health
 		expression `{http.request.orig_uri.path} == '/health'`
 	}
+	@version {
+		method GET
+		path /version
+		expression `{http.request.orig_uri.path} == '/version'`
+	}
 	route {
 		reverse_proxy @asset 127.0.0.1:8092 {
 			header_up -X-Forwarded-*
 		}
 		reverse_proxy @health 127.0.0.1:8092 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @version 127.0.0.1:8092 {
 			header_up -X-Forwarded-*
 		}
 		respond 404

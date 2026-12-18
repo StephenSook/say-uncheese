@@ -20,8 +20,11 @@ from urllib.request import urlopen
 DEPLOY = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
 SITES = {"example.test": 18080, "pictures.example.test": 18090, "backgrounds.example.test": 18092}
-ALLOWED = [("GET", "/p/x"), ("HEAD", "/p/x"), ("GET", "/health")]
+ALLOWED = [("GET", "/p/x"), ("HEAD", "/p/x"), ("GET", "/health"), ("GET", "/version")]
 DENIED = [
+    ("HEAD", "/version"),
+    ("POST", "/version"),
+    ("GET", "/VERSION"),
     ("GET", "/admin/a/counters"),
     ("GET", "/p/../admin/a/counters"),
     ("GET", "/p/%2e%2e/admin/a/counters"),
