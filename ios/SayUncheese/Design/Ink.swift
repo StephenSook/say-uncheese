@@ -32,25 +32,3 @@ struct InkButton: ButtonStyle {
             .contentShape(Rectangle())
     }
 }
-
-struct Stamp: View {
-    let word: String
-    let icon: String
-    let fill: Color
-
-    init(_ word: String, _ icon: String, _ fill: Color) {
-        self.word = word
-        self.icon = icon
-        self.fill = fill
-    }
-
-    var body: some View {
-        Label(word, systemImage: icon)
-            .font(.script.bold())
-            .foregroundStyle(Ink.inkChimney)
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .paper(fill, radius: 9)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(word)
-    }
-}

@@ -46,7 +46,8 @@ final class HoldTests: XCTestCase {
             let summary = ReceiptSummary(receipt)
             XCTAssertEqual(summary.headline, word)
             XCTAssertEqual(summary.retry, status == "incomplete")
-            XCTAssertEqual(summary.guide, status == "no_helpers" ? "No helper started" : nil)
+            let detail = status == "no_helpers" ? "No helper started" : status == "future" ? status : nil
+            XCTAssertEqual(summary.guide, detail)
         }
     }
 
