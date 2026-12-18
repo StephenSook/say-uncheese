@@ -1102,6 +1102,30 @@ def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_
         assert kept.accounting(DIGEST, result["revision"])["N"] == 0
 
 
+def test_a_crash_mid_upload_leaves_no_partial_picture_after_restart(service, env, tmp_path):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    stored = PictureApp(config.origin_root)._path(asset)
+    stored.unlink()
+    partial = stored.with_suffix(".part")
+    partial.write_bytes(PNG[:10])
+    with closing(Workshops(config, replace(env, calls=[], stopped=Event()).factory)):
+        assert not partial.exists() and not stored.exists()
+        assert stored.with_suffix(".gone").exists()
+
+
+def test_a_restart_tolerates_a_missing_origin_folder(service, env, tmp_path):
+    import shutil
+
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    config = crash_copy(service, tmp_path)
+    shutil.rmtree(PictureApp(config.origin_root).directory)
+    with closing(Workshops(config, replace(env, calls=[], stopped=Event()).factory)):
+        assert PictureApp(config.origin_root)._path(asset).with_suffix(".gone").exists()
+
+
 def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
     from pathlib import Path
 

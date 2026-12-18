@@ -60,10 +60,16 @@ _ORIGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}")
 
 
 def _withdraw_origin(root, origin_id):
-    """Close the origin to new requests, then remove the picture. Safe to repeat."""
+    """Close the origin to new requests, then remove the picture and any half-written copy.
+
+    Safe to repeat, and safe when the origin folder was never made (a crash before the
+    first upload reached it).
+    """
     path = PictureApp(root)._path(origin_id)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.with_suffix(".gone").touch(mode=0o600)
     path.unlink(missing_ok=True)
+    path.with_suffix(".part").unlink(missing_ok=True)
 
 
 class _Workshop:
