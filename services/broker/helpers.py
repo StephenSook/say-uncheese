@@ -378,14 +378,18 @@ class HelperRunner:
     ) -> CardResult:
         """A workshop owns the prepared version, its warm binding and the final render."""
         attempt = Attempt(self.evidence_root, job.job_id, stamp)
-        attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
-        if prepared is None:
-            sandbox, node, warm_turn = self.warm(job.session_key, attempt)
-            version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
-        else:
-            version, sandbox, node = prepared
-            warm_turn = {}
-            if (
+        warm_turn = {}
+        turn = {}
+        watcher = None
+        binding = prepared
+        errors = []
+        try:
+            if prepared is None:
+                sandbox, node, warm_turn = self.warm(job.session_key, attempt)
+                version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
+                binding = version, sandbox, node
+            version, sandbox, node = binding
+            if prepared is not None and (
                 self.sandbox_of(job.session_key) != sandbox
                 or self.nodename(sandbox) != node
                 or self.ledger.manifest(version) != (job.asset_sha256,)
@@ -394,25 +398,45 @@ class HelperRunner:
                 )
             ):
                 raise RunError("The workshop job or its sandbox changed.")
-        self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
-        watcher = ApprovalWatcher(
-            self.approver,
-            sandbox,
-            job.picture_path,
-            attempt.path / "approvals.jsonl",
-            decide=self.decide,
-            interval=self.approve_interval,
-        )
-        watcher.start()
-        try:
-            out = self.profile.agent_turn(job.session_key, job.message(), self.turn_timeout)
+            self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
+            watcher = ApprovalWatcher(
+                self.approver,
+                sandbox,
+                job.picture_path,
+                attempt.path / "approvals.jsonl",
+                decide=self.decide,
+                interval=self.approve_interval,
+            )
+            watcher.start()
+            try:
+                out = self.profile.agent_turn(job.session_key, job.message(), self.turn_timeout)
+            finally:
+                watcher.stop()
+            turn = turn_record(out)
+            attempt.save("turn-card.json", turn)
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+            raise
         finally:
-            watcher.stop()
-        turn = turn_record(out)
-        attempt.save("turn-card.json", turn)
-        self.save_transcript(attempt, warm_turn, turn)
+            attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
+            summary = dict(job_id=job.job_id, errors=errors)
+            try:
+                if binding is not None:
+                    self.save_transcript(attempt, warm_turn, turn)
+                    result = self._finish_card(
+                        attempt, job, binding, turn, watcher, errors, render=prepared is None
+                    )
+                    summary = asdict(result)
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+                if turn:
+                    raise
+            finally:
+                attempt.save("summary.json", summary)
+        return result
 
-        errors: list[str] = []
+    def _finish_card(self, attempt, job, binding, turn, watcher, errors, *, render):
+        version, sandbox, node = binding
         cards = self.intake.cards(job.job_id)
         attempt.save("intake-cards.json", cards)
         fetched = any(c.get("photo_sha256") for c in cards)
@@ -422,7 +446,6 @@ class HelperRunner:
         attempt.save("ocsf-events.json", self.gateway.supervisor_ocsf_events(sandbox))
         origin = self.counters(job.asset_id)
         attempt.save("origin-counters.json", origin)
-        allows = picture_allow_lines(logs, self.picture_host, job.picture_path)
 
         card = cards[-1] if cards else None
         matches = False
@@ -432,27 +455,26 @@ class HelperRunner:
             errors.append("the card was made without the picture")
         elif card["photo_sha256"] != job.asset_sha256:
             errors.append("the card holds a different picture than this job's")
-        elif prepared is None:
+        elif render and not errors:
             matches = self._ledger_digest(version, card, errors)
 
-        result = CardResult(
+        approved = watcher.approved if watcher else None
+        return CardResult(
             job_id=job.job_id,
             attempt=str(attempt.path),
             sandbox=sandbox,
             nodename=node,
             reply=turn.get("reply", ""),
-            approved=watcher.approved is not None,
-            policy_version=watcher.approved.policy_version if watcher.approved else None,
+            approved=approved is not None,
+            policy_version=approved.policy_version if approved else None,
             cards=cards,
             card_sha256=card["card_sha256"] if card else None,
             ledger_version=version,
             ledger_digest_matches=matches,
-            picture_allow_lines=len(allows),
+            picture_allow_lines=settle["allow_lines"],
             origin=origin,
             errors=errors,
         )
-        attempt.save("summary.json", asdict(result))
-        return result
 
 
 def origin_requests(report: dict, helpers: Iterable[str] | None = None) -> int:

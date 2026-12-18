@@ -265,13 +265,13 @@ class LiveEnvironment:
         fetched = False
         stamp = secrets.token_hex(12)
         attempt = self.root / "attempts" / f"{stamp}-{card.job_id}"
+        self.attempts[job.helper] = attempt
         try:
             before = origin_requests(self.admin.counters(job.origin_id), [job.helper])
             with closing(Ledger(self.path)) as ledger:
                 result = self._runner(ledger, decide).make_card(
                     card, stamp=stamp, prepared=(job.version, *self.bindings[job.helper])
                 )
-            self.attempts[job.helper] = Path(result.attempt)
             fetched = origin_requests(result.origin, [job.helper]) > before
             if fetched and result.picture_allow_lines and not result.errors:
                 data = Path(result.cards[-1]["path"]).read_bytes()

@@ -87,10 +87,15 @@ class LiveFacts:
             (root / "sandbox-logs.txt").write_text("\n".join(channel))
             records = collect(root, root)
         job = records[0]
+        # collect() can return a gap for a missing or unreadable summary.
+        (summary,) = [r for r in records if r["source"] == "summary.json"]
         if (
             job["event"] != "job"
             or job.get("helper_id") != helper.helper_id
             or job["picture_path"] != "/p/" + self.origin_id
+            or summary["event"] != "ledger"
+            or summary.get("job_id") != job["job_id"]
+            or summary.get("sandbox") != helper.sandbox
         ):
             raise ValueError("Missing picture job")
         return records
@@ -138,7 +143,13 @@ class LiveFacts:
         try:
             time.sleep(self.settle_seconds)
             records = self._records(helper)
-            result = facts.cut(records, size=self.size, **self._picture(helper, records))
+            picture = self._picture(helper, records)
+            # Idle counters alone cannot establish a download after a failed turn.
+            if not picture["before"]["requests"] or any(
+                row["event"] == "log_settle" and not row["allow_lines"] for row in records
+            ):
+                return Observation("not_cut", {"reason": "no picture download recorded"})
+            result = facts.cut(records, size=self.size, **picture)
             return _observed(result)
         except Exception as error:
             return _missing("not_cut", error)

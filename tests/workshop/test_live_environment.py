@@ -6,6 +6,7 @@ import secrets
 import sys
 from contextlib import closing, nullcontext
 from hashlib import sha256
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -283,6 +284,72 @@ def queue(case, template="globe-v1"):
     with closing(Ledger(case.path)) as ledger:
         version = ledger.queue(template, [DIGEST], ledger.revision)
     return CardRequest(version, HELPER, template, ASSET, DIGEST)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "exec"])
+def test_failed_card_keeps_attempt_and_evidence(stack, failure):
+    env = stack.env
+    env.boot()
+    job = queue(stack)
+    seen = []
+
+    def interrupt(*args):
+        seen.append(env.attempts.get(HELPER))
+        raise TimeoutError if failure == "timeout" else OSError
+
+    if failure == "timeout":
+        env.profile.agent_turn = interrupt
+    else:
+        env.gateway.exec = interrupt
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    attempt = Path(outcome.attempt)
+    assert outcome.error == "card_failed"
+    assert seen == [attempt] and env.attempts[HELPER] == attempt
+    assert json.loads((attempt / "job.json").read_bytes())["job_id"] == f"card-{job.version}"
+    assert (attempt / "sandbox-logs.txt").read_text().strip()
+    assert json.loads((attempt / "ocsf-events.json").read_bytes())
+    summary = json.loads((attempt / "summary.json").read_bytes())
+    assert summary["errors"] and summary["ledger_version"] == job.version
+    env.teardown()
+
+
+@pytest.mark.parametrize(
+    "case", ["no_download", "no_allow_log", "download", "unreadable", "later_failure"]
+)
+def test_take_back_after_failed_card(stack, tmp_path, case):
+    env = stack.env
+    helpers = env.boot()
+    if case == "later_failure":
+        first = env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes"))
+        assert first.card_bytes
+    if case in ("no_download", "no_allow_log"):
+        (tmp_path / "logs").write_text(INITIAL + "\n")
+
+    def timeout(*args):
+        if case != "no_download":
+            stack.reads += 1
+        raise TimeoutError
+
+    job = queue(stack, "foil-v1")
+    env.profile.agent_turn = timeout
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    assert outcome.error == "card_failed"
+    if case == "unreadable":
+        (Path(outcome.attempt) / "summary.json").write_text("{")
+    out = env.take_back(DIGEST, ASSET, helpers)
+    events = [row["event"] for row in out.events]
+    probes = [cmd for cmd in stack.calls() if WORKER in cmd]
+    assert probes and all(f"card-{job.version}" in cmd for cmd in probes)
+    if case in ("no_download", "no_allow_log", "unreadable"):
+        assert "download.not_cut" in events and out.status == "incomplete"
+        assert stack.app._path(ASSET).exists()
+        if case == "unreadable":
+            assert {"fetch.could_not_check", "regrant.could_not_check", "card.not_rebuilt"} <= set(
+                events
+            )
+    else:
+        assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
 
 
 def test_complete_run(stack):
