@@ -9,6 +9,7 @@ import stat
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 import grpc
 
@@ -28,10 +29,11 @@ def service_for(method):
 
 
 class Guard(rpc.GatewayInterceptorServicer):
-    def __init__(self, state, reader=None, policy_probe=None):
+    def __init__(self, state, reader=None, policy_probe=None, *, decision_ids=False):
         self.state = state
         self.reader = reader
         self.policy_probe = policy_probe
+        self.decision_ids = decision_ids
 
     def Describe(self, request, context):
         peer = request.gateway
@@ -96,6 +98,8 @@ class Guard(rpc.GatewayInterceptorServicer):
                     "matched_rule_id": key or None,
                     "ledger_revision": current.revision,
                 }
+                if self.decision_ids:
+                    record.update(decision_id=str(uuid4()), binding_id=request.binding_id)
                 with (self.state.parent / "decisions.jsonl").open("a") as log:
                     log.write(json.dumps(record) + "\n")
                     log.flush()
@@ -104,6 +108,8 @@ class Guard(rpc.GatewayInterceptorServicer):
             context.abort(grpc.StatusCode.INTERNAL, "withdrawal state or decision log unavailable")
 
         annotations = {"decision": decision}
+        if self.decision_ids:
+            annotations["decision_id"] = record["decision_id"]
         if key:
             annotations["withdrawn_rule_id"] = key
         return pb.InterceptorResult(
@@ -114,9 +120,10 @@ class Guard(rpc.GatewayInterceptorServicer):
         )
 
 
-def make_server(state=ledger.DEFAULT_LEDGER, reader=None, policy_probe=None):
+def make_server(state=ledger.DEFAULT_LEDGER, reader=None, policy_probe=None, *, decision_ids=False):
     server = grpc.server(ThreadPoolExecutor(max_workers=20))
-    rpc.add_GatewayInterceptorServicer_to_server(Guard(state, reader, policy_probe), server)
+    guard = Guard(state, reader, policy_probe, decision_ids=decision_ids)
+    rpc.add_GatewayInterceptorServicer_to_server(guard, server)
     return server
 
 
@@ -233,6 +240,7 @@ def main():
             args.ledger,
             reader=gateway_rpc.OpenShellStub(channel) if channel else None,
             policy_probe=args.policy_probe,
+            decision_ids=True,
         )
         bind_listener(server, args.listen)
         server.start()
