@@ -53,7 +53,8 @@ class ScriptedProfile:
         if message == WARM_MESSAGE:
             name = "scripted-" + session_key.rsplit(":", 1)[1].lower()
             self.gw.create_sandbox(name, self.image, self.policy)
-            self.gw.upload(name, self.skills, SKILLS)
+            # upload places the folder inside the destination (measured: cp -r semantics).
+            self.gw.upload(name, self.skills, "/sandbox")
             found = self._exec(name, f"test -f {SKILLS}/make-card/make_card.py && uname -n", steps)
             if found.returncode != 0:
                 raise RuntimeError(f"skills not at {SKILLS} after upload: {found.stderr[-300:]}")
