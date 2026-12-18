@@ -196,4 +196,9 @@ def test_one_helper_turn_makes_one_card_from_the_picture(stack, origin):
         asset_sha256=origin["sha256"],
         recipe_id="globe-v1",
     )
-    check(stack.make_card(job), origin, before)
+    result = stack.make_card(job)
+    # OpenClaw's own report of the prompt it sent: only our two workspace skills.
+    turn = json.loads((Path(result.attempt) / "turn-card.json").read_text())
+    entries = turn["meta"]["systemPromptReport"]["skills"]["entries"]
+    assert sorted(e["name"] for e in entries) == ["make-card", "openshell-request-access"]
+    check(result, origin, before)

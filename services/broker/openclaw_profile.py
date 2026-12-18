@@ -168,6 +168,10 @@ def check(cfg: dict) -> None:
     shell = cfg["plugins"]["entries"]["openshell"]["config"]
     if shell.get("autoProviders") is not False:
         raise ProfileError("autoProviders must be false")
+    # OpenClaw bundles about 30 skills (browser, github, notion and more). An empty
+    # allowlist turns every bundled skill off; workspace skills are unaffected.
+    if (cfg.get("skills") or {}).get("allowBundled") != []:
+        raise ProfileError("bundled skills must be off: set skills.allowBundled to []")
 
 
 @dataclass

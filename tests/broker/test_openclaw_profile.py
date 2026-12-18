@@ -28,6 +28,8 @@ def test_rendered_profile_passes_the_isolation_check():
     shell = cfg["plugins"]["entries"]["openshell"]["config"]
     assert shell["gateway"] == "su-test" and shell["from"] == "say-uncheese-sandbox:dev"
     assert "${" not in json.dumps(cfg)
+    # Only our two workspace skills reach the prompt (measured: 30 bundled skills drowned them).
+    assert cfg["skills"]["allowBundled"] == []
 
 
 def test_value_cannot_inject_configuration():
@@ -67,6 +69,9 @@ def test_unknown_and_empty_values_refused():
         (lambda c: c["tools"].update(toolSearch={"mode": "directory"}), "toolSearch"),
         (lambda c: c["plugins"]["entries"]["openshell"]["config"].update(autoProviders=True),
          "autoProviders"),
+        (lambda c: c.pop("skills"), "bundled skills"),
+        (lambda c: c["skills"].pop("allowBundled"), "bundled skills"),
+        (lambda c: c["skills"].update(allowBundled=["github"]), "bundled skills"),
     ],
 )  # fmt: skip
 def test_check_refuses_each_weakening(mutate, message):
@@ -161,6 +166,26 @@ def test_agents_md_keeps_the_picture_rules():
     text = op.AGENTS_MD.read_text()
     for phrase in ("Python 3", "never download", "openshell-request-access", "A person decides"):
         assert phrase in text
+
+
+def test_agents_md_names_the_exact_commands():
+    # A small local model ran invented commands (make-card, openshell-request-access) and
+    # never read either SKILL.md (measured, LP13 run 2026-12-18). AGENTS.md is in every
+    # prompt, so it carries the two exact commands the skills document.
+    text = op.AGENTS_MD.read_text()
+    make = "cd skills/make-card && python3 make_card.py --job <job id> --recipe <recipe id>"
+    ask = (
+        "python3 -B skills/openshell-request-access/ask_access.py"
+        " --method GET --path <picture path>"
+    )
+    assert make in text and ask in text
+    skill = (op.SKILLS / "make-card/SKILL.md").read_text()
+    assert "python3 make_card.py --job <job_id> --recipe <recipe_id>" in skill
+    access = (op.SKILLS / "openshell-request-access/SKILL.md").read_text()
+    assert (
+        "skills/openshell-request-access/ask_access.py" in access
+        and "--method GET --path" in access
+    )
 
 
 def test_sandboxes_keeps_every_record_per_session(tmp_path, monkeypatch):
