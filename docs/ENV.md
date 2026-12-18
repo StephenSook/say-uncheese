@@ -44,6 +44,7 @@ The deployment scripts set their own installation prefix.
 | `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
+| `REQUESTY_API_KEY` | Workshop operator (required for the hosted route) | yes | empty |
 | `RUNNER_TEMP` | Actions runner | no | empty |
 | `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
 | `SAY_UNCHEESE_BACKGROUND_ADMIN` | Origin operator or live tester | no | empty |

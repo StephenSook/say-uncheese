@@ -177,6 +177,7 @@ class ModelRoute:
     provider_id: str
     model: str
     provider: dict
+    auth_env: str = ""
 
     @property
     def model_id(self) -> str:
@@ -193,6 +194,21 @@ def ollama_route(model: str = "granite4:small-h", base_url: str = "http://127.0.
             "timeoutSeconds": 300,
             "models": [{"id": model, "name": model, "params": {"keep_alive": "15m"}}],
         },
+    )
+
+
+def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") -> ModelRoute:
+    return ModelRoute(
+        "requesty",
+        model,
+        {
+            "baseUrl": base_url,
+            "api": "openai-completions",
+            "apiKey": "${REQUESTY_API_KEY}",
+            "timeoutSeconds": 300,
+            "models": [{"id": model, "name": model}],
+        },
+        auth_env="REQUESTY_API_KEY",
     )
 
 
@@ -299,7 +315,13 @@ class HelperProfile:
     dir: Path | None = field(default=None, init=False)
 
     def env(self) -> dict[str, str]:
-        return self.gateway.env()
+        env = self.gateway.env()
+        if name := self.model.auth_env:
+            value = os.environ.get(name)
+            if not value:
+                raise ProfileError(f"Missing {name}")
+            env[name] = value
+        return env
 
     def build(self) -> Path:
         if self.dir is not None:
@@ -318,7 +340,7 @@ class HelperProfile:
             "#!/bin/sh\n"
             f"export HOME={shlex.quote(str(home))} OPENSHELL_TELEMETRY_ENABLED=false "
             f"OPENSHELL_LOCAL_TLS_DIR={shlex.quote(env['OPENSHELL_LOCAL_TLS_DIR'])}\n"
-            "unset OPENSHELL_GATEWAY OPENSHELL_GATEWAY_ENDPOINT\n"
+            "unset OPENSHELL_GATEWAY OPENSHELL_GATEWAY_ENDPOINT REQUESTY_API_KEY\n"
             f'exec {shlex.quote(str(self.gateway.cli))} "$@"\n'
         )
         wrap.chmod(0o700)
@@ -361,14 +383,20 @@ class HelperProfile:
         deadline = time.monotonic() + 60
         delay = 1
         while True:
+            env = self.env()
             out = subprocess.run(
                 [str(self.openclaw), "--profile", self.name, *args],
-                env=self.env(),
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
                 check=False,
             )
+            # The runner saves both streams, including errors from the provider.
+            if name := self.model.auth_env:
+                placeholder = self.model.provider["apiKey"]
+                out.stdout = out.stdout.replace(env[name], placeholder)
+                out.stderr = out.stderr.replace(env[name], placeholder)
             reason = _lock_refusal(out)
             if not reason:
                 return out
@@ -397,6 +425,7 @@ class HelperProfile:
         if self.dir is None:
             raise ProfileError("build the profile first")
         db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
+        key = self.env()[self.model.auth_env] if self.model.auth_env else None
         # Tool output comes from inside the sandbox. SQLite loads a whole value for most
         # functions on it, so sizes come first from octet_length() and length() on the blob
         # (neither loads the value), then each value is loaded alone, and only when it is
@@ -450,6 +479,9 @@ class HelperProfile:
                 else:
                     data, cut = b"", False
                 raw, cut = _kept_text(data, cut)
+                if key and key in raw:
+                    safe = raw.replace(key, self.model.provider["apiKey"])
+                    raw, cut = _kept_text(safe.encode("utf-8"), cut)
                 cost = len(raw.encode("utf-8"))
                 if spent + cost > TRANSCRIPT_SESSION_MAX:
                     stop = "bytes"
