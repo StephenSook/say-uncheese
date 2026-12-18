@@ -22,7 +22,8 @@ from services.guard.gen import openshell_pb2_grpc as rpc
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.withdrawn_rules import concrete_binary
 
-ENDPOINT_FIELDS = {"host", "port", "ports", "protocol", "enforcement", "rules"}
+# advisor_proposed is set on every advisor draft; it only removes exact-host SSRF trust.
+ENDPOINT_FIELDS = {"host", "port", "ports", "protocol", "enforcement", "rules", "advisor_proposed"}
 PICTURE_PATH = re.compile(r"/p/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
 
@@ -66,6 +67,15 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
         for endpoint in rule.get("endpoints", []):
             if endpoint.keys() - ENDPOINT_FIELDS:
                 raise ValueError("Unsupported endpoint options")
+            # A provenance marker that only removes SSRF trust; not a policy YAML field.
+            endpoint.pop("advisor_proposed", None)
+            # The gateway stores both port fields; the prover accepts only one form.
+            if "port" in endpoint and "ports" in endpoint:
+                merged = sorted({endpoint.pop("port"), *endpoint.pop("ports")})
+                if len(merged) == 1:
+                    endpoint["port"] = merged[0]
+                else:
+                    endpoint["ports"] = merged
             if "enforcement" in endpoint:
                 mode = endpoint["enforcement"]
                 if mode not in {
@@ -77,14 +87,20 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
     return data
 
 
+def _effective_ports(endpoint: sb.NetworkEndpoint) -> list[int]:
+    """Every port the endpoint names, in either field (the gateway fills both)."""
+    return sorted({*endpoint.ports, *([endpoint.port] if endpoint.port else [])})
+
+
 def _normalized(rule: sb.NetworkPolicyRule) -> sb.NetworkPolicyRule:
-    """Compare port and single-item ports without changing the hashed messages."""
+    """Compare effective ports without changing the hashed messages."""
     copy = sb.NetworkPolicyRule()
     copy.CopyFrom(rule)
     for endpoint in copy.endpoints:
-        if endpoint.port and not endpoint.ports:
-            endpoint.ports.append(endpoint.port)
-            endpoint.ClearField("port")
+        ports = _effective_ports(endpoint)
+        endpoint.ClearField("ports")
+        endpoint.ports.extend(ports)
+        endpoint.ClearField("port")
     return copy
 
 
@@ -156,8 +172,7 @@ class Approver:
         ep = rule.endpoints[0]
         if ep.host != self.picture_host or not re.fullmatch(r"[A-Za-z0-9.-]+", ep.host):
             return Refused("host", "Unexpected host.", "Use the exact picture host.")
-        ports = list(ep.ports) or [ep.port]
-        if (ep.port and ep.ports) or ports != [self.picture_port] or not 1 <= ports[0] <= 65535:
+        if _effective_ports(ep) != [self.picture_port] or not 1 <= self.picture_port <= 65535:
             return Refused("port", "Unexpected ports.", "Use only the picture port.")
         if ep.protocol != "rest":
             return Refused("protocol", "Method checks need REST.", "Use rest.")

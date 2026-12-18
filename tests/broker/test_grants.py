@@ -1,5 +1,6 @@
 """Review a draft without a network or a real prover."""
 
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
@@ -8,6 +9,7 @@ from uuid import UUID
 import grpc
 import pytest
 import yaml
+from google.protobuf import json_format
 
 from services.broker import grants
 from services.guard.gen import openshell_pb2 as api
@@ -322,7 +324,7 @@ def test_text_alone_is_not_proof(approver, chunk, prover):
         ("enforcement", lambda r: r.endpoints[0].ClearField("enforcement")),
         ("tls", lambda r: setattr(r.endpoints[0], "tls", sb.NETWORK_TLS_MODE_SKIP)),
         ("access", lambda r: setattr(r.endpoints[0], "access", sb.NETWORK_ACCESS_PRESET_FULL)),
-        ("advisor_proposed", lambda r: setattr(r.endpoints[0], "advisor_proposed", True)),
+        ("port", lambda r: (setattr(r.endpoints[0], "port", 80), r.endpoints[0].ports.append(443))),
     ],
 )
 def test_narrow_rule(approver, chunk, gateway, field, change):
@@ -581,3 +583,68 @@ def test_normalized_candidate_port(approver, chunk, gateway, prover, tmp_path, e
     candidate = yaml.safe_load((tmp_path / "prover.candidate").read_text())
     assert candidate == grants.policy_dict(chunk.candidate_effective_policy)
     assert (tmp_path / "prover.boundary").read_text() == yaml.safe_dump(picture_boundary())
+
+
+REAL_DRAFT = Path(__file__).parent / "fixtures/advisor_draft_0_1_12.json"
+REAL_HOST = "pictures.example.test"
+REAL_WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+
+
+def real_chunk():
+    data = json.loads(REAL_DRAFT.read_text())
+    data.pop("_source")
+    chunk = json_format.ParseDict(data, api.PolicyChunk())
+    chunk.review_token = "bc"
+    return chunk
+
+
+def test_real_advisor_draft_is_approved(monkeypatch, prover, tmp_path):
+    chunk = real_chunk()
+    ep = chunk.proposed_rule.endpoints[0]
+    # The measured shape: the advisor sets both port fields and its provenance marker.
+    assert ep.port == 443 and list(ep.ports) == [443] and ep.advisor_proposed
+    path = ep.rules[0].allow.path
+    proposal = (
+        f"CONFIG:PROPOSED [INFO] agent_authored proposal chunk:{chunk.id} "
+        f"on {REAL_HOST}:443 [GET {path}] by {REAL_WORKER} [chunk_id:{chunk.id}]"
+    )
+    gateway = Mock()
+    gateway.GetDraftPolicy.side_effect = lambda *a, **kw: api.GetDraftPolicyResponse(chunks=[chunk])
+    gateway.GetSandboxLogs.return_value = api.GetSandboxLogsResponse(logs=[log(proposal)])
+    gateway.ApproveDraftChunk.return_value = api.ApproveDraftChunkResponse(policy_version=2)
+    monkeypatch.setattr(rpc, "OpenShellStub", lambda channel: channel)
+    approver = grants.Approver(
+        lambda: nullcontext(gateway),
+        sandbox_workspace="cards",
+        picture_host=REAL_HOST,
+        picture_port=443,
+        worker_binary=REAL_WORKER,
+        prover=prover,
+        boundary_base=BASE,
+    )
+    (shown,) = approver.pending("helper")
+    assert shown.refusal is None
+    assert approver.approve("helper", shown.chunk_id, shown.shown_sha256, path) == grants.Approved(
+        policy_version=2
+    )
+    candidate = yaml.safe_load((tmp_path / "prover.candidate").read_text())
+    endpoints = [e for rule in candidate["network_policies"].values() for e in rule["endpoints"]]
+    assert len(endpoints) == 2
+    for endpoint in endpoints:
+        # The prover reports both port fields as unsupported; it gets one form.
+        assert "advisor_proposed" not in endpoint and not {"port", "ports"} <= endpoint.keys()
+
+
+def test_policy_dict_merges_gateway_port_fields():
+    policy = sb.SandboxPolicy(version=1)
+    rule = policy.network_policies["a"]
+    rule.name = "a"
+    rule.binaries.add(path=REAL_WORKER)
+    one = rule.endpoints.add(host="a.test", port=8091, ports=[8091], advisor_proposed=True)
+    one.protocol = "rest"
+    two = rule.endpoints.add(host="b.test", port=443, ports=[8443, 443])
+    two.protocol = "rest"
+    endpoints = grants.policy_dict(policy)["network_policies"]["a"]["endpoints"]
+    assert endpoints[0]["port"] == 8091 and "ports" not in endpoints[0]
+    assert "advisor_proposed" not in endpoints[0]
+    assert endpoints[1]["ports"] == [443, 8443] and "port" not in endpoints[1]
