@@ -3,347 +3,648 @@
 import json
 import re
 from collections import Counter, defaultdict, deque
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
-
-from services.broker.gateway import ocsf_records
 
 POLICY = {"PROPOSED", "APPROVED", "REJECTED", "LOADED"}
 NETWORK = "openshell_network"
 HTTP = "openshell_http"
 CONFIG = "openshell_policy"
+WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 
 
-def _read(path: Path):
-    return json.loads(path.read_bytes()) if path.exists() else None
+class _Invalid(ValueError):
+    """A safe reason to publish for an unreadable record."""
 
 
-def _lines(path: Path):
-    if path.exists():
-        for i, line in enumerate(ocsf_records(path.read_bytes().decode()), 1):
-            if line.strip():
-                yield f"{path.name}:{i}", line
-
-
-def _rows(path: Path):
-    for source, line in _lines(path):
-        yield source, json.loads(line)
-
-
-def _ms(iso: str) -> int:
-    return int(datetime.fromisoformat(iso).timestamp() * 1000)
+def _ms(iso):
+    stamp = datetime.fromisoformat(iso)
+    return (stamp - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
 
 
 def _record(layer, event, source, time_ms=None, **details):
-    row = dict(details, layer=layer, event=event, source=source, time_ms=time_ms)
-    if event in {"deny", "REJECTED", "declined"} or event.endswith("_refused"):
+    if time_ms is not None and type(time_ms) is not int:
+        raise _Invalid("invalid_time")
+    return dict(details, layer=layer, event=event, source=source, time_ms=time_ms)
+
+
+def _gap(source, reason, time=None, layer="evidence"):
+    return _record(layer, "gap", source, time, gap=reason, count=1, joined=False)
+
+
+def _pick(obj, names):
+    if not isinstance(obj, dict):
+        raise _Invalid("invalid_record")
+    return {key: obj[key] for key in names.split() if key in obj}
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise _Invalid("invalid_json")
+    return obj
+
+
+def _json(text):
+    try:
+        obj = json.loads(text, object_pairs_hook=_unique)
+        # Receipts require finite numbers and valid UTF-8, even for escaped text.
+        json.dumps(obj, ensure_ascii=False, allow_nan=False).encode()
+        return obj
+    except (ValueError, RecursionError) as exc:
+        raise _Invalid("invalid_json") from exc
+
+
+def _parse(source, data, parser, *, text=False):
+    try:
+        if isinstance(data, bytes):
+            data = data.decode()
+            if not text:
+                data = _json(data)
+        if not text and not isinstance(data, dict):
+            raise _Invalid("invalid_record")
+        result = parser(source, data)
+        return result if isinstance(result, list) else [result]
+    except _Invalid as exc:
+        reason = str(exc)
+    except UnicodeDecodeError:
+        reason = "invalid_utf8"
+    except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
+        reason = "invalid_record"
+    return [_gap(source, reason)]
+
+
+def _read(path, parser, *, array=False):
+    """Isolate bad rows. Only a literal LF ends a log line, even inside Unicode text."""
+    records = []
+    try:
+        if path.suffix == ".json":
+            data = _json(path.read_bytes().decode())
+            if not array:
+                return _parse(path.name, data, parser)
+            if not isinstance(data, list):
+                raise _Invalid("invalid_array")
+            for i, obj in enumerate(data, 1):
+                records.extend(_parse(f"{path.name}:{i}", obj, parser))
+        else:
+            with path.open("rb") as stream:
+                for i, line in enumerate(stream, 1):
+                    line = line.removesuffix(b"\n").removesuffix(b"\r")
+                    records.extend(
+                        _parse(f"{path.name}:{i}", line, parser, text=path.suffix != ".jsonl")
+                    )
+    except FileNotFoundError:
+        records.append(_gap(path.name, "missing"))
+    except OSError:
+        records.append(_gap(path.name, "unreadable"))
+    except UnicodeDecodeError:
+        records.append(_gap(path.name, "invalid_utf8"))
+    except _Invalid as exc:
+        records.append(_gap(path.name, str(exc)))
+
+    # Anchor gaps before merging away mirrored lines or tool results.
+    first = next((row["time_ms"] for row in records if row["time_ms"] is not None), None)
+    previous = None
+    for row in records:
+        if row["time_ms"] is not None:
+            previous = row["time_ms"]
+        elif first is not None:
+            row["_position"] = (first, -1) if previous is None else (previous, 0)
+    return records
+
+
+def _transcript(source, row):
+    if not isinstance(row.get("event"), dict):
+        flags = (
+            "too_large",
+            "packed_too_large",
+            "unpack_error",
+            "missing",
+            "truncated",
+            "transcript_truncated",
+            "transcript_error",
+        )
+        reason = next((flag for flag in flags if row.get(flag)), "unreadable")
+        return _gap(source, reason, row.get("created_at"), "agent")
+    msg = row["event"]["message"]
+    time = row["created_at"]
+    if type(time) is not int or not isinstance(msg["content"], list):
+        raise _Invalid("invalid_record")
+    session = row.get("session_id")
+    if session is not None and not isinstance(session, str):
+        raise _Invalid("invalid_session")
+
+    def entry(event, key, **details):
+        if not isinstance(key, str) or not key:
+            raise _Invalid("invalid_call_id")
+        return _record(
+            "agent",
+            event,
+            source,
+            time,
+            session=session,
+            tool_call_id=key,
+            joined=False,
+            partners=[],
+            **details,
+        )
+
+    if msg["role"] == "toolResult":
+        result = entry(
+            "result",
+            msg["toolCallId"],
+            result="\n".join(b["text"] for b in msg["content"] if b["type"] == "text"),
+            result_source=source,
+            end_ms=time,
+            exit_code=msg.get("details", {}).get("exitCode"),
+        )
+        return [
+            result,
+            *(
+                _gap(source, "non_text_block", time)
+                for block in msg["content"]
+                if block["type"] != "text"
+            ),
+        ]
+    if msg["role"] != "assistant":
+        raise _Invalid("unhandled_role")
+    calls = []
+    for block in msg["content"]:
+        if block["type"] != "toolCall":
+            calls.append(_gap(source, "non_call_block", time))
+            continue
+        command = block.get("arguments", {}).get("command")
+        if not isinstance(block["name"], str) or (
+            command is not None and not isinstance(command, str)
+        ):
+            raise _Invalid("invalid_call")
+        calls.append(entry("call", block["id"], tool=block["name"], command=command, result=None))
+    return calls or [_gap(source, "empty_message", time)]
+
+
+def _calls(rows):
+    counts = Counter(
+        (r["session"], r["tool_call_id"], r["event"]) for r in rows if r["event"] != "gap"
+    )
+    pending = {}
+    for row in rows:
+        if row["event"] == "gap":
+            yield row
+            continue
+        key = row.pop("session"), row["tool_call_id"]
+        if counts[*key, "call"] == counts[*key, "result"] == 1:
+            if row["event"] == "call":
+                pending[key] = row
+            elif key in pending:
+                pending[key].update(_pick(row, "result result_source end_ms exit_code"))
+                continue
+        yield row
+
+
+def _link(event, call, rule):
+    call["joined"] = True
+    call["partners"].append(event["source"])
+    if "sandbox_source" in event:
+        call["partners"].append(event["sandbox_source"])
+    event.update(
+        joined=True, join_rule=rule, tool_call_id=call["tool_call_id"], call_source=call["source"]
+    )
+
+
+def _window(calls, time):
+    matches = [c for c in calls if c["time_ms"] <= time <= c["end_ms"]]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _access(events, asks, path):
+    """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
+    proposals = [r for r in events if r["event"] == "PROPOSED"]
+    counts = Counter(r["chunk_id"] for r in proposals)
+    claims = Counter()
+    for call in asks:
+        for line in call["result"].split("\n"):
+            if line.startswith("chunk="):
+                claims[line.removeprefix("chunk=")] += 1
+
+    links = {}
+    for proposal in proposals:
+        chunk = proposal["chunk_id"]
+        if not chunk or counts[chunk] != 1 or claims[chunk] > 1:
+            continue
+        if proposal.get("process") != WORKER or proposal.get("path") != path:
+            continue
+        time = proposal.get("proposal_time_ms", proposal["time_ms"])
+        call = _window(asks, time)
+        if not call:
+            continue
+        source = proposal.get("proposal_source")
+        if source:
+            rule = "openshell_proposal_window"
+        else:
+            # Do not fall back when a conflicting text proposal exists.
+            if any(p["source"].startswith("sandbox-logs.txt:") for p in proposals):
+                continue
+            output = [s for s in call["result"].split("\n") if s.startswith("chunk=")]
+            if output != [f"chunk={chunk}"]:
+                continue
+            rule, source = "agent_output_window", proposal["source"]
+        links[chunk] = call, rule, source, time
+
+    counts = Counter(id(link[0]) for link in links.values())
+    for event in events:
+        link = links.get(event.get("chunk_id"))
+        if link and event["event"] in {"PROPOSED", "APPROVED", "REJECTED"}:
+            call, rule, source, time = link
+            if counts[id(call)] == 1 and (event["event"] == "PROPOSED" or event["time_ms"] >= time):
+                _link(event, call, rule)
+                event["proposal_source"] = source
+
+
+def _join(events, calls, job):
+    if job["event"] != "job":
+        return
+    job_id, path = job["job_id"], job["picture_path"]
+    args = f" --job {job_id} --recipe {job['recipe_id']}"
+    commands = {
+        "python3 -B skills/make-card/make_card.py" + args,
+        "cd skills/make-card && python3 make_card.py" + args,
+    }
+    ask = f"python3 -B skills/openshell-request-access/ask_access.py --method GET --path {path}"
+    complete = [c for c in calls if c.get("tool") == "exec" and "end_ms" in c]
+    _access(events, [c for c in complete if c["command"] == ask], path)
+    windows = [c for c in complete if c["command"] in commands]
+    paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
+    for event in events:
+        if event["layer"] == NETWORK and event.get("process") == WORKER:
+            rule = "unique_window"
+        elif event["layer"] == HTTP and event["path"] in paths:
+            rule = "window_no_process"
+        else:
+            continue
+        if call := _window(windows, event["time_ms"]):
+            _link(event, call, rule)
+
+
+_LOG = re.compile(
+    r"\[([0-9]+)\.([0-9]{3})\] \[(sandbox|gateway)\] \[OCSF *\] \[ocsf\] "
+    r"(NET|HTTP|CONFIG):(\w+) \[(\w+)\] (.*)"
+)
+_PROPOSAL = (
+    r"agent_authored proposal chunk:([\w-]+) on ([\w.-]+):([0-9]+) "
+    r"\[GET (\S+)\] by (\S+)"
+)
+
+
+def _policy(row, chunk, *, sandbox_log=False, info=True):
+    action, text = row["event"], row["message"] or ""
+    if action not in POLICY:
+        raise _Invalid("unknown_state")
+    if action == "PROPOSED":
+        if sandbox_log:
+            prefix = re.match(r"agent_authored proposal chunk:([\w-]+)", text)
+            chunk = prefix[1] if prefix else None
+        pattern = _PROPOSAL + (r" \[chunk_id:\1\]" if sandbox_log else "")
+        match = re.fullmatch(pattern, text)
+        if row["origin"] == "sandbox" and info and match and match[1] == chunk:
+            row.update(host=match[2].lower(), port=int(match[3]), path=match[4], process=match[5])
+            if sandbox_log:
+                row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
+    elif sandbox_log and action in {"APPROVED", "REJECTED"}:
+        draft = re.match(rf"gateway {action.lower()} draft chunk ([\w-]+):", text)
+        if draft:
+            chunk = draft[1]
+    row["chunk_id"] = chunk
+    if action == "REJECTED":
+        if actor := re.search(r" actor:([^\s\]]+)\]$", text):
+            row["actor"] = actor[1]
+        reason = row.get("rejection_reason") or text.split("rejection_reason:", 1)[-1]
+        if reason.replace(r"\u{20}", " ").startswith("already covered by approved chunk "):
+            row["outcome"] = "duplicate"
+        else:
+            row["refused_by"] = CONFIG
+    return row
+
+
+def _event(layer, action, source, time, origin, message, **fields):
+    if type(time) is not int or any(isinstance(v, (list, dict)) for v in fields.values()):
+        raise _Invalid("invalid_record")
+    row = _record(
+        layer, action, source, time, origin=origin, message=message, joined=False, **fields
+    )
+    if action == "deny":
         row["refused_by"] = layer
     return row
 
 
-def _calls(attempt):
-    pending = {}
-    for source, row in _rows(attempt / "transcript.jsonl"):
-        if not isinstance(row.get("event"), dict):
-            flags = (
-                "too_large",
-                "packed_too_large",
-                "unpack_error",
-                "missing",
-                "truncated",
-                "transcript_truncated",
-                "transcript_error",
-            )
-            gap = next((flag for flag in flags if row.get(flag)), "unreadable")
-            yield _record("agent", "gap", source, row.get("created_at"), gap=gap, joined=False)
-            continue
-        msg = row["event"].get("message", {})
-        session = row.get("session_id")
-        if msg.get("role") == "assistant":
-            for block in msg["content"]:
-                if block["type"] != "toolCall":
-                    continue
-                call = _record(
-                    "agent",
-                    "call",
-                    source,
-                    row["created_at"],
-                    tool_call_id=block["id"],
-                    tool=block["name"],
-                    command=block.get("arguments", {}).get("command"),
-                    result=None,
-                    joined=False,
-                    partners=[],
-                )
-                pending[session, block["id"]] = call
-                yield call
-        elif msg.get("role") == "toolResult":
-            key = msg["toolCallId"]
-            call = pending.pop((session, key), None)
-            if call is None:
-                call = _record(
-                    "agent",
-                    "result",
-                    source,
-                    row["created_at"],
-                    tool_call_id=key,
-                    joined=False,
-                    partners=[],
-                )
-                yield call
-            call.update(
-                result="\n".join(b["text"] for b in msg["content"] if b["type"] == "text"),
-                result_source=source,
-                end_ms=row["created_at"],
-                exit_code=msg.get("details", {}).get("exitCode"),
-            )
-
-
-def _join(events, calls, job):
-    """The access result names its chunk. Never search the rejection reason for it.
-
-    Card commands repeat and have no shared call id or PID with OpenShell.
-    Infer only within a single complete make-card window for this job and
-    only for the worker or an expected HTTP path. Leave DNS and ties open.
-    """
-    job_id = job["job_id"]
-    paths = {job["picture_path"], f"/intake/{job_id}", f"/intake/{job_id}/plan"}
-    command = re.compile(rf"\bmake_card\.py\s+--job\s+{re.escape(job_id)}(?:\s|$)")
-    windows = [
-        c
-        for c in calls
-        if c.get("tool") == "exec" and "end_ms" in c and command.search(c["command"] or "")
-    ]
-    for event in events:
-        event["joined"] = False
-        if event["layer"] == CONFIG:
-            chunk = event.get("chunk_id")
-            if not chunk:
-                continue
-            matches = [
-                c
-                for c in calls
-                if "ask_access.py" in (c.get("command") or "")
-                and f"chunk={chunk}" in (c["result"] or "").split("\n")
-            ]
-            rule = "chunk_id"
-        elif event.get("process", "").endswith("/card-worker") or event.get("path") in paths:
-            matches = [c for c in windows if c["time_ms"] <= event["time_ms"] <= c["end_ms"]]
-            rule = "unique_window"
-        else:
-            continue
-        if len(matches) == 1:
-            call = matches[0]
-            call["joined"] = True
-            call["partners"].append(event["source"])
-            event.update(
-                joined=True,
-                join_rule=rule,
-                tool_call_id=call["tool_call_id"],
-                call_source=call["source"],
-            )
-
-
 def _structured(source, obj):
-    kind = obj["class_name"]
+    kind, time = obj["class_name"], obj["time"]
     extra = obj.get("unmapped", {})
-    fields = {"message": obj.get("message"), "uid": obj.get("metadata", {}).get("uid")}
+    meta = obj.get("metadata", {})
+    origin = "gateway" if source.startswith("gateway-ocsf.jsonl:") else "sandbox"
+    if kind == "API Activity" and origin == "gateway":
+        return _event(
+            "gateway",
+            "request",
+            source,
+            time,
+            origin,
+            obj.get("message"),
+            request_id=meta.get("correlation_uid"),
+            status=obj["status"],
+        )
+    fields = {"uid": meta.get("uid")}
     if kind == "Device Config State Change":
-        action = obj.get("state", "").upper()
-        if action not in POLICY:
-            return None
-        layer = CONFIG
-        fields.update(chunk_id=extra.get("chunk_id"), policy_hash=extra.get("policy_hash"))
-    elif kind in {"Network Activity", "HTTP Activity"}:
-        action = {"Allowed": "allow", "Denied": "deny"}.get(obj.get("action"))
-        if not action:
-            return None
-        dst = obj.get("dst_endpoint", {})
-        fields.update(host=dst.get("domain"), port=dst.get("port"))
-        if kind == "Network Activity":
-            layer = NETWORK
-            actor = obj.get("actor", {}).get("process", {})
-            fields.update(process=actor.get("name", ""), pid=actor.get("pid"))
-        else:
-            if extra.get("http_event_kind", "decision") != "decision":
-                return None
-            layer = HTTP
-            request = obj["http_request"]
-            fields.update(method=request["http_method"], path=request["url"]["path"])
+        fields.update(_pick(extra, "chunk_id policy_hash actor rejection_reason"))
+        row = _event(
+            CONFIG, obj["state"].upper(), source, time, origin, obj.get("message"), **fields
+        )
+        return _policy(row, fields.get("chunk_id"))
+    if kind not in {"Network Activity", "HTTP Activity"}:
+        raise _Invalid("unknown_class")
+    action = {"Allowed": "allow", "Denied": "deny"}.get(obj.get("action"))
+    if not action:
+        raise _Invalid("unknown_action")
+    dst = obj.get("dst_endpoint", {})
+    fields.update(host=(dst.get("domain") or "").lower(), port=dst.get("port"))
+    if kind == "Network Activity":
+        layer = NETWORK
+        process = obj.get("actor", {}).get("process", {})
+        fields.update(process=process.get("name", ""), pid=process.get("pid"))
     else:
-        return None
-    return _record(layer, action, source, obj["time"], **fields)
+        if extra.get("http_event_kind", "decision") != "decision":
+            raise _Invalid("non_decision")
+        layer = HTTP
+        request = obj["http_request"]
+        fields.update(method=request["http_method"], path=request["url"]["path"])
+    return _event(layer, action, source, time, origin, obj.get("message"), **fields)
 
 
-_LOG = re.compile(
-    r"^\[(\d+)\.(\d{3})\] \[(sandbox|gateway)\] \[OCSF *\] \[ocsf\] "
-    r"(NET|HTTP|CONFIG):(\w+) \[\w+\] (.*)$"
-)
-
-
-def _sandbox(attempt):
-    for source, line in _lines(attempt / "sandbox-logs.txt"):
-        if not (match := _LOG.match(line)):
-            continue
-        sec, ms, origin, kind, action, text = match.groups()
-        time = int(sec) * 1000 + int(ms)
-        if kind == "CONFIG" and action in POLICY:
-            chunk = re.search(r"\b(?:draft chunk |chunk_id:|chunk:)([\w-]+)", text)
-            yield _record(
-                CONFIG,
-                action,
+def _sandbox(source, line):
+    match = _LOG.fullmatch(line)
+    if not match:
+        raise _Invalid("unparsed_log")
+    sec, ms, origin, kind, action, level, text = match.groups()
+    time = int(sec) * 1000 + int(ms)
+    if kind == "CONFIG":
+        row = _event(CONFIG, action, source, time, origin, text)
+        return _policy(row, None, sandbox_log=True, info=level == "INFO")
+    verdict, _, rest = text.partition(" ")
+    decision = {"ALLOWED": "allow", "DENIED": "deny"}.get(verdict)
+    if not decision:
+        raise _Invalid("unknown_action")
+    if kind == "NET":
+        if action != "OPEN":
+            raise _Invalid("unknown_action")
+        # Anchor the process at the first token. Never search a suffix for a PID.
+        process, arrow, target = rest.partition(" -> ")
+        match = re.fullmatch(r"([^\s()]++)\(([0-9]++)\)", process)
+        if not match or not arrow or " -> " in target:
+            raise _Invalid("invalid_network")
+        try:
+            endpoint = urlsplit("//" + target.partition(" ")[0])
+            if not endpoint.hostname or endpoint.port is None:
+                raise ValueError
+            return _event(
+                NETWORK,
+                decision,
                 source,
                 time,
-                message=text,
-                origin=origin,
-                chunk_id=chunk[1] if chunk else None,
+                origin,
+                text,
+                host=endpoint.hostname,
+                port=endpoint.port,
+                process=match[1],
+                pid=int(match[2]),
             )
-        elif kind in {"NET", "HTTP"} and text.startswith(("ALLOWED ", "DENIED ")):
-            decision = "allow" if text.startswith("ALLOWED ") else "deny"
-            if kind == "NET":
-                process = re.search(r"(\S+)\((\d+)\) -> ", text)
-                address = text.split(" -> ")[-1].removeprefix("DENIED ").split()[0]
-                endpoint = urlsplit("//" + address)
-                yield _record(
-                    NETWORK,
-                    decision,
-                    source,
-                    time,
-                    message=text,
-                    host=endpoint.hostname,
-                    port=endpoint.port,
-                    process=process[1] if process else "",
-                    pid=int(process[2]) if process else None,
-                )
-            else:
-                url = urlsplit(text.split()[2])
-                yield _record(
-                    HTTP,
-                    decision,
-                    source,
-                    time,
-                    message=text,
-                    method=action,
-                    host=url.hostname,
-                    port=url.port or (443 if url.scheme == "https" else 80),
-                    path=url.path,
-                )
+        except ValueError as exc:
+            raise _Invalid("invalid_network") from exc
+    if re.search(r"\[http_event_kind:(?!decision[ \]])", text):
+        raise _Invalid("non_decision")
+    method, _, target = rest.partition(" ")
+    try:
+        url = urlsplit(target.partition(" ")[0])
+        if method != action or not url.hostname or url.scheme not in {"http", "https"}:
+            raise ValueError
+        return _event(
+            HTTP,
+            decision,
+            source,
+            time,
+            origin,
+            text,
+            method=method,
+            host=url.hostname,
+            port=url.port or (443 if url.scheme == "https" else 80),
+            path=url.path,
+        )
+    except ValueError as exc:
+        raise _Invalid("invalid_http") from exc
 
 
-def _events(attempt, gateway_rows):
-    events = []
-    for i, obj in enumerate(_read(attempt / "ocsf-events.json") or [], 1):
-        if event := _structured(f"ocsf-events.json:{i}", obj):
-            events.append(event)
-    for source, obj in gateway_rows:
-        if event := _structured(source, obj):
-            events.append(event)
-
-    # The text log also carries gateway policy decisions missing from the
-    # supervisor feed. Pair mirrored rows once, allowing for ms rounding.
-    fields = ("layer", "event", "host", "port", "pid", "method", "path", "chunk_id")
+def _events(structured, sandbox):
+    # A single text line can mirror one structured event, allowing for ms rounding.
+    fields = (
+        "origin",
+        "layer",
+        "event",
+        "host",
+        "port",
+        "process",
+        "pid",
+        "method",
+        "path",
+        "chunk_id",
+    )
 
     def signature(row):
         return tuple(row.get(k) for k in fields)
 
     mirrors = defaultdict(deque)
-    for event in events:
-        mirrors[signature(event), event["time_ms"]].append(event)
-    for row in _sandbox(attempt):
+    for event in structured:
+        if event["event"] != "gap":
+            mirrors[signature(event), event["time_ms"]].append(event)
+        yield event
+    for row in sandbox:
+        if row["event"] == "gap":
+            yield row
+            continue
         for delta in (0, -1, 1):
             key = signature(row), row["time_ms"] + delta
             if mirrors.get(key):
-                mirrors[key].popleft()["sandbox_source"] = row["source"]
+                event = mirrors[key].popleft()
+                event["sandbox_source"] = row["source"]
+                event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
+                if event.get("outcome") == "duplicate":
+                    event.pop("refused_by", None)
                 break
         else:
-            events.append(row)
-    return events
+            yield row
 
 
-def _guards(gateway, gateway_rows):
-    requests = {
-        obj["metadata"]["correlation_uid"]: (source, obj["status"])
-        for source, obj in gateway_rows
-        if obj["class_name"] == "API Activity" and obj["metadata"].get("correlation_uid")
-    }
-    logs = []
-    for source, line in _lines(gateway / "gateway.log"):
-        prefix, sep, payload = line.partition(" log_annotations=")
-        if not sep or "interceptor=withdrawal-guard " not in prefix:
-            continue
-        annotation = json.loads(payload)
-        row = _record(
-            "guard",
-            annotation["decision"],
-            source,
-            _ms(prefix.split()[0]),
-            decision_id=annotation.get("decision_id"),
-            joined=False,
-        )
-        if request := re.search(r'\brequest_id="([^"]+)"', prefix):
-            row["request_id"] = request[1]
-            if request[1] in requests:
-                row["gateway_ocsf_source"], row["gateway_status"] = requests[request[1]]
-        logs.append(row)
+def _guard(source, obj, time):
+    action = obj["decision"]
+    if action not in {"allow", "deny", "observe"}:
+        raise _Invalid("unknown_action")
+    key = obj.get("decision_id")
+    if key is not None and not isinstance(key, str):
+        raise _Invalid("invalid_record")
+    return _record("guard", action, source, time, decision_id=key, joined=False)
 
-    decisions = list(_rows(gateway / "decisions.jsonl"))
-    counts = Counter(obj.get("decision_id") for _, obj in decisions)
-    for source, obj in decisions:
-        key = obj.get("decision_id")
-        row = _record("guard", obj["decision"], source, _ms(obj["time"]), joined=False, **obj)
-        matches = [log for log in logs if log["decision_id"] == key]
-        if key and counts[key] == len(matches) == 1 and matches[0]["event"] == obj["decision"]:
+
+def _annotation(source, line):
+    prefix, sep, payload = line.partition(" log_annotations=")
+    if not sep or "interceptor=withdrawal-guard " not in prefix:
+        raise _Invalid("unparsed_log")
+    row = _guard(source, _json(payload), _ms(prefix.split()[0]))
+    if request := re.search(r'\brequest_id="([^"]+)"', prefix):
+        row["request_id"] = request[1]
+    return row
+
+
+def _decision(source, obj):
+    row = _guard(source, obj, _ms(obj["time"]))
+    row.update(_pick(obj, "time binding_id method phase decision matched_rule_id ledger_revision"))
+    if row["event"] == "deny":
+        row["refused_by"] = "guard"
+    return row
+
+
+def _guards(gateway, events):
+    requests = defaultdict(list)
+    for event in events:
+        if event["layer"] == "gateway" and event.get("request_id"):
+            requests[event["request_id"]].append(event)
+    logs = _read(gateway / "gateway.log", _annotation)
+    by_id = defaultdict(list)
+    for log in logs:
+        matches = requests.get(log.get("request_id"), [])
+        if len(matches) == 1:
+            log.update(
+                gateway_ocsf_source=matches[0]["source"],
+                gateway_status=matches[0]["status"],
+                gateway_join_rule="correlation_uid",
+            )
+        by_id[log.get("decision_id")].append(log)
+    decisions = _read(gateway / "decisions.jsonl", _decision)
+    counts = Counter(row.get("decision_id") for row in decisions)
+    for row in decisions:
+        key = row.get("decision_id")
+        matches = by_id[key]
+        if key and counts[key] == len(matches) == 1 and matches[0]["event"] == row["event"]:
             log = matches[0]
             logs.remove(log)
             row.update(joined=True, join_rule="decision_id", gateway_source=log["source"])
-            for field in ("request_id", "gateway_status", "gateway_ocsf_source"):
-                if field in log:
-                    row[field] = log[field]
+            row.update(
+                _pick(log, "request_id gateway_status gateway_ocsf_source gateway_join_rule")
+            )
         yield row
     yield from logs
+    diagnostic = gateway / "guard.log"
+    try:
+        data = diagnostic.read_bytes()
+    except FileNotFoundError:
+        yield _gap(diagnostic.name, "missing")
+    except OSError:
+        yield _gap(diagnostic.name, "unreadable")
+    else:
+        yield _record("guard", "diagnostic", diagnostic.name, sha256=sha256(data).hexdigest())
 
 
-def _snapshots(attempt):
-    for i, card in enumerate(_read(attempt / "intake-cards.json") or [], 1):
-        yield _record(
-            "app",
-            "card",
-            f"intake-cards.json:{i}",
-            **{k: v for k, v in card.items() if k != "path"},
-        )
-    if settle := _read(attempt / "log-settle.json"):
-        yield _record("app", "log_settle", "log-settle.json", **settle)
-    counters = _read(attempt / "origin-counters.json")
-    if counters is not None:
-        yield _record("origin", "snapshot", "origin-counters.json", counters=counters)
-    # Only the broker summary reports the ledger comparison. Never infer it from intake.
-    if summary := _read(attempt / "summary.json"):
-        fields = ("job_id", "ledger_version", "ledger_digest_matches", "card_sha256")
-        yield _record("app", "ledger", "summary.json", **{k: summary.get(k) for k in fields})
+def _approval(source, obj):
+    action = obj["event"]
+    if action not in {
+        "pending_refused",
+        "draft_refused",
+        "draft_other_path",
+        "declined",
+        "decision_after_stop",
+        "approved",
+        "approve_refused",
+        "poll_error",
+        "start",
+        "stop",
+    }:
+        raise _Invalid("unknown_action")
+    fields = _pick(obj, "time chunk_id path policy_version sandbox picture_path approved error")
+    row = _record(
+        "approver",
+        action,
+        source,
+        _ms(obj["time"]),
+        decided_by=obj.get("decided_by"),
+        shown_sha256=obj.get("shown_sha256"),
+        **fields,
+    )
+    if action.endswith("_refused"):
+        refusal = _pick(obj["refusal"], "field reason fix")
+        row["refusal"] = refusal
+        if refusal["field"] == "gateway":
+            row["outcome"] = "gateway_error"
+        elif action != "pending_refused":
+            row["refused_by"] = "approver"
+    elif action == "declined":
+        row["refused_by"] = "approver"
+    return row
+
+
+def _job(source, obj):
+    fields = _pick(obj, "job_id helper_id asset_id asset_sha256 recipe_id picture_path")
+    if (
+        not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,62}", obj["job_id"])
+        or not re.fullmatch(r"[\w-]+", obj["recipe_id"])
+        or not re.fullmatch(r"/p/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", obj["picture_path"])
+        or obj["picture_path"] != "/p/" + obj["asset_id"]
+    ):
+        raise _Invalid("invalid_job")
+    return _record("app", "job", source, **fields)
+
+
+def _snapshot(source, obj):
+    if source == "origin-counters.json":
+        counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
+        counters["helpers"] = {
+            key: _pick(value, "requests bytes_sent completed closed_first")
+            for key, value in obj["helpers"].items()
+        }
+        return _record("origin", "snapshot", source, counters=counters)
+    if source == "summary.json":
+        event, keys = "ledger", "job_id ledger_version ledger_digest_matches card_sha256"
+    elif source == "log-settle.json":
+        event, keys = "log_settle", "waited reads allow_lines"
+    else:
+        event, keys = "card", "version recipe_id card_sha256 photo_sha256"
+    fields = _pick(obj, keys)
+    if not fields:
+        raise _Invalid("invalid_record")
+    return _record("app", event, source, **fields)
+
+
+def _order(row):
+    time, offset = row.pop("_position", (row["time_ms"], 0))
+    return time is None, time, offset
 
 
 def collect(attempt: Path, gateway: Path | None = None) -> list[dict]:
     """Put the job first, timed records in stable time order, then untimed snapshots."""
     attempt = Path(attempt)
-    job = json.loads((attempt / "job.json").read_bytes())
-    job.pop("session_key", None)
-    calls = list(_calls(attempt))
-    gateway_rows = list(_rows(Path(gateway) / "gateway-ocsf.jsonl")) if gateway else []
-    events = _events(attempt, gateway_rows)
-    _join(events, calls, job)
-    timed = calls + events
-    for source, obj in _rows(attempt / "approvals.jsonl"):
-        obj.setdefault("decided_by", None)
-        obj.setdefault("shown_sha256", None)
-        timed.append(_record("approver", obj.pop("event"), source, _ms(obj["time"]), **obj))
+    (job,) = _read(attempt / "job.json", _job)
+    calls = list(_calls(_read(attempt / "transcript.jsonl", _transcript)))
+    structured = _read(attempt / "ocsf-events.json", _structured, array=True)
     if gateway:
-        timed.extend(_guards(Path(gateway), gateway_rows))
-        diagnostic = Path(gateway) / "guard.log"
-        if diagnostic.exists() and (data := diagnostic.read_bytes()):
-            timed.append(
-                _record("guard", "diagnostic", diagnostic.name, sha256=sha256(data).hexdigest())
-            )
-    timed.sort(key=lambda r: (r["time_ms"] is None, r["time_ms"]))
-    return [_record("app", "job", "job.json", **job), *timed, *_snapshots(attempt)]
+        gateway = Path(gateway)
+        structured.extend(_read(gateway / "gateway-ocsf.jsonl", _structured))
+    events = list(_events(structured, _read(attempt / "sandbox-logs.txt", _sandbox)))
+    _join(events, calls, job)
+    timed = calls + events + _read(attempt / "approvals.jsonl", _approval)
+    if gateway:
+        timed.extend(_guards(gateway, events))
+    return [
+        job,
+        *sorted(timed, key=_order),
+        *_read(attempt / "intake-cards.json", _snapshot, array=True),
+        *_read(attempt / "log-settle.json", _snapshot),
+        *_read(attempt / "origin-counters.json", _snapshot),
+        *_read(attempt / "summary.json", _snapshot),
+    ]

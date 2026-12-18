@@ -31,6 +31,8 @@ def test_real_records_and_refusal_sources(attempt):
         "openshell_network": 2,
         "openshell_http": 1,
         "openshell_policy": 4,
+        "evidence": 2,  # missing log-settle.json and guard.log
+        "gateway": 1,  # API request
         "guard": 1,  # one decisions row
         "approver": 2,  # both approval rows, including pending_refused
         "origin": 1,  # one counters snapshot
@@ -40,8 +42,6 @@ def test_real_records_and_refusal_sources(attempt):
     refused = [r for r in records if r.get("refused_by")]
     assert {(r["layer"], r["event"]) for r in refused} == {
         ("openshell_network", "deny"),
-        ("openshell_policy", "REJECTED"),
-        ("approver", "pending_refused"),
         ("guard", "deny"),
     }
     assert all(r["refused_by"] == r["layer"] for r in refused)
@@ -91,6 +91,7 @@ def test_guard_joins_annotations_and_request(attempt):
         ]
     )
     assert guard["gateway_status"] == "Failure"
+    assert guard["gateway_join_rule"] == "correlation_uid"
 
 
 def test_wrong_guard_id_keeps_both_sides(attempt):
@@ -101,6 +102,7 @@ def test_wrong_guard_id_keeps_both_sides(attempt):
     guards = layer(collect(attempt, path.parent), "guard")
     assert {g["source"] for g in guards} == {"decisions.jsonl:1", "gateway.log:1"}
     assert all(g["joined"] is False for g in guards)
+    assert [g["source"] for g in guards if g.get("refused_by")] == ["decisions.jsonl:1"]
 
 
 def test_call_joins_distinguish_retries_and_policy_chunk(attempt):
@@ -115,10 +117,12 @@ def test_call_joins_distinguish_retries_and_policy_chunk(attempt):
         assert event["joined"] is call["joined"] is True
         assert event["tool_call_id"] == call["tool_call_id"]
         assert event["source"] in call["partners"]
-        assert event["join_rule"] == "unique_window"
+        assert event["join_rule"] == ("window_no_process" if event is http else "unique_window")
+        assert event["sandbox_source"] in call["partners"]
     proposed, approved, rejected, loaded = layer(records, "openshell_policy")
     for event in (proposed, approved):
-        assert event["join_rule"] == "chunk_id"
+        assert event["join_rule"] == "openshell_proposal_window"
+        assert event["proposal_source"] == "sandbox-logs.txt:2"
         assert event["tool_call_id"] == ask["tool_call_id"]
         assert event["chunk_id"] in ask["result"]
     # The rejection mentions the approved chunk in its reason only.
@@ -210,3 +214,509 @@ def test_mirrored_decision_keeps_text_line_reference(attempt):
     assert denied["source"] == "ocsf-events.json:1"
     assert denied["sandbox_source"] == "sandbox-logs.txt:1"
     assert allowed["sandbox_source"] == "sandbox-logs.txt:6"
+
+
+def replace(path, old, new):
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new))
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text().split("\n") if line]
+
+
+def write_rows(path, values):
+    path.write_text("".join(json.dumps(row) + "\n" for row in values))
+
+
+def gaps(records, filename):
+    return [r for r in records if r["event"] == "gap" and r["source"].split(":")[0] == filename]
+
+
+WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+
+
+def test_worker_path_is_exact(attempt):
+    for name in ("ocsf-events.json", "sandbox-logs.txt"):
+        replace(attempt / name, WORKER, "/tmp/card-worker")
+    deny, allow = layer(collect(attempt), "openshell_network")
+    assert not deny["joined"] and not allow["joined"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["other " + WORKER + "(177)", "other(3) -> " + WORKER + "(177)", "x" * 12000],
+    ids=["space", "arrows", "long"],
+)
+def test_ambiguous_process_is_a_gap(attempt, prefix):
+    path = attempt / "sandbox-logs.txt"
+    line = path.read_text().split("\n")[0]
+    path.write_text(line.replace(WORKER + "(177)", prefix))
+    (attempt / "ocsf-events.json").write_text("[]")
+    records = collect(attempt)
+    (gap,) = gaps(records, path.name)
+    assert gap["gap"] == "invalid_network" and not gap["joined"]
+    assert not layer(records, "openshell_network")
+
+
+def test_http_window_has_no_process(attempt):
+    (http,) = layer(collect(attempt), "openshell_http")
+    assert http["join_rule"] == "window_no_process"
+    assert "process" not in http and "pid" not in http
+
+
+@pytest.mark.parametrize("bad", ["echo python3", "python3; python3", "python3 -c junk"])
+def test_require_real_commands(attempt, bad):
+    replace(attempt / "transcript.jsonl", "python3 -B", bad + " -B")
+    warm, first, ask, retry = layer(collect(attempt), "agent")
+    assert not ask["joined"]
+    assert not first["joined"] and not retry["joined"]
+
+
+def test_provenance_does_not_need_agent_output(attempt):
+    replace(attempt / "transcript.jsonl", "chunk=", "omitted=")
+    proposed, approved, rejected, loaded = layer(collect(attempt), "openshell_policy")
+    for event in (proposed, approved):
+        assert event["joined"] and event["join_rule"] == "openshell_proposal_window"
+        assert event["proposal_source"] == "sandbox-logs.txt:2"
+
+
+def test_output_needs_independent_proposal(attempt):
+    log = attempt / "sandbox-logs.txt"
+    log.write_text(
+        "\n".join(line for line in log.read_text().split("\n") if "PROPOSED" not in line)
+    )
+    proposed, approved, *_ = layer(collect(attempt), "openshell_policy")
+    assert proposed["join_rule"] == approved["join_rule"] == "agent_output_window"
+    events = attempt / "ocsf-events.json"
+    events.write_text("[]")
+    approved, *_ = layer(collect(attempt), "openshell_policy")
+    assert approved["event"] == "APPROVED" and not approved["joined"]
+
+
+@pytest.mark.parametrize("edit", ["binary", "id", "path", "extra", "duplicate", "outside"])
+def test_conflicting_provenance_blocks_join(attempt, edit):
+    log = attempt / "sandbox-logs.txt"
+    lines = log.read_text().split("\n")
+    line = lines[1]
+    lines[1] = {
+        "binary": line.replace(WORKER, "/tmp/card-worker"),
+        "id": line.replace("[chunk_id:", "[chunk_id:wrong"),
+        "path": line.replace("/p/", "/p/no-"),
+        "extra": line + " extra",
+        "duplicate": line + "\n" + line,
+        "outside": line.replace("4648.485", "4640.485"),
+    }[edit]
+    log.write_text("\n".join(lines))
+    policy = layer(collect(attempt), "openshell_policy")
+    assert any(r["event"] == "APPROVED" for r in policy)
+    assert not any(r["joined"] for r in policy)
+
+
+def test_missing_chunk_id(attempt):
+    path = attempt / "ocsf-events.json"
+    proposal = json.loads(path.read_text())[1]
+    del proposal["unmapped"]["chunk_id"]
+    path.write_text(json.dumps([proposal]))
+    (attempt / "sandbox-logs.txt").write_text("")
+    (event,) = layer(collect(attempt), "openshell_policy")
+    assert not event["joined"] and "join_rule" not in event
+
+
+def test_two_asks_same_chunk(attempt):
+    path = attempt / "transcript.jsonl"
+    duplicate = "\n".join(path.read_text().split("\n")[4:6]).replace("call_yn0it6yc", "other")
+    path.write_text(path.read_text() + duplicate)
+    records = collect(attempt)
+    asks = [r for r in layer(records, "agent") if "ask_access.py" in r["command"]]
+    assert len(asks) == 2 and not any(r["joined"] for r in asks)
+    proposed, approved, *_ = layer(records, "openshell_policy")
+    assert not proposed["joined"] and not approved["joined"]
+
+
+@pytest.mark.parametrize("case", ["origin", "process", "delta", "case"])
+def test_mirror_identity(attempt, case):
+    path = attempt / "sandbox-logs.txt"
+    old, new = {
+        "origin": ("[sandbox]", "[gateway]"),
+        "process": (WORKER, "/tmp/card-worker"),
+        "delta": ("4645.178", "4645.180"),
+        "case": ("pictures.example.test", "PICTURES.EXAMPLE.TEST"),
+    }[case]
+    if case == "case":
+        path = attempt / "ocsf-events.json"
+    path.write_text(path.read_text().replace(old, new, -1 if case == "case" else 1))
+    denied = [r for r in layer(collect(attempt), "openshell_network") if r["event"] == "deny"]
+    if case == "case":
+        (row,) = denied
+        assert row["sandbox_source"] == "sandbox-logs.txt:1"
+        assert row["host"] == "pictures.example.test"
+    else:
+        assert len(denied) == 2 and all("sandbox_source" not in r for r in denied)
+
+
+def test_partial_overlap_and_outside(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    call, result = json.loads(json.dumps(data[-2:]).replace("call_kaja61ft", "other"))
+    events = json.loads((attempt / "ocsf-events.json").read_text())
+    call["created_at"] = events[-1]["time"]
+    result["created_at"] += 1
+    write_rows(path, data + [call, result])
+    records = collect(attempt)
+    denied, allowed = layer(records, "openshell_network")
+    assert allowed["joined"] and not layer(records, "openshell_http")[0]["joined"]
+    write_rows(path, data[:2] + data[4:6])
+    denied, allowed = layer(collect(attempt), "openshell_network")
+    assert not denied["joined"] and not allowed["joined"]
+
+
+@pytest.mark.parametrize("mode", ["duplicate", "mismatch", "request"])
+def test_guard_ambiguity(attempt, mode):
+    gateway = attempt / "gateway"
+    decisions = gateway / "decisions.jsonl"
+    if mode == "duplicate":
+        write_rows(decisions, rows(decisions) * 2)
+    elif mode == "mismatch":
+        replace(gateway / "gateway.log", '"decision": "deny"', '"decision": "allow"')
+    else:
+        api = gateway / "gateway-ocsf.jsonl"
+        write_rows(api, rows(api) * 2)
+    guards = layer(collect(attempt, gateway), "guard")
+    if mode == "request":
+        (decision,) = guards
+        assert decision["joined"] and "gateway_status" not in decision
+    else:
+        assert len(guards) == (3 if mode == "duplicate" else 2)
+        assert all(not g["joined"] for g in guards)
+
+
+def test_gateway_failure_and_duplicate_are_not_refusals(attempt):
+    records = collect(attempt)
+    failed, approved = layer(records, "approver")
+    assert failed["outcome"] == "gateway_error" and "refused_by" not in failed
+    _, _, duplicate, _ = layer(records, "openshell_policy")
+    assert duplicate["actor"] == "gateway:auto"
+    assert duplicate["outcome"] == "duplicate" and "refused_by" not in duplicate
+
+
+def test_actual_refusals(attempt):
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[0]
+    row.update(event="draft_refused", refusal={"field": "path", "reason": "Wrong path."})
+    write_rows(path, [row])
+    replace(attempt / "sandbox-logs.txt", "already", "not")
+    records = collect(attempt)
+    assert layer(records, "approver")[0]["refused_by"] == "approver"
+    rejected = layer(records, "openshell_policy")[2]
+    assert rejected["refused_by"] == "openshell_policy" and rejected["actor"] == "gateway:auto"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "job.json",
+        "approvals.jsonl",
+        "gateway/decisions.jsonl",
+        "intake-cards.json",
+        "log-settle.json",
+        "origin-counters.json",
+        "summary.json",
+    ],
+)
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_collector_owns_record_fields(attempt, name, overwrite):
+    path = attempt / name
+    fake = dict(joined=True, partners=["fake"], join_rule="fake", refused_by="fake", unknown="fake")
+    if overwrite:
+        fake.update(layer="fake", source="fake", time_ms=13)
+        if name != "approvals.jsonl":
+            fake.update(event="fake")
+    if name == "log-settle.json":
+        path.write_text('{"reads":1}')
+    if name == "gateway/decisions.jsonl":
+        (attempt / "gateway/gateway.log").write_text("")
+    if path.suffix == ".jsonl":
+        write_rows(path, [rows(path)[-1] | fake])
+    else:
+        data = json.loads(path.read_text())
+        (data[0] if isinstance(data, list) else data).update(fake)
+        path.write_text(json.dumps(data))
+    records = collect(attempt, attempt / "gateway")
+    (record,) = [r for r in records if r["source"].split(":")[0] == path.name]
+    assert record["event"] != "gap" and not record.get("joined")
+    assert record["time_ms"] != 13 and "fake" not in json.dumps(record)
+
+
+def test_missing_sources(attempt):
+    folder = attempt / "empty"
+    folder.mkdir()
+    records = collect(folder, folder)
+    expected = {
+        "job.json",
+        "approvals.jsonl",
+        "transcript.jsonl",
+        "ocsf-events.json",
+        "sandbox-logs.txt",
+        "gateway.log",
+        "guard.log",
+        "gateway-ocsf.jsonl",
+        "decisions.jsonl",
+        "summary.json",
+        "origin-counters.json",
+        "log-settle.json",
+        "intake-cards.json",
+    }
+    assert {r["source"] for r in records} == expected
+    assert all(r["event"] == "gap" and r["gap"] == "missing" and r["count"] == 1 for r in records)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "transcript.jsonl",
+        "approvals.jsonl",
+        "gateway/decisions.jsonl",
+        "gateway/gateway-ocsf.jsonl",
+    ],
+)
+def test_bad_lines_keep_following_rows(attempt, name):
+    path = attempt / name
+    path.write_bytes(b"{\n\xff\n[]\n" + path.read_bytes())
+    records = collect(attempt, attempt / "gateway")
+    bad = gaps(records, path.name)
+    assert [r["gap"] for r in bad] == ["invalid_json", "invalid_utf8", "invalid_record"]
+    assert all(r["count"] == 1 for r in bad)
+    assert any(r["source"] == path.name + ":4" and r["event"] != "gap" for r in records)
+
+
+def test_unknown_events_and_log_gaps(attempt):
+    events = attempt / "ocsf-events.json"
+    net, proposal, _, http = json.loads(events.read_text())
+    events.write_text(
+        json.dumps(
+            [
+                net | {"action": "Other"},
+                proposal | {"state": "FAILED"},
+                http | {"class_name": "DNS Activity"},
+                http | {"unmapped": {"http_event_kind": "response"}},
+                None,
+            ]
+        )
+    )
+    log = attempt / "sandbox-logs.txt"
+    first, second, *_, last = log.read_text().splitlines()
+    log.write_text(
+        "\n".join(
+            [
+                "bad line",
+                first.replace(":443", ":bad"),
+                second.replace("PROPOSED", "FAILED"),
+                first.replace("DENIED", "UNKNOWN"),
+                last.replace("decision", "response"),
+                last.split(" GET ")[0],
+            ]
+        )
+    )
+    guard = attempt / "gateway/gateway.log"
+    prefix = guard.read_text().partition(" log_annotations=")[0]
+    guard.write_text(prefix + "\n" + prefix + " log_annotations={")
+    records = collect(attempt, guard.parent)
+    assert Counter(r["gap"] for r in gaps(records, events.name)) == Counter(
+        ["unknown_action", "unknown_state", "unknown_class", "non_decision", "invalid_record"]
+    )
+    assert Counter(r["gap"] for r in gaps(records, log.name)) == Counter(
+        [
+            "unparsed_log",
+            "invalid_network",
+            "unknown_state",
+            "unknown_action",
+            "non_decision",
+            "invalid_http",
+        ]
+    )
+    assert [r["gap"] for r in gaps(records, guard.name)] == ["unparsed_log", "invalid_json"]
+
+
+def test_invalid_shapes_and_vocabulary(attempt):
+    transcript = attempt / "transcript.jsonl"
+    data = rows(transcript)
+    data[0]["created_at"] = "bad"
+    data[2]["event"]["message"]["content"][0]["arguments"] = None
+    data[3]["event"]["message"]["details"] = None
+    write_rows(transcript, data)
+    replace(attempt / "approvals.jsonl", "approved", "unrecognized")
+    replace(attempt / "gateway/decisions.jsonl", "deny", "other")
+    (attempt / "summary.json").write_text("{}")
+    (attempt / "log-settle.json").write_text("{")
+    records = collect(attempt, attempt / "gateway")
+    assert len(gaps(records, transcript.name)) == 3
+    for name in ("approvals.jsonl", "decisions.jsonl", "summary.json", "log-settle.json"):
+        assert len(gaps(records, name)) == 1
+
+
+def test_gap_stays_between_calls(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data.insert(2, {"too_large": True})
+    write_rows(path, data)
+    calls = layer(collect(attempt), "agent")
+    assert [r["event"] for r in calls] == ["call", "gap", "call", "call", "call"]
+    assert calls[1]["count"] == 1 and calls[1]["time_ms"] is None
+
+
+def test_integer_milliseconds(attempt):
+    from datetime import UTC, datetime, timedelta
+
+    path = attempt / "approvals.jsonl"
+    row = rows(path)[0]
+    row["time"] = (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=1001)).isoformat()
+    write_rows(path, [row])
+    assert layer(collect(attempt), "approver")[0]["time_ms"] == 1001
+
+
+def test_fake_result_cannot_attach_another_chunk(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    lines = (attempt / "sandbox-logs.txt").read_text().split("\n")
+    other = lines[3].split("draft chunk ")[1].split(":")[0]
+    data[5]["event"]["message"]["content"][0]["text"] = f"chunk={other}"
+    write_rows(path, data)
+    proposed, approved, rejected, loaded = layer(collect(attempt), "openshell_policy")
+    assert rejected["chunk_id"] == other and not rejected["joined"]
+
+
+def test_malformed_json_line_alone(attempt):
+    path = attempt / "approvals.jsonl"
+    path.write_text("{\n" + path.read_text())
+    records = collect(attempt)
+    (bad,) = gaps(records, path.name)
+    assert bad["gap"] == "invalid_json" and bad["source"] == "approvals.jsonl:1"
+    assert records.index(bad) < records.index(layer(records, "approver")[0])
+
+
+def test_unrecognized_log_lines_and_events(attempt):
+    path = attempt / "sandbox-logs.txt"
+    path.write_text("bad\nbad\n")
+    events = attempt / "ocsf-events.json"
+    data = json.loads(events.read_text())
+    data[1]["state"] = "FAILED"
+    data[2]["class_name"] = "Other"
+    events.write_text(json.dumps(data))
+    records = collect(attempt)
+    assert sum(r["count"] for r in gaps(records, path.name)) == 2
+    assert [r["gap"] for r in gaps(records, events.name)] == ["unknown_state", "unknown_class"]
+
+
+@pytest.mark.parametrize("data", [b'{"bad":NaN}', b'{"bad":"\\ud800"}', b'{"event":1,"event":2}'])
+def test_invalid_json_values(attempt, data):
+    path = attempt / "approvals.jsonl"
+    path.write_bytes(data)
+    (gap,) = gaps(collect(attempt), path.name)
+    assert gap["gap"] == "invalid_json"
+
+
+def test_gap_between_mirrored_rows(attempt):
+    path = attempt / "sandbox-logs.txt"
+    lines = path.read_text().split("\n")
+    lines.insert(1, "bad")
+    path.write_text("\n".join(lines))
+    records = collect(attempt)
+    (bad,) = gaps(records, path.name)
+    before = layer(records, "openshell_network")[0]
+    after = layer(records, "openshell_policy")[0]
+    assert records.index(before) < records.index(bad) < records.index(after)
+
+
+def test_disjoint_calls_claiming_same_chunk(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    extra = json.loads(json.dumps(data[4:6]).replace("call_yn0it6yc", "other"))
+    for row in extra:
+        row["created_at"] += 10000
+    write_rows(path, data + extra)
+    proposed, approved, *_ = layer(collect(attempt), "openshell_policy")
+    assert not proposed["joined"] and not approved["joined"]
+
+
+def test_conflicting_first_chunk_id(attempt):
+    replace(attempt / "sandbox-logs.txt", "proposal chunk:", "proposal chunk:other")
+    records = collect(attempt)
+    assert not layer(records, "agent")[2]["joined"]
+
+
+def test_proposal_time_uses_the_log(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[4]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[1]["time"]
+    write_rows(path, data)
+    replace(attempt / "sandbox-logs.txt", "4648.485", "4648.484")
+    assert not layer(collect(attempt), "agent")[2]["joined"]
+
+
+def test_unknown_network_action(attempt):
+    replace(attempt / "sandbox-logs.txt", "NET:OPEN", "NET:UNKNOWN")
+    records = collect(attempt)
+    assert [r["gap"] for r in gaps(records, "sandbox-logs.txt")] == ["unknown_action"] * 2
+
+
+def test_non_text_result_has_gap(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[1]["event"]["message"]["content"].append({"type": "other"})
+    write_rows(path, data)
+    (gap,) = gaps(collect(attempt), path.name)
+    assert gap["source"] == "transcript.jsonl:2"
+
+
+def test_structured_duplicate(attempt):
+    path = attempt / "gateway/gateway-ocsf.jsonl"
+    row = json.loads((attempt / "ocsf-events.json").read_text())[1]
+    row.update(state="REJECTED", message="already covered by approved chunk other")
+    row["unmapped"]["actor"] = "gateway:auto"
+    write_rows(path, [row])
+    records = collect(attempt, path.parent)
+    (duplicate,) = [r for r in records if r["source"] == "gateway-ocsf.jsonl:1"]
+    assert duplicate["outcome"] == "duplicate" and "refused_by" not in duplicate
+
+
+def test_equal_time_gap_keeps_source_order(attempt):
+    path = attempt / "approvals.jsonl"
+    first, second = rows(path)
+    second["time"] = first["time"]
+    path.write_text(json.dumps(first) + "\n{\n" + json.dumps(second))
+    records = collect(attempt)
+    assert [r["source"] for r in records if r["source"].startswith(path.name)] == [
+        "approvals.jsonl:1",
+        "approvals.jsonl:2",
+        "approvals.jsonl:3",
+    ]
+
+
+def test_fallback_refuses_conflicting_output(attempt):
+    log = attempt / "sandbox-logs.txt"
+    log.write_text(
+        "\n".join(line for line in log.read_text().split("\n") if "PROPOSED" not in line)
+    )
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[5]["event"]["message"]["content"][0]["text"] += "\nchunk=extra"
+    write_rows(path, data)
+    assert not layer(collect(attempt), "agent")[2]["joined"]
+
+
+def test_duplicate_result_cannot_choose_a_window(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    write_rows(path, data + [data[-1] | {"created_at": data[-2]["created_at"]}])
+    records = collect(attempt)
+    (http,) = layer(records, "openshell_http")
+    assert not http["joined"]
+    assert len([r for r in records if r["event"] == "result"]) == 2
+
+
+def test_gateway_chunk_before_proposal_stays_unjoined(attempt):
+    replace(attempt / "sandbox-logs.txt", "4649.473", "4640.473")
+    approved, proposed, *_ = layer(collect(attempt), "openshell_policy")
+    assert proposed["joined"] and not approved["joined"]
