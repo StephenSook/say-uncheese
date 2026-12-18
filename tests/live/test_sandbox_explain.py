@@ -50,7 +50,8 @@ def helpers(image, tmp_path_factory):
         yield prof, gw, evidence
     finally:
         try:
-            gw.sandboxes.extend(n for n in prof.sandboxes().values() if n not in gw.sandboxes)
+            for names in prof.sandboxes().values():
+                gw.sandboxes.extend(n for n in names if n not in gw.sandboxes)
         except Exception:  # noqa: BLE001 - teardown must still run
             pass
         report = gw.stop()
@@ -73,44 +74,47 @@ def test_explain_shows_openshell_and_the_tool_wall(helpers):
         sb = ex["sandbox"]
         assert (sb["mode"], sb["scope"], sb["backend"]) == ("all", "session", "openshell")
         assert sb["sessionIsSandboxed"] is True
-        # The sandbox gate lists view_image as an implicit companion of read; the
-        # global deny removes it. The real proof is the offered list below.
-        allowed = set(sb["tools"]["allow"]) - {"view_image"}
-        assert allowed == set(SANDBOX_TOOLS), allowed
-        text = json.dumps(ex)
-        for tool in (
-            "web_fetch",
-            "web_search",
-            "browser",
-            "secrets",
-            "view_image",
-            "sessions_send",
-        ):
+        # The sandbox gate lists view_image as an implicit companion of read. The
+        # global deny removes it from what the model is offered; the agent-turn test
+        # proves that from the offered list.
+        allowed = set(sb["tools"]["allow"])
+        assert allowed - {"view_image"} == set(SANDBOX_TOOLS), allowed
+        for tool in ("web_fetch", "web_search", "browser", "secrets", "sessions_send"):
             assert tool not in allowed, tool
         assert "github_publish" not in allowed
-        assert ex.get("elevated", {}).get("enabled") is False, ex.get("elevated")
-        assert text  # explain answered with JSON
+        assert ex["elevated"]["enabled"] is False, ex["elevated"]
 
 
 def test_each_helper_gets_its_own_sandbox_and_policy(helpers):
     prof, gw, evidence = helpers
+    replies = {}
     for key, session in SESSIONS.items():
+        # The sandbox's hostname cannot be guessed from the prompt, so a matching
+        # reply proves the command ran there.
         r = prof.agent_turn(
             session,
-            f"Use the exec tool to run exactly this command: echo ready-{key}\n"
+            "Use the exec tool to run exactly this command: cat /proc/sys/kernel/hostname\n"
             "Then reply with only the command output.\n",
         )
         (evidence / f"agent-{key}.json").write_text(r.stdout)
         assert r.returncode == 0, r.stderr[-800:]
-        assert f"ready-{key}" in r.stdout
-        meta = json.loads(r.stdout)["meta"]
+        reply = json.loads(r.stdout)
+        meta = reply["meta"]
         offered = [e["name"] for e in meta["systemPromptReport"]["tools"]["entries"]]
         assert sorted(offered) == sorted(SANDBOX_TOOLS), offered
+        used = meta["toolSummary"]
+        assert used["calls"] >= 1 and "exec" in used["tools"] and used["failures"] == 0, used
+        replies[key] = " ".join(p.get("text") or "" for p in reply["payloads"]).strip()
     found = prof.sandboxes()
-    assert set(SESSIONS.values()) <= set(found), found
-    a, b = found[SESSIONS["a"]], found[SESSIONS["b"]]
+    for session in SESSIONS.values():
+        assert len(found.get(session, [])) == 1, found
+    a, b = found[SESSIONS["a"]][0], found[SESSIONS["b"]][0]
     assert a != b
     gw.sandboxes.extend(n for n in (a, b) if n not in gw.sandboxes)
+    for key, name in (("a", a), ("b", b)):
+        host = gw.exec(name, "cat", "/proc/sys/kernel/hostname")
+        assert host.returncode == 0, host.stderr[-300:]
+        assert replies[key] == host.stdout.strip(), (replies[key], host.stdout)
 
     pushed = gw.run(
         "policy", "set", a, "--policy", str(REPO / "policy/reference.yaml"),
@@ -122,5 +126,4 @@ def test_each_helper_gets_its_own_sandbox_and_policy(helpers):
         (evidence / f"policy-{n}.txt").write_text(text)
     assert "reference_health" in full[a]
     assert "reference_health" not in full[b] and full[b].strip()
-    for denied in DENIED[:1]:
-        assert denied  # the deny list is non-empty and imported
+    assert DENIED
