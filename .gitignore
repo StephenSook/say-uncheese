@@ -53,6 +53,8 @@ local.properties
 
 # Runtime state
 .run/
+# Raw live-run attempts hold full sandbox logs; commit only curated evidence.
+evidence/attempts/
 *.sock
 *.sqlite3
 *.db
