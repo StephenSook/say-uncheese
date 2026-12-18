@@ -1,7 +1,7 @@
 """Build one OpenClaw helper profile bound to one OpenShell gateway (plan task LP09).
 
 Each workshop gets its own OpenShell gateway (services.broker.gateway) and, inside that
-gateway's private HOME, its own OpenClaw profile. OpenClaw, the OpenShell CLI it calls
+gateway's private HOME, one OpenClaw profile per helper. OpenClaw, the OpenShell CLI it calls
 and the SSH proxy it opens therefore all see the same gateway registration, and nothing
 is shared with another workshop.
 
@@ -28,6 +28,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -242,6 +243,38 @@ def check(cfg: dict) -> None:
             raise ProfileError(f"plugin {plugin} must be off (its skills reach the prompt)")
 
 
+def _lock_refusal(out) -> str | None:
+    """Only the CLI's pre-dispatch refusals are safe to replay."""
+    if out.returncode != 1:
+        return None
+    if out.stdout.strip():
+        try:
+            data = json.loads(out.stdout)
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or set(data) != {"ok", "error"}:
+            return None  # A result with turn output may already have run.
+        match data:
+            case {"ok": False, "error": {"type": "cli_error", "message": str(message)}}:
+                if message.startswith("Another local OpenClaw command (PID ") and (
+                    "is using your data" in message
+                ):
+                    return message
+    else:
+        text = out.stderr.lower()
+        if all(
+            part in text
+            for part in (
+                "update lease",
+                "openclaw.sqlite",
+                "live process",
+                "retry when it finishes",
+            )
+        ):
+            return out.stderr.strip()[-400:]
+    return None
+
+
 @dataclass
 class HelperProfile:
     gateway: Gateway
@@ -266,7 +299,9 @@ class HelperProfile:
         env = self.env()
         home = Path(env["HOME"])
 
-        wrap = home / "openshell-wrap.sh"
+        pdir = home / f".openclaw-{self.name}"
+        pdir.mkdir(mode=0o700)
+        wrap = pdir / "openshell-wrap.sh"
         wrap.write_text(
             "#!/bin/sh\n"
             f"export HOME={shlex.quote(str(home))} OPENSHELL_TELEMETRY_ENABLED=false "
@@ -278,7 +313,7 @@ class HelperProfile:
 
         # The plugin requires a policy file owned by us, not writable by others,
         # not hardlinked, and outside every agent workspace.
-        policies = home / "policies"
+        policies = pdir / "policies"
         policies.mkdir(mode=0o700)
         policy = policies / self.base_policy.name
         shutil.copyfile(self.base_policy, policy)
@@ -296,8 +331,6 @@ class HelperProfile:
         cfg["models"] = {"providers": {self.model.provider_id: self.model.provider}}
         check(cfg)
 
-        pdir = home / f".openclaw-{self.name}"
-        pdir.mkdir(mode=0o700)
         shutil.copytree(self.extensions, pdir / "extensions", symlinks=True)
         (pdir / "openclaw.json").write_text(json.dumps(cfg, indent=2) + "\n")
         workspace = pdir / "workspace"
@@ -313,17 +346,29 @@ class HelperProfile:
     def run(self, *args: str, timeout: float = 900.0) -> subprocess.CompletedProcess:
         if self.dir is None:
             raise ProfileError("build the profile first")
-        return subprocess.run(
-            [str(self.openclaw), "--profile", self.name, *args],
-            env=self.env(),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        deadline = time.monotonic() + 60
+        delay = 1
+        while True:
+            out = subprocess.run(
+                [str(self.openclaw), "--profile", self.name, *args],
+                env=self.env(),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            reason = _lock_refusal(out)
+            if not reason:
+                return out
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(delay, remaining))
+            if time.monotonic() >= deadline:
+                raise ProfileError(reason)
+            delay = min(2 * delay, 8)
 
     def agent_turn(self, session_key: str, message: str, timeout_s: int = 600):
-        msg = self.dir.parent / f"msg-{abs(hash(session_key))}.txt"
+        msg = self.dir / "message.txt"
         msg.write_text(message)
         return self.run(
             "agent", "--local", "--session-key", session_key, "--json",

@@ -127,6 +127,9 @@ def stack(tmp_path, monkeypatch):
         app=app,
         server=server,
         boxes={},
+        profile_methods={
+            name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
+        },
         reads=0,
         approved=Event(),
         calls=lambda: [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()],
@@ -301,7 +304,7 @@ def test_failed_card_keeps_attempt_and_evidence(stack, failure):
         raise TimeoutError if failure == "timeout" else OSError
 
     if failure == "timeout":
-        env.profile.agent_turn = interrupt
+        env.profiles[HELPER].agent_turn = interrupt
     else:
         env.gateway.exec = interrupt
     outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
@@ -334,7 +337,7 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
         raise TimeoutError
 
     job = queue(stack, "foil-v1")
-    env.profile.agent_turn = timeout
+    env.profiles[HELPER].agent_turn = timeout
     outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
     assert outcome.error == "card_failed"
     if case == "unreadable":
@@ -501,7 +504,7 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     gw.stop = Mock(wraps=stop)
     expected = []
     if failure in ("discovery", "combined"):
-        env.profile.sandboxes = Mock(side_effect=TimeoutError)
+        env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
         expected.append("discovery")
     if failure in ("delete", "combined"):
         (tmp_path / "fail").write_text("sandbox delete box-helper-1")
@@ -549,7 +552,7 @@ def test_live_cli_does_not_inherit_deploy_settings(stack, monkeypatch):
     monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
     stack.env.boot()
     try:
-        if "SOME_DEPLOY_SECRET" in stack.env.profile.env():
+        if "SOME_DEPLOY_SECRET" in stack.env.profiles[HELPER].env():
             pytest.fail("Live child inherited the deployment setting")
     finally:
         stack.env.teardown()
@@ -707,3 +710,79 @@ def test_changed_session_cannot_run_a_prepared_card(stack):
     assert result.error and not result.card_bytes
     assert not any("card" in cmd for cmd in stack.calls())
     assert sorted(stack.env.teardown()["sandboxes_deleted"]) == ["box-helper-1", "different"]
+
+
+def test_overlapping_helpers_use_private_profiles(stack, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from functools import partial
+
+    from services.workshop import live
+
+    extensions = tmp_path / "extensions"
+    (extensions / "openshell").mkdir(parents=True)
+    cli = tmp_path / "openclaw"
+    cli.write_text(
+        f"#!{sys.executable} -B\n"
+        + """
+import json, sys, time
+from pathlib import Path
+assert sys.argv[1] == "--profile"
+root = Path.home() / (".openclaw-" + sys.argv[2])
+args = sys.argv[3:]
+if args[0] == "agent":
+    session = args[args.index("--session-key") + 1]
+    (root / "session").write_text(session)
+    if "Make one card" in Path(args[args.index("--message-file") + 1]).read_text():
+        start = time.monotonic()
+        time.sleep(0.4)
+        (root / "interval").write_text(json.dumps([start, time.monotonic()]))
+    print("{}")
+elif args[1] == "list":
+    session = (root / "session").read_text()
+    print(json.dumps({"containers": [dict(backendId="openshell", sessionKey=session,
+        containerName="box-" + session.split(":")[-1])]}))
+else:
+    print(json.dumps({"session": (root / "session").read_text()}))
+"""
+    )
+    cli.chmod(0o700)
+    for name, method in stack.profile_methods.items():
+        monkeypatch.setattr(HelperProfile, name, method)
+    monkeypatch.setattr(
+        live, "HelperProfile", partial(HelperProfile, extensions=extensions, openclaw=cli)
+    )
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    env.gateway.exec = lambda box, *a: subprocess.CompletedProcess([], 0, "a" * 11 + box[-1], "")
+    card = tmp_path / "card"
+    card.write_bytes(PNG)
+    env.intake.cards = lambda job: [dict(path=str(card), card_sha256=DIGEST, photo_sha256=DIGEST)]
+    reads = iter(range(8))
+    monkeypatch.setattr(
+        OriginAdmin,
+        "counters",
+        lambda *_: {"helpers": {f"helper-{i}": dict(requests=next(reads)) for i in (1, 2)}},
+    )
+    try:
+        helpers = env.boot()
+        jobs = [
+            replace(queue(stack, recipe), helper=h)
+            for h, recipe in zip(helpers, ("globe-v1", "foil-v1"), strict=True)
+        ]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(
+                pool.map(lambda j: env.make_card(j, lambda _: Decision(False, "test")), jobs)
+            )
+        assert all(r.card_bytes == PNG for r in results)
+        dirs = [env.profiles[h].dir for h in helpers]
+        for helper, folder in zip(helpers, dirs, strict=True):
+            session = "agent:main:" + helper
+            assert env.profiles[helper].explain(session)["session"] == session
+            assert (folder / "extensions/openshell").is_dir()
+            assert (folder / "workspace/AGENTS.md").is_file()
+        assert len(set(dirs)) == 2
+        intervals = [json.loads((d / "interval").read_text()) for d in dirs]
+        assert max(a for a, b in intervals) < min(b for a, b in intervals)
+    finally:
+        env.teardown()
+    assert all(not d.exists() for d in dirs)

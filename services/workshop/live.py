@@ -170,9 +170,7 @@ class LiveEnvironment:
         self.server = self.thread = None
         self.base = self.root / "helper.base.yaml"
         self.boundary = self.root / "no-photo.yaml"
-        self.profile = HelperProfile(
-            self.gateway, ollama_route(settings.model), settings.image, self.base
-        )
+        self.profiles: dict[str, HelperProfile] = {}
         self.approver = Approver(
             self.gateway.channel,
             sandbox_workspace="default",
@@ -199,9 +197,9 @@ class LiveEnvironment:
                 rules["backgrounds"]["endpoints"][0]["host"] = self.settings.background_host
             destination.write_text(yaml.safe_dump(policy, sort_keys=False))
 
-    def _runner(self, ledger, decide):
+    def _runner(self, helper, ledger, decide):
         return HelperRunner(
-            self.profile,
+            self.profiles[helper],
             self.gateway,
             self.intake,
             ledger,
@@ -221,12 +219,19 @@ class LiveEnvironment:
         )
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.profile.build()
         try:
             with closing(Ledger(self.path)) as ledger:
-                runner = self._runner(ledger, None)
                 for number in range(1, self.settings.helper_count + 1):
                     helper = f"helper-{number}"
+                    self.profiles[helper] = HelperProfile(
+                        self.gateway,
+                        ollama_route(self.settings.model),
+                        self.settings.image,
+                        self.base,
+                        name=helper,
+                    )
+                    self.profiles[helper].build()
+                    runner = self._runner(helper, ledger, None)
                     attempt = Attempt(runner.evidence_root, helper)
                     box, node, turn = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
@@ -273,7 +278,7 @@ class LiveEnvironment:
         try:
             before = origin_requests(self.admin.counters(job.origin_id), [job.helper])
             with closing(Ledger(self.path)) as ledger:
-                result = self._runner(ledger, decide).make_card(
+                result = self._runner(job.helper, ledger, decide).make_card(
                     card, stamp=stamp, prepared=(job.version, *self.bindings[job.helper])
                 )
             fetched = origin_requests(result.origin, [job.helper]) > before
@@ -389,10 +394,12 @@ class LiveEnvironment:
         # stop() retains state for a retry only while cleanup is unfinished.
         if gw.state is not None:
             try:
-                with attempt("sandbox discovery"):
-                    if self.profile.dir is not None:
+                for profile in self.profiles.values():
+                    if profile.dir is None:
+                        continue
+                    with attempt("sandbox discovery"):
                         # Even a failed warm turn can have created a sandbox.
-                        for names in self.profile.sandboxes().values():
+                        for names in profile.sandboxes().values():
                             for name in names:
                                 if name not in gw.sandboxes:
                                     gw.sandboxes.append(name)
@@ -409,7 +416,7 @@ class LiveEnvironment:
                 finally:
                     # Gateway.stop also deletes tracked names. Do not issue duplicates.
                     gw.sandboxes.clear()
-                    self.profile.dir = None
+                    self.profiles.clear()
                     with attempt("gateway stop"):
                         report = gw.stop()
                         errors.extend(f"gateway stop ({error})" for error in report["errors"])

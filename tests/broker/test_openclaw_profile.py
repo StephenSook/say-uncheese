@@ -557,3 +557,70 @@ def test_transcript_reads_the_real_openclaw_schema(tmp_path):
     con.close()
     rows = prof.transcript("s1")
     assert [r["event"] for r in rows] == [{"text": "hi"}, {"tool": "exec"}]
+
+
+LOCAL_BUSY = (
+    "Another local OpenClaw command (PID 123) is using your data. "
+    "Wait for it to finish, then try again."
+)
+LEASE_BUSY = (
+    "An update lease is held on /tmp/openclaw.sqlite "
+    "by a live process on this host; retry when it finishes."
+)
+
+
+def busy_cli(tmp_path, monkeypatch, message, *, once=False, code=1, started=False):
+    from types import SimpleNamespace
+
+    prof = make_profile(tmp_path)
+    prof.build()
+    error = {"ok": False, "error": {"type": "cli_error", "message": message}}
+    stdout = json.dumps(error | {"payloads": [{"text": message}]} if started else error)
+    stderr = message if message == LEASE_BUSY else ""
+    prof.openclaw.write_text(
+        f"""#!{sys.executable} -B
+import sys
+from pathlib import Path
+calls = Path(__file__).with_name("calls")
+with calls.open("a") as stream:
+    print("call", file=stream)
+if {once} and len(calls.read_text().splitlines()) > 1:
+    print('{{"containers":[]}}')
+    sys.exit(0)
+print({stdout if not stderr else ""!r})
+print({stderr!r}, file=sys.stderr)
+sys.exit({code})
+"""
+    )
+    prof.openclaw.chmod(0o700)
+    waits = []
+    clock = SimpleNamespace(monotonic=lambda: sum(waits), sleep=waits.append)
+    monkeypatch.setattr(op, "time", clock, raising=False)
+    return prof, waits
+
+
+@pytest.mark.parametrize("message", [LOCAL_BUSY, LEASE_BUSY])
+def test_retry_only_a_refused_command(tmp_path, monkeypatch, message):
+    prof, waits = busy_cli(tmp_path, monkeypatch, message, once=True)
+    if message == LOCAL_BUSY:
+        assert prof.agent_turn("agent:main:a", "job").returncode == 0
+    else:
+        assert prof.sandboxes() == {}
+    assert len(waits) == 1 and waits[0] > 0
+
+
+@pytest.mark.parametrize("message", [LOCAL_BUSY, LEASE_BUSY])
+def test_refusal_has_a_deadline(tmp_path, monkeypatch, message):
+    prof, waits = busy_cli(tmp_path, monkeypatch, message)
+    with pytest.raises(op.ProfileError) as caught:
+        prof.agent_turn("agent:main:a", "job")
+    assert message in str(caught.value)
+    assert 0 < waits[0] < waits[1] and sum(waits) == 60
+
+
+@pytest.mark.parametrize("code,started", [(2, False), (1, True)])
+def test_other_turn_failures_are_never_replayed(tmp_path, monkeypatch, code, started):
+    prof, waits = busy_cli(tmp_path, monkeypatch, LOCAL_BUSY, code=code, started=started)
+    assert prof.agent_turn("agent:main:a", "job").returncode == code
+    assert not waits
+    assert (tmp_path / "calls").read_text().splitlines() == ["call"]
