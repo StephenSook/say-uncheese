@@ -29,7 +29,8 @@ impl Server {
             for mut stream in listener {
                 let mut input = BufReader::new(&stream);
                 let mut lines = (&mut input).lines();
-                let line = lines.next().unwrap().unwrap();
+                let Some(line) = lines.next() else { continue };
+                let line = line.unwrap();
                 let mut headers = HashMap::new();
                 for header in lines {
                     let header = header.unwrap();
@@ -57,6 +58,7 @@ impl Server {
                 let mut output = format!("HTTP/1.1 {code} Result\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").into_bytes();
                 output.extend_from_slice(data);
                 stream.write_all(&output).unwrap();
+                transport::finish(stream);
             }
             requests
         });
@@ -86,19 +88,20 @@ fn check(
     });
     let picture = Server::start(move |_| (picture_code, bytes, PHOTO.len()));
     let settings = common::Settings::new("http://127.0.0.1:8001", "http://127.0.0.1:8002", limit);
-    let got = transport::run(
-        &settings,
-        "job-1",
-        "post-v1",
-        vec![(8001, intake.0.clone()), (8002, picture.0.clone())],
-    );
+    let got = transport::run(&settings, "job-1", "post-v1", &intake.0, &picture.0);
     let requests = intake.finish();
     let gets = picture.finish();
     assert_eq!(got, want);
-    assert_eq!(requests[0].line, "GET /intake/job-1/plan HTTP/1.1");
+    assert_eq!(requests[0].line, "GET /intake/job-1/plan HTTP/1.0");
+    for request in &requests {
+        assert_eq!(request.headers["host"], "127.0.0.1:8001");
+        assert_eq!(request.headers["connection"], "close");
+    }
     if plan == PLAN {
+        assert_eq!(gets[0].headers["host"], "127.0.0.1:8002");
+        assert_eq!(gets[0].headers["connection"], "close");
         assert_eq!(gets.len(), 1);
-        assert_eq!(gets[0].line, "GET /p/example.png HTTP/1.1");
+        assert_eq!(gets[0].line, "GET /p/example.png HTTP/1.0");
         assert_eq!(
             gets[0].headers["user-agent"],
             "say-uncheese-card-worker/0.1"
@@ -114,7 +117,7 @@ fn check(
     }
     assert_eq!(requests.len(), 2);
     let post = &requests[1];
-    assert_eq!(post.line, "POST /intake/job-1 HTTP/1.1");
+    assert_eq!(post.line, "POST /intake/job-1 HTTP/1.0");
     assert_eq!(post.headers["content-type"], "application/octet-stream");
     assert_eq!(post.headers["x-recipe-id"], "post-v1");
     assert_eq!(post.headers["x-helper-id"], "A_9");

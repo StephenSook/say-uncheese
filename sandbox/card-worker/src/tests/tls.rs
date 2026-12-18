@@ -38,7 +38,7 @@ fn credentials(host: &str) -> (String, Arc<ServerConfig>) {
 
 const PLAN: &str = r#"{"job_id":"abc","helper_id":"h","picture_path":"/p/a"}"#;
 
-const HOST: &str = "127.0.0.1";
+const HOST: &str = "picture.invalid";
 const PHOTO: &str = "200 OK\r\nContent-Length: 4\r\n\r\ndata";
 const REDIRECT: &str =
     "307 Temporary Redirect\r\nLocation: http://other:8444/\r\nContent-Length: 0\r\n\r\n";
@@ -46,6 +46,7 @@ const REDIRECT: &str =
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     Correct,
+    NoCloseNotify,
     Untrusted,
     WrongHost,
     RedirectPlan,
@@ -66,14 +67,18 @@ fn exchange(case: Case, recipe: &'static str, picture_reply: &'static str, want:
     };
     let (picture_ca, picture) = credentials(host);
     let (sender, server) = mpsc::channel::<UnixStream>();
-    let settings = common::Settings::new(super::INTAKE, "https://127.0.0.1:8443", 16);
+    let settings = common::Settings::new(super::INTAKE, "https://picture.invalid:8443", 16);
     if case != Untrusted {
         fs::write(&settings.picture_ca, picture_ca).unwrap();
     }
     let handle = thread::spawn(move || {
         let mut paths = Vec::new();
         for (index, mut peer) in server.into_iter().enumerate() {
-            if recipe == "foil-v1" && index == 1 {
+            if index == 1 {
+                if recipe != "foil-v1" || case == RedirectPlan {
+                    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+                    continue;
+                }
                 let session = ServerConnection::new(picture.clone()).unwrap();
                 let mut stream = StreamOwned::new(session, peer);
                 let mut lines = BufReader::new(&mut stream).lines();
@@ -83,21 +88,26 @@ fn exchange(case: Case, recipe: &'static str, picture_reply: &'static str, want:
                     paths.push("handshake".to_string());
                     continue;
                 }
-                assert_eq!(first.unwrap(), "GET /p/a HTTP/1.1");
+                assert_eq!(first.unwrap(), "GET /p/a HTTP/1.0");
                 for line in lines {
                     if line.unwrap().is_empty() {
                         break;
                     }
                 }
+                assert_eq!(stream.conn.server_name(), Some(HOST));
                 paths.push("/p/a".to_string());
                 respond(&mut stream, picture_reply);
-                stream.conn.send_close_notify();
+                if case != NoCloseNotify {
+                    stream.conn.send_close_notify();
+                }
                 let _ = stream.flush();
+                transport::finish(stream.sock);
                 continue;
             }
             let mut input = BufReader::new(&mut peer);
             let mut lines = (&mut input).lines();
-            let line = lines.next().unwrap().unwrap();
+            let Some(line) = lines.next() else { continue };
+            let line = line.unwrap();
             let path = line.split_ascii_whitespace().nth(1).unwrap();
             let mut length = 0;
             let mut photo = None;
@@ -136,15 +146,12 @@ fn exchange(case: Case, recipe: &'static str, picture_reply: &'static str, want:
                 _ => panic!("unexpected path"),
             };
             respond(&mut peer, &reply);
+            transport::finish(peer);
         }
         paths
     });
-    let got = transport::run(
-        &settings,
-        "abc",
-        recipe,
-        vec![(8091, sender.clone()), (8443, sender)],
-    );
+    let got = transport::run(&settings, "abc", recipe, &sender, &sender);
+    drop(sender);
     let paths = handle.join().unwrap();
     assert_eq!(got, want);
     match want {
@@ -152,7 +159,9 @@ fn exchange(case: Case, recipe: &'static str, picture_reply: &'static str, want:
         PictureFailed if matches!(case, WrongHost | Untrusted) => {
             assert_eq!(paths, ["/intake/abc/plan", "handshake"])
         }
-        PictureFailed => assert_eq!(paths, ["/intake/abc/plan", "/p/a"]),
+        PictureFailed | Cut | NoAccess | PictureGone => {
+            assert_eq!(paths, ["/intake/abc/plan", "/p/a"])
+        }
         CardReady | IntakeFailed if recipe == "foil-v1" => {
             assert_eq!(paths, ["/intake/abc/plan", "/p/a", "/intake/abc"])
         }
@@ -218,4 +227,36 @@ fn non_cards_skip_picture() {
     for recipe in ["envelope-v1", "tag-v1"] {
         exchange(Correct, recipe, PHOTO, CardReady);
     }
+}
+
+#[test]
+fn in_memory_flow_never_posts_a_partial_body() {
+    for (reply, expected) in [
+        ("200 OK\r\nContent-Length: 4\r\n\r\nda", Cut),
+        ("200 OK\r\nContent-Length: 4\r\n\r\ndata!", PictureFailed),
+        ("403 Forbidden\r\n\r\n", NoAccess),
+        ("410 Gone\r\n\r\n", PictureGone),
+        (
+            "200 OK\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\ndata",
+            PictureFailed,
+        ),
+        ("200 OK\r\nContent-Length: +4\r\n\r\ndata", PictureFailed),
+        (
+            "200 OK\r\nTransfer-Encoding: identity\r\nContent-Length: 4\r\n\r\ndata",
+            PictureFailed,
+        ),
+    ] {
+        exchange(Correct, "foil-v1", reply, expected);
+    }
+}
+
+#[test]
+fn tls_eof_requires_the_entire_declared_picture() {
+    exchange(NoCloseNotify, "foil-v1", PHOTO, CardReady);
+    exchange(
+        NoCloseNotify,
+        "foil-v1",
+        "200 OK\r\nContent-Length: 4\r\n\r\nda",
+        Cut,
+    );
 }

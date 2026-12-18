@@ -1,10 +1,10 @@
-use super::{common::Settings, settings, test_clients};
+use super::{common::Settings, settings, test_tls};
 use crate::{
     FolderDecision::{Allow, Probe, Refuse},
     ProbeOutcome::{Created, Failed, Pending},
     Status,
     Status::ConfigUnsafe,
-    ca_folder_decision, clients, load_config, probe_folder,
+    ca_folder_decision, load_config, picture_tls, probe_folder,
 };
 use std::{
     fs,
@@ -14,7 +14,7 @@ use std::{
 
 fn validate(file: &Settings) -> Result<(), Status> {
     let cfg = load_config(&file.path, file.uid)?;
-    test_clients(&cfg).map(|_| ())
+    test_tls(&cfg).map(|_| ())
 }
 
 fn config_json(file: &Settings) -> serde_json::Value {
@@ -94,9 +94,12 @@ fn worker_owned_picture_ca_rejects_permission_bits_alone() {
     file.set_ca_dir_mode(0o555);
     fs::set_permissions(&file.picture_ca, fs::Permissions::from_mode(0o444)).unwrap();
     let cfg = load_config(&file.path, file.uid).unwrap();
-    assert_eq!(clients(&cfg, probe_folder).err(), Some(ConfigUnsafe));
     assert_eq!(
-        clients(&cfg, |_| panic!("unexpected probe")).err(),
+        picture_tls(&cfg.picture_ca, probe_folder).err(),
+        Some(ConfigUnsafe)
+    );
+    assert_eq!(
+        picture_tls(&cfg.picture_ca, |_| panic!("unexpected probe")).err(),
         Some(ConfigUnsafe)
     );
 }
@@ -110,7 +113,10 @@ fn worker_owned_picture_ca_rejects_writable_folder_and_cleans_up() {
         probe_folder(&fs::File::open(dir).unwrap()),
         Ok(Created)
     ));
-    assert_eq!(clients(&cfg, probe_folder).err(), Some(ConfigUnsafe));
+    assert_eq!(
+        picture_tls(&cfg.picture_ca, probe_folder).err(),
+        Some(ConfigUnsafe)
+    );
     let entries: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())

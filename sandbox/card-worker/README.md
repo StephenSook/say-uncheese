@@ -12,18 +12,30 @@ user ID 1000 and `no_new_privs` set. The worker could not switch to a
 separate user. OpenShell granted network access by binary path. The helper
 could start that binary with any arguments and environment it chose.
 
-A static Rust binary lets the policy grant access to one fixed program.
-It needs no script interpreter or shared libraries from the sandbox.
-The helper can supply only a job ID and a recipe ID. The worker gets both
-server addresses from the root-owned `/etc/say-uncheese/worker.json`.
-Both clients ignore proxies and refuse redirects.
+The image installs two static Rust programs under
+`/usr/local/libexec/say-uncheese/`. Root owns both. Each clears its
+environment and reads the root-owned `/etc/say-uncheese/worker.json`.
+Both check for a tracer and compare `Seccomp_filters` in `/proc/self/status`
+with `expected_seccomp_filters`. Set it to the normal sandbox count.
 
-On Linux the worker sets `PR_SET_DUMPABLE` to zero before it checks the
-arguments. This blocks memory dumps and restricts access to its memory.
-The worker stops if it sees a tracer or cannot read the kernel checks.
-Set `expected_seccomp_filters` in the image configuration to the sandbox's
-normal `Seccomp_filters` count from `/proc/self/status`. A mismatch stops
-the worker before it contacts either server.
+1. The helper calls `card-worker` (0755) with a job ID and a recipe ID.
+   This launcher opens two intake connections and tries the picture server.
+   It sends no HTTP requests. It passes the plan socket on fd 3, the upload
+   socket on fd 4 and the picture socket on fd 5 if available.
+2. The launcher runs `card-sealed` (0711) with an empty environment. The
+   renderer starts with sealed memory and sets `PR_SET_DUMPABLE` to zero
+   again. It reads the plan before sending anything on the picture socket.
+   It uses the picture connection or reports its failure only if needed.
+
+OpenShell 0.1.12 needed to read the caller's memory for DNS and connect.
+It checked the binary path at connect time. The connections still worked
+after exec. A memory handle opened before sealing could still read that
+process's memory after sealing. This is why only the renderer handles
+picture bytes.
+
+Each request uses HTTP/1.0 with `Connection: close`. The renderer ignores
+proxies and refuses redirects and transfer encodings. Each exchange has
+one deadline of `timeout_seconds`, including any TLS handshake.
 
 The worker writes no picture to disk. It refuses a picture without a
 `Content-Length` or with a short body. After the POST it overwrites
@@ -38,7 +50,7 @@ Remove `intake_ca` from existing settings. The worker rejects unknown fields
 with `CONFIG_UNSAFE`.
 
 The plan and upload travel over plain HTTP so OpenShell can inspect them.
-On this host and port, allow only the worker binary to make these requests.
+On this host and port, grant the launcher path access for these requests.
 
 - `GET /intake/*/plan`
 - `POST /intake/*`
@@ -55,7 +67,7 @@ OpenShell inspection. The picture client trusts only this certificate.
 
 Use an absolute path to a regular file. The worker rejects symlinks and files
 that allow group or world writes. Root or the worker's effective user must
-own the picture file. It must contain exactly one PEM certificate, must
+own the CA file. It must contain exactly one PEM certificate, must
 fit in 64 KiB and must contain no `PRIVATE KEY` marker. The sandbox must
 protect the file contents and parent directory from changes by the helper.
 
@@ -71,7 +83,9 @@ parent-directory rename.
 Run `cargo test --offline` for the default build. The tests use connected
 Unix socket pairs to test HTTP intake and HTTPS pictures without binding ports.
 Run `cargo test --offline --all-features` to also test HTTP pictures and
-intake at `http://127.0.0.1:<port>`.
+intake at `http://127.0.0.1:<port>`. On Linux the launcher test uses
+loopback ports. Only this test feature enables `--test-config` and the
+launcher's `--test-exec` override.
 Keep `insecure-http-for-tests` off in the sandbox image. On systems without
-the Linux seal, the binary returns `SEAL_FAILED`. The flow tests call
+the Linux seal, each binary returns `SEAL_FAILED`. The flow tests call
 the library with a temporary settings file.
