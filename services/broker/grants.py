@@ -22,7 +22,8 @@ from services.guard.gen import openshell_pb2_grpc as rpc
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.withdrawn_rules import concrete_binary
 
-ENDPOINT_FIELDS = {"host", "port", "ports", "protocol", "enforcement", "rules"}
+# advisor_proposed is set on every advisor draft; it only removes exact-host SSRF trust.
+ENDPOINT_FIELDS = {"host", "port", "ports", "protocol", "enforcement", "rules", "advisor_proposed"}
 PICTURE_PATH = re.compile(r"/p/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 
 
@@ -33,14 +34,25 @@ def _unique_fields(pairs):
     return fields
 
 
+# The gateway bumps these each time the same denial recurs. They do not change what the
+# person approves, so a repeat does not invalidate what they were shown.
+REPEAT_COUNTERS = ("hit_count", "last_seen_time", "denial_summary_ids")
+SHOWN_HASH_DOMAIN = b"say-uncheese/shown-draft/v2"
+
+
+def _without_counters(chunk: api.PolicyChunk) -> api.PolicyChunk:
+    shown = api.PolicyChunk()
+    shown.CopyFrom(chunk)
+    for name in REPEAT_COUNTERS:
+        shown.ClearField(name)
+    return shown
+
+
 def shown_hash(chunk: api.PolicyChunk) -> str:
+    """Digest of the whole draft as shown, unknown fields included, minus repeat counters."""
+    shown = _without_counters(chunk)
     digest = sha256()
-    for part in (
-        chunk.id.encode(),
-        chunk.review_token.encode(),
-        chunk.proposed_rule.SerializeToString(deterministic=True),
-        chunk.candidate_effective_policy.SerializeToString(deterministic=True),
-    ):
+    for part in (SHOWN_HASH_DOMAIN, shown.SerializeToString(deterministic=True)):
         digest.update(len(part).to_bytes(8, "big"))
         digest.update(part)
     return digest.hexdigest()
@@ -66,6 +78,15 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
         for endpoint in rule.get("endpoints", []):
             if endpoint.keys() - ENDPOINT_FIELDS:
                 raise ValueError("Unsupported endpoint options")
+            # A provenance marker that only removes SSRF trust; not a policy YAML field.
+            endpoint.pop("advisor_proposed", None)
+            # The gateway stores both port fields; the prover accepts only one form.
+            if "port" in endpoint and "ports" in endpoint:
+                merged = sorted({endpoint.pop("port"), *endpoint.pop("ports")})
+                if len(merged) == 1:
+                    endpoint["port"] = merged[0]
+                else:
+                    endpoint["ports"] = merged
             if "enforcement" in endpoint:
                 mode = endpoint["enforcement"]
                 if mode not in {
@@ -77,14 +98,24 @@ def policy_dict(policy: sb.SandboxPolicy) -> dict:
     return data
 
 
+def _effective_ports(endpoint: sb.NetworkEndpoint) -> list[int]:
+    """Every port the endpoint names, in either field (the gateway fills both).
+
+    `port` is a proto3 scalar with no presence, so 0 means unset to the gateway as well.
+    An endpoint left with no port, or with 0 in `ports`, never matches the picture port.
+    """
+    return sorted({*endpoint.ports, *([endpoint.port] if endpoint.port else [])})
+
+
 def _normalized(rule: sb.NetworkPolicyRule) -> sb.NetworkPolicyRule:
-    """Compare port and single-item ports without changing the hashed messages."""
+    """Compare effective ports without changing the hashed messages."""
     copy = sb.NetworkPolicyRule()
     copy.CopyFrom(rule)
     for endpoint in copy.endpoints:
-        if endpoint.port and not endpoint.ports:
-            endpoint.ports.append(endpoint.port)
-            endpoint.ClearField("port")
+        ports = _effective_ports(endpoint)
+        endpoint.ClearField("ports")
+        endpoint.ports.extend(ports)
+        endpoint.ClearField("port")
     return copy
 
 
@@ -140,6 +171,22 @@ class Approver:
     prover: Path
     boundary_base: Path
 
+    def __post_init__(self) -> None:
+        # The access tool proposes the host lowercased; drafts are compared exactly.
+        host = self.picture_host
+        label = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+        if (
+            not isinstance(host, str)
+            or len(host) > 253
+            or "." not in host
+            or not all(label.fullmatch(part) for part in host.split("."))
+            # The same exclusions as the access tool (ask_access.py), so both agree.
+            or host.endswith((".local", ".internal"))
+            or host == "metadata.goog"
+            or re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host)
+        ):
+            raise ValueError("picture_host must be one lowercase public DNS name")
+
     def _read(self, stub, sandbox):
         request = api.GetDraftPolicyRequest(
             sandbox=sandbox,
@@ -156,8 +203,7 @@ class Approver:
         ep = rule.endpoints[0]
         if ep.host != self.picture_host or not re.fullmatch(r"[A-Za-z0-9.-]+", ep.host):
             return Refused("host", "Unexpected host.", "Use the exact picture host.")
-        ports = list(ep.ports) or [ep.port]
-        if (ep.port and ep.ports) or ports != [self.picture_port] or not 1 <= ports[0] <= 65535:
+        if _effective_ports(ep) != [self.picture_port] or not 1 <= self.picture_port <= 65535:
             return Refused("port", "Unexpected ports.", "Use only the picture port.")
         if ep.protocol != "rest":
             return Refused("protocol", "Method checks need REST.", "Use rest.")
@@ -381,7 +427,9 @@ class Approver:
                 latest = self._find_pending(stub, sandbox, chunk_id)
                 if latest is None:
                     return Refused("chunk_id", "Expected one pending draft.", REFRESH)
-                if shown_hash(latest) != shown_sha256 or latest != chunk:
+                if shown_hash(latest) != shown_sha256 or _without_counters(
+                    latest
+                ) != _without_counters(chunk):
                     return Refused("shown_sha256", "The draft changed.", REFRESH)
                 response = stub.ApproveDraftChunk(request, timeout=10)
                 return Approved(response.policy_version)

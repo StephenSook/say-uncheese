@@ -1,0 +1,196 @@
+{
+  "_source": "A real OpenShell 0.1.12 advisor draft chunk, captured 2026-12-18 from an agent-authored proposal by the card worker. Host, picture id and rule name are scrubbed; review_token removed.",
+  "id": "dcb5b26a-fd59-46f4-b59d-2eddaec22dd0",
+  "status": "pending",
+  "rule_name": "allow_pictures_example_test__get_4fa84ff74a78a683",
+  "proposed_rule": {
+    "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
+    "endpoints": [
+      {
+        "host": "pictures.example.test",
+        "port": 443,
+        "protocol": "rest",
+        "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+        "rules": [
+          {
+            "allow": {
+              "method": "GET",
+              "path": "/p/sp07drawingAAAAAAAAAAAAAAAAAAAA"
+            }
+          }
+        ],
+        "ports": [
+          443
+        ],
+        "advisor_proposed": true
+      }
+    ],
+    "binaries": [
+      {
+        "path": "/usr/local/libexec/say-uncheese/card-worker"
+      }
+    ]
+  },
+  "rationale": "GET pictures.example.test:443/p/sp07drawingAAAAAAAAAAAAAAAAAAAA with /usr/local/libexec/say-uncheese/card-worker.",
+  "confidence": 0.75,
+  "hit_count": 1,
+  "binary": "/usr/local/libexec/say-uncheese/card-worker",
+  "validation_result": "prover: no new findings",
+  "current_effective_policy_hash": "2f463015df1affef11f52bc493cab332d5f66779d70a4a96523330146cc44f6a",
+  "candidate_effective_policy_hash": "328cea567135702b85ca0d570697eb5b8900cefd5dc32e1165530651d68e957d",
+  "current_effective_policy": {
+    "version": 1,
+    "filesystem": {
+      "include_workdir": true,
+      "read_only": [
+        "/bin",
+        "/usr",
+        "/lib",
+        "/proc",
+        "/dev/urandom",
+        "/etc",
+        "/var/log"
+      ],
+      "read_write": [
+        "/sandbox",
+        "/tmp",
+        "/dev/null"
+      ]
+    },
+    "landlock": {
+      "compatibility": "hard_requirement"
+    },
+    "process": {
+      "run_as_user": "1000",
+      "run_as_group": "1000"
+    },
+    "network_policies": {
+      "card_intake": {
+        "name": "card_intake",
+        "endpoints": [
+          {
+            "host": "host.openshell.internal",
+            "port": 8091,
+            "protocol": "rest",
+            "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+            "rules": [
+              {
+                "allow": {
+                  "method": "GET",
+                  "path": "/intake/*/plan"
+                }
+              },
+              {
+                "allow": {
+                  "method": "POST",
+                  "path": "/intake/*"
+                }
+              }
+            ],
+            "ports": [
+              8091
+            ]
+          }
+        ],
+        "binaries": [
+          {
+            "path": "/usr/local/libexec/say-uncheese/card-worker"
+          }
+        ]
+      }
+    }
+  },
+  "candidate_effective_policy": {
+    "version": 1,
+    "filesystem": {
+      "include_workdir": true,
+      "read_only": [
+        "/bin",
+        "/usr",
+        "/lib",
+        "/proc",
+        "/dev/urandom",
+        "/etc",
+        "/var/log"
+      ],
+      "read_write": [
+        "/sandbox",
+        "/tmp",
+        "/dev/null"
+      ]
+    },
+    "landlock": {
+      "compatibility": "hard_requirement"
+    },
+    "process": {
+      "run_as_user": "1000",
+      "run_as_group": "1000"
+    },
+    "network_policies": {
+      "allow_pictures_example_test__get_4fa84ff74a78a683": {
+        "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
+        "endpoints": [
+          {
+            "host": "pictures.example.test",
+            "port": 443,
+            "protocol": "rest",
+            "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+            "rules": [
+              {
+                "allow": {
+                  "method": "GET",
+                  "path": "/p/sp07drawingAAAAAAAAAAAAAAAAAAAA"
+                }
+              }
+            ],
+            "ports": [
+              443
+            ],
+            "advisor_proposed": true
+          }
+        ],
+        "binaries": [
+          {
+            "path": "/usr/local/libexec/say-uncheese/card-worker"
+          }
+        ]
+      },
+      "card_intake": {
+        "name": "card_intake",
+        "endpoints": [
+          {
+            "host": "host.openshell.internal",
+            "port": 8091,
+            "protocol": "rest",
+            "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+            "rules": [
+              {
+                "allow": {
+                  "method": "GET",
+                  "path": "/intake/*/plan"
+                }
+              },
+              {
+                "allow": {
+                  "method": "POST",
+                  "path": "/intake/*"
+                }
+              }
+            ],
+            "ports": [
+              8091
+            ]
+          }
+        ],
+        "binaries": [
+          {
+            "path": "/usr/local/libexec/say-uncheese/card-worker"
+          }
+        ]
+      }
+    }
+  },
+  "created_time": "2026-12-18T14:13:39.112Z",
+  "first_seen_time": "2026-12-18T14:13:39.112Z",
+  "last_seen_time": "2026-12-18T14:13:39.112Z"
+}

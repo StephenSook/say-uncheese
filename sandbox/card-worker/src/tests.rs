@@ -1,32 +1,9 @@
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::{self, ErrorKind},
 };
-use ureq::{
-    Body, SendBody,
-    http::{Request, Response},
-    middleware::MiddlewareNext,
-    tls::RootCerts,
-};
-
-fn intercepted(client: Agent) -> Clients {
-    Clients {
-        intake: client.clone(),
-        picture: client,
-    }
-}
-
-fn config() -> Config {
-    Config {
-        intake_base: INTAKE.into(),
-        picture_base: "https://picture.invalid/".into(),
-        picture_ca: PathBuf::from("/etc/picture.pem"),
-        max_picture_bytes: 4,
-        timeout_seconds: 3,
-        expected_seccomp_filters: common::filters(),
-    }
-}
 
 #[test]
 fn words_and_codes_match_the_contract() {
@@ -71,7 +48,9 @@ fn only_two_valid_ids() {
 #[test]
 fn join_keeps_port_and_one_slash() {
     for base in ["http://localhost:8091", "http://localhost:8091/"] {
-        assert_eq!(join(base, "/p/a"), "http://localhost:8091/p/a");
+        let origin: Uri = base.parse().unwrap();
+        assert_eq!(origin.authority().unwrap().as_str(), "localhost:8091");
+        assert_eq!(origin.path(), "/");
     }
 }
 
@@ -117,58 +96,41 @@ fn plan_fields_cannot_change_the_request() {
 }
 
 // Simulate only the create denial so the offline tests still validate the CA.
-fn test_clients(config: &Config) -> Result<Clients, Status> {
-    clients(config, |_| Ok(ProbeOutcome::Failed(libc::EACCES)))
+fn test_tls(config: &Config) -> Result<ClientConfig, Status> {
+    picture_tls(&config.picture_ca, |_| {
+        Ok(ProbeOutcome::Failed(libc::EACCES))
+    })
 }
 
 #[test]
 fn only_configured_roots_no_proxy_or_redirects() {
     let file = settings();
     let cfg = load_config(&file.path, file.uid).unwrap();
-    let pair = test_clients(&cfg).unwrap();
-    for client in [&pair.intake, &pair.picture] {
-        let settings = client.config();
-        assert!(settings.proxy().is_none());
-        assert_eq!(settings.max_redirects(), 0);
-        assert!(!settings.http_status_as_error());
-    }
-    let tls = pair.picture.config().tls_config();
-    assert!(matches!(tls.root_certs(), RootCerts::Specific(certs) if certs.len() == 1));
-    assert!(tls.unversioned_rustls_crypto_provider().is_some());
-    assert!(!matches!(
-        pair.intake.config().tls_config().root_certs(),
-        RootCerts::Specific(_)
-    ));
+    let tls = test_tls(&cfg).unwrap();
+    assert!(tls.enable_sni);
+    assert!(!tls.crypto_provider().cipher_suites.is_empty());
+    // The TLS exchanges also check untrusted peers, redirects and proxy settings.
+    assert_eq!(host(&cfg.picture()), "picture.invalid");
 }
 
 #[test]
 fn picture_status_before_body() {
-    assert_eq!(picture_status(Ok(200)), Ok(()));
-    assert_eq!(picture_status(Ok(403)), Err(NoAccess));
-    assert_eq!(picture_status(Ok(410)), Err(PictureGone));
+    assert_eq!(picture_status(200), Ok(()));
+    assert_eq!(picture_status(403), Err(NoAccess));
+    assert_eq!(picture_status(410), Err(PictureGone));
     for code in [206, 302, 404, 500] {
-        assert_eq!(picture_status(Ok(code)), Err(PictureFailed));
+        assert_eq!(picture_status(code), Err(PictureFailed));
     }
-    for kind in [ErrorKind::ConnectionRefused, ErrorKind::PermissionDenied] {
-        assert_eq!(
-            picture_status(Err(&ureq::Error::Io(kind.into()))),
-            Err(NoAccess)
-        );
-    }
-    assert_eq!(
-        picture_status(Err(&ureq::Error::HostNotFound)),
-        Err(PictureFailed)
-    );
 }
 
 #[test]
 fn only_created_means_ready() {
-    assert_eq!(intake_status(Some(201)), CardReady);
+    assert_eq!(intake_status(Some(201)), Ok(()));
     for code in [400, 403, 404, 413, 499] {
-        assert_eq!(intake_status(Some(code)), IntakeRefused);
+        assert_eq!(intake_status(Some(code)), Err(IntakeRefused));
     }
     for outcome in [None, Some(200), Some(307), Some(500)] {
-        assert_eq!(intake_status(outcome), IntakeFailed);
+        assert_eq!(intake_status(outcome), Err(IntakeFailed));
     }
 }
 
@@ -203,79 +165,6 @@ fn body_errors_are_distinct_from_connect_errors() {
         read_picture(Broken(ErrorKind::InvalidData), Some(4), 4).err(),
         Some(PictureFailed)
     );
-}
-
-#[test]
-fn in_memory_flow_never_posts_a_partial_body() {
-    let full = Some("abcd");
-    for (picture, get, post, expected) in [
-        (None, 200, 201, CardReady),
-        (full, 200, 201, CardReady),
-        (full, 403, 201, NoAccess),
-        (full, 410, 201, PictureGone),
-        (Some("ab"), 200, 201, Cut),
-        (Some("abcde"), 200, 201, PictureFailed),
-        (full, 200, 400, IntakeRefused),
-        (full, 200, 500, IntakeFailed),
-    ] {
-        let intercept = move |req: Request<SendBody>, _: MiddlewareNext| {
-            let response = Response::builder();
-            match req.uri().to_string().as_str() {
-                "http://host.openshell.internal:8091/intake/abc/plan" => {
-                    let plan = serde_json::json!({
-                        "job_id":"abc", "helper_id":"Test_1",
-                        "picture_path":picture.map(|_| "/p/test")
-                    });
-                    Ok(response
-                        .header("Content-Type", "application/json")
-                        .body(Body::builder().data(plan.to_string()))
-                        .unwrap())
-                }
-                "https://picture.invalid/p/test" => {
-                    assert_eq!(req.headers()["X-Helper-Id"], "Test_1");
-                    assert_eq!(req.headers()["User-Agent"], "say-uncheese-card-worker/0.1");
-                    Ok(response
-                        .status(get as u16)
-                        .header("Content-Length", "4")
-                        .body(Body::builder().data(picture.unwrap()))
-                        .unwrap())
-                }
-                "http://host.openshell.internal:8091/intake/abc" => {
-                    assert!(matches!(expected, CardReady | IntakeRefused | IntakeFailed));
-                    assert_eq!(req.method(), "POST");
-                    assert_eq!(req.headers()["X-Recipe-Id"], "foil-v1");
-                    assert_eq!(req.headers()["X-Helper-Id"], "Test_1");
-                    assert_eq!(
-                        req.headers()["X-Photo"],
-                        if picture.is_some() { "present" } else { "none" }
-                    );
-                    assert_eq!(req.headers()["Content-Type"], "application/octet-stream");
-                    let bytes = picture.unwrap_or_default().as_bytes();
-                    assert_eq!(req.headers()["Content-Length"], bytes.len().to_string());
-                    let mut sent = Vec::new();
-                    req.into_body()
-                        .into_reader()
-                        .read_to_end(&mut sent)
-                        .unwrap();
-                    assert_eq!(sent, bytes);
-                    Ok(response
-                        .status(post as u16)
-                        .body(Body::builder().data(""))
-                        .unwrap())
-                }
-                _ => panic!("unexpected request"),
-            }
-        };
-        let client = Agent::config_builder()
-            .proxy(None)
-            .middleware(intercept)
-            .build()
-            .into();
-        assert_eq!(
-            make_card(&intercepted(client), &config(), "abc", "foil-v1"),
-            expected
-        );
-    }
 }
 
 #[path = "../tests/common/mod.rs"]
@@ -434,77 +323,101 @@ fn reject_unusable_picture_certificate() {
         b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
     )
     .unwrap();
-    assert_eq!(test_clients(&cfg).err(), Some(ConfigUnsafe));
+    assert_eq!(test_tls(&cfg).err(), Some(ConfigUnsafe));
 }
 
 #[test]
 fn command_rejects_non_utf8_and_extra_arguments() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let invalid = OsString::from_vec(vec![0xff]);
-    assert_eq!(command([invalid, "tag-v1".into()].into_iter(), 0), BadInput);
     assert_eq!(
-        command(
-            ["abc", "tag-v1", "extra"].into_iter().map(OsString::from),
-            0
-        ),
-        BadInput
+        command(&[invalid, "tag-v1".into()], false).err(),
+        Some(BadInput)
     );
+    let args = ["abc", "tag-v1", "extra"].map(OsString::from);
+    for sealed in [true, false] {
+        assert_eq!(command(&args, sealed).err(), Some(BadInput));
+    }
+}
+
+#[test]
+fn path_overrides_require_the_test_feature() {
+    let args = [
+        "--test-config",
+        "/tmp/config",
+        "--test-exec",
+        "/tmp/target",
+        "abc",
+        "tag-v1",
+    ]
+    .map(OsString::from);
+    let parsed = command(&args, false);
+    if cfg!(feature = "insecure-http-for-tests") {
+        let cmd = parsed.unwrap();
+        assert_eq!(cmd.path, Path::new("/tmp/config"));
+        assert_eq!(cmd.target, "/tmp/target");
+    } else {
+        assert_eq!(parsed.err(), Some(BadInput));
+    }
+    let cmd = command(&args[4..], false).unwrap();
+    assert_eq!(cmd.owner, 0);
+    assert_eq!(cmd.path, Path::new("/etc/say-uncheese/worker.json"));
+    assert_eq!(cmd.target, "/usr/local/libexec/say-uncheese/card-sealed");
 }
 
 #[test]
 fn intake_receives_kernel_hostname_on_both_requests() {
+    no_picture("foil-v1", "null");
+}
+
+#[test]
+fn non_cards_do_not_request_a_picture() {
+    for recipe in ["envelope-v1", "tag-v1"] {
+        no_picture(recipe, r#""/p/a""#);
+    }
+}
+
+fn no_picture(recipe: &str, path: &str) {
+    use std::net::Shutdown;
     let hostname = std::process::Command::new("uname")
         .arg("-n")
         .output()
         .unwrap();
     assert!(hostname.status.success());
     let hostname = String::from_utf8(hostname.stdout).unwrap();
-    let intercept = move |req: Request<SendBody>, _: MiddlewareNext| {
-        assert_eq!(req.headers()["X-Sandbox-Id"], hostname.trim_end());
-        let (code, data) = if req.method() == "GET" {
-            (
-                200,
-                r#"{"job_id":"abc","helper_id":"h","picture_path":null}"#,
-            )
-        } else {
-            (201, "{}")
-        };
-        Ok(Response::builder()
-            .status(code)
-            .body(Body::builder().data(data))
-            .unwrap())
+    let file = settings();
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    let (plan, mut plan_peer) = transport::pair();
+    let (card, mut card_peer) = transport::pair();
+    let (picture, mut picture_peer) = transport::pair();
+    let data = format!(r#"{{"job_id":"abc","helper_id":"h","picture_path":{path}}}"#);
+    write!(
+        plan_peer,
+        "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
+        data.len()
+    )
+    .unwrap();
+    plan_peer.shutdown(Shutdown::Write).unwrap();
+    card_peer.write_all(b"HTTP/1.0 201 OK\r\n\r\n").unwrap();
+    let streams = Streams {
+        plan,
+        card,
+        picture: Ok(picture),
     };
-    let client = Agent::config_builder().middleware(intercept).build().into();
     assert_eq!(
-        make_card(&intercepted(client), &config(), "abc", "foil-v1"),
-        CardReady
+        make_card(streams, &cfg, "abc", recipe, |_| panic!("CA probe")),
+        Ok(())
     );
-}
-
-#[test]
-fn non_cards_do_not_request_a_picture() {
-    let intercept = |req: Request<SendBody>, _: MiddlewareNext| {
-        let (code, data) = match req.uri().path() {
-            "/intake/abc/plan" => (
-                200,
-                r#"{"job_id":"abc","helper_id":"h","picture_path":"/p/a"}"#,
-            ),
-            "/intake/abc" => {
-                assert_eq!(req.headers()["X-Photo"], "none");
-                assert_eq!(req.headers()["Content-Length"], "0");
-                (201, "{}")
-            }
-            _ => panic!("unexpected picture request"),
-        };
-        Ok(Response::builder()
-            .status(code)
-            .body(Body::builder().data(data))
-            .unwrap())
-    };
-    let client = Agent::config_builder().middleware(intercept).build().into();
-    let clients = intercepted(client);
-    for recipe in ["envelope-v1", "tag-v1"] {
-        assert_eq!(make_card(&clients, &config(), "abc", recipe), CardReady);
+    assert_eq!(picture_peer.read(&mut [0]).unwrap(), 0);
+    for mut peer in [plan_peer, card_peer] {
+        let mut request = String::new();
+        peer.read_to_string(&mut request).unwrap();
+        assert!(request.contains(&format!("X-Sandbox-Id: {}\r\n", hostname.trim_end())));
+        assert!(request.contains("Host: host.openshell.internal:8091\r\n"));
+        if request.starts_with("POST") {
+            assert!(request.contains("X-Photo: none\r\n"));
+            assert!(request.contains("Content-Length: 0\r\n"));
+        }
     }
 }
 
@@ -594,4 +507,110 @@ fn wipe_includes_spare_picture_bytes() {
     // SAFETY: all 16 bytes were initialized before truncation.
     unsafe { picture.0.set_len(16) };
     assert_eq!(picture.0, [0; 16]);
+}
+
+#[test]
+fn strict_http_response_headers() {
+    let valid = "HTTP/1.0 200\r\nContent-Length: 4\r\n\r\n";
+    let parse = |text: &str| http::head(&mut text.as_bytes());
+    assert_eq!(parse(valid).unwrap(), (200, Some(4)));
+    assert_eq!(
+        parse("HTTP/1.1 403 Forbidden\r\n\r\n").unwrap(),
+        (403, None)
+    );
+    for invalid in [
+        "HTTP/2 200 OK\r\n\r\n",
+        "HTTP/1.1 20 OK\r\n\r\n",
+        "HTTP/1.1 2000\r\n\r\n",
+        "HTTP/1.1 200\n\n",
+        "HTTP/1.1 200\r\n",
+        "HTTP/1.1 200\r\n broken: x\r\n\r\n",
+    ] {
+        assert!(parse(invalid).is_err());
+    }
+    for header in [
+        "Content-Length:",
+        "Content-Length: +1",
+        "Content-Length: 4,4",
+        "Content-Length: 18446744073709551616",
+        "transfer-Encoding: chunked",
+        "Content-Length: 4\r\ncontent-length: 4",
+        "Transfer-Encoding : identity",
+        &"X: x\r\n".repeat(65),
+        &format!("X: {}", "x".repeat(16384)),
+    ] {
+        assert!(
+            parse(&format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n")).is_err(),
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn expired_exchange_cannot_read_or_write_even_if_ready() {
+    use std::io::Write;
+    let (client, mut peer) = transport::pair();
+    peer.write_all(b"x").unwrap();
+    let mut expired = http::Deadline::new(client, Duration::ZERO);
+    assert_eq!(
+        expired.read(&mut [0]).unwrap_err().kind(),
+        ErrorKind::TimedOut
+    );
+    assert_eq!(expired.write(b"x").unwrap_err().kind(), ErrorKind::TimedOut);
+}
+
+fn run(args: &[&str], path: &Path, owner: u32) -> Status {
+    let raw = args.iter().map(OsString::from).collect::<Vec<_>>();
+    let mut cmd = match command(&raw, false) {
+        Ok(cmd) => cmd,
+        Err(status) => return status,
+    };
+    cmd.path = path;
+    cmd.owner = owner;
+    cmd.config(Some(common::filters())).err().unwrap()
+}
+
+#[test]
+fn rejects_bad_argv_before_config() {
+    let path = Path::new("missing-worker-config");
+    for args in [
+        &[][..],
+        &["abc"],
+        &["abc", "foil-v1", "extra"],
+        &["-abc", "foil-v1"],
+        &["abc", "-foil-v1"],
+    ] {
+        assert_eq!(run(args, path, 0), BadInput);
+    }
+    assert_eq!(run(&["abc", "foil-v1"], path, 0), ConfigUnsafe);
+}
+
+#[test]
+fn refuses_wrong_owner_and_group_or_world_write() {
+    let cfg = common::Settings::new(
+        "http://host.openshell.internal:8091",
+        "https://localhost",
+        8,
+    );
+    let args = &["abc", "foil-v1"];
+    assert_eq!(run(args, &cfg.path, cfg.uid ^ 1), ConfigUnsafe);
+    for mode in [0o620, 0o602, 0o666, 0o020] {
+        fs::set_permissions(&cfg.path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(run(args, &cfg.path, cfg.uid), ConfigUnsafe);
+    }
+}
+
+#[test]
+fn wrong_filter_count_fails_before_loading_ca() {
+    let cfg = common::Settings::new(
+        "http://host.openshell.internal:8091",
+        "https://localhost",
+        8,
+    );
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&fs::read(&cfg.path).unwrap()).unwrap();
+    data["expected_seccomp_filters"] = (common::filters() + 1).into();
+    data["picture_ca"] = "/missing-picture".into();
+    fs::write(&cfg.path, data.to_string()).unwrap();
+    assert_eq!(run(&["abc", "foil-v1"], &cfg.path, cfg.uid), SealFailed);
 }

@@ -11,3 +11,28 @@ landlock:
 process:
   run_as_user: "1000"
   run_as_group: "1000"
+network_policies:
+  # The card worker reaches only the host intake: GET its job plan and POST the
+  # card. OpenShell inspects these requests (REST rules, enforced). The leg is
+  # plain HTTP inside the sandbox's own route to the gateway host: the helper
+  # cannot sniff it (no raw sockets) or redirect it (ptrace is blocked, and the
+  # worker refuses to run with an extra seccomp filter; spike SP08). It cannot
+  # copy an admitted socket or read the launcher's memory either: pidfd_open,
+  # pidfd_getfd and process_vm_readv/writev are refused in the sandbox
+  # (tests/live/test_sandbox_syscalls.py).
+  card_intake:
+    name: card_intake
+    endpoints:
+      - host: host.openshell.internal
+        port: 8091
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /intake/*/plan
+          - allow:
+              method: POST
+              path: /intake/*
+    binaries:
+      - path: /usr/local/libexec/say-uncheese/card-worker

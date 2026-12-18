@@ -226,3 +226,33 @@ def test_gateway_records_keep_unicode_separators(gateway, separator):
         text = "\r\n".join(json.dumps(event, ensure_ascii=False) for event in events)
         gateway.ocsf_jsonl_path().write_text(text + "\n")
         assert gateway.gateway_ocsf_events() == events
+
+
+def test_channel_uses_the_cli_client_identity_and_needs_a_started_gateway(tmp_path, monkeypatch):
+    import grpc
+
+    gw = Gateway(prefix=tmp_path, evidence=tmp_path / "evidence")
+    with pytest.raises(GatewayError):
+        gw.channel()
+    gw.state = tmp_path / "state"
+    tls = gw.state / "home/.local/state/openshell/tls"
+    files = {"ca.crt": b"ca", "client/tls.crt": b"cli-crt", "client/tls.key": b"cli-key",
+             "server/tls.crt": b"srv-crt", "server/tls.key": b"srv-key"}  # fmt: skip
+    for rel, data in files.items():
+        (tls / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tls / rel).write_bytes(data)
+    seen = {}
+    real = grpc.ssl_channel_credentials
+
+    def creds(**kw):
+        seen.update(kw)
+        return real()
+
+    monkeypatch.setattr(grpc, "ssl_channel_credentials", creds)
+    with gw.channel() as ch:
+        assert isinstance(ch, grpc.Channel)
+    assert seen == {
+        "root_certificates": b"ca",
+        "private_key": b"cli-key",
+        "certificate_chain": b"cli-crt",
+    }

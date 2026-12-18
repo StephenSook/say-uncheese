@@ -1,3 +1,15 @@
+//! Shared argument and trust checks for the launcher and sealed renderer.
+//! Only the renderer calls the HTTP and picture code, on inherited streams.
+mod http;
+use ::http::Uri;
+use http::Deadline;
+use rustls::{
+    ClientConfig, ClientConnection, StreamOwned,
+    pki_types::{
+        ServerName,
+        pem::{PemObject, SectionKind},
+    },
+};
 use serde::Deserialize;
 use std::{
     ffi::CString,
@@ -10,12 +22,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use ureq::{
-    Agent,
-    http::Uri,
-    tls::{PemItem, RootCerts, TlsConfig, parse_pem},
-};
-
+use std::{ffi::OsString, io::Write, net::TcpStream};
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[repr(u8)]
 pub enum Status {
@@ -73,7 +80,7 @@ fn parse_args<'a>(args: &[&'a str]) -> Result<(&'a str, &'a str), Status> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+pub struct Config {
     intake_base: String,
     picture_base: String,
     picture_ca: PathBuf,
@@ -160,33 +167,21 @@ fn load_config(path: &Path, owner: u32) -> Result<Config, Status> {
     Ok(cfg)
 }
 
-fn join(base: &str, path: &str) -> String {
-    format!("{}{path}", base.trim_end_matches('/'))
-}
+impl Config {
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.timeout_seconds.into())
+    }
 
-struct Clients {
-    intake: Agent,
-    picture: Agent,
+    pub fn intake(&self) -> Uri {
+        self.intake_base.parse().expect("validated intake origin")
+    }
+
+    pub fn picture(&self) -> Uri {
+        self.picture_base.parse().expect("validated picture origin")
+    }
 }
 
 type FolderProbe = fn(&File) -> Result<ProbeOutcome, Status>;
-
-fn clients(config: &Config, probe: FolderProbe) -> Result<Clients, Status> {
-    let agent = || {
-        Agent::config_builder()
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(config.timeout_seconds.into())))
-    };
-    Ok(Clients {
-        intake: agent().build().into(),
-        picture: agent()
-            .tls_config(picture_tls(&config.picture_ca, probe)?)
-            .build()
-            .into(),
-    })
-}
 
 #[derive(Debug, PartialEq, Eq)]
 enum FolderDecision {
@@ -280,7 +275,7 @@ fn check_picture_ca_folder(dir: &Path, owner: u32, probe: FolderProbe) -> Result
     Ok(())
 }
 
-fn picture_tls(path: &Path, probe: FolderProbe) -> Result<TlsConfig, Status> {
+fn picture_tls(path: &Path, probe: FolderProbe) -> Result<ClientConfig, Status> {
     // OpenShell mounts the picture CA under the worker's uid.
     // SAFETY: geteuid takes no arguments and has no preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -291,24 +286,23 @@ fn picture_tls(path: &Path, probe: FolderProbe) -> Result<TlsConfig, Status> {
     if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {
         return Err(ConfigUnsafe);
     }
-    let mut items = parse_pem(&pem);
-    let (Some(Ok(PemItem::Certificate(cert))), None) = (items.next(), items.next()) else {
+    let mut items = <(SectionKind, Vec<u8>)>::pem_slice_iter(&pem);
+    let (Some(Ok((SectionKind::Certificate, cert))), None) = (items.next(), items.next()) else {
         return Err(ConfigUnsafe);
     };
-    // ureq ignores unusable roots. Require one rustls can load.
-    rustls::RootCertStore::empty()
-        .add(cert.der().into())
-        .map_err(|_| ConfigUnsafe)?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.into()).map_err(|_| ConfigUnsafe)?;
 
     #[expect(
         deprecated,
         reason = "The static musl build uses the pinned ring provider"
     )]
     let provider = rustls::crypto::ring::default_provider();
-    Ok(TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(provider.into())
-        .root_certs(RootCerts::from(vec![cert]))
-        .build())
+    Ok(ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| ConfigUnsafe)?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 #[derive(Deserialize)]
@@ -346,28 +340,20 @@ fn parse_plan(bytes: &[u8], job: &str) -> Result<Plan, Status> {
     Ok(plan)
 }
 
-fn picture_status(result: Result<u16, &ureq::Error>) -> Result<(), Status> {
-    match result {
-        Ok(200) => Ok(()),
-        Ok(403) => Err(NoAccess),
-        Ok(410) => Err(PictureGone),
-        Err(ureq::Error::Io(e))
-            if matches!(
-                e.kind(),
-                io::ErrorKind::ConnectionRefused | io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            Err(NoAccess)
-        }
+fn picture_status(code: u16) -> Result<(), Status> {
+    match code {
+        200 => Ok(()),
+        403 => Err(NoAccess),
+        410 => Err(PictureGone),
         _ => Err(PictureFailed),
     }
 }
 
-fn intake_status(code: Option<u16>) -> Status {
+fn intake_status(code: Option<u16>) -> Result<(), Status> {
     match code {
-        Some(201) => CardReady,
-        Some(400..=499) => IntakeRefused,
-        _ => IntakeFailed,
+        Some(201) => Ok(()),
+        Some(400..=499) => Err(IntakeRefused),
+        _ => Err(IntakeFailed),
     }
 }
 
@@ -398,24 +384,18 @@ fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Pi
         return Err(PictureFailed);
     }
     // Reserve once so the allocation cannot move while it holds picture bytes.
-    let mut picture = Picture(Vec::with_capacity((limit + 1) as usize));
-    let count = reader
-        .take(limit + 1)
-        .read_to_end(&mut picture.0)
-        .map_err(|err| {
-            use io::ErrorKind::*;
-            if matches!(
-                err.kind(),
-                UnexpectedEof | ConnectionReset | ConnectionAborted | TimedOut | WouldBlock
-            ) || matches!(
-                err.get_ref().and_then(|e| e.downcast_ref::<ureq::Error>()),
-                Some(ureq::Error::Timeout(_))
-            ) {
-                Cut
-            } else {
-                PictureFailed
-            }
-        })? as u64;
+    let mut picture = Picture(Vec::with_capacity((length + 1) as usize));
+    if let Err(err) = reader.take(length + 1).read_to_end(&mut picture.0) {
+        use io::ErrorKind::*;
+        match err.kind() {
+            // Without TLS close_notify, rustls reports EOF as an error.
+            // Only accept it if the declared body arrived in full.
+            UnexpectedEof => {}
+            ConnectionReset | ConnectionAborted | TimedOut | WouldBlock => return Err(Cut),
+            _ => return Err(PictureFailed),
+        }
+    }
+    let count = picture.0.len() as u64;
     if count < length {
         return Err(Cut);
     }
@@ -425,32 +405,67 @@ fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Pi
     Ok(picture)
 }
 
-fn fetch_picture(client: &Agent, cfg: &Config, plan: &Plan) -> Result<Picture, Status> {
+fn get_picture(
+    stream: impl Read + Write,
+    origin: &Uri,
+    path: &str,
+    helper: &str,
+    limit: u64,
+) -> Result<Picture, Status> {
+    let response = http::exchange(
+        stream,
+        origin.authority().ok_or(ConfigUnsafe)?.as_str(),
+        path,
+        &[
+            ("User-Agent", "say-uncheese-card-worker/0.1"),
+            ("X-Helper-Id", helper),
+        ],
+        None,
+    )
+    .map_err(|_| PictureFailed)?;
+    picture_status(response.code)?;
+    read_picture(response.body, response.length, limit)
+}
+
+fn fetch_picture(
+    socket: Result<TcpStream, Status>,
+    cfg: &Config,
+    plan: &Plan,
+    probe: FolderProbe,
+) -> Result<Picture, Status> {
     let Some(path) = &plan.picture_path else {
         return Ok(Picture(Vec::new()));
     };
-    let response = client
-        .get(join(&cfg.picture_base, path))
-        .header("User-Agent", "say-uncheese-card-worker/0.1")
-        .header("X-Helper-Id", &plan.helper_id)
-        .call();
-    picture_status(response.as_ref().map(|r| r.status().as_u16()))?;
-    let response = response.map_err(|_| PictureFailed)?;
-    let length = response
-        .headers()
-        .get("Content-Length")
-        .map(|v| {
-            v.to_str()
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .ok_or(PictureFailed)
-        })
-        .transpose()?;
-    read_picture(
-        response.into_body().into_reader(),
-        length,
+    let stream = Deadline::new(socket?, cfg.timeout());
+    let origin = cfg.picture();
+    #[cfg(feature = "insecure-http-for-tests")]
+    if origin.scheme_str() == Some("http") {
+        return get_picture(
+            stream,
+            &origin,
+            path,
+            &plan.helper_id,
+            cfg.max_picture_bytes,
+        );
+    }
+    let name = ServerName::try_from(host(&origin).to_owned()).map_err(|_| PictureFailed)?;
+    let tls = picture_tls(&cfg.picture_ca, probe)?;
+    let session = ClientConnection::new(tls.into(), name).map_err(|_| PictureFailed)?;
+    get_picture(
+        StreamOwned::new(session, stream),
+        &origin,
+        path,
+        &plan.helper_id,
         cfg.max_picture_bytes,
     )
+}
+
+/// URI authorities use brackets around IPv6 literals.
+pub fn host(origin: &Uri) -> &str {
+    origin
+        .host()
+        .expect("validated host")
+        .trim_matches(['[', ']'])
 }
 
 fn sandbox_id() -> Result<String, Status> {
@@ -471,59 +486,78 @@ fn sandbox_id() -> Result<String, Status> {
     Ok(name.to_owned())
 }
 
-fn make_card(clients: &Clients, config: &Config, job: &str, recipe: &str) -> Status {
-    let Ok(sandbox) = sandbox_id() else {
-        return SealFailed;
-    };
-    let url = join(&config.intake_base, &format!("/intake/{job}"));
-    let Ok(mut response) = clients
-        .intake
-        .get(format!("{url}/plan"))
-        .header("X-Sandbox-Id", &sandbox)
-        .call()
-    else {
-        return NoPlan;
-    };
-    if response.status() != 200 {
-        return NoPlan;
+pub struct Streams {
+    pub plan: TcpStream,
+    pub card: TcpStream,
+    pub picture: Result<TcpStream, Status>,
+}
+
+fn get_plan(stream: Deadline, authority: &str, sandbox: &str, job: &str) -> Result<Plan, Status> {
+    let response = http::exchange(
+        stream,
+        authority,
+        &format!("/intake/{job}/plan"),
+        &[("X-Sandbox-Id", sandbox)],
+        None,
+    )
+    .map_err(|_| NoPlan)?;
+    if response.code != 200 || response.length.is_some_and(|n| n > JSON_LIMIT) {
+        return Err(NoPlan);
     }
-    let Ok(bytes) = response
-        .body_mut()
-        .with_config()
-        .limit(JSON_LIMIT)
-        .read_to_vec()
-    else {
-        return NoPlan;
-    };
-    let Ok(mut plan) = parse_plan(&bytes, job) else {
-        return NoPlan;
-    };
+    let mut bytes = Vec::new();
+    let size = response
+        .body
+        .take(JSON_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| NoPlan)? as u64;
+    if size > JSON_LIMIT || response.length.is_some_and(|n| n != size) {
+        return Err(NoPlan);
+    }
+    parse_plan(&bytes, job)
+}
+
+fn make_card(
+    streams: Streams,
+    config: &Config,
+    job: &str,
+    recipe: &str,
+    probe: FolderProbe,
+) -> Result<(), Status> {
+    let sandbox = sandbox_id()?;
+    let intake = config.intake();
+    let authority = intake.authority().ok_or(ConfigUnsafe)?.as_str();
+    let mut plan = get_plan(
+        Deadline::new(streams.plan, config.timeout()),
+        authority,
+        &sandbox,
+        job,
+    )?;
     if !matches!(recipe, "globe-v1" | "foil-v1" | "post-v1") {
         plan.picture_path = None;
     }
-    let picture = match fetch_picture(&clients.picture, config, &plan) {
-        Ok(bytes) => bytes,
-        Err(status) => return status,
-    };
-    let result = clients
-        .intake
-        .post(url)
-        .header("X-Sandbox-Id", &sandbox)
-        .header("X-Recipe-Id", recipe)
-        .header("X-Helper-Id", &plan.helper_id)
-        .header(
-            "X-Photo",
-            if plan.picture_path.is_some() {
-                "present"
-            } else {
-                "none"
-            },
-        )
-        .header("Content-Type", "application/octet-stream")
-        .header("Content-Length", picture.0.len().to_string())
-        .send(picture.0.as_slice());
+    let picture = fetch_picture(streams.picture, config, &plan, probe)?;
+    let result = http::exchange(
+        Deadline::new(streams.card, config.timeout()),
+        authority,
+        &format!("/intake/{job}"),
+        &[
+            ("X-Sandbox-Id", &sandbox),
+            ("X-Recipe-Id", recipe),
+            ("X-Helper-Id", &plan.helper_id),
+            (
+                "X-Photo",
+                if plan.picture_path.is_some() {
+                    "present"
+                } else {
+                    "none"
+                },
+            ),
+            ("Content-Type", "application/octet-stream"),
+        ],
+        Some(&picture.0),
+    );
     drop(picture);
-    intake_status(result.ok().map(|response| response.status().as_u16()))
+    intake_status(result.ok().map(|response| response.code))
 }
 
 #[cfg(any(test, target_os = "linux"))]
@@ -546,47 +580,78 @@ pub fn process_filters() -> Result<u32, Status> {
     parse_seal(&std::fs::read_to_string("/proc/self/status").map_err(|_| SealFailed)?)
 }
 
-/// The binary fixes both the path and owner. Tests can supply a local config.
-pub fn run(args: &[&str], path: &Path, owner: u32) -> Status {
-    #[cfg(target_os = "linux")]
-    let Ok(filters) = process_filters() else {
-        return SealFailed;
-    };
-    #[cfg(not(target_os = "linux"))]
-    let filters = 0;
-    run_with_filters(args, path, owner, filters)
+#[cfg(not(target_os = "linux"))]
+pub fn process_filters() -> Result<u32, Status> {
+    Err(SealFailed)
 }
 
-fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Status {
-    let Ok((job, recipe)) = parse_args(args) else {
-        return BadInput;
-    };
-    let Ok(config) = load_config(path, owner) else {
-        return ConfigUnsafe;
-    };
-    if filters != config.expected_seccomp_filters {
-        return SealFailed;
-    }
-    let Ok(clients) = clients(&config, probe_folder) else {
-        return ConfigUnsafe;
-    };
-    make_card(&clients, &config, job, recipe)
+pub struct Command<'a> {
+    pub job: &'a str,
+    pub recipe: &'a str,
+    pub state: Option<&'a str>,
+    pub target: &'a str,
+    path: &'a Path,
+    owner: u32,
 }
 
-/// Called only after the binary seals its memory.
-pub fn command(mut args: impl Iterator<Item = std::ffi::OsString>, filters: u32) -> Status {
-    let (Some(job), Some(recipe), None) = (args.next(), args.next(), args.next()) else {
-        return BadInput;
-    };
-    let (Some(job), Some(recipe)) = (job.to_str(), recipe.to_str()) else {
-        return BadInput;
-    };
-    run_with_filters(
-        &[job, recipe],
+pub fn command(raw: &[OsString], sealed: bool) -> Result<Command<'_>, Status> {
+    let args = raw
+        .iter()
+        .map(|s| s.to_str().ok_or(BadInput))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (args, path, owner, target) = (
+        args.as_slice(),
         Path::new("/etc/say-uncheese/worker.json"),
         0,
-        filters,
-    )
+        "/usr/local/libexec/say-uncheese/card-sealed",
+    );
+    #[cfg(feature = "insecure-http-for-tests")]
+    let (args, path, owner, target) = match args {
+        ["--test-config", cfg, "--test-exec", exe, rest @ ..] if !sealed => {
+            (rest, Path::new(*cfg), unsafe { libc::geteuid() }, *exe)
+        }
+        ["--test-config", cfg, rest @ ..] => {
+            (rest, Path::new(*cfg), unsafe { libc::geteuid() }, target)
+        }
+        _ => (args, path, owner, target),
+    };
+    let (args, state) = match (sealed, args) {
+        (true, [_, _, state @ ("open" | "no-access" | "failed")]) => (&args[..2], Some(*state)),
+        (false, _) => (args, None),
+        _ => return Err(BadInput),
+    };
+    let (job, recipe) = parse_args(args)?;
+    Ok(Command {
+        job,
+        recipe,
+        state,
+        target,
+        path,
+        owner,
+    })
+}
+
+impl Command<'_> {
+    pub fn config(&self, filters: Option<u32>) -> Result<Config, Status> {
+        let cfg = load_config(self.path, self.owner)?;
+        let count = match filters {
+            Some(n) => n,
+            None => process_filters()?,
+        };
+        if count != cfg.expected_seccomp_filters {
+            return Err(SealFailed);
+        }
+        Ok(cfg)
+    }
+
+    pub fn render(&self, config: &Config, streams: Streams) -> Result<(), Status> {
+        make_card(streams, config, self.job, self.recipe, probe_folder)
+    }
+}
+
+pub fn finish(status: Status) -> std::process::ExitCode {
+    let _ = writeln!(std::io::stdout().lock(), "{}", status.word());
+    std::process::ExitCode::from(status as u8)
 }
 
 #[cfg(test)]

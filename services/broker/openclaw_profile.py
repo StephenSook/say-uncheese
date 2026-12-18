@@ -25,7 +25,9 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,11 +36,96 @@ from services.broker.gateway import Gateway
 REPO = Path(__file__).resolve().parents[2]
 TEMPLATE = REPO / "openclaw/profile/config.json5.tmpl"
 AGENTS_MD = REPO / "openclaw/profile/AGENTS.md"
+SKILLS = REPO / "openclaw/skills"
 OPENCLAW = Path(os.environ.get("OPENCLAW_BIN", Path.home() / ".local/opt/openclaw/bin/openclaw"))
 EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
+OFF_PLUGINS = ("browser", "canvas", "github")
+# Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
+TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
+TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
+TRANSCRIPT_PACKED_MAX = 8 << 20  # compressed bytes loaded per event
+TRANSCRIPT_TEXT_MAX = 8 << 20  # text bytes loaded per event (the head is kept)
+TRANSCRIPT_SESSION_MAX = 64 << 20  # UTF-8 bytes kept per session
+
+
+def _utf8_prefix(data: bytes, limit: int) -> bytes:
+    """The longest prefix of at most `limit` bytes that does not end inside a character."""
+    cut = data[:limit]
+    if len(cut) == len(data):
+        return cut
+    end = len(cut)
+    back = 0
+    while back < 3 and end - back > 0 and (cut[end - back - 1] & 0xC0) == 0x80:
+        back += 1
+    if end - back > 0:
+        lead = cut[end - back - 1]
+        need = (
+            2
+            if lead >> 5 == 0b110
+            else 3
+            if lead >> 4 == 0b1110
+            else 4
+            if lead >> 3 == 0b11110
+            else 1
+        )
+        if need > back + 1:
+            return cut[: end - back - 1]
+    return cut
+
+
+def _kept_text(data: bytes, cut: bool) -> tuple[str, bool]:
+    """Decode kept bytes so the text re-encodes to at most TRANSCRIPT_EVENT_MAX bytes."""
+    if cut:
+        data = _utf8_prefix(data, TRANSCRIPT_EVENT_MAX)
+    text = data.decode("utf-8", "replace")
+    encoded = text.encode("utf-8")
+    if len(encoded) > TRANSCRIPT_EVENT_MAX:
+        # Replacement characters can grow invalid bytes; trim the valid text again.
+        text = _utf8_prefix(encoded, TRANSCRIPT_EVENT_MAX).decode("utf-8")
+        cut = True
+    return text, cut
+
+
+def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
+    """Decompress one zstd event, reading at most TRANSCRIPT_EVENT_MAX + 1 bytes of output.
+
+    Returns (bytes read, cut) where cut says the event was longer than the cap, or None
+    when zstd cannot unpack it. A cut result keeps its extra byte so the caller can trim
+    to a character boundary.
+    """
+    with tempfile.NamedTemporaryFile() as src:
+        src.write(packed)
+        src.flush()
+        with subprocess.Popen(
+            ["zstd", "-dcq", src.name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as proc:
+            out = proc.stdout.read(TRANSCRIPT_EVENT_MAX + 1)
+            cut = len(out) > TRANSCRIPT_EVENT_MAX
+            if cut:
+                proc.kill()
+            elif proc.wait(timeout=30) != 0:
+                return None
+    return out, cut
+
+
+def _load_value(con: sqlite3.Connection, column: str, cap: int, rowid: int) -> bytes | None:
+    """One transcript value as bytes, or None when the row is gone or the value is over cap.
+
+    octet_length() reads the stored size without loading the value, for TEXT and BLOB.
+    """
+    if column not in ("event_json", "event_zstd"):
+        raise ValueError(column)
+    got = con.execute(
+        f"SELECT CASE WHEN octet_length({column}) <= ? THEN CAST({column} AS BLOB) END "
+        "FROM transcript_events WHERE rowid = ?",
+        (cap, rowid),
+    ).fetchone()
+    return None if got is None or got[0] is None else bytes(got[0])
+
+
 DENIED = (
     "group:web",
     "group:media",
@@ -141,6 +228,15 @@ def check(cfg: dict) -> None:
     shell = cfg["plugins"]["entries"]["openshell"]["config"]
     if shell.get("autoProviders") is not False:
         raise ProfileError("autoProviders must be false")
+    # OpenClaw bundles about 30 skills (browser, github, notion and more). An empty
+    # allowlist turns every bundled skill off; workspace skills are unaffected.
+    if (cfg.get("skills") or {}).get("allowBundled") != []:
+        raise ProfileError("bundled skills must be off: set skills.allowBundled to []")
+    # Plugin skills load with their plugin, so plugins whose tools are denied stay off.
+    entries = cfg["plugins"]["entries"]
+    for plugin in OFF_PLUGINS:
+        if entries.get(plugin) != {"enabled": False}:
+            raise ProfileError(f"plugin {plugin} must be off (its skills reach the prompt)")
 
 
 @dataclass
@@ -204,6 +300,10 @@ class HelperProfile:
         workspace = pdir / "workspace"
         workspace.mkdir()
         shutil.copyfile(AGENTS_MD, workspace / "AGENTS.md")
+        # OpenClaw loads workspace skills; the sandbox receives them with the workspace.
+        shutil.copytree(
+            SKILLS, workspace / "skills", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+        )
         self.dir = pdir
         return pdir
 
@@ -227,6 +327,96 @@ class HelperProfile:
             "--message-file", str(msg), "--timeout", str(timeout_s),
             timeout=timeout_s + 60,
         )  # fmt: skip
+
+    def transcript(self, session_id: str) -> list[dict]:
+        """One session's transcript events in order, read-only from OpenClaw's agent database.
+
+        The gateway deletes its state folder (this profile included) at teardown, so a
+        caller that needs the agent's tool calls as evidence must read them first.
+        """
+        if self.dir is None:
+            raise ProfileError("build the profile first")
+        db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
+        # Tool output comes from inside the sandbox. SQLite loads a whole value for most
+        # functions on it, so sizes come first from octet_length() and length() on the blob
+        # (neither loads the value), then each value is loaded alone, and only when it is
+        # under its load cap. The session also has a total byte budget.
+        listing = (
+            "SELECT rowid, seq, created_at, message_role, "
+            "octet_length(event_json), octet_length(event_zstd) "
+            "FROM transcript_events WHERE session_id = ? ORDER BY seq, rowid LIMIT ?"
+        )
+        events: list[dict] = []
+        kept = 0
+        spent = 0
+        stop = None
+        con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        try:
+            found = con.execute(listing, (session_id, TRANSCRIPT_EVENTS_MAX + 1)).fetchall()
+            for rowid, seq, created_at, role, size, packed_size in found:
+                if kept == TRANSCRIPT_EVENTS_MAX:
+                    stop = "events"
+                    break
+                row = {"session_id": session_id, "seq": seq, "created_at": created_at}
+                row["message_role"] = role
+                if size is None and packed_size is not None:
+                    if packed_size > TRANSCRIPT_PACKED_MAX:
+                        events.append(row | {"event": None, "packed_too_large": True})
+                        kept += 1
+                        continue
+                    packed = _load_value(con, "event_zstd", TRANSCRIPT_PACKED_MAX, rowid)
+                    if packed is None:
+                        events.append(row | {"event": None, "missing": True})
+                        kept += 1
+                        continue
+                    got = _unpack_capped(packed)
+                    if got is None:
+                        events.append(row | {"event": None, "unpack_error": True})
+                        kept += 1
+                        continue
+                    data, cut = got
+                elif size is not None:
+                    if size > TRANSCRIPT_TEXT_MAX:
+                        events.append(row | {"event": None, "too_large": True, "bytes": size})
+                        kept += 1
+                        continue
+                    head = _load_value(con, "event_json", TRANSCRIPT_TEXT_MAX, rowid)
+                    if head is None:
+                        events.append(row | {"event": None, "missing": True})
+                        kept += 1
+                        continue
+                    data = head
+                    cut = len(data) > TRANSCRIPT_EVENT_MAX
+                else:
+                    data, cut = b"", False
+                raw, cut = _kept_text(data, cut)
+                cost = len(raw.encode("utf-8"))
+                if spent + cost > TRANSCRIPT_SESSION_MAX:
+                    stop = "bytes"
+                    break
+                spent += cost
+                kept += 1
+                if cut:
+                    # A cut event is never parsed as if it were whole.
+                    row |= {"event": raw, "truncated": True}
+                else:
+                    try:
+                        row["event"] = json.loads(raw) if raw else None
+                    except (ValueError, RecursionError):
+                        row["event"] = raw
+                events.append(row)
+        finally:
+            con.close()
+        if stop:
+            events.append(
+                {
+                    "session_id": session_id,
+                    "transcript_truncated": True,
+                    "kept": kept,
+                    "reason": stop,
+                }
+            )
+        return events
 
     def explain(self, session_key: str) -> dict:
         out = self.run("sandbox", "explain", "--session", session_key, "--json", timeout=120)

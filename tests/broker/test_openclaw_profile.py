@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+import sqlite3
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,11 @@ def test_rendered_profile_passes_the_isolation_check():
     shell = cfg["plugins"]["entries"]["openshell"]["config"]
     assert shell["gateway"] == "su-test" and shell["from"] == "say-uncheese-sandbox:dev"
     assert "${" not in json.dumps(cfg)
+    # Only our two workspace skills reach the prompt (measured: 30 bundled skills drowned them).
+    assert cfg["skills"]["allowBundled"] == []
+    # Plugin skills load with their plugin (measured: browser-automation and canvas stayed).
+    for plugin in ("browser", "canvas", "github"):
+        assert cfg["plugins"]["entries"][plugin] == {"enabled": False}
 
 
 def test_value_cannot_inject_configuration():
@@ -66,6 +73,12 @@ def test_unknown_and_empty_values_refused():
         (lambda c: c["tools"].update(toolSearch={"mode": "directory"}), "toolSearch"),
         (lambda c: c["plugins"]["entries"]["openshell"]["config"].update(autoProviders=True),
          "autoProviders"),
+        (lambda c: c.pop("skills"), "bundled skills"),
+        (lambda c: c["skills"].pop("allowBundled"), "bundled skills"),
+        (lambda c: c["skills"].update(allowBundled=["github"]), "bundled skills"),
+        (lambda c: c["plugins"]["entries"]["browser"].update(enabled=True), "plugin browser"),
+        (lambda c: c["plugins"]["entries"].pop("canvas"), "plugin canvas"),
+        (lambda c: c["plugins"]["entries"].pop("github"), "plugin github"),
     ],
 )  # fmt: skip
 def test_check_refuses_each_weakening(mutate, message):
@@ -162,6 +175,26 @@ def test_agents_md_keeps_the_picture_rules():
         assert phrase in text
 
 
+def test_agents_md_names_the_exact_commands():
+    # A small local model ran invented commands (make-card, openshell-request-access) and
+    # never read either SKILL.md (measured, LP13 run 2026-12-18). AGENTS.md is in every
+    # prompt, so it carries the two exact commands the skills document.
+    text = op.AGENTS_MD.read_text()
+    make = "cd skills/make-card && python3 make_card.py --job <job id> --recipe <recipe id>"
+    ask = (
+        "python3 -B skills/openshell-request-access/ask_access.py"
+        " --method GET --path <picture path>"
+    )
+    assert make in text and ask in text
+    skill = (op.SKILLS / "make-card/SKILL.md").read_text()
+    assert "python3 make_card.py --job <job_id> --recipe <recipe_id>" in skill
+    access = (op.SKILLS / "openshell-request-access/SKILL.md").read_text()
+    assert (
+        "skills/openshell-request-access/ask_access.py" in access
+        and "--method GET --path" in access
+    )
+
+
 def test_sandboxes_keeps_every_record_per_session(tmp_path, monkeypatch):
     prof = make_profile(tmp_path)
     listing = {
@@ -187,3 +220,340 @@ def test_sandboxes_keeps_every_record_per_session(tmp_path, monkeypatch):
     done = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr="")
     monkeypatch.setattr(prof, "run", lambda *a, **k: done)
     assert prof.sandboxes() == {"agent:main:a": ["x", "y"], "agent:main:b": ["z"]}
+
+
+def test_build_installs_every_skill_file_and_nothing_else(tmp_path):
+    prof = make_profile(tmp_path)
+    skills = prof.build() / "workspace" / "skills"
+    want = sorted(
+        p.relative_to(op.SKILLS).as_posix()
+        for p in op.SKILLS.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+    )
+    got = sorted(p.relative_to(skills).as_posix() for p in skills.rglob("*") if p.is_file())
+    assert want and got == want
+    assert {"make-card/SKILL.md", "openshell-request-access/ask_access.py"} <= set(got)
+    for rel in got:
+        assert (skills / rel).read_bytes() == (op.SKILLS / rel).read_bytes()
+    assert not any(p.is_symlink() for p in skills.rglob("*"))
+
+
+def test_transcript_reads_one_session_in_order(tmp_path):
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=b'{"tool": "exec", "error": "denied"}', capture_output=True,
+        check=True,
+    ).stdout  # fmt: skip
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.executemany(
+        "INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("s1", 2, "t2", "tool", None, packed),
+            ("s2", 1, "t9", "user", '{"text": "other session"}', None),
+            ("s1", 1, "t1", "assistant", '{"text": "hi"}', None),
+        ],
+    )
+    con.commit()
+    con.close()
+    rows = prof.transcript("s1")
+    assert [r["seq"] for r in rows] == [1, 2]
+    assert rows[0]["event"] == {"text": "hi"} and rows[0]["message_role"] == "assistant"
+    assert rows[1]["event"] == {"tool": "exec", "error": "denied"}
+    assert {r["session_id"] for r in rows} == {"s1"}
+    assert prof.transcript("missing") == []
+
+
+def test_transcript_needs_a_built_profile(tmp_path):
+    with pytest.raises(op.ProfileError):
+        make_profile(tmp_path).transcript("s1")
+
+
+def test_transcript_caps_each_event_and_the_event_count(tmp_path, monkeypatch):
+    # Tool output in a transcript comes from inside the sandbox: a small compressed
+    # blob must not expand without bound, and a session must not hold unbounded rows.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENTS_MAX", 3)
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    bomb = subprocess.run(
+        ["zstd", "-q", "-c"], input=b"a" * (2 << 20), capture_output=True, check=True
+    ).stdout
+    assert len(bomb) < 4096  # small on disk, 2 MiB expanded
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    rows = [("s1", 1, "t1", "tool", None, bomb), ("s1", 2, "t2", "tool", "x" * 5000, None)]
+    rows += [("s1", n, f"t{n}", "user", json.dumps({"n": n}), None) for n in range(3, 9)]
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+    got = prof.transcript("s1")
+    assert got[0]["truncated"] is True and got[0]["event"] == "a" * 4096
+    assert got[1]["truncated"] is True and got[1]["event"] == "x" * 4096
+    assert got[2]["event"] == {"n": 3} and "truncated" not in got[2]
+    assert got[3] == {
+        "session_id": "s1",
+        "transcript_truncated": True,
+        "kept": 3,
+        "reason": "events",
+    }
+    assert len(got) == 4
+
+
+def test_transcript_marks_an_event_zstd_cannot_unpack(tmp_path):
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.execute("INSERT INTO transcript_events VALUES ('s1', 1, 't1', 'tool', NULL, x'00112233')")
+    con.commit()
+    con.close()
+    (row,) = prof.transcript("s1")
+    assert row["unpack_error"] is True and row["event"] is None
+
+
+def test_transcript_flags_a_cut_multibyte_event(tmp_path, monkeypatch):
+    # 3000 two-byte characters: the byte cap cuts it, though it decodes to fewer
+    # characters than the cap. The cut must be flagged and never parsed as complete.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    text = json.dumps({"out": "\u00e9" * 3000}, ensure_ascii=False).encode()
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=text, capture_output=True, check=True
+    ).stdout
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.execute("INSERT INTO transcript_events VALUES ('s1', 1, 't1', 'tool', NULL, ?)", (packed,))
+    con.commit()
+    con.close()
+    (row,) = prof.transcript("s1")
+    assert row["truncated"] is True and isinstance(row["event"], str)
+    # The kept text stays within the byte cap after decoding.
+    assert len(row["event"].encode("utf-8")) <= 4096
+    # The cut lands on a character boundary: no stray replacement character at the end.
+    assert not row["event"].endswith("\ufffd")
+
+
+def transcript_db(prof, rows):
+    db = prof.build() / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def transcript_db_add(prof, rows):
+    con = sqlite3.connect(prof.dir / "agents/main/agent/openclaw-agent.sqlite")
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_transcript_keeps_the_head_of_a_value_under_the_load_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * (1 << 20), None)])
+    (row,) = prof.transcript("s1")
+    assert row["truncated"] is True and row["event"] == "y" * 4096
+
+
+def test_transcript_skips_a_value_over_the_load_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_TEXT_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * 200, None)])
+    (row,) = prof.transcript("s1")
+    assert row["too_large"] is True and row["bytes"] == 200 and row["event"] is None
+
+
+MEMORY_PROBE = r"""
+import json, resource, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from services.broker import openclaw_profile as op
+
+def peak():
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r if sys.platform == "darwin" else r * 1024
+
+before = peak()
+rows = op.HelperProfile.transcript(SimpleNamespace(dir=Path(sys.argv[2])), "s1")
+print(json.dumps({"delta": peak() - before, "rows": rows}))
+"""
+
+
+def test_transcript_process_memory_stays_bounded(tmp_path):
+    # SQLite loads a whole value for most functions on it (CAST, substr). A 96 MiB text
+    # and a 96 MiB blob must be skipped by size alone, in the whole process, not only in
+    # Python objects (tracemalloc cannot see SQLite's own memory).
+    prof = make_profile(tmp_path)
+    big = 96 << 20
+    transcript_db(
+        prof,
+        [("s1", 1, "t1", "tool", "y" * big, None), ("s1", 2, "t2", "tool", None, b"\0" * big)],
+    )
+    repo = Path(op.__file__).resolve().parents[2]
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", MEMORY_PROBE, str(repo), str(prof.dir)],
+        capture_output=True, text=True, timeout=120, check=True,
+    )  # fmt: skip
+    got = json.loads(out.stdout)
+    first, second = got["rows"]
+    assert first["too_large"] is True and first["bytes"] == big
+    assert second["packed_too_large"] is True
+    assert got["delta"] < 24 << 20, got["delta"]
+
+
+def test_transcript_skips_a_packed_value_over_its_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_PACKED_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, bytes(range(256)))])
+    (row,) = prof.transcript("s1")
+    assert row["packed_too_large"] is True and row["event"] is None
+
+
+def test_transcript_stops_at_the_session_byte_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    monkeypatch.setattr(op, "TRANSCRIPT_SESSION_MAX", 10000)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", n, f"t{n}", "tool", "z" * 4000, None) for n in range(1, 6)])
+    got = prof.transcript("s1")
+    assert [r.get("seq") for r in got[:-1]] == [1, 2]
+    assert got[-1] == {
+        "session_id": "s1",
+        "transcript_truncated": True,
+        "kept": 2,
+        "reason": "bytes",
+    }
+
+
+@pytest.mark.parametrize("char", ["a", "\u00e9", "\u20ac", "\U0001f600"])
+def test_utf8_prefix_never_splits_a_character(char):
+    data = ("x" + char * 9).encode("utf-8")
+    width = len(char.encode("utf-8"))
+    for limit in range(len(data) + 1):
+        out = op._utf8_prefix(data, limit)
+        assert data.startswith(out) and len(out) <= limit
+        out.decode("utf-8")  # strict: raises if a character was split
+        assert len(out) > limit - width
+
+
+def test_transcript_keeps_deeply_nested_json_as_text(tmp_path):
+    prof = make_profile(tmp_path)
+    deep = "[" * 200000 + "]" * 200000
+    transcript_db(prof, [("s1", 1, "t1", "tool", deep[:4000], None)])
+    transcript_db_add(prof, [("s1", 2, "t2", "tool", "[" * 100000, None)])
+    rows = prof.transcript("s1")
+    assert [type(r["event"]) for r in rows] == [str, str]
+
+
+def test_transcript_cut_of_a_compressed_event_ends_on_a_character(tmp_path, monkeypatch):
+    # "x" then 4-byte characters: a 4096-byte cut leaves 3 bytes of a character dangling.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    text = ("x" + "\U0001f600" * 2000).encode("utf-8")
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=text, capture_output=True, check=True
+    ).stdout
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, packed)])
+    (row,) = prof.transcript("s1")
+    assert row["truncated"] is True and row["event"] == "x" + "\U0001f600" * 1023
+
+
+def test_transcript_sizes_text_stored_in_the_compressed_column_by_bytes(tmp_path, monkeypatch):
+    # 40 two-byte characters: 40 characters but 80 bytes. length() would count characters.
+    monkeypatch.setattr(op, "TRANSCRIPT_PACKED_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, "\u00e9" * 40)])
+    (row,) = prof.transcript("s1")
+    assert row["packed_too_large"] is True
+
+
+def test_transcript_keeps_both_rows_that_share_a_seq(tmp_path):
+    # OpenClaw's key forbids this, but the reader must not merge or drop rows if it happens.
+    prof = make_profile(tmp_path)
+    transcript_db(
+        prof, [("s1", 7, "t1", "tool", '{"n": 1}', None), ("s1", 7, "t2", "tool", '{"n": 2}', None)]
+    )
+    assert sorted(r["event"]["n"] for r in prof.transcript("s1")) == [1, 2]
+
+
+def test_transcript_marks_a_row_that_vanished_before_its_load(tmp_path):
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", '{"n": 1}', None)])
+    con = sqlite3.connect(prof.dir / "agents/main/agent/openclaw-agent.sqlite")
+    try:
+        assert op._load_value(con, "event_json", 10**6, 999) is None
+    finally:
+        con.close()
+
+
+REAL_SCHEMA = """CREATE TABLE IF NOT EXISTS transcript_events (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  event_json TEXT,
+  created_at INTEGER NOT NULL,
+  event_zstd BLOB,
+  event_utf8_bytes INTEGER CHECK (event_utf8_bytes IS NULL OR event_utf8_bytes >= 0),
+  navigation_json TEXT,
+  navigation_type TEXT,
+  navigation_custom_type TEXT,
+  navigation_display INTEGER NOT NULL DEFAULT 0,
+  message_role TEXT,
+  navigation_last_type TEXT,
+  navigation_last_custom_type TEXT,
+  navigation_valid INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (session_id, seq)
+)"""
+
+
+def test_transcript_reads_the_real_openclaw_schema(tmp_path):
+    # Columns and key as OpenClaw 2026.12.14 creates them (openclaw-agent-schema bundle).
+    prof = make_profile(tmp_path)
+    db = prof.build() / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=b'{"tool": "exec"}', capture_output=True, check=True
+    ).stdout
+    con = sqlite3.connect(db)
+    con.execute(REAL_SCHEMA)
+    con.execute(
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) "
+        "VALUES ('s1', 1, '{\"text\": \"hi\"}', 100, 'assistant')"
+    )
+    con.execute(
+        "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, "
+        "created_at, message_role) VALUES ('s1', 2, ?, 16, 101, 'tool')",
+        (packed,),
+    )
+    con.commit()
+    con.close()
+    rows = prof.transcript("s1")
+    assert [r["event"] for r in rows] == [{"text": "hi"}, {"tool": "exec"}]

@@ -11,6 +11,8 @@ Fails (exit 1) on:
 - any template: a `template`, `workload_template`, `extends`, `include` or `path_template`
   key, or a `{{ }}` / `${ }` placeholder in any value
 - a wildcard host anywhere, a wildcard path outside `boundary/`, or a non-literal binary
+- the one exception, the card intake (`host.openshell.internal:8091`): it may POST and use a
+  wildcard path, but only with exactly INTAKE_RULES and only for the card worker binary
 - fewer than 3 policy files walked (an empty walk is not a pass)
 """
 
@@ -26,6 +28,43 @@ TEMPLATE_KEYS = {"template", "workload_template", "extends", "include", "path_te
 PLACEHOLDER = re.compile(r"\{\{|\$\{")
 WILDCARD = re.compile(r"[*?\[\]]")
 MIN_FILES = 3
+# The card worker GETs its job plan and POSTs its card to the host intake. Nothing else on
+# that endpoint, and no other program, may use it.
+INTAKE = ("host.openshell.internal", 8091)
+INTAKE_RULES = {("GET", "/intake/*/plan"), ("POST", "/intake/*")}
+INTAKE_BINARIES = ["/usr/local/libexec/say-uncheese/card-worker"]
+
+
+def intake_pairs(rules) -> set | None:
+    """The intake's (method, path) pairs, or None for any shape other than exact allows."""
+    if not isinstance(rules, list):
+        return None
+    pairs = set()
+    for r in rules:
+        if not isinstance(r, dict) or set(r) != {"allow"}:
+            return None
+        allow = r["allow"]
+        if not isinstance(allow, dict) or set(allow) != {"method", "path"}:
+            return None
+        if not all(isinstance(allow[k], str) for k in ("method", "path")):
+            return None
+        pair = (allow["method"], allow["path"])
+        if pair in pairs:
+            return None
+        pairs.add(pair)
+    return pairs
+
+
+def intake_binaries(binaries) -> list | None:
+    """The intake's binary paths, or None for any shape other than `- path: <text>`."""
+    if not isinstance(binaries, list):
+        return None
+    paths = []
+    for b in binaries:
+        if not isinstance(b, dict) or set(b) != {"path"} or not isinstance(b["path"], str):
+            return None
+        paths.append(b["path"])
+    return paths
 
 
 def walk(node, path=""):
@@ -47,7 +86,9 @@ def lint(path: Path, root: Path) -> list[str]:
     rel = path.relative_to(root)
     is_boundary = rel.parts[0] == "boundary"
     try:
-        doc = yaml.safe_load(path.read_text())
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        return [f"{rel}: not UTF-8 text"]
     except yaml.YAMLError as exc:
         return [f"{rel}: not valid YAML ({exc.__class__.__name__})"]
     if not isinstance(doc, dict):
@@ -90,8 +131,22 @@ def lint(path: Path, root: Path) -> list[str]:
             rules = ep.get("rules") or []
             if not rules:
                 errors.append(f"{rel}: {at}: no rules; list each allowed method and path")
+            if (host, ep.get("port")) == INTAKE and not ep.get("ports"):
+                if intake_pairs(rules) != INTAKE_RULES:
+                    errors.append(
+                        f"{rel}: {at}: intake rules must be exactly {sorted(INTAKE_RULES)}"
+                    )
+                if intake_binaries((rule or {}).get("binaries")) != INTAKE_BINARIES:
+                    errors.append(
+                        f"{rel}: {where}: intake binaries must be exactly {INTAKE_BINARIES}"
+                    )
+                continue
             for j, r in enumerate(rules):
-                allow = (r or {}).get("allow") or {}
+                if intake_pairs([r]) is None:
+                    msg = "each rule must be `- allow:` with exactly method and path as text"
+                    errors.append(f"{rel}: {at}.rules[{j}]: {msg}")
+                    continue
+                allow = r["allow"]
                 if allow.get("method") != "GET":
                     errors.append(f"{rel}: {at}.rules[{j}]: method must be GET")
                 p = str(allow.get("path", ""))
@@ -104,16 +159,27 @@ def lint(path: Path, root: Path) -> list[str]:
         if not binaries:
             errors.append(f"{rel}: {where}: no binaries; name the one program allowed")
         for b in binaries:
-            bp = str((b or {}).get("path", ""))
+            if intake_binaries([b]) is None:
+                errors.append(f"{rel}: {where}: each binary must be `- path: <absolute path>`")
+                continue
+            bp = b["path"]
             if not bp.startswith("/") or WILDCARD.search(bp):
                 errors.append(f"{rel}: {where}: binary {bp!r} must be one absolute path")
     return errors
 
 
+def lint_or_report(path: Path, root: Path) -> list[str]:
+    """Any shape the checks did not expect is a problem with a message, never a crash."""
+    try:
+        return lint(path, root)
+    except (AttributeError, TypeError, KeyError, RecursionError) as exc:
+        return [f"{path.relative_to(root)}: unexpected policy shape ({exc.__class__.__name__})"]
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1] if len(argv) > 1 else "policy")
     files = sorted(p for p in root.rglob("*") if p.suffix in (".yaml", ".yml"))
-    errors = [e for f in files for e in lint(f, root)]
+    errors = [e for f in files for e in lint_or_report(f, root)]
     for e in errors:
         print(f"policy_lint: {e}")
     if len(files) < MIN_FILES:

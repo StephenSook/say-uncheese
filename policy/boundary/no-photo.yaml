@@ -2,7 +2,7 @@
 #   openshell-prover check <candidate.yaml> --boundary policy/boundary/no-photo.yaml
 # A candidate passes only if it grants nothing beyond this: the same filesystem,
 # process and Landlock settings as the helper base, and GET on the background
-# origin for the card worker's binary. The picture origin is absent on purpose,
+# origin, and the card worker reaching only the host intake. The picture origin is absent on purpose,
 # so any rule that reaches it is outside the boundary.
 version: 1
 filesystem_policy:
@@ -15,6 +15,22 @@ process:
   run_as_user: "1000"
   run_as_group: "1000"
 network_policies:
+  card_intake:
+    name: card_intake
+    endpoints:
+      - host: host.openshell.internal
+        port: 8091
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /intake/*/plan
+          - allow:
+              method: POST
+              path: /intake/*
+    binaries:
+      - path: /usr/local/libexec/say-uncheese/card-worker
   backgrounds:
     name: backgrounds
     endpoints:
