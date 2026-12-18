@@ -628,16 +628,19 @@ def _sandbox(source, line):
         process, arrow, target = rest.partition(" -> ")
         match = re.fullmatch(r"([^\s()]++)\(([0-9]++)\)", process)
         # A stale tunnel closes without naming a process.
-        if (
-            not arrow
-            and decision == "deny"
-            and re.fullmatch(
+        generations = {}
+        if not arrow and decision == "deny":
+            closure = re.fullmatch(
                 r"[\w.-]+:[0-9]+ \[policy:[^\]]+\] \[reason:L7 tunnel closed "
                 r"before inspection because policy changed: policy generation is stale "
-                r"\[captured_generation:[0-9]+ current_generation:[0-9]+\]\]",
+                r"\[captured_generation:([0-9]+) current_generation:([0-9]+)\]\]",
                 rest,
             )
-        ):
+            if not closure:
+                raise _Invalid("invalid_network")
+            generations = dict(
+                captured_generation=int(closure[1]), current_generation=int(closure[2])
+            )
             target = rest
         elif not match or not arrow or " -> " in target:
             raise _Invalid("invalid_network")
@@ -656,6 +659,7 @@ def _sandbox(source, line):
                 port=endpoint.port,
                 process=match[1] if match else "",
                 pid=int(match[2]) if match else None,
+                **generations,
             )
         except ValueError as exc:
             raise _Invalid("invalid_network") from exc
@@ -774,6 +778,7 @@ def _events(structured, sandbox):
                 )
         if "unjoined_reason" not in event:
             event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
+            event.update(_pick(row, "captured_generation current_generation"))
             if event["event"] == "REJECTED":
                 # A target visible only in text can still contradict the proposal.
                 event.update(_pick(row, " ".join(_TARGET_FIELDS)))

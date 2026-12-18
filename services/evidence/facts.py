@@ -105,12 +105,26 @@ def _picture(records, helper_id, host, loaded_hash, before, after):
     return evidence, events
 
 
-def _stale(row):
+def _closure_message(row):
     message = row.get("message")
     return (
         row["layer"] == NETWORK
         and isinstance(message, str)
         and "policy generation is stale" in message
+    )
+
+
+def _stale(row):
+    captured = row.get("captured_generation")
+    current = row.get("current_generation")
+    return (
+        _closure_message(row)
+        and row.get("origin") == "sandbox"
+        and not row.get("process")
+        and row.get("pid") is None
+        and type(captured) is int
+        and type(current) is int
+        and current > captured
     )
 
 
@@ -185,7 +199,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, before, after) -> Fact
     if "reason" in evidence:
         return Fact("could_not_check", evidence)
     for row in events:
-        if row.get("path", path) != path or _stale(row):
+        # Even an unproven closure is not evidence of a new fetch.
+        if row.get("path", path) != path or _closure_message(row):
             continue
         if row["event"] == "allow":
             return Fact(

@@ -73,6 +73,39 @@ def test_cut_requires_stale_deny_in_window(tmp_path, lines):
     assert result.status == "not_cut" and result.evidence["reason"]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        STALE.replace("current_generation:5", "current_generation:4"),
+        STALE.replace("current_generation:5", "current_generation:3"),
+        STALE.replace("DENIED ", "DENIED worker(177) -> "),
+        STALE.replace("captured_generation:4", "captured_generation:"),
+    ],
+)
+def test_invalid_closure_proves_neither_cut_nor_fetch(tmp_path, line):
+    records = attempt(tmp_path, LOAD, line)
+    assert facts.cut(records, **CUT).status == "not_cut"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"captured_generation": None},
+        {"current_generation": "5"},
+        {"captured_generation": True},
+        {"process": "worker"},
+        {"pid": 177},
+        {"origin": "gateway"},
+        {"layer": "openshell_http"},
+        {"message": "unrelated"},
+    ],
+)
+def test_stale_requires_parsed_sandbox_closure(tmp_path, change):
+    deny = attempt(tmp_path, LOAD, STALE)[2]
+    assert not facts._stale(deny | change)
+
+
 @pytest.mark.parametrize("digest", [None, "", HASH[:-1], "0" * 64])
 def test_missing_load_hash(tmp_path, digest):
     records = attempt(tmp_path, LOAD, STALE, DENY)

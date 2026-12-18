@@ -1539,22 +1539,36 @@ def test_mirror_outside_call_counts_gap(attempt):
     assert any(r.get("gap") == "mirror_outside_window" for r in records)
 
 
-def test_tunnel_closure_without_process(attempt):
+@pytest.mark.parametrize("mirror", [False, True])
+def test_tunnel_closure_without_process(attempt, mirror):
     text = (FIXTURES / "takeback.txt").read_text()
     (attempt / "sandbox-logs.txt").write_text(text)
-    (attempt / "ocsf-events.json").write_text("[]")
+    events = attempt / "ocsf-events.json"
+    structured = json.loads(events.read_text())[0]
+    structured.pop("actor")
+    stamp = text.splitlines()[1].split("]")[0]
+    structured.update(time=int(stamp[1:].replace(".", "")), message=text.split("[MED] ")[1].strip())
+    events.write_text(json.dumps([structured] if mirror else []))
     records = collect(attempt)
     (load,) = layer(records, "openshell_policy")
     (deny,) = layer(records, "openshell_network")
     assert deny["event"] == "deny" and deny["refused_by"] == "openshell_network"
     assert deny["host"] == "pictures.example.test" and deny["port"] == 443
     assert deny["message"] == text.split("[MED] ")[1].strip()
+    assert (deny["captured_generation"], deny["current_generation"]) == (4, 5)
+    assert ("sandbox_source" in deny) is mirror
     assert deny["time_ms"] > load["time_ms"]
     assert not deny["joined"] and not deny.get("process") and not deny.get("pid")
 
 
 @pytest.mark.parametrize(
-    "change", [("DENIED", "ALLOWED"), (":443", ":99999"), ("DENIED", "DENIED x")]
+    "change",
+    [
+        ("DENIED", "ALLOWED"),
+        (":443", ":99999"),
+        ("DENIED", "DENIED x"),
+        ("current_generation:5", "current_generation:"),
+    ],
 )
 def test_invalid_tunnel_closure_is_a_gap(attempt, change):
     line = (FIXTURES / "takeback.txt").read_text().splitlines()[1]
