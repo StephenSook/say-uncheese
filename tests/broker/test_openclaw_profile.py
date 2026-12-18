@@ -241,3 +241,51 @@ def test_transcript_reads_one_session_in_order(tmp_path):
 def test_transcript_needs_a_built_profile(tmp_path):
     with pytest.raises(op.ProfileError):
         make_profile(tmp_path).transcript("s1")
+
+
+def test_transcript_caps_each_event_and_the_event_count(tmp_path, monkeypatch):
+    # Tool output in a transcript comes from inside the sandbox: a small compressed
+    # blob must not expand without bound, and a session must not hold unbounded rows.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENTS_MAX", 3)
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    bomb = subprocess.run(
+        ["zstd", "-q", "-c"], input=b"a" * (2 << 20), capture_output=True, check=True
+    ).stdout
+    assert len(bomb) < 4096  # small on disk, 2 MiB expanded
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    rows = [("s1", 1, "t1", "tool", None, bomb), ("s1", 2, "t2", "tool", "x" * 5000, None)]
+    rows += [("s1", n, f"t{n}", "user", json.dumps({"n": n}), None) for n in range(3, 9)]
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+    got = prof.transcript("s1")
+    assert got[0]["truncated"] is True and got[0]["event"] == "a" * 4096
+    assert got[1]["truncated"] is True and got[1]["event"] == "x" * 4096
+    assert got[2]["event"] == {"n": 3} and "truncated" not in got[2]
+    assert got[3] == {"session_id": "s1", "transcript_truncated": True, "kept": 3}
+    assert len(got) == 4
+
+
+def test_transcript_marks_an_event_zstd_cannot_unpack(tmp_path):
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    db = pdir / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute(
+        "CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, created_at TEXT, "
+        "message_role TEXT, event_json TEXT, event_zstd BLOB)"
+    )
+    con.execute("INSERT INTO transcript_events VALUES ('s1', 1, 't1', 'tool', NULL, x'00112233')")
+    con.commit()
+    con.close()
+    (row,) = prof.transcript("s1")
+    assert row["unpack_error"] is True and row["event"] is None

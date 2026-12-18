@@ -27,6 +27,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,6 +42,30 @@ EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
+# Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
+TRANSCRIPT_EVENT_MAX = 1 << 20  # characters kept per event
+TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
+
+
+def _unpack_capped(packed: bytes) -> str | None:
+    """Decompress one zstd event, reading at most TRANSCRIPT_EVENT_MAX + 1 bytes of output.
+
+    Returns None when zstd cannot unpack it.
+    """
+    with tempfile.NamedTemporaryFile() as src:
+        src.write(packed)
+        src.flush()
+        with subprocess.Popen(
+            ["zstd", "-dcq", src.name], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        ) as proc:
+            out = proc.stdout.read(TRANSCRIPT_EVENT_MAX + 1)
+            if len(out) > TRANSCRIPT_EVENT_MAX:
+                proc.kill()
+            elif proc.wait(timeout=30) != 0:
+                return None
+    return out.decode("utf-8", "replace")
+
+
 DENIED = (
     "group:web",
     "group:media",
@@ -247,28 +272,33 @@ class HelperProfile:
         try:
             rows = con.execute(
                 "SELECT seq, created_at, message_role, event_json, event_zstd "
-                "FROM transcript_events WHERE session_id = ? ORDER BY seq",
-                (session_id,),
+                "FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ?",
+                (session_id, TRANSCRIPT_EVENTS_MAX + 1),
             ).fetchall()
         finally:
             con.close()
-        events = []
-        for seq, created_at, role, text, packed in rows:
-            if text is None and packed is not None:
-                text = subprocess.run(
-                    ["zstd", "-dc"], input=packed, capture_output=True, check=True, timeout=30
-                ).stdout.decode("utf-8", "replace")
-            try:
-                event = json.loads(text) if text else None
-            except ValueError:
-                event = text
+        events: list[dict] = []
+        for seq, created_at, role, text, packed in rows[:TRANSCRIPT_EVENTS_MAX]:
+            # Tool output comes from inside the sandbox: never expand it without a bound.
+            raw = _unpack_capped(packed) if text is None and packed is not None else text
+            row = {"session_id": session_id, "seq": seq, "created_at": created_at}
+            row["message_role"] = role
+            if raw is None and packed is not None:
+                row |= {"event": None, "unpack_error": True}
+            elif raw is not None and len(raw) > TRANSCRIPT_EVENT_MAX:
+                row |= {"event": raw[:TRANSCRIPT_EVENT_MAX], "truncated": True}
+            else:
+                try:
+                    row["event"] = json.loads(raw) if raw else None
+                except ValueError:
+                    row["event"] = raw
+            events.append(row)
+        if len(rows) > TRANSCRIPT_EVENTS_MAX:
             events.append(
                 {
                     "session_id": session_id,
-                    "seq": seq,
-                    "created_at": created_at,
-                    "message_role": role,
-                    "event": event,
+                    "transcript_truncated": True,
+                    "kept": TRANSCRIPT_EVENTS_MAX,
                 }
             )
         return events
