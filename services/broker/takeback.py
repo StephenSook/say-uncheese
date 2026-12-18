@@ -161,14 +161,11 @@ class Quarantine(Protocol):
         sandbox: str,
         policy_path: Path,
         rules: list[dict],
-        revision: int,
         record: Callable[..., Any],
         floor: int = 0,
     ) -> str: ...
 
-    def final_check(
-        self, sandbox: str, rules: list[dict], revision: int, floor: int = 0
-    ) -> str | None: ...
+    def final_check(self, sandbox: str, rules: list[dict], floor: int = 0) -> str | None: ...
 
 
 class Facts(Protocol):
@@ -386,9 +383,6 @@ class TakeBack:
         self.attempt_start = 0
         self.asset: str | None = None
         self.revision: int | None = None
-        # The ledger revision read right after this run's withdrawal committed: guarded
-        # writes decided at or below it may predate a rule this run added.
-        self.cutoff: int | None = None
         self.clean_versions: dict[str, int] = {}  # helper -> version its readback proved
         self.settled_versions: dict[str, int] = {}  # helper -> version it settled at
 
@@ -645,7 +639,6 @@ class TakeBack:
         # A repeat returns the earlier withdrawal's revision, which is never above `before`.
         fresh = result.revision > before
         self.asset, self.revision = asset_id, result.revision
-        self.cutoff = max(result.revision, self.ledger.revision)
         # Close the origin before reading or writing the record, so an unreadable or
         # unwritable record never leaves the picture served. Idempotent at the origin.
         self.picture.takeback(origin_id)
@@ -705,9 +698,7 @@ class TakeBack:
                 self.settled_versions[helper.helper_id] = event["version"]
 
         floor = self.clean_versions.get(helper.helper_id, 0)
-        got = self.quarantine.settle(
-            helper.sandbox, helper.policy, rules, self.cutoff, record, floor=floor
-        )
+        got = self.quarantine.settle(helper.sandbox, helper.policy, rules, record, floor=floor)
         return got == "settled"
 
     def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
@@ -727,7 +718,7 @@ class TakeBack:
             # guard cannot decide a write either, so these readbacks hold until the purge.
             for b in binds:
                 floor = self.settled_versions.get(b.helper_id, 0)
-                reason = self.quarantine.final_check(b.sandbox, rules, self.cutoff, floor=floor)
+                reason = self.quarantine.final_check(b.sandbox, rules, floor=floor)
                 if reason:
                     unsettled.append((b.helper_id, reason))
             if not unsettled:

@@ -5,8 +5,7 @@ before the withdrawal can still commit just after it and put the picture grant b
 So each affected helper stays quarantined (alive, no grant, nothing released) until all
 three hold at the same time:
 
-1. No guarded write is in flight: every UpdateConfig the guard allowed at a ledger
-   revision older than the withdrawal has its response in the gateway log.
+1. No guarded write is in flight: every allowed write has its response in the gateway log.
 2. No draft is pending for the helper's sandbox. Pending drafts are rejected first
    (RejectDraftChunk changes no policy, so the guard does not bind it).
 3. Two readbacks taken `interval` seconds apart agree: the same version, admitted by
@@ -83,14 +82,9 @@ class Drafts(Protocol):
     def reject(self, sandbox: str, chunk_id: str, reason: str) -> None: ...
 
 
-def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[str]:
-    """Decision ids of guarded writes the guard allowed at or below ledger `revision`
-    whose request has not answered yet, as far as the two logs show.
-
-    `revision` is the ledger revision read right after this run's withdrawal committed.
-    A retry can add a withdrawn rule without a new revision, so a decision made at that
-    same revision may predate the rule: it counts too. A decision at a later revision
-    was checked against the rule.
+def writes_in_flight(decisions: Path, gateway_log: Path) -> list[str]:
+    """Allowed writes without a matching gateway response. A withdrawal can gain a rule
+    without advancing the revision, so even newer decisions count.
 
     Every guarded method counts, not only UpdateConfig: approving, editing or undoing a
     draft, and the sandbox and provider calls, can all bring a grant back. The guard
@@ -125,12 +119,10 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
             allowed.append("(unreadable decision row)")
             continue
         if row.get("phase", "validate") == "validate" and row.get("decision") == "allow":
-            rev = row.get("ledger_revision")
             made = _time(row.get("time"))
             if start is not None and made is not None and made < start:
                 continue  # decided for an earlier gateway process
-            if not isinstance(rev, int) or rev <= revision:
-                allowed.append(str(row.get("decision_id")))
+            allowed.append(str(row.get("decision_id")))
     if not allowed:
         return []
     evaluations: dict[str, list[tuple[int, str, str]]] = {}  # rid -> (line, path, did)
@@ -159,7 +151,7 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
 class Settle:
     policies: Readbacks
     drafts: Drafts
-    in_flight: Callable[[int], list[str]]
+    in_flight: Callable[[], list[str]]
     grants: Callable[[Any, list[dict]], list[str]]
     interval: float = 2.0
     deadline: float = 60.0
@@ -172,16 +164,14 @@ class Settle:
             self.drafts.reject(sandbox, chunk_id, REJECT_REASON)
             record("quarantine.draft_rejected", chunk_id=chunk_id)
 
-    def final_check(
-        self, sandbox: str, rules: list[dict], revision: int, floor: int = 0
-    ) -> str | None:
+    def final_check(self, sandbox: str, rules: list[dict], floor: int = 0) -> str | None:
         """One last look right before a purge: why the helper is not settled, or None.
         No waiting and no push here; the caller holds the ledger's writer slot."""
         try:
+            if self.in_flight():
+                return "a write is in flight"
             if self.drafts.pending(sandbox):
                 return "a draft is pending"
-            if self.in_flight(revision):
-                return "a write is in flight"
             got = self.policies.effective(sandbox)
         except UNAVAILABLE as error:
             return type(error).__name__
@@ -195,15 +185,14 @@ class Settle:
             return f"grant check failed: {error!r}"
         return "the grant came back" if left else None
 
-    def _quiet(self, sandbox: str, revision: int) -> bool:
-        return not self.drafts.pending(sandbox) and not self.in_flight(revision)
+    def _quiet(self, sandbox: str) -> bool:
+        return not self.drafts.pending(sandbox) and not self.in_flight()
 
     def settle(
         self,
         sandbox: str,
         policy_path: Path,
         rules: list[dict],
-        revision: int,
         record: Callable[..., Any],
         floor: int = 0,
     ) -> str:
@@ -222,7 +211,7 @@ class Settle:
         while self.clock() < end:
             try:
                 self._reject_pending(sandbox, record)
-                busy = self.in_flight(revision)
+                busy = self.in_flight()
                 got = None if busy else self.policies.effective(sandbox)
             except UNAVAILABLE as error:
                 record("quarantine.readback_unusable", reason=type(error).__name__)
@@ -267,7 +256,7 @@ class Settle:
             floor = got.version
             if agreed is not None and agreed == got.version:
                 try:
-                    quiet = self._quiet(sandbox, revision)
+                    quiet = self._quiet(sandbox)
                 except UNAVAILABLE as error:
                     record("quarantine.readback_unusable", reason=type(error).__name__)
                     quiet = False
@@ -294,7 +283,7 @@ def for_gateway(
     return Settle(
         policies=policies,
         drafts=GatewayDrafts(gateway, workspace),
-        in_flight=lambda revision: writes_in_flight(decisions, gateway_log, revision),
+        in_flight=lambda: writes_in_flight(decisions, gateway_log),
         grants=grants,
         **options,
     )

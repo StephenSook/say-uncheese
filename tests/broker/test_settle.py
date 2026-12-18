@@ -51,45 +51,44 @@ def logs(tmp_path, rows, lines):
 
 def test_an_answered_write_is_not_in_flight(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), answered("r1")])
-    assert st.writes_in_flight(d, g, 2) == []
+    assert st.writes_in_flight(d, g) == []
 
 
 def test_an_allowed_write_with_no_answer_is_in_flight(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1")])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_a_decision_the_gateway_has_not_logged_is_in_flight(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_another_requests_answer_does_not_count(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), answered("r2")])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 @pytest.mark.parametrize(
     "row",
     [
-        decision("a1", 3),  # decided at a later revision: the guard checked the rule
         decision("a1", 1, decision="deny"),
         decision("a1", 1, decision="observe", phase="post_commit"),
     ],
 )
-def test_only_writes_allowed_before_the_withdrawal_count(tmp_path, row):
+def test_only_allowed_validations_count(tmp_path, row):
     d, g = logs(tmp_path, [row], [])
-    assert st.writes_in_flight(d, g, 2) == []
+    assert st.writes_in_flight(d, g) == []
 
 
 def test_an_unreadable_decision_row_counts_as_in_flight(tmp_path):
     d, g = logs(tmp_path, ["{torn"], [])
-    assert st.writes_in_flight(d, g, 2) == ["(unreadable decision row)"]
+    assert st.writes_in_flight(d, g) == ["(unreadable decision row)"]
 
 
 def test_a_missing_gateway_log_leaves_every_allowed_write_in_flight(tmp_path):
     d, _ = logs(tmp_path, [decision("a1", 1)], [])
-    assert st.writes_in_flight(d, tmp_path / "absent.log", 2) == ["a1"]
+    assert st.writes_in_flight(d, tmp_path / "absent.log") == ["a1"]
 
 
 # --- the quarantine loop -----------------------------------------------------------
@@ -132,7 +131,7 @@ def grants(policy, rules):
     return ["picture"] if policy == "grant" else []
 
 
-def make(gw, in_flight=lambda rev: [], deadline=30.0, max_pushes=3):
+def make(gw, in_flight=lambda: [], deadline=30.0, max_pushes=3):
     now = [0.0]
     events = []
 
@@ -152,7 +151,7 @@ def make(gw, in_flight=lambda rev: [], deadline=30.0, max_pushes=3):
 
 
 def run(settle, events):
-    return settle.settle("sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)))
+    return settle.settle("sb-0", Path("p.yaml"), RULES, lambda n, **f: events.append((n, f)))
 
 
 def names(events):
@@ -207,14 +206,14 @@ def test_a_grant_that_keeps_coming_back_never_settles(tmp_path):
 def test_a_write_in_flight_holds_the_quarantine_until_it_answers(tmp_path):
     busy = [["a1"], ["a1"], [], [], []]
     gw = Gateway([Got(5, "clean")])
-    settle, events, _ = make(gw, in_flight=lambda rev: busy.pop(0) if busy else [])
+    settle, events, _ = make(gw, in_flight=lambda: busy.pop(0) if busy else [])
     assert run(settle, events) == st.SETTLED
     assert names(events).count("quarantine.write_in_flight") == 2
 
 
 def test_a_write_that_never_answers_ends_in_could_not_settle(tmp_path):
     gw = Gateway([Got(5, "clean")])
-    settle, events, _ = make(gw, in_flight=lambda rev: ["a1"], deadline=10.0)
+    settle, events, _ = make(gw, in_flight=lambda: ["a1"], deadline=10.0)
     assert run(settle, events) == st.NOT_SETTLED
     assert events[-1] == ("quarantine.could_not_settle", {"reason": "deadline passed"})
 
@@ -266,7 +265,7 @@ def test_a_readback_never_goes_back_below_an_earlier_clean_one():
 
 
 def test_an_unreadable_decision_log_holds_the_helper_until_the_deadline():
-    def broken(rev):
+    def broken():
         raise FileNotFoundError("decisions.jsonl")
 
     gw = Gateway([Got(5, "clean")])
@@ -296,16 +295,16 @@ def test_a_gateway_error_on_drafts_is_not_read_as_no_drafts():
 def test_the_production_quarantine_reads_both_logs(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1")])
     q = st.for_gateway(object(), Gateway([Got(5, "clean")]), grants, d, g)
-    assert q.in_flight(2) == ["a1"]
+    assert q.in_flight() == ["a1"]
     g.write_text(g.read_text() + answered("r1") + "\n")
-    assert q.in_flight(2) == []
+    assert q.in_flight() == []
     assert isinstance(q.drafts, st.GatewayDrafts)
 
 
 def test_a_write_seen_only_at_the_final_check_delays_settling():
     calls = iter([[], [], ["late"]])
     gw = Gateway([Got(5, "clean")])
-    settle, events, now = make(gw, in_flight=lambda rev: next(calls, []))
+    settle, events, now = make(gw, in_flight=lambda: next(calls, []))
     assert run(settle, events) == st.SETTLED
     assert now[0] == 4.0  # the clean pair at 2 s did not settle; the next one did
 
@@ -313,7 +312,7 @@ def test_a_write_seen_only_at_the_final_check_delays_settling():
 def test_a_final_check_that_cannot_read_does_not_settle():
     calls = iter([[], [], OSError("decisions.jsonl")])
 
-    def in_flight(rev):
+    def in_flight():
         got = next(calls, [])
         if isinstance(got, Exception):
             raise got
@@ -329,7 +328,7 @@ def test_a_final_check_that_cannot_read_does_not_settle():
 def test_a_decision_with_no_revision_counts_as_in_flight(tmp_path):
     row = json.dumps({"decision_id": "a1", "method": "UpdateConfig", "decision": "allow"})
     d, g = logs(tmp_path, [row], [])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 @pytest.mark.parametrize(
@@ -337,31 +336,31 @@ def test_a_decision_with_no_revision_counts_as_in_flight(tmp_path):
 )
 def test_every_guarded_write_counts_not_only_update_config(tmp_path, method):
     d, g = logs(tmp_path, [decision("a1", 1, method=method)], [])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_a_response_before_the_evaluation_does_not_count(tmp_path):
     d, g = logs(tmp_path, [decision("a1", 1)], [answered("r1"), evaluated("r1", "a1")])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_a_response_on_another_path_does_not_count(tmp_path):
     other = answered("r1").replace("/UpdateConfig", "/GetSandboxConfig")
     d, g = logs(tmp_path, [decision("a1", 1)], [evaluated("r1", "a1"), other])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_a_request_id_seen_twice_stays_in_flight(tmp_path):
     rows = [decision("a1", 1), decision("a2", 1)]
     lines = [evaluated("r1", "a1"), evaluated("r1", "a2"), answered("r1")]
     d, g = logs(tmp_path, rows, lines)
-    assert st.writes_in_flight(d, g, 2) == ["a1", "a2"]
+    assert st.writes_in_flight(d, g) == ["a1", "a2"]
 
 
 def test_two_responses_for_one_request_stay_in_flight(tmp_path):
     lines = [evaluated("r1", "a1"), answered("r1"), answered("r1")]
     d, g = logs(tmp_path, [decision("a1", 1)], lines)
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_the_evaluation_line_names_any_guarded_method(tmp_path):
@@ -369,7 +368,7 @@ def test_the_evaluation_line_names_any_guarded_method(tmp_path):
     line = line.replace("/UpdateConfig", "/ApproveDraftChunk")
     reply = answered("r1").replace("/UpdateConfig", "/ApproveDraftChunk")
     d, g = logs(tmp_path, [decision("a1", 1, method="ApproveDraftChunk")], [line, reply])
-    assert st.writes_in_flight(d, g, 2) == []
+    assert st.writes_in_flight(d, g) == []
 
 
 @pytest.mark.parametrize(
@@ -384,33 +383,33 @@ def test_the_final_check_names_what_is_not_settled(setup, reason):
     gw = Gateway([Got(5, "clean")])
     setup(gw)
     settle, _, _ = make(gw)
-    assert settle.final_check("sb-0", RULES, 2) == reason
+    assert settle.final_check("sb-0", RULES) == reason
 
 
 def test_the_final_check_sees_a_write_in_flight_and_a_read_error():
     gw = Gateway([Got(5, "clean")])
-    settle, _, _ = make(gw, in_flight=lambda rev: ["a1"])
-    assert settle.final_check("sb-0", RULES, 2) == "a write is in flight"
+    settle, _, _ = make(gw, in_flight=lambda: ["a1"])
+    assert settle.final_check("sb-0", RULES) == "a write is in flight"
 
-    def broken(rev):
+    def broken():
         raise OSError("gone")
 
     settle, _, _ = make(gw, in_flight=broken)
-    assert settle.final_check("sb-0", RULES, 2) == "OSError"
+    assert settle.final_check("sb-0", RULES) == "OSError"
     settle, _, _ = make(Gateway([Got(5, "clean")]))
-    assert settle.final_check("sb-0", RULES, 2) is None
+    assert settle.final_check("sb-0", RULES) is None
 
 
-def test_a_decision_at_the_cutoff_revision_counts(tmp_path):
-    d, g = logs(tmp_path, [decision("a1", 2)], [])
-    assert st.writes_in_flight(d, g, 2) == ["a1"]
+def test_a_decision_at_a_newer_revision_counts(tmp_path):
+    d, g = logs(tmp_path, [decision("a1", 3)], [])
+    assert st.writes_in_flight(d, g) == ["a1"]
 
 
 def test_the_floor_keeps_a_readback_older_than_the_verified_version_out():
     gw = Gateway([Got(1, "clean")])
     settle, events, _ = make(gw, deadline=6.0)
     got = settle.settle(
-        "sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)), floor=2
+        "sb-0", Path("p.yaml"), RULES, lambda n, **f: events.append((n, f)), floor=2
     )
     assert got == st.NOT_SETTLED
     assert (
@@ -421,8 +420,8 @@ def test_the_floor_keeps_a_readback_older_than_the_verified_version_out():
 
 def test_the_final_check_refuses_a_version_below_its_floor():
     settle, _, _ = make(Gateway([Got(4, "clean")]))
-    assert settle.final_check("sb-0", RULES, 2, floor=5) == "older than the newest version seen"
-    assert settle.final_check("sb-0", RULES, 2, floor=4) is None
+    assert settle.final_check("sb-0", RULES, floor=5) == "older than the newest version seen"
+    assert settle.final_check("sb-0", RULES, floor=4) is None
 
 
 def test_a_slow_readback_cannot_settle_past_the_deadline():
@@ -450,10 +449,10 @@ def test_sleeps_never_run_past_the_deadline():
         now[0] += seconds
 
     settle = st.Settle(
-        policies=gw, drafts=gw, in_flight=lambda rev: ["a1"], grants=grants,
+        policies=gw, drafts=gw, in_flight=lambda: ["a1"], grants=grants,
         interval=2.0, deadline=3.0, sleep=sleep, clock=lambda: now[0],
     )  # fmt: skip
-    assert settle.settle("sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: None) == st.NOT_SETTLED
+    assert settle.settle("sb-0", Path("p.yaml"), RULES, lambda n, **f: None) == st.NOT_SETTLED
     assert slept == [2.0, 1.0]
 
 
@@ -485,14 +484,14 @@ def test_a_failed_grant_check_holds_the_helper():
         "quarantine.could_not_settle",
         {"reason": "grant check failed: KeyError('endpoints')"},
     )
-    assert settle.final_check("sb-0", RULES, 2) == "grant check failed: KeyError('endpoints')"
+    assert settle.final_check("sb-0", RULES) == "grant check failed: KeyError('endpoints')"
 
 
 def test_a_stale_readback_that_grants_does_not_use_up_a_push():
     gw = Gateway([Got(1, "grant"), Got(5, "clean"), Got(5, "clean")])
     settle, events, _ = make(gw)
     got = settle.settle(
-        "sb-0", Path("p.yaml"), RULES, 2, lambda n, **f: events.append((n, f)), floor=2
+        "sb-0", Path("p.yaml"), RULES, lambda n, **f: events.append((n, f)), floor=2
     )
     assert got == st.SETTLED and gw.pushes == 0
     assert "quarantine.late_grant_found" not in names(events)
@@ -516,25 +515,25 @@ def test_a_decision_from_before_the_gateway_started_is_not_in_flight(tmp_path):
         decision("untimed", 1),
     ]
     d, g = logs(tmp_path, rows, [started("2026-12-18T16:30:00.000000Z")])
-    assert st.writes_in_flight(d, g, 2) == ["edge", "new", "untimed"]
+    assert st.writes_in_flight(d, g) == ["edge", "new", "untimed"]
 
 
 def test_a_log_with_no_startup_line_skips_nothing(tmp_path):
     rotated = answered("r9")  # stamped, but not the gateway's startup line
     d, g = logs(tmp_path, [timed("old", 1, "2026-12-18T16:00:00+00:00")], [rotated])
-    assert st.writes_in_flight(d, g, 2) == ["old"]
+    assert st.writes_in_flight(d, g) == ["old"]
 
 
 def test_the_latest_startup_line_counts(tmp_path):
     rows = [timed("between", 1, "2026-12-18T16:20:00+00:00")]
     lines = [started("2026-12-18T16:10:00.000000Z"), started("2026-12-18T16:30:00.000000Z")]
     d, g = logs(tmp_path, rows, lines)
-    assert st.writes_in_flight(d, g, 2) == []
+    assert st.writes_in_flight(d, g) == []
 
 
 def test_an_empty_gateway_log_keeps_every_decision(tmp_path):
     d, g = logs(tmp_path, [timed("old", 1, "2026-12-18T16:00:00+00:00")], [])
-    assert st.writes_in_flight(d, g, 2) == ["old"]
+    assert st.writes_in_flight(d, g) == ["old"]
 
 
 def test_a_decision_time_without_a_zone_still_counts(tmp_path):
@@ -543,4 +542,4 @@ def test_a_decision_time_without_a_zone_still_counts(tmp_path):
         [timed("naive", 1, "2026-12-18T16:00:00")],
         [started("2026-12-18T16:30:00.000000Z")],
     )
-    assert st.writes_in_flight(d, g, 2) == ["naive"]
+    assert st.writes_in_flight(d, g) == ["naive"]

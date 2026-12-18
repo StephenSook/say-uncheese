@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from services.broker import settle as st
 from services.broker import takeback as tb
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.ledger import Denied, Ledger
@@ -110,13 +111,13 @@ class FakeQuarantine:
         self.floors = []
         self.final = []
 
-    def final_check(self, sandbox, rules, revision, floor=0):
-        self.final.append((sandbox, revision, floor))
+    def final_check(self, sandbox, rules, floor=0):
+        self.final.append((sandbox, floor))
         return self.late.get(sandbox)
 
-    def settle(self, sandbox, policy_path, rules, revision, record, floor=0):
+    def settle(self, sandbox, policy_path, rules, record, floor=0):
         self.calls.append(sandbox)
-        self.floors.append((sandbox, revision, floor))
+        self.floors.append((sandbox, floor))
         if sandbox in self.stuck:
             record("quarantine.could_not_settle", reason="deadline passed")
             return "could_not_settle"
@@ -1379,7 +1380,7 @@ def test_the_quarantine_can_only_write_quarantine_events(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
 
     class Forging(FakeQuarantine):
-        def settle(self, sandbox, policy_path, rules, revision, record, floor=0):
+        def settle(self, sandbox, policy_path, rules, record, floor=0):
             record("picture.purged")
             return "settled"
 
@@ -1394,14 +1395,15 @@ def test_the_quarantine_gets_this_withdrawal_and_every_rule(tmp_path, ledger):
     seen = []
 
     class Watching(FakeQuarantine):
-        def settle(self, sandbox, policy_path, rules, revision, record, floor=0):
-            seen.append((sandbox, Path(policy_path).read_text(), rules, revision))
-            return super().settle(sandbox, policy_path, rules, revision, record, floor)
+        def settle(self, sandbox, policy_path, rules, record, floor=0):
+            seen.append((sandbox, Path(policy_path).read_text(), rules))
+            return super().settle(sandbox, policy_path, rules, record, floor)
 
     run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
     report = run.run(ASSET, ORIGIN, RULE, hs)
-    ((sandbox, text, rules, revision),) = seen
-    assert (sandbox, text, revision) == ("sb-0", "version: 1\n", report.revision)
+    ((sandbox, text, rules),) = seen
+    assert report.status == "complete"
+    assert (sandbox, text) == ("sb-0", "version: 1\n")
     assert [(r["host"], r["path"]) for r in rules] == [(HOST, PATH)]
 
 
@@ -1449,7 +1451,7 @@ def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, 
     seen = []
 
     class Watching(FakeQuarantine):
-        def final_check(self, sandbox, rules, revision, floor=0):
+        def final_check(self, sandbox, rules, floor=0):
             import sqlite3
 
             # A second connection cannot write while the slot is held.
@@ -1461,7 +1463,7 @@ def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, 
                     other.db.rollback()
                 except sqlite3.OperationalError:
                     seen.append((sandbox, "held"))
-            return super().final_check(sandbox, rules, revision, floor)
+            return super().final_check(sandbox, rules, floor)
 
     run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
@@ -1475,26 +1477,10 @@ def test_the_quarantine_starts_from_the_verified_version(tmp_path, ledger):
     run, log, policies = make(tmp_path, ledger, hs, quarantine=quarantine)
     report = run.run(ASSET, ORIGIN, RULE, hs)
     clean = {e["helper"]: e["version"] for e in report.events if e["event"] == "policy.clean"}
-    assert [f for _, _, f in quarantine.floors] == [clean["helper-0"], clean["helper-1"]]
-    assert all(f > 0 for _, _, f in quarantine.floors)
+    assert [f for _, f in quarantine.floors] == [clean["helper-0"], clean["helper-1"]]
+    assert all(f > 0 for _, f in quarantine.floors)
     # The final check starts from the version each helper settled at.
-    assert [f for _, _, f in quarantine.final] == [99, 99]
-
-
-def test_a_retry_that_adds_a_rule_uses_the_ledger_revision_after_it(tmp_path, ledger):
-    hs = helpers(tmp_path, 1)
-    first, _, _ = make(tmp_path, ledger, hs)
-    first.run(ASSET, ORIGIN, RULE, hs)
-    withdrawal = ledger.list_withdrawn()[0]["withdrawal_revision"]
-    other = "cd" * 32
-    ledger.grant(other)  # another picture moves the ledger on
-    assert ledger.revision > withdrawal
-    quarantine = FakeQuarantine()
-    second_rule = dict(RULE, path="/p/drawing-1/back")
-    run, _, _ = make(tmp_path, ledger, hs, quarantine=quarantine, workshop="w-retry")
-    run.run(ASSET, ORIGIN, second_rule, hs)
-    assert quarantine.floors and all(rev == ledger.revision for _, rev, _ in quarantine.floors)
-    assert all(rev == ledger.revision for _, rev, _ in quarantine.final)
+    assert [f for _, f in quarantine.final] == [99, 99]
 
 
 def test_a_complete_receipt_without_a_purge_fails_the_order():
@@ -1523,3 +1509,66 @@ def test_a_saved_complete_receipt_with_no_purge_runs_again(tmp_path, ledger):
     assert again.changed and again.status == "complete"
     assert "takeback.repeat" not in names(again)
     assert ("origin.purge", ORIGIN) in log
+
+
+def with_quarantine(run, in_flight):
+    now = [0.0]
+    drafts = []
+
+    class Drafts:
+        def pending(self, sandbox):
+            return list(drafts)
+
+        def reject(self, sandbox, chunk_id, reason):
+            drafts.remove(chunk_id)
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    run.quarantine = st.Settle(
+        run.policies, Drafts(), in_flight, tb._grants, clock=lambda: now[0], sleep=sleep, deadline=6
+    )
+    return drafts
+
+
+def test_later_revision_write_can_predate_an_added_rule(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    decisions = tmp_path / "decisions.jsonl"
+    close = run.picture.takeback
+
+    def add_rule(origin):
+        close(origin)
+        ledger.grant("cd" * 32)
+        revision = ledger.revision
+        decisions.write_text(
+            json.dumps(
+                dict(phase="validate", decision="allow", decision_id="ab", ledger_revision=revision)
+            )
+            + "\n"
+        )
+        ledger.take_back(ASSET, rule=dict(RULE, path="/p/drawing-2"))
+        assert ledger.revision == revision and len(ledger.list_withdrawn()) == 2
+
+    run.picture.takeback = add_rule
+    with_quarantine(run, lambda: st.writes_in_flight(decisions, tmp_path / "gateway.log"))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "quarantine.write_in_flight" in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_draft_arriving_as_the_last_write_answers_blocks_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+
+    def last_response():
+        if ledger.db.in_transaction:
+            drafts.append("late")
+        return []
+
+    drafts = with_quarantine(run, last_response)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert drafts == ["late"]
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
