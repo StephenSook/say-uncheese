@@ -974,14 +974,21 @@ def still_granted(policy, rule: dict) -> list[str]:
     return sorted(names)
 
 
+SUBMITTED_LINE = re.compile(
+    r"(?:\u2713\s+)?Policy version (\d+) submitted \(hash: ([0-9a-f]{8,64})\)"
+)
+
+
 class GatewayPolicies:
     """Push and read back helper policies through a running gateway."""
 
     def __init__(self, gateway, workspace: str = "default"):
         self.gateway = gateway
         self.workspace = workspace
+        self.submitted: dict[str, tuple[int, str]] = {}
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
+        self.submitted.pop(sandbox, None)
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
             timeout=min(timeout, 120.0),
@@ -989,11 +996,21 @@ class GatewayPolicies:
         # OpenShell 0.1.12 prints its confirmation on stderr (OS04 live run, 2026-12-18).
         # Only a whole line of one stream counts, so an error message that quotes the
         # phrase (or a phrase split across stdout and stderr) is never a confirmation.
-        for stream in (out.stdout, out.stderr):
-            for line in (stream or "").splitlines():
-                loaded = LOADED_LINE.fullmatch(line.strip())
-                if loaded and int(loaded[2]) >= int(loaded[1]):
-                    return int(loaded[1])
+        lines = [
+            line.strip()
+            for stream in (out.stdout, out.stderr)
+            for line in (stream or "").splitlines()
+        ]
+        submitted = {(int(m[1]), m[2]) for line in lines if (m := SUBMITTED_LINE.fullmatch(line))}
+        loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
+        if len(loads) == 1:
+            version, active = loads.pop()
+            if active >= version:
+                if len(submitted) == 1:
+                    pair = submitted.pop()
+                    if pair[0] == version:
+                        self.submitted[sandbox] = pair
+                return version
         raise subprocess.CalledProcessError(
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
