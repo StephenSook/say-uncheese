@@ -614,27 +614,28 @@ class TakeBack:
             and receipt.get("helpers") == {b.helper_id: b.print for b in binds}
         )
 
-    def _loaded_versions(self) -> dict[str, int]:
-        """The version each helper's latest load in the latest attempt reported."""
-        versions: dict[str, int] = {}
-        for e in _current_attempt(self.events):
-            if e.get("event") == "policy.loaded" and isinstance(e.get("version"), int):
-                versions[str(e.get("helper"))] = e["version"]
-        return versions
-
     def _live_clean(self, binds: tuple[_Bound, ...], rules: list[dict]) -> str | None:
         """None when every helper's live policy, read now, grants none of the rules;
         otherwise why not."""
-        loaded = self._loaded_versions()
+        verified: dict[str, int] = {}
+        for event in _current_attempt(self.events):
+            if event.get("event") in ("policy.clean", "quarantine.settled"):
+                helper = event.get("helper")
+                version = event.get("version")
+                if type(version) is not int or version < 0:
+                    return f"{helper}: missing verified version"
+                verified[helper] = max(verified.get(helper, 0), version)
         for b in binds:
+            if b.helper_id not in verified:
+                return f"{b.helper_id}: missing verified version"
             try:
                 got = self.policies.effective(b.sandbox)
             except Exception as exc:  # noqa: BLE001 - an unreadable helper is not clean
                 return f"{b.helper_id}: live readback failed ({type(exc).__name__})"
             if got.problem:
                 return f"{b.helper_id}: {got.problem}"
-            if got.version < loaded.get(b.helper_id, 0):
-                return f"{b.helper_id}: live policy older than the one pushed"
+            if got.version < verified[b.helper_id]:
+                return f"{b.helper_id}: live policy older than the newest verified version"
             if _grants(got.policy, rules):
                 return f"{b.helper_id}: live policy still grants the picture"
         return None

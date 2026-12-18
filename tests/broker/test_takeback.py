@@ -107,7 +107,8 @@ class FakeFacts:
 class FakeQuarantine:
     """Settles every helper at once, unless told which sandboxes cannot settle."""
 
-    def __init__(self, stuck=(), late=None):
+    def __init__(self, stuck=(), late=None, version=0):
+        self.version = version
         self.stuck = set(stuck)
         self.late = dict(late or {})  # sandbox -> reason the final check returns
         self.calls = []
@@ -124,7 +125,7 @@ class FakeQuarantine:
         if sandbox in self.stuck:
             record("quarantine.could_not_settle", reason="out of time")
             return "could_not_settle"
-        record("quarantine.settled", version=99, repushes=0)
+        record("quarantine.settled", version=max(self.version, floor), repushes=0)
         return "settled"
 
 
@@ -1063,7 +1064,7 @@ def test_a_gateway_older_than_the_last_push_is_not_taken_on_trust(tmp_path, ledg
     again = run.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed
     (start,) = [e for e in again.events if e["event"] == "takeback.resumed"]
-    assert start["reason"] == "helper-0: live policy older than the one pushed"
+    assert start["reason"] == "helper-0: live policy older than the newest verified version"
 
 
 def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
@@ -1477,7 +1478,7 @@ def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, 
 
 def test_the_quarantine_starts_from_the_verified_version(tmp_path, ledger):
     hs = helpers(tmp_path)
-    quarantine = FakeQuarantine()
+    quarantine = FakeQuarantine(version=99)
     run, log, policies = make(tmp_path, ledger, hs, quarantine=quarantine)
     report = run.run(ASSET, ORIGIN, RULE, hs)
     clean = {e["helper"]: e["version"] for e in report.events if e["event"] == "policy.clean"}
@@ -1766,3 +1767,58 @@ def test_rejection_record_failure_interrupts_before_purge(tmp_path, ledger):
     assert drafts == ["second"]
     assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
     assert ("origin.purge", ORIGIN) not in log
+
+
+def test_repeat_rejects_clean_version_two_after_settling_at_five(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def newer(helper):
+        if helper.sandbox == "sb-1":
+            policies.policy[helper.sandbox].version = 5
+        return rebuild(helper)
+
+    run.facts.rebuild = newer
+    first = run.run(ASSET, ORIGIN, RULE, hs)
+    assert first.status == "complete"
+    assert [e["version"] for e in first.events if e["event"] == "quarantine.settled"] == [2, 5]
+    retry, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert retry.run(ASSET, ORIGIN, RULE, hs).status == "already_taken_back"
+    policies.policy["sb-1"].version = 2
+    again = retry.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed
+    start = next(e for e in again.events if e["event"] == "takeback.resumed")
+    assert start["reason"] == "helper-1: live policy older than the newest verified version"
+
+
+def test_repeat_keeps_the_highest_clean_version_in_this_attempt(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, policies = make(tmp_path, ledger, hs)
+    policies.push("sb-0", hs[0].replacement_policy)
+    bound = run._snapshot(hs)
+    run.events = [
+        {"event": "takeback.committed"},
+        {"event": "policy.clean", "helper": "helper-0", "version": 9},
+        {"event": "takeback.resumed"},
+        {"event": "policy.loaded", "helper": "helper-0", "version": 2},
+        {"event": "policy.clean", "helper": "helper-0", "version": 5},
+        {"event": "quarantine.settled", "helper": "helper-0", "version": 4},
+    ]
+    policies.policy["sb-0"].version = 4
+    assert run._live_clean(bound, [RULE]) is not None
+    policies.policy["sb-0"].version = 5
+    assert run._live_clean(bound, [RULE]) is None
+
+
+def test_repeat_requires_readable_verified_versions(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    rows = saved(tmp_path)
+    for row in rows:
+        if row["event"] == "quarantine.settled":
+            del row["version"]
+    (run.evidence / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert run.run(ASSET, ORIGIN, RULE, hs).changed
