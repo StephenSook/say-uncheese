@@ -7,7 +7,7 @@ type Tile = { tile: HTMLElement; color?: keyof typeof colors; swap(card: string)
 type Sweep = Tile & { card: string; cover: HTMLElement; timer?: number; swapped: boolean };
 
 export function createSweeper(getTile: (id: string) => Tile | undefined) {
-  const seen = new Set<string>();
+  const seen = new Set<string>(), sent = new Set<string>();
   const queue: { replaces: string; card: string }[] = [];
   const active = new Set<Sweep>();
   const labels = new Set<HTMLElement>();
@@ -74,6 +74,7 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
         return;
       }
       const { replaces, card } = queue.shift()!;
+      if (sent.has(replaces)) continue; // a sent card keeps its photo: never sweep it
       const entry = getTile(replaces);
       if (!entry) continue;
       const sweep = { ...entry, card, cover: document.createElement("div"), swapped: false };
@@ -92,6 +93,10 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
 
   return {
     onEvent({ name, data: { replaces, card } }: WorkshopEvent) {
+      if (!destroyed && name === "card.released" && typeof card === "string" && card) {
+        sent.add(card);
+        return;
+      }
       if (destroyed || name !== "card.rebuilt" || typeof replaces !== "string" ||
           typeof card !== "string" || !card || !replaces || seen.has(replaces)) return;
       seen.add(replaces);

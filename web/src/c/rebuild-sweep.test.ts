@@ -66,3 +66,20 @@ test.each([true, false])("reduced motion swaps immediately without replay, initi
   s.destroy();
   expect(s.tile.childElementCount).toBe(0);
 });
+
+test("never sweep a card that was already sent, before or after its rebuild event", () => {
+  const s = setup();
+  s.onEvent(event("card.released", { card: "a" }));
+  s.send("a");
+  expect(s.get).not.toHaveBeenCalled();
+  s.destroy();
+});
+
+test("skip a rebuild for a card the wall does not know", () => {
+  media();
+  const get = vi.fn((_id: string) => undefined);
+  const sweeper = createSweeper(get);
+  sweeper.onEvent(event("card.rebuilt", { replaces: "ghost", card: "ghost-new" }));
+  expect(get).toHaveBeenCalledWith("ghost");
+  sweeper.destroy();
+});
