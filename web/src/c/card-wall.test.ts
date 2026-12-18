@@ -41,6 +41,7 @@ test("clear every helper on the next attempt live and on replay", () => {
   expect(s.root.querySelector("[data-stamp=not_cut]")).toBeTruthy();
   log.slice(6).forEach(s.apply);
   expect.soft(s.root.querySelector("[data-stamp=not_cut]")).toBeNull();
+  expect.soft(s.root.querySelector("[aria-live]")?.textContent).not.toContain("Not stopped");
   expect.soft(s.root.querySelector(".card-wall")?.textContent).not.toContain("Nothing unsent");
   expect(s.root.querySelector("[data-card=c2] [data-stamp=cut]")).toBeTruthy();
   expect.soft(wallState(log).tiles.map(t => t.stamps)).toEqual([[], ["cut"]]);
@@ -167,4 +168,36 @@ test("a late release applied live after the rebuild still leaves the card Sent",
   s.apply(event("card.released", { card: "c1" }, 5));
   expect(s.root.querySelectorAll("li[data-state]")).toHaveLength(1);
   s.destroy();
+});
+
+const row = (old_version_id: number, replacement_version_id: number) =>
+  ({ old_version_id, replacement_version_id });
+const cards = ["c1", "c2", "c14"].map(card => ({ card, state: "rebuilt" }));
+
+test("new receipt rows update a rebuilt tile but never a sent card, even during a sweep", () => {
+  const latest = { cards, rows: [row(1, 14), row(2, 15)] };
+  expect.soft(wallState(complete, latest).tiles.map(t => t.current)).toEqual(["c14", "c2"]);
+  const s = setup();
+  complete.forEach(s.apply);
+  s.reconcile(latest);
+  vi.runAllTimers();
+  expect(s.root.querySelector("[data-card=c14]")).toBeTruthy();
+  s.destroy();
+});
+
+test("only promote originals with known, unique replacement IDs", () => {
+  const log = [first, queue("c2", 2), back];
+  for (const rows of [[], [row(1, 0)], [row(1, -1)], [row(1, 2)], [row(1, 1.5)],
+    [row(1, 14), row(2, 14)], [row(1, 13), row(1, 14)]]) {
+    expect(wallState(log, { cards, rows }).tiles.map(t => t.current)).toEqual(["c1", "c2"]);
+  }
+  expect(wallState(log, { cards, rows: [row(1, 14)] }).tiles[0])
+    .toMatchObject({ state: "rebuilt", current: "c14" });
+  const failed = event("card.not_rebuilt", { replaces: "c1", card: "c14", reason: "failed" }, 7);
+  expect(wallState([...log, failed], { cards }).tiles[0]?.current).toBe("c14");
+});
+
+test("invalid event IDs never become replacement previews", () => {
+  const bad = event("card.rebuilt", { replaces: "c1", card: "c0" }, 7);
+  expect(wallState([first, back, bad]).tiles[0]?.current).toBe("c1");
 });

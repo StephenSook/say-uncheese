@@ -28,7 +28,7 @@ struct WallState: Equatable {
             guard helpers.isEmpty else { return }
             helpers = ready.helpers
         case .queued(let item):
-            guard !hasCard(item.card) else { return }
+            guard Receipt.validID(item.card), !hasCard(item.card) else { return }
             tiles.append(Tile(queue: item, version: item.card))
         case .requested(let request):
             guard revision == nil, !requests.contains(where: { $0.id == request.id }) else { return }
@@ -43,7 +43,8 @@ struct WallState: Equatable {
                 if revision == nil && tiles[i].queue.picture { tiles[i].sticker = .placed }
             } else { tiles[i].state = .fetching }
         case .released(let release):
-            guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card })
+            guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card }),
+                  tiles[i].state != .sent
             else { return }
             tiles[i].version = release.card
             tiles[i].reason = nil
@@ -72,11 +73,12 @@ struct WallState: Equatable {
             }
             facts[source.helper, default: []].append(fact)
         case .rebuilt(let replacement):
-            guard revision != nil, !hasCard(replacement.card),
+            guard revision != nil, Receipt.validID(replacement.card), !hasCard(replacement.card),
                   let i = unsent(replacement.replaces) else { return }
             markRebuilt(i, version: replacement.card)
         case .notRebuilt(let item):
-            guard revision != nil, let i = unsent(item.replaces) else { return }
+            guard revision != nil, Receipt.validID(item.card), !hasCard(item.card),
+                  let i = unsent(item.replaces) else { return }
             tiles[i].failedVersion = item.card
             tiles[i].reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].state = .notRebuilt
@@ -89,13 +91,23 @@ struct WallState: Equatable {
 
     // A retry can return the new receipt before the stream resumes.
     mutating func reconcile(_ receipt: Receipt) {
-        let rebuilt = Set((receipt.cards ?? []).filter { $0.state == "rebuilt" }.map(\.card))
+        var states = [String: String]()
+        for card in receipt.cards ?? [] {
+            guard Receipt.validID(card.card), states[card.card] == nil else { return }
+            states[card.card] = card.state
+        }
+        var ids = Set<String>()
+        var replacements = [String: String]()
+        for row in receipt.rows ?? [] {
+            guard Receipt.validID(row.original), Receipt.validID(row.replacement),
+                  ids.insert(row.original).inserted, ids.insert(row.replacement).inserted else { return }
+            replacements[row.original] = row.replacement
+        }
         for i in tiles.indices {
             let tile = tiles[i]
-            guard tile.queue.picture, tile.state != .sent, tile.state != .rebuilt else { continue }
-            let row = receipt.rows?.first { $0.original == tile.id }
-            guard let version = row?.replacement ?? tile.failedVersion,
-                  rebuilt.contains(tile.id) || rebuilt.contains(version),
+            guard tile.queue.picture, tile.state != .sent,
+                  let version = replacements[tile.id] ?? tile.failedVersion,
+                  (states[version] ?? states[tile.id]) == "rebuilt",
                   !hasCard(version) else { continue }
             markRebuilt(i, version: version)
         }

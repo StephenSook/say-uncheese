@@ -21,6 +21,11 @@ struct APIError: Codable, Error {
 }
 
 struct Receipt: Codable, Sendable {
+    static func validID(_ id: String) -> Bool {
+        guard let number = Int(id.dropFirst()), number > 0, number < (1 << 53) else { return false }
+        return id == "c\(number)"
+    }
+
     struct Row: Codable {
         let old_version_id, replacement_version_id, withdrawal_revision: Int
         let sent_revision: Int?
