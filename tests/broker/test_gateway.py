@@ -121,15 +121,20 @@ def test_evidence_failure_still_saves_next_file_and_removes_state(gateway, monke
     assert report["state_removed"] is True and not state.exists()
 
 
-def test_signal_failure_still_closes_log_and_removes_state(gateway):
+def test_signal_failure_closes_log_and_keeps_gateway_state_until_retry(gateway):
     gateway.start()
     state, log = gateway.state, gateway._log
     os.killpg.side_effect = PermissionError
     report = gateway.stop()
     assert report["errors"] and report["gateway_exit"] is None
-    assert log.closed and not state.exists()
+    assert log.closed and state.is_dir() and not report["state_removed"]
+    assert report["state_retained"] == str(state)
+    assert any("gateway still running" in e and "Retry stop()" in e for e in report["errors"])
     with pytest.raises(GatewayError, match="already"):
         gateway.start()
+    os.killpg.side_effect = None
+    assert gateway.stop()["state_removed"]
+    assert not state.exists()
 
 
 def test_timeout_escalates_to_kill(gateway):
@@ -166,6 +171,7 @@ def test_failed_state_removal_is_reported_and_can_be_retried(gateway, monkeypatc
         patch.setattr("shutil.rmtree", Mock(side_effect=PermissionError))
         report = gateway.stop()
     assert report["errors"] and report["state_removed"] is False
+    assert report["state_retained"] == str(state)
     assert state.exists()
     with pytest.raises(GatewayError, match="already"):
         gateway.start()
@@ -356,6 +362,23 @@ def test_unguarded_mode_is_explicit(gateway):
         }
 
 
+@pytest.mark.parametrize("child", ["gateway", "guard"])
+def test_child_exits_during_describe(gateway, guarded, child):
+    with gateway:
+        proc = gateway.proc if child == "gateway" else guarded
+        describe = guarded.describe.side_effect
+
+        def exit_during_describe(request, timeout):
+            proc.returncode = 1
+            return describe(request, timeout)
+
+        guarded.describe.side_effect = exit_during_describe
+        guarded.describe.reset_mock()
+        assert not gateway.guard_alive()
+        assert not gateway.guard_alive() and not gateway.guarded
+        guarded.describe.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["exit", "socket", "describe"])
 def test_guard_loss_blocks_owner_changes(gateway, guarded, failure):
     args = ("pictures.example", 443, "GET", "/p/sample")
@@ -381,6 +404,57 @@ def test_ledger_alone_does_not_enable_changes(gateway, guarded):
     with pytest.raises(GatewayError, match="restart"):
         gateway.withdraw("pictures.example", 443, "GET", "/p/sample", reason="take back")
     assert not gateway.guard_ledger.exists()
+
+
+def test_failed_first_mode_write_cannot_inherit_guarded_mode(gateway, monkeypatch):
+    gateway._save_mode(True)
+    mode = gateway.evidence / "mode.json"
+    assert json.loads(mode.read_text())["guarded"]
+
+    def fail_write(guarded):
+        assert not guarded and not mode.exists()
+        raise OSError("mode write failed")
+
+    monkeypatch.setattr(gateway, "_save_mode", fail_write)
+    with pytest.raises(OSError, match="mode write failed"):
+        gateway.start()
+    assert not mode.exists()
+    subprocess.Popen.assert_not_called()
+
+
+def test_guard_exits_while_saving_mode(gateway, guarded, monkeypatch):
+    save = gateway._save_mode
+
+    def save_and_exit(enabled):
+        save(enabled)
+        if enabled:
+            guarded.returncode = 1
+
+    monkeypatch.setattr(gateway, "_save_mode", save_and_exit)
+    with pytest.raises(GatewayError, match="guard"), gateway:
+        pytest.fail("startup accepted a dead guard")
+    mode = gateway.evidence / "mode.json"
+    assert json.loads(mode.read_text()) == {"guarded": False, "bindings": 0}
+    assert gateway.state is None
+
+
+@pytest.mark.parametrize("can_rewrite", [True, False])
+def test_exception_after_positive_mode_clears_it(gateway, guarded, monkeypatch, can_rewrite):
+    mode = gateway.evidence / "mode.json"
+    save = gateway._save_mode
+
+    def fail_after_save(enabled):
+        if not enabled and not can_rewrite and gateway.proc is not None:
+            raise OSError("cannot replace mode")
+        save(enabled)
+        if enabled:
+            raise OSError("after positive mode")
+
+    monkeypatch.setattr(gateway, "_save_mode", fail_after_save)
+    with pytest.raises(OSError, match="after positive mode"):
+        gateway.start()
+    assert not mode.exists() or not json.loads(mode.read_text())["guarded"]
+    assert gateway.state is None
 
 
 def test_unresponsive_guard_fails_startup(gateway, guarded):
@@ -453,6 +527,8 @@ def test_running_guard_keeps_state_until_retry(gateway, guarded):
     assert report["guard_exit"] is None
     assert not report["state_removed"] and state.is_dir()
     assert any("guard still running" in error for error in report["errors"])
+    assert report["decisions_copy"] == "deferred until guard exits"
+    assert report["state_retained"] == str(state)
     assert not gateway.guarded
     decisions = gateway.guard_ledger.with_name("decisions.jsonl")
     decisions.write_text("{}\n")
@@ -460,6 +536,18 @@ def test_running_guard_keeps_state_until_retry(gateway, guarded):
     assert gateway.stop()["state_removed"]
     assert not state.exists()
     assert (gateway.evidence / decisions.name).read_text() == "{}\n"
+
+
+def test_shared_evidence_directory_reports_skipped_copy(gateway, guarded):
+    gateway.evidence = gateway.guard_ledger.parent
+    decisions = gateway.evidence / "decisions.jsonl"
+    gateway.evidence.mkdir()
+    decisions.write_text('{"decision_id":"previous"}\n')
+    gateway.start()
+    report = gateway.stop()
+    assert not report["errors"]
+    assert report["decisions_copy"] == "skipped because evidence and ledger share a directory"
+    assert decisions.read_text() == '{"decision_id":"previous"}\n'
 
 
 def test_evidence_is_private_even_when_overwriting(gateway, guarded):
@@ -545,6 +633,84 @@ def check_owner_changes(gw, ledger):
     with ledger_adapter.locked(ledger) as snapshot:
         assert not snapshot.rules
         assert snapshot.history[-1]["reason"] == "allow again"
+
+
+@pytest.mark.parametrize("action", ["withdraw", "restore"])
+@pytest.mark.parametrize("during", ["lock", "BEGIN IMMEDIATE", "INSERT INTO guard_history"])
+def test_guard_exit_aborts_owner_transaction(gateway, guarded, monkeypatch, action, during):
+    args = ("pictures.example", 443, "GET", "/p/sample")
+    with gateway:
+        rule_id = gateway.withdraw(*args, reason="initial withdrawal")
+        with ledger_adapter.locked(gateway.guard_ledger) as before:
+            assert rule_id in before.rules
+
+        flock = ledger_adapter.fcntl.flock
+        owner = ledger_adapter._OwnerLedger
+        snapshot = Mock(wraps=ledger_adapter._snapshot)
+
+        def wait_for_lock(fd, operation):
+            guarded.returncode = 1
+            flock(fd, operation)
+
+        def trace(sql):
+            if sql.startswith(during):
+                guarded.returncode = 1
+
+        def trace_owner(path):
+            ledger = owner(path)
+            ledger.db.set_trace_callback(trace)
+            return ledger
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ledger_adapter, "_snapshot", snapshot)
+            if during == "lock":
+                patch.setattr(ledger_adapter.fcntl, "flock", wait_for_lock)
+            else:
+                patch.setattr(ledger_adapter, "_OwnerLedger", trace_owner)
+            with pytest.raises(GatewayError, match="restart"):
+                if action == "withdraw":
+                    gateway.withdraw(*args, reason="second withdrawal")
+                else:
+                    gateway.restore(rule_id, reason="allow again")
+        assert guarded.returncode == 1
+        if during != "INSERT INTO guard_history":
+            snapshot.assert_not_called()
+        with ledger_adapter.locked(gateway.guard_ledger) as after:
+            assert after == before
+
+
+def test_owner_changes_refuse_a_different_ledger(gateway, guarded, tmp_path):
+    original = gateway.guard_ledger
+    other = tmp_path / "other.db"
+    args = ("pictures.example", 443, "GET", "/p/sample")
+    with gateway:
+        rule_id = gateway.withdraw(*args, reason="take back")
+        gateway.guard_ledger = other
+        with pytest.raises(GatewayError, match="restart"):
+            gateway.withdraw(*args, reason="take back again")
+        with pytest.raises(GatewayError, match="restart"):
+            gateway.restore(rule_id, reason="allow again")
+        assert not other.exists()
+        with ledger_adapter.locked(original) as snapshot:
+            assert list(snapshot.rules) == [rule_id]
+            assert len(snapshot.history) == 1
+
+
+def test_guard_uses_resolved_ledger_and_refuses_retargeted_link(gateway, guarded, tmp_path):
+    original = gateway.guard_ledger
+    with ledger_adapter.locked(original, initialize=True) as snapshot:
+        assert not snapshot.rules
+    link = tmp_path / "ledger-link"
+    link.symlink_to(original)
+    gateway.guard_ledger = link
+    with gateway:
+        cmd = subprocess.Popen.call_args_list[0].args[0]
+        assert cmd[cmd.index("--ledger") + 1] == str(original.resolve())
+        link.unlink()
+        link.symlink_to(tmp_path / "other.db")
+        with pytest.raises(GatewayError, match="restart"):
+            gateway.withdraw("pictures.example", 443, "GET", "/p/sample", reason="take back")
+        assert not link.exists()
 
 
 def test_guard_changes_require_a_ledger(gateway):
