@@ -19,12 +19,18 @@ so no other caller can write between its steps.
    the denied refetch with the refused re-grant, and the rebuild. A re-grant result counts
    only while the guard is alive; otherwise it is `could_not_check`. A confirming fact
    with no evidence is recorded as unsupported and does not count toward `complete`.
-6. Quarantine is LP14b.
+6. Quarantine (`services/broker/settle.py`). Each helper with a clean readback stays
+   alive with no grant until no guarded write is in flight, no draft is pending and two
+   readbacks agree. A late grant leads to another push. That load voids the helper's
+   earlier facts. After settlement, repeat steps 3 to 5 for each such helper. A helper
+   that cannot settle holds the deletion and the run ends `incomplete`.
 7. Delete. Origin bytes are purged only after every helper, since its latest load in this
-   attempt, had a clean readback and all of its facts, and only while the ledger's writer
+   attempt, had a clean readback and confirmed facts, and only while the ledger's writer
    slot is held and it still holds exactly the rules this run checked: a restore (or a new rule)
    cannot land between that check and the deletion. A restore since the commit ends the
    run as `superseded`, with nothing deleted; a rule added mid-run ends it `incomplete`.
+   Record `picture.purging` before deletion and `picture.purged` after it. If only the
+   intent survived, a retry repeats all checks and calls the idempotent purge again.
    Sandboxes go at workshop end, under the same rule.
 
 Every helper (id and sandbox) an attempt names is also kept in a bindings file per
@@ -78,6 +84,18 @@ CONFIRMED = {"download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"}
 FACT_KINDS = {"download", "fetch", "regrant", "card"}
 STARTS = ("takeback.committed", "takeback.resumed")
 DELETIONS = ("picture.purged", "sandbox.destroyed")
+QUARANTINE = {
+    "quarantine.settled",
+    "quarantine.could_not_settle",
+    "quarantine.draft_rejected",
+    "quarantine.write_in_flight",
+    "quarantine.late_grant_found",
+    "quarantine.repushed",
+    "quarantine.readback_unusable",
+}
+# Quarantine events that mean the helper is not settled (any more).
+UNSETTLING = {"quarantine.could_not_settle", "quarantine.late_grant_found"}
+LOADS = {"policy.loaded", "quarantine.repushed"}
 READBACKS = {
     "policy.clean",
     "policy.readback_unusable",
@@ -87,8 +105,10 @@ READBACKS = {
 KNOWN_EVENTS = {
     *STARTS,
     *DELETIONS,
+    "picture.purging",
     *FACT_NAMES,
     *READBACKS,
+    *QUARANTINE,
     "origin.closed_to_new_requests",
     "record.unreadable_lines",
     "policy.loaded",
@@ -131,13 +151,30 @@ class Readback:
 
 
 class Policies(Protocol):
-    def push(self, sandbox: str, policy_path: Path) -> int: ...
-    def effective(self, sandbox: str) -> Readback: ...
+    def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
+    def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback: ...
 
 
 class Picture(Protocol):
     def takeback(self, asset_id: str) -> None: ...
-    def purge(self, asset_id: str) -> None: ...
+    def purge(self, asset_id: str, *, timeout: float) -> None:
+        """Delete idempotently within timeout or raise TimeoutError before deletion."""
+        ...
+
+
+class Quarantine(Protocol):
+    def settle(
+        self,
+        sandbox: str,
+        policy_path: Path,
+        rules: list[dict],
+        record: Callable[..., Any],
+        floor: int = 0,
+    ) -> str: ...
+
+    def final_check(
+        self, sandbox: str, rules: list[dict], floor: int = 0, *, timeout: float = 30.0
+    ) -> str | None: ...
 
 
 class Facts(Protocol):
@@ -187,28 +224,34 @@ def _current_attempt(events: list[dict]) -> list[dict]:
     return []
 
 
-def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str]]:
+def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], set[str]]:
     """Per helper: the fact kinds recorded since its latest load, and whether its latest
     readback was clean."""
     loaded: set[str] = set()
     kinds: dict[str, set[str]] = {}
     latest: dict[str, str] = {}
+    settled: set[str] = set()
     for e in events:
         helper, name = e.get("helper"), e.get("event")
         if helper is None:
             continue
-        if name == "policy.loaded":
+        if name in LOADS:
             # A new load starts the helper over: earlier readbacks and facts described
             # the policy it replaced.
             loaded.add(helper)
             latest.pop(helper, None)
             kinds[helper] = set()
+            settled.discard(helper)
+        elif name == "quarantine.settled" and helper in loaded:
+            settled.add(helper)
+        elif name in UNSETTLING:
+            settled.discard(helper)
         elif name in READBACKS and helper in loaded:
             latest[helper] = name
         elif name in FACT_NAMES and helper in loaded:
             kinds.setdefault(helper, set()).add(name.split(".")[0])
     clean = {h for h, name in latest.items() if name == "policy.clean"}
-    return kinds, clean
+    return kinds, clean, settled
 
 
 def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool) -> list[str]:
@@ -228,26 +271,43 @@ def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool
         problems.append("one attempt holds a single start event")
     if finished and (not names or names[-1] != "receipt.ready"):
         problems.append("receipt.ready must come last")
+    if (
+        finished
+        and names
+        and names[-1] == "receipt.ready"
+        and attempt[-1].get("status") == "complete"
+        and "picture.purged" not in names
+    ):
+        problems.append("a complete receipt needs picture.purged before it")
     loaded: set[str] = set()
     for e in attempt:
         helper, name = e.get("helper"), e.get("event")
         if helper is None:
             continue
-        if name == "policy.loaded":
+        if name in LOADS:
             loaded.add(helper)
         elif (name in FACT_NAMES or name in READBACKS) and helper not in loaded:
             problems.append(f"{name} for {helper} came before its policy.loaded")
-    kinds, _ = _helper_state(attempt)
+    kinds, _, _ = _helper_state(attempt)
     for helper in helper_ids:
         if kinds.get(helper, set()) != FACT_KINDS:
             problems.append(f"{helper} is missing a fact: has {sorted(kinds.get(helper, set()))}")
+    intent = None
     for i, name in enumerate(names):
+        if name == "picture.purging":
+            intent = attempt[i]
+        if name == "picture.purged":
+            if intent is None or intent.get("origin_id") != attempt[i].get("origin_id"):
+                problems.append("picture.purged needs picture.purging first")
+            intent = None
         if name in DELETIONS:
-            kinds_before, clean_before = _helper_state(attempt[:i])
+            kinds_before, clean_before, settled_before = _helper_state(attempt[:i])
             if any(kinds_before.get(h, set()) != FACT_KINDS for h in helper_ids):
                 problems.append(f"{name} came before every helper's three facts")
             if any(h not in clean_before for h in helper_ids):
                 problems.append(f"{name} came before every helper's clean readback")
+            if any(h not in settled_before for h in helper_ids):
+                problems.append(f"{name} came before every helper's quarantine settled")
     return problems
 
 
@@ -326,7 +386,9 @@ class TakeBack:
     facts: Facts
     guard_alive: Callable[[], bool]
     evidence: Path
+    quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
+    final_deadline: float = 30.0
 
     def __post_init__(self) -> None:
         if not self.workshop_id:
@@ -338,6 +400,8 @@ class TakeBack:
         self.attempt_start = 0
         self.asset: str | None = None
         self.revision: int | None = None
+        self.clean_versions: dict[str, int] = {}  # helper -> version its readback proved
+        self.settled_versions: dict[str, int] = {}  # helper -> version it settled at
 
     # -- the event record ---------------------------------------------------------
     def _event(self, name: str, **fields) -> dict:
@@ -550,33 +614,38 @@ class TakeBack:
         if any(line > self.positions[last] for line in self.bad):
             return False
         receipt = self.events[last]
+        start = max(i for i, n in enumerate(names[:last]) if n in STARTS)
+        helper_ids = [b.helper_id for b in binds]
+        if order_problems(self.events[start : last + 1], helper_ids, finished=True):
+            return False
         return (
             receipt.get("status") == "complete"
             and receipt.get("inputs") == inputs
             and receipt.get("helpers") == {b.helper_id: b.print for b in binds}
         )
 
-    def _loaded_versions(self) -> dict[str, int]:
-        """The version each helper's latest load in the latest attempt reported."""
-        versions: dict[str, int] = {}
-        for e in _current_attempt(self.events):
-            if e.get("event") == "policy.loaded" and isinstance(e.get("version"), int):
-                versions[str(e.get("helper"))] = e["version"]
-        return versions
-
     def _live_clean(self, binds: tuple[_Bound, ...], rules: list[dict]) -> str | None:
         """None when every helper's live policy, read now, grants none of the rules;
         otherwise why not."""
-        loaded = self._loaded_versions()
+        verified: dict[str, int] = {}
+        for event in _current_attempt(self.events):
+            if event.get("event") in ("policy.clean", "quarantine.settled"):
+                helper = event.get("helper")
+                version = event.get("version")
+                if type(version) is not int or version < 0:
+                    return f"{helper}: missing verified version"
+                verified[helper] = max(verified.get(helper, 0), version)
         for b in binds:
+            if b.helper_id not in verified:
+                return f"{b.helper_id}: missing verified version"
             try:
                 got = self.policies.effective(b.sandbox)
             except Exception as exc:  # noqa: BLE001 - an unreadable helper is not clean
                 return f"{b.helper_id}: live readback failed ({type(exc).__name__})"
             if got.problem:
                 return f"{b.helper_id}: {got.problem}"
-            if got.version < loaded.get(b.helper_id, 0):
-                return f"{b.helper_id}: live policy older than the one pushed"
+            if got.version < verified[b.helper_id]:
+                return f"{b.helper_id}: live policy older than the newest verified version"
             if _grants(got.policy, rules):
                 return f"{b.helper_id}: live policy still grants the picture"
         return None
@@ -613,6 +682,7 @@ class TakeBack:
             self._event("policy.still_grants", helper=helper.helper_id, rules=left)
             return False
         self._event("policy.clean", helper=helper.helper_id, version=got.version)
+        self.clean_versions[helper.helper_id] = got.version
         return True
 
     def _gather(self, helper: _Bound) -> list[tuple[str, bool]]:
@@ -637,30 +707,98 @@ class TakeBack:
             return "restored"
         return "same" if now == rules else "changed"
 
+    def _quarantine(self, helper: _Bound, rules: list[dict]) -> bool:
+        def record(name: str, **fields) -> None:
+            if name not in QUARANTINE:
+                raise ValueError(f"unknown quarantine event {name!r}")
+            event = self._event(name, helper=helper.helper_id, **fields)
+            if name == "quarantine.settled" and isinstance(event.get("version"), int):
+                self.settled_versions[helper.helper_id] = event["version"]
+
+        floor = self.clean_versions.get(helper.helper_id, 0)
+        got = self.quarantine.settle(helper.sandbox, helper.policy, rules, record, floor=floor)
+        return got == "settled"
+
     def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
         """Delete the origin bytes if this attempt's order allows it, while holding the
         ledger's writer slot, and only while the ledger holds exactly `rules` for this withdrawal.
-        Returns "purged", or why nothing was deleted ("restored" or "changed")."""
-        attempt = [*self.events[self.attempt_start :], {"event": "picture.purged"}]
+        Returns "purged", "not_settled", "restored" or "changed"."""
+        attempt = [
+            *self.events[self.attempt_start :],
+            {"event": "picture.purging", "origin_id": origin_id},
+            {"event": "picture.purged", "origin_id": origin_id},
+        ]
         problems = order_problems(attempt, [b.helper_id for b in binds], finished=False)
         if problems:
             raise OrderError("; ".join(problems))
+        unsettled: list[tuple[str | None, str]] = []
         with self.ledger.holding_writes():
+            end = time.monotonic() + self.final_deadline
             state = self._rules_now(rules)
             if state != "same":
                 return state
-            self.picture.purge(origin_id)
-        self._event("picture.purged", origin_id=origin_id)
-        return "purged"
+            # No grant, take-back or restore can land while the slot is held, and the
+            # guard cannot decide a write either, so these readbacks hold until the purge.
+            for b in binds:
+                floor = self.settled_versions.get(b.helper_id, 0)
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    unsettled.append((b.helper_id, "out of time"))
+                    break
+                reason = self.quarantine.final_check(
+                    b.sandbox, rules, floor=floor, timeout=remaining
+                )
+                if time.monotonic() >= end:
+                    reason = "out of time"
+                if reason:
+                    unsettled.append((b.helper_id, reason))
+                    if reason == "out of time":
+                        break
+            if not unsettled:
+                self._event("picture.purging", origin_id=origin_id)
+                remaining = end - time.monotonic()
+                try:
+                    if remaining <= 0:
+                        raise TimeoutError
+                    self.picture.purge(origin_id, timeout=remaining)
+                except TimeoutError:
+                    unsettled.append((None, "out of time"))
+                else:
+                    self._event("picture.purged", origin_id=origin_id)
+                    return "purged"
+        for helper_id, reason in unsettled:
+            self._event(
+                "quarantine.could_not_settle",
+                helper=helper_id,
+                reason=reason if reason == "out of time" else f"before the purge: {reason}",
+            )
+        return "not_settled"
 
     def _steps(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]):
         if not rules:
             self._event("takeback.superseded")
             return "superseded", []
         clean = [self._cut(b, rules) for b in binds]
-        facts = [f for b in binds for f in self._gather(b)]
+        observations = {b.helper_id: self._gather(b) for b in binds}
+        self.settled_versions.clear()
+        # Only helpers with a clean readback are held; an unclean one already stops the run.
+        settled = all(clean) and all([self._quarantine(b, rules) for b in binds])
+        repushed = {
+            e["helper"]
+            for e in self.events[self.attempt_start :]
+            if e["event"] == "quarantine.repushed"
+        }
+        for b in binds:
+            if b.helper_id in repushed:
+                # Settlement verified two clean reads after this helper's last push.
+                version = self.settled_versions.get(b.helper_id)
+                if version is not None:
+                    self._event("policy.clean", helper=b.helper_id, version=version)
+                observations[b.helper_id] = self._gather(b)
+        facts = [fact for group in observations.values() for fact in group]
         names = [n if backed or n not in CONFIRMED else f"{n} (no evidence)" for n, backed in facts]
-        outcome = self._purge(origin_id, binds, rules) if all(clean) else "not_clean"
+        confirmed = all(n in CONFIRMED and backed for n, backed in facts)
+        outcome = self._purge(origin_id, binds, rules) if settled and confirmed else "not_settled"
         after = self._rules_now(rules)
         if "restored" in (outcome, after):
             self._event("takeback.superseded")
@@ -668,8 +806,7 @@ class TakeBack:
         if "changed" in (outcome, after):
             self._event("takeback.rules_changed")
             return "incomplete", names
-        complete = all(clean) and all(n in CONFIRMED and backed for n, backed in facts)
-        return ("complete" if complete else "incomplete"), names
+        return ("complete" if outcome == "purged" else "incomplete"), names
 
     # -- the whole take-back -----------------------------------------------------------
     def run(
@@ -761,10 +898,10 @@ class GatewayPolicies:
         self.gateway = gateway
         self.workspace = workspace
 
-    def push(self, sandbox: str, policy_path: Path) -> int:
+    def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
-            timeout=120.0,
+            timeout=min(timeout, 120.0),
         )  # fmt: skip
         # Only a whole stdout line counts, so an error message that quotes the phrase
         # (or a phrase split across stdout and stderr) is never a confirmation.
@@ -776,7 +913,7 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def effective(self, sandbox: str) -> Readback:
+    def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm
         from services.guard.gen import openshell_pb2_grpc as rpc
 
@@ -784,5 +921,5 @@ class GatewayPolicies:
             name=sandbox, workspace_scope=dm.WorkspaceSelector(workspace=self.workspace)
         )
         with self.gateway.channel() as channel:
-            got = rpc.OpenShellStub(channel).GetSandboxConfig(query, timeout=20)
+            got = rpc.OpenShellStub(channel).GetSandboxConfig(query, timeout=min(timeout, 20.0))
         return Readback(got.version, got.policy, readback_problem(got, self.workspace))

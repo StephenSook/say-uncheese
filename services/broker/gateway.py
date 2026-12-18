@@ -15,6 +15,7 @@ LP14b covers quarantine when an allowed write commits after a later withdrawal.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import platform
@@ -196,6 +197,15 @@ class Gateway:
                 exc.add_note(f"Gateway cleanup errors: {report['errors']}")
             raise
 
+    @property
+    def decisions_since(self) -> tuple[Path, int] | None:
+        """The guarded gateway's decision file and starting byte offset.
+
+        Earlier decisions belong to a gateway that has exited. Every guarded gateway
+        holds gateway.lock for its lifetime and the next start must acquire it first.
+        """
+        return self._decisions if self._ready else None
+
     def _start_guard(self, tls: Path) -> str:
         ledger = self._ledger_path
         assert self.state is not None and ledger is not None
@@ -251,6 +261,57 @@ class Gateway:
         self._save("certs.txt", f"generate-certs exit {gen.returncode}\n")
         if gen.returncode != 0:
             raise GatewayError("generate-certs failed (certs.txt)")
+        if self._ledger_path is None:
+            self._launch(tls, ())
+        else:
+            lock = self._ledger_path.with_name("gateway.lock")
+            lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR, 0o600), "r+b") as held:
+                try:
+                    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise GatewayError(f"another gateway may still hold {lock}") from None
+                self._launch(tls, (held.fileno(),))
+            # Closing our copy leaves only the gateway and its descendants holding the lock.
+        self.run("gateway", "add", f"https://127.0.0.1:{self.port}", "--local",
+                 "--name", self.name, gw=False)  # fmt: skip
+        deadline = time.monotonic() + self.ready_timeout
+        while True:
+            if self.proc.poll() is not None:
+                raise GatewayError(f"gateway exited early ({self.tail_log()})")
+            if self.run("status", check=False, timeout=20).returncode == 0:
+                break
+            if time.monotonic() > deadline:
+                raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
+            time.sleep(2)
+        if self._ledger_path is not None:
+            with lock.open("r+b") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    raise GatewayError(f"gateway dropped {lock} during startup")
+            if not self.guard_alive():
+                raise GatewayError("guard unavailable during startup. Check guard.log and restart")
+            log = (self.state / "gateway.log").read_text()
+            if not GUARD_INIT_LINE.search(log):
+                raise GatewayError(
+                    f"gateway.log missing interceptor plan with bindings={GUARD_BINDINGS}"
+                )
+        self._ready = True
+        for key, value in self.settings.items():
+            self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
+        if self._ledger_path is not None:
+            if not self.guarded:
+                raise GatewayError("guard lost during setup. Check guard.log and restart")
+            self._save_mode(True)
+            if not self.guarded:
+                raise GatewayError("guard lost while saving mode. Check guard.log and restart")
+        return self
+
+    def _launch(self, tls: Path, pass_fds: tuple[int, ...]) -> None:
+        assert self.state is not None
         interceptor = self._start_guard(tls) if self._ledger_path is not None else ""
         toml = self.state / "gateway.toml"
         # ocsf_log: gateway-origin OCSF events (approvals, rejections, who made each
@@ -273,37 +334,8 @@ class Gateway:
         self.proc = subprocess.Popen(
             [str(self.gw_bin), "--config", str(toml), "--port", str(self.port)],
             env=self.env(), stdout=self._log, stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=True, pass_fds=pass_fds,
         )  # fmt: skip
-        self.run("gateway", "add", f"https://127.0.0.1:{self.port}", "--local",
-                 "--name", self.name, gw=False)  # fmt: skip
-        deadline = time.monotonic() + self.ready_timeout
-        while True:
-            if self.proc.poll() is not None:
-                raise GatewayError(f"gateway exited early ({self.tail_log()})")
-            if self.run("status", check=False, timeout=20).returncode == 0:
-                break
-            if time.monotonic() > deadline:
-                raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
-            time.sleep(2)
-        if self._ledger_path is not None:
-            if not self.guard_alive():
-                raise GatewayError("guard unavailable during startup. Check guard.log and restart")
-            log = (self.state / "gateway.log").read_text()
-            if not GUARD_INIT_LINE.search(log):
-                raise GatewayError(
-                    f"gateway.log missing interceptor plan with bindings={GUARD_BINDINGS}"
-                )
-        self._ready = True
-        for key, value in self.settings.items():
-            self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
-        if self._ledger_path is not None:
-            if not self.guarded:
-                raise GatewayError("guard lost during setup. Check guard.log and restart")
-            self._save_mode(True)
-            if not self.guarded:
-                raise GatewayError("guard lost while saving mode. Check guard.log and restart")
-        return self
 
     def tail_log(self, n: int = 20) -> str:
         if self.state is None or not (self.state / "gateway.log").exists():
