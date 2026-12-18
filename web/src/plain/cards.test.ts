@@ -41,11 +41,12 @@ test("replace the right card in place without replaying the helper's stamps", ()
     state = receive(state, { seq: state.after + 1, time: "", name: "card.made",
       data: { card, helper: "helper-1" } });
   }
-  state = receive(state, { seq: 3, time: "", name: "download.cut", data: { helper: "helper-1" } });
+  state = receive(state, { seq: 3, time: "", name: "takeback.committed", data: { revision: 1 } });
+  state = receive(state, { seq: 4, time: "", name: "download.cut", data: { helper: "helper-1" } });
   view.show(state.tiles);
   const action = view.list.querySelector('[data-stamp="Stopped by OpenShell"]');
   expect(action).toBeTruthy();
-  state = receive(state, { seq: 4, time: "", name: "card.rebuilt", data: { card: "c3", replaces: "c1" } });
+  state = receive(state, { seq: 5, time: "", name: "card.rebuilt", data: { card: "c3", replaces: "c1" } });
   view.show(state.tiles);
   expect(view.list.children).toHaveLength(2);
   const first = view.list.firstElementChild!;

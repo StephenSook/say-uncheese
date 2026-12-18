@@ -23,12 +23,13 @@ export type State = {
   screen: "draw" | "upload" | "cards" | "takeback" | "receipt";
   after: number;
   tiles: Tile[];
+  committed: boolean;
   ready: boolean;
   status?: string;
   pending?: { request: string; helper: string }[];
 };
 
-export const initial: State = { screen: "draw", after: 0, tiles: [], ready: false };
+export const initial: State = { screen: "draw", after: 0, tiles: [], committed: false, ready: false };
 
 export function advance(state: State, action: "upload" | "grant" | "takeback" | "receipt"): State {
   if (action === "upload" && state.screen === "draw") return { ...state, screen: "upload" };
@@ -45,7 +46,7 @@ function add(tile: Tile, stamp: Stamp): Tile {
 export function receive(state: State, { seq, data, name }: WorkshopEvent): State {
   if (seq !== state.after + 1) return state;
   const next = { ...state, after: seq };
-  if (name === "takeback.committed") return advance(next, "takeback");
+  if (name === "takeback.committed") return advance({ ...next, committed: true }, "takeback");
   if (name === "receipt.ready") {
     const status = typeof data.status === "string" ? data.status : "incomplete";
     return { ...next, ready: true, status };
@@ -66,7 +67,7 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
   }
   if (Object.hasOwn(actions, name)) {
     const stamp = actions[name as keyof typeof actions];
-    if (typeof helper !== "string") return next;
+    if (!state.committed || typeof helper !== "string") return next;
     next.tiles = state.tiles.map(tile =>
       tile.helper === helper && tile.picture && !tile.released ? add(tile, stamp) : tile);
     return next;

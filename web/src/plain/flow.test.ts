@@ -45,7 +45,9 @@ test("ignore unknown targets and never fall back to helper for a missing card", 
 test("keep plain cards free of photo and helper stamps", () => {
   let state = send(cards, "card.queued", { card: "c1", helper, template: "tag", picture: false });
   state = send(state, "card.made", { card: "c1", helper });
+  state = send(state, "takeback.committed", { revision: 1 });
   state = send(state, "download.cut", { helper });
+  expect(state.tiles[0]?.stamps).toEqual([]);
   state = send(state, "card.released", { card: "c1", recipient: "mock-recipient" });
   expect(state.tiles[0]).toMatchObject({ picture: false, released: true, stamps: [] });
 });
@@ -60,6 +62,10 @@ test.each([
   state = send(state, "card.released", { card: "c1", recipient: "mock-recipient" });
   state = send(state, "card.made", { card: "c2", helper });
   state = send(state, "card.made", { card: "c3", helper: "helper-2" });
+  const early = send(advance(state, "takeback"), name, { helper });
+  expect(early.tiles).toEqual(state.tiles);
+  state = send(early, "takeback.committed", { revision: 1 });
+  expect(state.tiles).toEqual(early.tiles);
   state = send(state, name, { helper });
   expect(state.tiles.map(t => t.stamps)).toEqual([
     ["Has your photo"], ["Has your photo", stamp], ["Has your photo"],
@@ -75,6 +81,7 @@ test.each([
 ])("keep a failed rebuild on its original tile for %j", failure => {
   let state = send(cards, "card.made", { card: "c1", helper });
   state = send(state, "card.made", { card: "c2", helper: "helper-2" });
+  state = send(state, "takeback.committed", { revision: 1 });
   state = send(state, "download.cut", { helper });
   state = send(state, "regrant.refused", { helper });
   state = send(state, "card.rebuilt", { card: "c3", replaces: "c1" });

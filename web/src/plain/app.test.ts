@@ -13,12 +13,14 @@ test("restore the wall and cursor together and link only released cards with loc
     cursor.push(after);
     return new ReadableStream({ start(c) {
       const rows = after ? [
-        ["takeback.committed", { revision: 1 }], ["card.rebuilt", { card: "c3", replaces: "c2" }],
+        ["regrant.refused", { helper: "helper-2" }], ["card.rebuilt", { card: "c3", replaces: "c2" }],
         ["receipt.ready", { status: "incomplete" }],
       ] : [
         ["card.made", { card: "c1", helper: "helper-1" }],
         ["card.released", { card: "c1", recipient: "mock-recipient" }],
         ["card.made", { card: "c2", helper: "helper-2" }],
+        ["download.cut", { helper: "helper-2" }],
+        ["takeback.committed", { revision: 1 }],
       ];
       rows.forEach(([name, data], i) => {
         const event = { seq: after + i + 1, name, time: new Date().toISOString(), data };
@@ -37,7 +39,9 @@ test("restore the wall and cursor together and link only released cards with loc
   expect(root.querySelectorAll("li")).toHaveLength(2);
   expect(root.textContent).toContain("Rebuilt");
   expect(events).toHaveBeenCalledTimes(2);
-  expect(cursor).toEqual([0, 3]);
+  expect(cursor).toEqual([0, 5]);
+  expect(root.textContent).toContain("Refused");
+  expect(root.textContent).not.toContain("Stopped by OpenShell");
   root.querySelector("button")!.click();
   await vi.waitFor(() => expect(root.querySelector("a")?.href).toBe("blob:card"));
   expect(root.textContent).toMatch(/rebuilt.*1/i);
