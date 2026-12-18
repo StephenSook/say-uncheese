@@ -44,4 +44,4 @@ jobs:
           PY
           )"
           echo "tests run: $n"
-          [ "$n" -ge 56 ] || { echo "only $n tests ran (want at least 56)"; exit 1; }
+          [ "$n" -ge 67 ] || { echo "only $n tests ran (want at least 67)"; exit 1; }
