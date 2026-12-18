@@ -23,6 +23,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,7 +39,7 @@ OCSF_JSON_LINE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z OC
 
 
 def ocsf_records(stream: str) -> list[str]:
-    """Split a supervisor stream into records on "\n" only.
+    """Split an OCSF stream into records on "\n" only.
 
     str.splitlines() also breaks on U+2028, U+2029, U+0085 and other separators
     that may appear unescaped inside a JSON string the agent influences (a host or
@@ -86,6 +87,7 @@ class Gateway:
         self.sandboxes: list[str] = []
         self.containers_before: set[str] = set()
         self._log = None
+        self._ready = False
 
     # -- environment -------------------------------------------------------------
     def env(self) -> dict[str, str]:
@@ -120,6 +122,18 @@ class Gateway:
 
     # -- lifecycle ---------------------------------------------------------------
     def start(self) -> Gateway:
+        if self.state is not None or self.proc is not None or self._log is not None:
+            raise GatewayError("gateway already owns resources")
+        try:
+            return self._start()
+        except BaseException as exc:
+            # A failed __enter__ never gets a matching __exit__.
+            report = self.stop()
+            if report["errors"]:
+                exc.add_note(f"Gateway cleanup errors: {report['errors']}")
+            raise
+
+    def _start(self) -> Gateway:
         for b in (self.cli, self.gw_bin):
             if not b.exists():
                 raise GatewayError(f"missing {b}; install OpenShell (scripts/install_openshell.sh)")
@@ -171,6 +185,7 @@ class Gateway:
             if time.monotonic() > deadline:
                 raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
             time.sleep(2)
+        self._ready = True
         for key, value in self.settings.items():
             self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
         return self
@@ -217,7 +232,7 @@ class Gateway:
         path = self.ocsf_jsonl_path()
         if not path.exists():
             return []
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        return [json.loads(line) for line in ocsf_records(path.read_text()) if line.strip()]
 
     def supervisor_containers(self, sandbox: str) -> list[str]:
         """The supervisor container of one sandbox this gateway created.
@@ -252,6 +267,8 @@ class Gateway:
             out = subprocess.run(
                 ["docker", "logs", cid], capture_output=True, text=True, timeout=60, check=False
             )
+            if out.returncode != 0:
+                raise GatewayError(f"docker logs failed for {cid} (exit {out.returncode})")
             for line in ocsf_records(out.stderr):
                 m = OCSF_JSON_LINE.fullmatch(line)
                 if not m:
@@ -264,36 +281,90 @@ class Gateway:
                     events.append(obj)
         return events
 
+    def _terminate(self) -> None:
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        os.killpg(self.proc.pid, signal.SIGTERM)
+        try:
+            self.proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+            self.proc.wait(timeout=15)
+
     def stop(self) -> dict[str, object]:
-        """Tear everything down. Never raises; returns what each step did."""
-        report: dict[str, object] = {"sandboxes_deleted": [], "settings_deleted": []}
-        if self.state is not None and self.proc is not None and self.proc.poll() is None:
-            for name in list(self.sandboxes):
-                out = self.run("sandbox", "delete", name, check=False, timeout=60)
-                if out.returncode == 0:
-                    report["sandboxes_deleted"].append(name)
-            for key in self.settings:
-                out = self.run("settings", "delete", "--global", "--key", key, "--yes",
-                               check=False, timeout=30)  # fmt: skip
-                if out.returncode == 0:
-                    report["settings_deleted"].append(key)
-            report["settings_after"] = self.run("settings", "get", "--global", check=False).stdout
-        if self.proc is not None and self.proc.poll() is None:
-            os.killpg(self.proc.pid, signal.SIGTERM)
+        """Try each cleanup step and report failures without copying command output."""
+        errors: list[str] = []
+        sandboxes: list[str] = []
+        settings: list[str] = []
+        report: dict[str, object] = {
+            "errors": errors,
+            "sandboxes_deleted": sandboxes,
+            "settings_deleted": settings,
+            "settings_after_returncode": None,
+        }
+
+        @contextmanager
+        def attempt(step: str):
             try:
-                self.proc.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(self.proc.pid, signal.SIGKILL)
-                self.proc.wait(timeout=15)
-        report["gateway_exit"] = None if self.proc is None else self.proc.returncode
-        if self._log is not None:
-            self._log.close()
-        if self.state is not None:
-            for kept in ("gateway.log", "gateway-ocsf.jsonl"):
-                if self.evidence is not None and (self.state / kept).exists():
-                    self._save(kept, (self.state / kept).read_text())
-            shutil.rmtree(self.state, ignore_errors=True)
-            report["state_removed"] = not self.state.exists()
+                yield
+            except Exception as exc:
+                errors.append(f"{step}: {type(exc).__name__}")
+
+        def delete_resources():
+            for name in self.sandboxes:
+                with attempt(f"sandbox delete {name}"):
+                    self.run("sandbox", "delete", name, timeout=60)
+                    sandboxes.append(name)
+            for key in self.settings:
+                with attempt(f"settings delete {key}"):
+                    self.run("settings", "delete", "--global", "--key", key, "--yes", timeout=30)
+                    settings.append(key)
+            with attempt("settings get"):
+                out = self.run("settings", "get", "--global", check=False)
+                report["settings_after_returncode"] = out.returncode
+                if out.returncode == 0:
+                    report["settings_after"] = out.stdout
+                else:
+                    errors.append(f"settings get: exit {out.returncode}")
+
+        def close_files():
+            try:
+                with attempt("close gateway log"):
+                    if self._log is not None:
+                        self._log.close()
+                        self._log = None
+                if self.state is not None and self.evidence is not None:
+                    for name in ("gateway.log", "gateway-ocsf.jsonl"):
+                        with attempt(f"save {name}"):
+                            path = self.state / name
+                            if path.exists():
+                                self._save(name, path.read_text())
+            finally:
+                if self.state is not None:
+                    report["state_removed"] = False
+                    with attempt("remove gateway state"):
+                        if self.state.exists():
+                            shutil.rmtree(self.state)
+                        if self.state.exists():
+                            raise OSError("gateway state still exists")
+                        report["state_removed"] = True
+                        self.state = None
+
+        try:
+            with attempt("poll gateway"):
+                if self._ready and self.proc is not None and self.proc.poll() is None:
+                    delete_resources()
+        finally:
+            self._ready = False
+            self.sandboxes.clear()
+            try:
+                with attempt("terminate gateway"):
+                    self._terminate()
+                report["gateway_exit"] = None if self.proc is None else self.proc.returncode
+                if report["gateway_exit"] is not None:
+                    self.proc = None
+            finally:
+                close_files()
         return report
 
     def leftover_containers(self) -> list[str]:

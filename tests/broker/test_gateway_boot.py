@@ -42,6 +42,19 @@ def setting_value(text: str, key: str) -> str | None:
     return None
 
 
+def assert_settings_removed(report):
+    assert report.get("settings_after_returncode") == 0, report
+    after = report.get("settings_after")
+    assert isinstance(after, str) and after.strip(), "settings get returned no output"
+    for line in after.splitlines():
+        for key in GATEWAY_SETTINGS:
+            if key in line:
+                value = setting_value(line, key)
+                assert value and value.lower() in {"unset", "<unset>", "(unset)"}, (
+                    f"{key} still present after teardown: {line}"
+                )
+
+
 def test_boot_reference_sandbox_and_teardown(image, tmp_path):
     evidence = tmp_path / "evidence"
     gw = Gateway(port=17691, name=f"su-gw-{os.getpid()}", evidence=evidence)
@@ -108,11 +121,8 @@ def test_boot_reference_sandbox_and_teardown(image, tmp_path):
 
     assert report["sandboxes_deleted"] == ["su-ref"], report
     assert sorted(report["settings_deleted"]) == sorted(GATEWAY_SETTINGS), report
-    after = str(report.get("settings_after", ""))
-    for key, want in GATEWAY_SETTINGS.items():
-        assert setting_value(after, key) != want or "unset" in after.lower(), (
-            f"{key} still {want} after teardown"
-        )
+    assert_settings_removed(report)
+    assert report["errors"] == [], report
     assert report["gateway_exit"] is not None, "gateway still running"
     assert report["state_removed"] is True
     assert gw.leftover_containers() == [], "a sandbox container outlived the teardown"
