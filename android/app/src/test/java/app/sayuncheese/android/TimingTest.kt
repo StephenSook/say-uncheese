@@ -27,3 +27,7 @@ private fun checkTiming(component: String, keys: String) {
 class VerdictStampTimingTest {
     @Test fun timings() = checkTiming("VerdictStamp", "D.press:2 easeSnap:2")
 }
+
+class StickerTimingTest {
+    @Test fun timings() = checkTiming("Sticker", "D.stickerOn:2 D.peelOff:2 ReducedDuration.peelOff:2 easeSnap:3 easeDive:3")
+}
