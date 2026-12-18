@@ -26,13 +26,19 @@ export function wallState(events: readonly WallEvent[]) {
   const versions = new Map<string, Tile>();
   const helpers = new Map<string, Map<string, Verdict>>();
   const none = new Set<string>();
-  let committed = false, last = 0;
+  let committed = false, finished = false, last = 0;
   for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (!Number.isSafeInteger(seq) || seq <= last) continue;
     last = seq;
     if (name === "takeback.committed") committed = true;
+    if (name === "receipt.ready") finished = true;
     const helper = data.helper;
     if (committed && typeof helper === "string" && helper) {
+      if (finished && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name))) {
+        helpers.clear();
+        none.clear();
+        finished = false;
+      }
       if (name === "card.none_unsent") none.add(helper);
       const fact = facts.get(name);
       if (fact) {
@@ -165,7 +171,7 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
   const history: WallEvent[] = [];
   const seen = new Set<number>();
   const announced = new Set<string>();
-  const empty = new Set<string>();
+  const empty = new Map<string, HTMLElement>();
   let destroyed = false;
 
   function apply(event: WallEvent) {
@@ -191,10 +197,15 @@ export function createCardWall(root: HTMLElement, { onRetry }: { onRetry(): void
         live.append(message);
       }
     }
+    for (const [helper, note] of empty) {
+      if (noneUnsent.includes(helper)) continue;
+      note.remove();
+      empty.delete(helper);
+    }
     for (const helper of noneUnsent) {
       if (empty.has(helper)) continue;
-      empty.add(helper);
       const note = document.createElement("li");
+      empty.set(helper, note);
       note.textContent = helper + " " + words.wall.none_unsent;
       list.append(note);
     }

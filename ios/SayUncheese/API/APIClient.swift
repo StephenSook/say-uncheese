@@ -42,10 +42,10 @@ struct APIClient: Sendable {
     func status() async throws -> Status { try await json(URLRequest(url: baseURL.appending(path: "status.json"))) }
     func numbers() async throws -> Numbers { try await json(URLRequest(url: baseURL.appending(path: "numbers.json"))) }
 
-    func events(_ workshop: Workshop, after: Int) async throws -> URLSession.AsyncBytes {
+    func events(_ workshop: Workshop, after: Int, wait: Int = 20) async throws -> URLSession.AsyncBytes {
         var call = request("events", workshop)
         call.url?.append(queryItems: [
-            URLQueryItem(name: "after", value: String(after)), URLQueryItem(name: "wait", value: "20")
+            URLQueryItem(name: "after", value: String(after)), URLQueryItem(name: "wait", value: String(wait))
         ])
         let (bytes, response) = try await session.bytes(for: call)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }

@@ -7,11 +7,13 @@ struct EventStream: Sendable {
     @MainActor
     func follow(after: Int, receive: (WorkshopEvent) -> Void) async throws {
         var last = after
+        var checkingBacklog = false
         var failures = 0
         let decoder = JSONDecoder()
         while !Task.isCancelled {
             do {
-                let bytes = try await api.events(workshop, after: last)
+                let bytes = try await api.events(workshop, after: last, wait: checkingBacklog ? 0 : 20)
+                let start = last
                 defer { bytes.task.cancel() }
                 for try await line in bytes.lines {
                     try Task.checkCancellation()
@@ -21,7 +23,17 @@ struct EventStream: Sendable {
                     receive(event)
                     last = event.seq
                     failures = 0
-                    if case .receipt = event.data { return }
+                    checkingBacklog = false
+                    if case .receipt(let result) = event.data {
+                        if ["complete", "already_taken_back"].contains(result.status) { return }
+                        // An earlier receipt may have a retry already in the log.
+                        checkingBacklog = true
+                        break
+                    }
+                }
+                if checkingBacklog {
+                    if last == start { return }
+                    continue
                 }
                 // A long poll can end normally without any new events.
                 failures = 0

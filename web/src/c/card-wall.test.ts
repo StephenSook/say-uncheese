@@ -28,6 +28,26 @@ function setup(reduce = false) {
   return { ...wall, root, motion, onRetry };
 }
 
+test("clear every helper on the next attempt live and on replay", () => {
+  const s = setup(true);
+  const log = [first, queue("c2", 2, other), back,
+    { ...back, name: "download.not_cut", data: { helper }, seq: 7 },
+    event("card.none_unsent", { helper }, 8),
+    event("receipt.ready", { status: "incomplete" }, 9),
+    event("policy.loaded", { helper: other }, 10),
+    event("download.cut", { helper: other }, 11),
+    event("receipt.ready", { status: "complete" }, 12)];
+  log.slice(0, 6).forEach(s.apply);
+  expect(s.root.querySelector("[data-stamp=not_cut]")).toBeTruthy();
+  log.slice(6).forEach(s.apply);
+  expect.soft(s.root.querySelector("[data-stamp=not_cut]")).toBeNull();
+  expect.soft(s.root.querySelector(".card-wall")?.textContent).not.toContain("Nothing unsent");
+  expect(s.root.querySelector("[data-card=c2] [data-stamp=cut]")).toBeTruthy();
+  expect.soft(wallState(log).tiles.map(t => t.stamps)).toEqual([[], ["cut"]]);
+  expect.soft(wallState(log).noneUnsent).toEqual([]);
+  s.destroy();
+});
+
 test("follow reported stages and match replacement and helper facts in sequence order", () => {
   for (const [i, state] of ["queued", "fetching", "made"].entries()) {
     expect(wallState(complete.slice(0, i + 1)).tiles[0]?.state).toBe(state);
@@ -65,7 +85,7 @@ test("show negative and unchecked results only for their helper", () => {
 
 test("announce each helper stamp once across tiles and replays, including reduced swaps", () => {
   const s = setup(true);
-  const events = [...complete, queue("c4", 14), event("card.none_unsent", { helper: "helper-3" }, 15)];
+  const events = [...complete.slice(0, -1), queue("c4", 14), event("card.none_unsent", { helper: "helper-3" }, 15)];
   events.forEach(s.apply);
   events.forEach(s.apply);
   expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(2);

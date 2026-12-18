@@ -10,6 +10,32 @@ final class ScreenTests: XCTestCase {
         return try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8))
     }
 
+    func testRetryClearsAllHelperFactsLiveAndOnReplay() throws {
+        var log = Array(try events().prefix(29))
+        try log.append(contentsOf: [
+            event(30, "download.not_cut", #"{"helper":"helper-1"}"#),
+            event(31, "card.none_unsent", #"{"helper":"helper-1"}"#),
+            event(32, "receipt.ready", #"{"status":"incomplete"}"#),
+            event(33, "policy.loaded", #"{"helper":"helper-2"}"#),
+            event(34, "download.cut", #"{"helper":"helper-2"}"#),
+            event(35, "receipt.ready", #"{"status":"complete"}"#)
+        ])
+        var live = WallState()
+        for item in log.prefix(32) { live.apply(item) }
+        XCTAssertEqual(live.stamps(for: live.tiles[1]), [.notCut])
+        live.apply(log[32])
+        XCTAssertNil(live.receiptStatus)
+        XCTAssertNil(live.facts["helper-1"])
+        for item in log.suffix(2) { live.apply(item) }
+        var replay = WallState()
+        for item in log { replay.apply(item) }
+        XCTAssertEqual(live, replay)
+        XCTAssertEqual(live.stamps(for: live.tiles[0]), [.sent])
+        XCTAssertEqual(live.stamps(for: live.tiles[1]), [])
+        XCTAssertEqual(live.stamps(for: live.tiles[2]), [.cut])
+        XCTAssertEqual(live.receiptStatus, "complete")
+    }
+
     func testWall() throws {
         var wall = WallState()
         let log = try events()

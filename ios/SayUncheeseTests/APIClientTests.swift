@@ -14,6 +14,12 @@ func events() throws -> [WorkshopEvent] {
     }
 }
 
+func testEvent(_ seq: Int, _ name: String, _ data: [String: String]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: [
+        "seq": seq, "name": name, "time": Date().ISO8601Format(), "data": data
+    ])
+}
+
 private final class Stub: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -38,8 +44,8 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                 body = try fixture("create.json")
             case "events":
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-                XCTAssertTrue(query?.contains(URLQueryItem(name: "wait", value: "20")) == true)
                 let after = try XCTUnwrap(query?.first { $0.name == "after" }?.value)
+                XCTAssertEqual(query?.first { $0.name == "wait" }?.value, after == "31" ? "0" : "20")
                 let lines = try fixture("events.ndjson").split(separator: 10)
                 switch after {
                 case "0":
@@ -51,6 +57,15 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                     // Include the boundary twice and an extra event beyond receipt.ready.
                     let extra = #"{"seq":40,"name":"future","data":{}}"#
                     body = Data(lines.dropFirst(9).joined(separator: [10])) + Data([10]) + Data(extra.utf8)
+                case "29", "31":
+                    let stream = try [
+                        testEvent(30, "download.not_cut", ["helper": "helper-1"]),
+                        testEvent(31, "receipt.ready", ["status": "incomplete"]),
+                        testEvent(32, "policy.loaded", ["helper": "helper-2"]),
+                        testEvent(33, "download.cut", ["helper": "helper-2"]),
+                        testEvent(34, "receipt.ready", ["status": "complete"])
+                    ]
+                    body = Data(stream.dropFirst(after == "29" ? 0 : 2).joined(separator: [10]))
                 case "14", "15", "33":
                     var stream = lines
                     for (index, field) in [(15, "recipient"), (33, "replaces")] {
@@ -157,6 +172,17 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
         }
+    }
+
+    @MainActor
+    func testReplayReadsBeyondTheFirstReceipt() async throws {
+        let api = client()
+        let workshop = try await api.create()
+        var wall = WallState()
+        for item in try events().prefix(29) { wall.apply(item) }
+        try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) { wall.apply($0) }
+        XCTAssertEqual(wall.facts, ["helper-2": [.policy, .cut]])
+        XCTAssertEqual(wall.receiptStatus, "complete")
     }
 
     @MainActor

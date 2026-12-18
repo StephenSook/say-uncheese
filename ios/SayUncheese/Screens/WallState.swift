@@ -60,8 +60,12 @@ struct WallState: Equatable {
             requests.removeAll()
             receiptStatus = nil
         case .fact(let fact, let source):
-            guard revision != nil, helpers.contains(source.helper),
-                  facts[source.helper]?.last != fact else { return }
+            guard revision != nil, helpers.contains(source.helper) else { return }
+            if receiptStatus != nil {
+                facts.removeAll()
+                receiptStatus = nil
+            }
+            guard facts[source.helper]?.last != fact else { return }
             if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
                 facts[source.helper]?[index] = fact
                 return
