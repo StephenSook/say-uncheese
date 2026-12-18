@@ -227,6 +227,24 @@ class Gateway:
             raise GatewayError("gateway not started")
         return self.state / "gateway-ocsf.jsonl"
 
+    def channel(self):
+        """An mTLS gRPC channel to this gateway, with the client identity its CLI uses.
+
+        generate-certs writes ca.crt, client/ and server/; the server certificate names
+        127.0.0.1, so no target-name override is needed.
+        """
+        import grpc
+
+        if self.state is None:
+            raise GatewayError("gateway not started")
+        tls = self.state / "home/.local/state/openshell/tls"
+        creds = grpc.ssl_channel_credentials(
+            root_certificates=(tls / "ca.crt").read_bytes(),
+            private_key=(tls / "client/tls.key").read_bytes(),
+            certificate_chain=(tls / "client/tls.crt").read_bytes(),
+        )
+        return grpc.secure_channel(f"127.0.0.1:{self.port}", creds)
+
     def gateway_ocsf_events(self) -> list[dict]:
         """Gateway-origin OCSF events (one JSON object per line in the JSONL file)."""
         path = self.ocsf_jsonl_path()
