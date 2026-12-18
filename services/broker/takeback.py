@@ -66,7 +66,13 @@ from services.guard.gen import sandbox_pb2 as sb
 from services.guard.ledger_adapter import Rule
 
 FACT_EVENTS = {
-    "cut": {"cut": "download.cut", "not_cut": "download.not_cut"},
+    # none_open: nothing was downloading when the picture was taken back, so there was
+    # nothing for OpenShell to cut. It counts only when its counters are saved as evidence.
+    "cut": {
+        "cut": "download.cut",
+        "none_open": "download.none_open",
+        "not_cut": "download.not_cut",
+    },
     "fetch": {
         "denied": "fetch.denied",
         "not_denied": "fetch.not_denied",
@@ -77,10 +83,23 @@ FACT_EVENTS = {
         "allowed": "regrant.allowed",
         "could_not_check": "regrant.could_not_check",
     },
-    "rebuild": {"rebuilt": "card.rebuilt", "not_rebuilt": "card.not_rebuilt"},
+    # none_unsent: every card that used the picture had already gone out, so nothing was
+    # left to rebuild. It counts only when the sent cards are saved as evidence.
+    "rebuild": {
+        "rebuilt": "card.rebuilt",
+        "none_unsent": "card.none_unsent",
+        "not_rebuilt": "card.not_rebuilt",
+    },
 }
 FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
-CONFIRMED = {"download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"}
+CONFIRMED = {
+    "download.cut",
+    "download.none_open",
+    "fetch.denied",
+    "regrant.refused",
+    "card.rebuilt",
+    "card.none_unsent",
+}
 FACT_KINDS = {"download", "fetch", "regrant", "card"}
 STARTS = ("takeback.committed", "takeback.resumed")
 DELETIONS = ("picture.purged", "sandbox.destroyed")
@@ -112,6 +131,7 @@ KNOWN_EVENTS = {
     "origin.closed_to_new_requests",
     "record.unreadable_lines",
     "policy.loaded",
+    "policy.copy_restored",
     "takeback.interrupted",
     "takeback.repeat",
     "receipt.ready",
@@ -124,6 +144,10 @@ WHOLE_POLICY = "(whole policy)"
 LOADED_LINE = re.compile(r"(?:\u2713\s+)?Policy version (\d+) loaded \(active version: (\d+)\)")
 EVIDENCE_LIMIT = 16 * 1024  # bytes of JSON per observation; larger evidence is summarised
 LOCK_TIMEOUT = 120.0
+
+
+class PolicyChanged(RuntimeError):
+    """Our saved copy of a helper's policy changed after it was fingerprinted."""
 
 
 class OrderError(RuntimeError):
@@ -178,6 +202,11 @@ class Quarantine(Protocol):
 
 
 class Facts(Protocol):
+    def before_push(self, helper: HelperBinding) -> None:
+        """Read what must be read after the origin closed to new requests and before the
+        policy push: the origin's counters for this helper, so the cut can be told apart
+        from a download that had already ended."""
+
     def cut(self, helper: HelperBinding) -> Observation: ...
     def denial(self, helper: HelperBinding) -> tuple[Observation, Observation]: ...
     def rebuild(self, helper: HelperBinding) -> Observation: ...
@@ -200,6 +229,21 @@ def _digest(*parts: bytes) -> str:
         h.update(len(part).to_bytes(8, "big"))
         h.update(part)
     return h.hexdigest()
+
+
+def _write_private(target: Path, data: bytes) -> None:
+    """Replace `target` atomically with `data`, readable only by this user."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def binding_print(helper: HelperBinding) -> str:
@@ -371,6 +415,7 @@ class _Bound:
     sandbox: str
     policy: Path
     print: str
+    data: bytes = field(default=b"", repr=False)  # the bytes `print` names
 
     @property
     def binding(self) -> HelperBinding:
@@ -480,18 +525,19 @@ class TakeBack:
         name = Path(source).name
         target = folder / (name if name not in ("", ".", "..") else "policy.yaml")
         if not target.is_file() or target.read_bytes() != data:
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(dir=folder)
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.chmod(temporary, 0o600)
-                os.replace(temporary, target)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            _write_private(target, data)
         return target, data
+
+    def _restore_copy(self, helper: _Bound) -> None:
+        """Put back the bytes the receipt names before anything can push the copy again.
+        A facts call between the push and quarantine sees the copy's path and could edit it."""
+        try:
+            same = helper.policy.read_bytes() == helper.data
+        except FileNotFoundError:
+            same = False
+        if not same:
+            _write_private(helper.policy, helper.data)
+            self._event("policy.copy_restored", helper=helper.helper_id)
 
     def _snapshot(self, helpers: list[HelperBinding]) -> tuple[_Bound, ...]:
         """Fix the helpers for this run, so a caller changing its list or a policy file
@@ -500,7 +546,7 @@ class TakeBack:
         for h in helpers:
             policy, data = self._keep_policy(h.replacement_policy)
             print_ = _digest(h.helper_id.encode(), h.sandbox.encode(), data)
-            bound.append(_Bound(h.helper_id, h.sandbox, policy, print_))
+            bound.append(_Bound(h.helper_id, h.sandbox, policy, print_, data))
         return tuple(bound)
 
     def _withdrawn(self) -> list[dict]:
@@ -716,6 +762,7 @@ class TakeBack:
                 self.settled_versions[helper.helper_id] = event["version"]
 
         floor = self.clean_versions.get(helper.helper_id, 0)
+        self._restore_copy(helper)  # settle may repush this copy
         got = self.quarantine.settle(helper.sandbox, helper.policy, rules, record, floor=floor)
         return got == "settled"
 
@@ -778,6 +825,12 @@ class TakeBack:
         if not rules:
             self._event("takeback.superseded")
             return "superseded", []
+        for b in binds:
+            self.facts.before_push(b.binding)
+        # The hook saw our saved copy. What is pushed must be what the receipt names.
+        for b in binds:
+            if binding_print(b.binding) != b.print:
+                raise PolicyChanged(f"{b.helper_id}: saved policy changed before the push")
         clean = [self._cut(b, rules) for b in binds]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()

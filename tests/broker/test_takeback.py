@@ -84,6 +84,9 @@ class FakeFacts:
         self.log = log
         self.cut_ok, self.fetch, self.regrant, self.rebuilt = cut, fetch, regrant, rebuilt
 
+    def before_push(self, helper):
+        self.log.append(("fact.before_push", helper.helper_id))
+
     def cut(self, helper):
         self.log.append(("fact.cut", helper.helper_id))
         if self.cut_ok:
@@ -1928,3 +1931,173 @@ def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkey
     assert report.status == "incomplete"
     assert ("origin.purge", ORIGIN) not in log
     assert any(e.get("reason") == "out of time" for e in report.events)
+
+
+def saved_evidence(tmp_path, event):
+    """The evidence the run wrote to disk for each event of this name."""
+    rows = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+    found = [json.loads(r) for r in rows]
+    return [r.get("evidence") for r in found if r["event"] == event]
+
+
+class IdleFacts(FakeFacts):
+    """Nothing was downloading when the picture was taken back."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def cut(self, helper):
+        self.log.append(("fact.cut", helper.helper_id))
+        return tb.Observation("none_open", self.evidence)
+
+
+def test_nothing_open_to_cut_counts_when_its_evidence_is_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    idle = {"before": {"requests": 1, "completed": 1}, "after": {"requests": 1, "completed": 1}}
+    run, _, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], idle))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "download.none_open" in names(report)
+    assert "download.cut" not in names(report)
+    assert tb.check_order(report.events, [h.helper_id for h in hs]) == []
+    assert saved_evidence(tmp_path, "download.none_open") == [idle]
+
+
+def test_nothing_open_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    final = report.events[-1]
+    assert "download.none_open (no evidence)" in final["facts"]
+    assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path, ledger):
+    hs = helpers(tmp_path, 2)
+    log = []
+    policies = FakePolicies([h.sandbox for h in hs])
+
+    class Ordered(FakeFacts):
+        def before_push(self, helper):
+            self.log.append(("fact.before_push", helper.helper_id, len(policies.pushes)))
+
+    run, _, _ = make(tmp_path, ledger, hs, facts=Ordered(log), policies=policies)
+    run.picture.log = log  # one shared log for the origin and the facts
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    closed = log.index(("origin.takeback", ORIGIN))
+    reads = [i for i, row in enumerate(log) if row[0] == "fact.before_push"]
+    assert [log[i][1] for i in reads] == [h.helper_id for h in hs]
+    assert all(i > closed for i in reads)
+    assert all(log[i][2] == 0 for i in reads)  # no helper had been pushed yet
+
+
+class AllSentFacts(FakeFacts):
+    """Every card had already gone out: nothing was left to rebuild."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def rebuild(self, helper):
+        self.log.append(("fact.rebuild", helper.helper_id))
+        return tb.Observation("none_unsent", self.evidence)
+
+
+def test_no_unsent_card_counts_when_the_sent_cards_are_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {"already_sent": [7]}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "card.none_unsent" in names(report)
+    assert "card.rebuilt" not in names(report)
+    assert saved_evidence(tmp_path, "card.none_unsent") == [{"already_sent": [7]}]
+
+
+def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "card.none_unsent (no evidence)" in report.events[-1]["facts"]
+    assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def recording_pushes(policies):
+    """Record the bytes each push sends, as the gateway would receive them."""
+    pushed = []
+    real = policies.push
+
+    def push(sandbox, policy_path, **kw):
+        pushed.append((sandbox, Path(policy_path).read_bytes()))
+        return real(sandbox, policy_path, **kw)
+
+    policies.push = push
+    return pushed
+
+
+@pytest.mark.parametrize("target", [0, 1])
+def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
+    tmp_path, ledger, target
+):
+    hs = helpers(tmp_path, 2)
+    other = tmp_path / "helper-1.yaml"
+    other.write_text("version: 1\n# helper-1\n")  # its own saved copy, not a shared one
+    hs[1] = rebind(hs[1], replacement_policy=other)
+    originals = [h.replacement_policy.read_bytes() for h in hs]
+    policies = FakePolicies([h.sandbox for h in hs])
+    pushed = recording_pushes(policies)
+    seen = []
+
+    class Meddling(FakeFacts):
+        def before_push(self, helper):
+            seen.append(helper)
+            if helper.helper_id == "helper-1":  # the last hook edits a saved copy
+                Path(seen[target].replacement_policy).write_text("version: 2\n")
+
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=Meddling([]))
+    with pytest.raises(tb.PolicyChanged, match=f"helper-{target}"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert pushed == []
+    assert ("origin.purge", ORIGIN) not in log
+    events = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
+    assert events[-1]["event"] == "takeback.interrupted"
+    assert not {"policy.loaded", "receipt.ready"} & {e["event"] for e in events}
+
+    run.facts = FakeFacts(log)  # the retry copies the caller's file again
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "takeback.resumed" in names(report)
+    assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
+
+
+def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    original = hs[0].replacement_policy.read_bytes()
+    run, log, policies = make(tmp_path, ledger, hs)
+    pushed = recording_pushes(policies)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def meddle(helper):
+        if helper.sandbox == "sb-0" and ("fact.rebuild", helper.helper_id) not in log:
+            Path(helper.replacement_policy).write_text("version: 9\n")  # our saved copy
+            policy = policies.policy[helper.sandbox]
+            policy.version += 1
+            policy.network_policies["picture"].CopyFrom(picture_rule())  # and a late grant
+        return rebuild(helper)
+
+    run.facts.rebuild = meddle
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "quarantine.repushed" in names(report)
+    restored = [e for e in report.events if e["event"] == "policy.copy_restored"]
+    assert [e["helper"] for e in restored] == ["helper-0"]
+    assert [sandbox for sandbox, _ in pushed] == ["sb-0", "sb-1", "sb-0"]
+    assert all(data == original for _, data in pushed)
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)
