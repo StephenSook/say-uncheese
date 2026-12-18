@@ -1,0 +1,282 @@
+"""Boot and tear down one OpenShell gateway for Say Uncheese.
+
+One gateway per run: Docker compute driver, mutual TLS, telemetry off, and three
+settings at gateway scope (so no sandbox can override them):
+
+- agent_policy_proposals_enabled = true   (helpers may ask for access)
+- proposal_approval_mode = manual         (a person decides every request)
+- ocsf_json_enabled = true                (full OCSF JSON events in the logs)
+
+Teardown deletes every sandbox this object created, deletes the three settings,
+stops the gateway and removes its state folder. `leftover_containers()` compares
+Docker's container list with the one taken before boot.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GATEWAY_SETTINGS = {
+    "agent_policy_proposals_enabled": "true",
+    "proposal_approval_mode": "manual",
+    "ocsf_json_enabled": "true",
+}
+
+
+class GatewayError(RuntimeError):
+    """A gateway step failed. The message names the step and the evidence file."""
+
+
+def default_prefix() -> Path:
+    env = os.environ.get("OPENSHELL_PREFIX")
+    if env:
+        return Path(env)
+    for p in (Path.home() / ".local/opt/openshell", Path.home() / ".local/opt/openshell-0.1.12"):
+        if (p / "bin/openshell").exists():
+            return p
+    return Path.home() / ".local/opt/openshell"
+
+
+def network_mode() -> str:
+    # On Linux a bridge-networked supervisor cannot reach a gateway bound to
+    # loopback (OpenShell: ControlSupervisorStartFailed). Docker Desktop on macOS
+    # reaches the host through its bridge.
+    return "host" if platform.system() == "Linux" else "bridge"
+
+
+@dataclass
+class Gateway:
+    port: int = 17691
+    name: str = "su-gw"
+    prefix: Path = field(default_factory=default_prefix)
+    evidence: Path | None = None
+    settings: dict[str, str] = field(default_factory=lambda: dict(GATEWAY_SETTINGS))
+    ready_timeout: float = 120.0
+
+    def __post_init__(self) -> None:
+        self.prefix = Path(self.prefix)
+        self.cli = self.prefix / "bin/openshell"
+        self.gw_bin = self.prefix / "bin/openshell-gateway"
+        self.state: Path | None = None
+        self.proc: subprocess.Popen | None = None
+        self.sandboxes: list[str] = []
+        self.containers_before: set[str] = set()
+        self._log = None
+
+    # -- environment -------------------------------------------------------------
+    def env(self) -> dict[str, str]:
+        if self.state is None:
+            raise GatewayError("gateway not started")
+        home = self.state / "home"
+        env = dict(os.environ)
+        env.update(
+            HOME=str(home),
+            OPENSHELL_TELEMETRY_ENABLED="false",
+            OPENSHELL_LOCAL_TLS_DIR=str(home / ".local/state/openshell/tls"),
+        )
+        env.pop("OPENSHELL_GATEWAY", None)
+        env.pop("OPENSHELL_GATEWAY_ENDPOINT", None)
+        return env
+
+    def run(self, *args: str, check: bool = True, timeout: float = 120.0, gw: bool = True):
+        cmd = [str(self.cli), *(["-g", self.name] if gw else []), *args]
+        out = subprocess.run(
+            cmd, env=self.env(), capture_output=True, text=True, timeout=timeout, check=False
+        )
+        if check and out.returncode != 0:
+            raise GatewayError(
+                f"openshell {' '.join(args[:3])} failed: {out.stderr.strip()[-400:]}"
+            )
+        return out
+
+    def _save(self, name: str, text: str) -> None:
+        if self.evidence is not None:
+            self.evidence.mkdir(parents=True, exist_ok=True)
+            (self.evidence / name).write_text(text)
+
+    # -- lifecycle ---------------------------------------------------------------
+    def start(self) -> Gateway:
+        for b in (self.cli, self.gw_bin):
+            if not b.exists():
+                raise GatewayError(f"missing {b}; install OpenShell (scripts/install_openshell.sh)")
+        self.containers_before = set(docker_container_ids())
+        # Short path: the Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
+        self.state = Path(tempfile.mkdtemp(prefix="su.", dir="/tmp"))
+        home = self.state / "home"
+        tls = home / ".local/state/openshell/tls"
+        tls.mkdir(parents=True)
+        gen = subprocess.run(
+            [str(self.gw_bin), "generate-certs", "--output-dir", str(tls),
+             "--server-san", "host.openshell.internal"],
+            env=self.env(), capture_output=True, text=True, timeout=60, check=False,
+        )  # fmt: skip
+        self._save("certs.txt", gen.stdout + gen.stderr)
+        if gen.returncode != 0:
+            raise GatewayError("generate-certs failed (certs.txt)")
+        toml = self.state / "gateway.toml"
+        # ocsf_log: gateway-origin OCSF events (approvals, rejections, who made each
+        # change) as JSONL. audit.capture_setting_values records the value each
+        # settings change set. Supervisor network events go to `docker logs`.
+        toml.write_text(
+            "[openshell]\nversion = 2\n\n"
+            '[openshell.gateway]\ncompute_driver = "docker"\n'
+            f'name = "{self.name}"\n\n'
+            "[openshell.gateway.ocsf_log]\n"
+            f'path = "{self.ocsf_jsonl_path()}"\n'
+            'rotation = "never"\n\n'
+            "[openshell.gateway.audit]\n"
+            "capture_setting_values = true\n\n"
+            "[openshell.drivers.docker]\n"
+            'socket_path = "/var/run/docker.sock"\n'
+            f'supervisor_network_mode = "{network_mode()}"\n'
+        )
+        self._log = open(self.state / "gateway.log", "w")  # noqa: SIM115 (closed in stop)
+        self.proc = subprocess.Popen(
+            [str(self.gw_bin), "--config", str(toml), "--port", str(self.port)],
+            env=self.env(), stdout=self._log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )  # fmt: skip
+        self.run("gateway", "add", f"https://127.0.0.1:{self.port}", "--local",
+                 "--name", self.name, gw=False)  # fmt: skip
+        deadline = time.monotonic() + self.ready_timeout
+        while True:
+            if self.proc.poll() is not None:
+                raise GatewayError(f"gateway exited early ({self.tail_log()})")
+            if self.run("status", check=False, timeout=20).returncode == 0:
+                break
+            if time.monotonic() > deadline:
+                raise GatewayError(f"gateway not ready after {self.ready_timeout:.0f} s")
+            time.sleep(2)
+        for key, value in self.settings.items():
+            self.run("settings", "set", "--global", "--key", key, "--value", value, "--yes")
+        return self
+
+    def tail_log(self, n: int = 20) -> str:
+        if self.state is None or not (self.state / "gateway.log").exists():
+            return ""
+        return "\n".join((self.state / "gateway.log").read_text().splitlines()[-n:])
+
+    def global_settings(self) -> str:
+        return self.run("settings", "get", "--global").stdout
+
+    def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
+        self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
+                 "--no-auto-providers", "--detach", timeout=timeout)  # fmt: skip
+        self.sandboxes.append(name)
+        deadline = time.monotonic() + timeout
+        while True:
+            got = self.run("sandbox", "get", name, check=False, timeout=30).stdout
+            if any(line.strip() == "Phase: Ready" for line in got.splitlines()):
+                self._save(f"sandbox-{name}.txt", got)
+                return
+            if time.monotonic() > deadline:
+                self._save(f"sandbox-{name}.txt", got)
+                raise GatewayError(f"sandbox {name} not Ready after {timeout:.0f} s")
+            time.sleep(2)
+
+    def upload(self, name: str, src: Path, dest: str) -> None:
+        self.run("sandbox", "upload", name, str(src), dest)
+
+    def exec(self, name: str, *cmd: str, timeout: float = 120.0):
+        return self.run("sandbox", "exec", name, "--", *cmd, check=False, timeout=timeout)
+
+    def logs(self, name: str, n: int = 2000) -> str:
+        return self.run("logs", "-n", str(n), name, check=False).stdout
+
+    def ocsf_jsonl_path(self) -> Path:
+        if self.state is None:
+            raise GatewayError("gateway not started")
+        return self.state / "gateway-ocsf.jsonl"
+
+    def gateway_ocsf_events(self) -> list[dict]:
+        """Gateway-origin OCSF events (one JSON object per line in the JSONL file)."""
+        path = self.ocsf_jsonl_path()
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    def supervisor_ocsf_events(self) -> list[dict]:
+        """Full OCSF JSON events from every container this gateway started.
+
+        Supervisors write `<time> OCSF-JSON {...}` lines to stderr when
+        ocsf_json_enabled is on; Docker keeps them in `docker logs`.
+        """
+        events: list[dict] = []
+        for cid in self.leftover_containers():
+            out = subprocess.run(
+                ["docker", "logs", cid], capture_output=True, text=True, timeout=60, check=False
+            )
+            for line in (out.stdout + out.stderr).splitlines():
+                marker = line.find("OCSF-JSON ")
+                if marker < 0:
+                    continue
+                try:
+                    obj = json.loads(line[marker + len("OCSF-JSON ") :])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    events.append(obj)
+        return events
+
+    def stop(self) -> dict[str, object]:
+        """Tear everything down. Never raises; returns what each step did."""
+        report: dict[str, object] = {"sandboxes_deleted": [], "settings_deleted": []}
+        if self.state is not None and self.proc is not None and self.proc.poll() is None:
+            for name in list(self.sandboxes):
+                out = self.run("sandbox", "delete", name, check=False, timeout=60)
+                if out.returncode == 0:
+                    report["sandboxes_deleted"].append(name)
+            for key in self.settings:
+                out = self.run("settings", "delete", "--global", "--key", key, "--yes",
+                               check=False, timeout=30)  # fmt: skip
+                if out.returncode == 0:
+                    report["settings_deleted"].append(key)
+            report["settings_after"] = self.run("settings", "get", "--global", check=False).stdout
+        if self.proc is not None and self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(timeout=15)
+        report["gateway_exit"] = None if self.proc is None else self.proc.returncode
+        if self._log is not None:
+            self._log.close()
+        if self.state is not None:
+            for kept in ("gateway.log", "gateway-ocsf.jsonl"):
+                if self.evidence is not None and (self.state / kept).exists():
+                    self._save(kept, (self.state / kept).read_text())
+            shutil.rmtree(self.state, ignore_errors=True)
+            report["state_removed"] = not self.state.exists()
+        return report
+
+    def leftover_containers(self) -> list[str]:
+        return sorted(set(docker_container_ids()) - self.containers_before)
+
+    def __enter__(self) -> Gateway:
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+
+def docker_container_ids() -> list[str]:
+    out = subprocess.run(
+        ["docker", "ps", "-aq", "--no-trunc"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if out.returncode != 0:
+        raise GatewayError(f"docker ps failed: {out.stderr.strip()[-200:]}")
+    return [line for line in out.stdout.split() if line]
