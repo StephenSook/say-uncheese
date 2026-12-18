@@ -1,103 +1,181 @@
 package app.sayuncheese.android.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.unit.dp
-import app.sayuncheese.android.design.Tokens
+import androidx.compose.ui.unit.*
+import app.sayuncheese.android.design.Tokens.Duration as D
 import app.sayuncheese.android.design.Tokens.Palette as P
+import app.sayuncheese.android.design.WebTiming
+import kotlinx.coroutines.delay
+import kotlin.math.floor
+
+internal fun isTap(ms: Long) = ms in 0L until WebTiming.tapLimit.toLong()
+
+internal fun ringProgress(ms: Int, still: Boolean): Float {
+    val progress = fraction(ms, D.holdConfirm)
+    return if (still) floor(progress * 4) / 4 else progress
+}
 
 @Composable
 fun HoldButton(onConfirm: () -> Unit) {
-    val reduced = reducedMotion()
+    val still = reducedMotion()
     val feedback = LocalHapticFeedback.current
     val confirm by rememberUpdatedState(onConfirm)
     val hold = remember(feedback) {
         Hold({ feedback.performHapticFeedback(HapticFeedbackType.LongPress) }) { confirm() }
     }
-    var dialog by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf<Long?>(null) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    val duration = Tokens.Duration.holdConfirm.toLong()
+    val button = remember { FocusRequester() }
+    val offer = remember { FocusRequester() }
+    var ownsFocus by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf<Any?>(null) }
+    var pending by remember { mutableStateOf<Any?>(null) }
+    var start by remember { mutableLongStateOf(0L) }
+    var elapsed by remember { mutableIntStateOf(0) }
+    fun dismiss(restore: Boolean = true) {
+        if (pending == null) return
+        pending = null
+        if (restore && ownsFocus) button.requestFocus()
+    }
+    fun reset() {
+        if (active != null) hold.cancel()
+        active = null
+        elapsed = 0
+    }
     fun ask(): Boolean {
+        if (active != null) return false
         hold.openDialog()
-        dialog = true
+        pending = Any()
         return true
     }
-
-    LaunchedEffect(started, reduced) {
-        val start = started
-        progress = 0f
-        if (start != null && !reduced) {
-            while (progress < 1f) {
-                withFrameMillis {
-                    progress = ((SystemClock.uptimeMillis() - start).toFloat() / duration).coerceIn(0f, 1f)
+    fun begin(input: Any) {
+        dismiss(false)
+        hold.start()
+        start = SystemClock.uptimeMillis()
+        active = input
+    }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(windowFocused) { if (!windowFocused) reset() }
+    LaunchedEffect(active, start) {
+        val owner = active ?: return@LaunchedEffect
+        val deadline = start + D.holdConfirm
+        delay((deadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        if (active == owner) {
+            elapsed = D.holdConfirm
+            hold.advance(D.holdConfirm.toLong())
+        }
+    }
+    LaunchedEffect(active, start, still) {
+        if (active == null) return@LaunchedEffect
+        while (elapsed < D.holdConfirm) {
+            if (still) delay((D.holdConfirm / 4).toLong()) else withFrameMillis { }
+            elapsed = maxOf(elapsed, (SystemClock.uptimeMillis() - start).toInt())
+        }
+    }
+    BackHandler(pending != null || active != null) { reset(); dismiss(); hold.cancel() }
+    Column(Modifier.onPreviewKeyEvent {
+        if (it.key != Key.Escape) false else {
+            reset()
+            dismiss()
+            hold.cancel()
+            true
+        }
+    }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.focusRequester(button).onFocusChanged {
+            if (focused && !it.isFocused) reset()
+            focused = it.isFocused
+        }.onKeyEvent { event ->
+            if (event.key !in listOf(Key.Spacebar, Key.Enter, Key.DirectionCenter)) false else {
+                if (event.type == KeyEventType.KeyDown && active == null && event.nativeKeyEvent.repeatCount == 0) {
+                    begin(event.key)
+                } else if (event.type == KeyEventType.KeyUp && active == event.key) {
+                    hold.advance(SystemClock.uptimeMillis() - start)
+                    reset()
+                }
+                true
+            }
+        }.focusable().semantics(mergeDescendants = true) {
+            role = Role.Button
+            contentDescription = Words.hold.label
+            onClick { ask() }
+        }.pointerInput(hold) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                if (active != null) return@awaitEachGesture
+                down.consume()
+                begin(down.id)
+                try {
+                    while (active == down.id) {
+                        val point = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (point.isConsumed || point.position.x !in 0f..size.width.toFloat() ||
+                            point.position.y !in 0f..size.height.toFloat()) break
+                        point.consume()
+                        if (!point.pressed) {
+                            val ms = point.uptimeMillis - down.uptimeMillis
+                            val tap = isTap(ms) && elapsed < D.holdConfirm
+                            hold.advance(ms)
+                            reset()
+                            if (tap) ask()
+                            break
+                        }
+                    }
+                } finally {
+                    if (active == down.id) reset()
                 }
             }
-        }
-    }
-
-    Row(
-        Modifier.sizeIn(minHeight = 56.dp, minWidth = 48.dp)
-            .background(P.inkChimney, corners)
-            .semantics(mergeDescendants = true) {
-                role = Role.Button
-                contentDescription = Words.hold.label
-                onClick { ask() }
-            }.onKeyEvent {
-                it.type == KeyEventType.KeyUp && it.key in listOf(Key.Enter, Key.Spacebar, Key.DirectionCenter) && ask()
-            }.focusable()
-            .pointerInput(hold) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    hold.start()
-                    started = down.uptimeMillis
-                    try {
-                        val ended = withTimeoutOrNull(duration) {
-                            val up = waitForUpOrCancellation()
-                            if (up != null) {
-                                up.consume()
-                                hold.advance(up.uptimeMillis - down.uptimeMillis)
-                            }
-                            true
-                        }
-                        if (ended == null) hold.advance(duration)
-                    } finally {
-                        hold.cancel()
-                        started = null
-                    }
+        }.drawBehind {
+            val radius = CornerRadius(16.dp.toPx())
+            drawRoundRect(P.redHolly, Offset(0f, 4.dp.toPx()), size, radius)
+            if (focused) drawRoundRect(P.goldTinsel, cornerRadius = radius, style = Stroke(6.dp.toPx()))
+        }.background(P.inkChimney, RoundedCornerShape(16.dp))) {
+            Text(Words.hold.label, Modifier.padding(25.dp, 17.dp), P.paperEggnog,
+                fontSize = 22.sp, fontFamily = Fonts.display)
+            Canvas(Modifier.matchParentSize().padding(4.dp)) {
+                val outline = Path().apply {
+                    addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(11.dp.toPx())))
                 }
-            }.padding(16.dp, 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Canvas(Modifier.size(30.dp)) {
-            val stroke = 4.dp.toPx()
-            drawCircle(P.paperEggnog, size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
-            val fraction = if (reduced) (if (started == null) 0f else 1f) else progress
-            drawArc(P.goldTinsel, -90f, 360f * fraction, false,
-                Offset(stroke / 2, stroke / 2), Size(size.width - stroke, size.height - stroke),
-                style = Stroke(stroke))
+                val measure = PathMeasure().apply { setPath(outline, true) }
+                val segment = Path()
+                measure.getSegment(0f, measure.length * ringProgress(elapsed, still), segment, true)
+                drawPath(segment, P.goldTinsel, style = Stroke(4.dp.toPx()))
+            }
         }
-        Label(Words.hold.label, P.paperEggnog)
-    }
-    if (dialog) {
-        Choice(Words.hold.question, Words.hold.confirm, Words.hold.cancel) {
-            dialog = false
-            if (it) hold.confirm() else hold.cancel()
+        val request = pending
+        if (request != null) {
+            Box(Modifier.focusRequester(offer).onFocusChanged { ownsFocus = it.isFocused }
+                .background(P.inkChimney, corners).clickable(role = Role.Button) {
+                    if (pending === request) {
+                        dismiss()
+                        hold.confirm()
+                    }
+                }.padding(16.dp, 12.dp)) { Label(Words.hold.confirm, P.paperEggnog) }
+            LaunchedEffect(request) {
+                offer.requestFocus()
+                delay(WebTiming.confirmWindow.toLong())
+                if (pending === request) {
+                    dismiss()
+                    hold.cancel()
+                }
+            }
         }
     }
 }

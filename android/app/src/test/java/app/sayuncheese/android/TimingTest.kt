@@ -43,3 +43,7 @@ class WallScreenTimingTest {
 class ReceiptScreenTimingTest {
     @Test fun timings() = checkTiming("ReceiptScreen", "D.counterRoll:3 D.counterStagger:2")
 }
+
+class HoldButtonTimingTest {
+    @Test fun timings() = checkTiming("HoldButton", "D.holdConfirm:7 WebTiming.tapLimit WebTiming.confirmWindow")
+}
