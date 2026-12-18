@@ -81,6 +81,8 @@ jobs:
           ruff format --check .
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
+      - name: Live checker proves red and green
+        run: python -I scripts/check_live.py --selftest
 
   caddy:
     name: caddy (public origin routes, real Caddy against a recording upstream)
@@ -89,8 +91,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Exercise the rendered Caddyfile (downloads the pinned release and checks its SHA-256)
         run: python3 -I deploy/tests/caddy_behaviour.py
+      - name: Install the pinned Caddy on PATH
+        run: |
+          python3 -I deploy/tests/caddy_behaviour.py --install-to "$RUNNER_TEMP/caddy-bin"
+          echo "$RUNNER_TEMP/caddy-bin" >> "$GITHUB_PATH"
+      - name: Adapted routes match the exact allowlist (fails, never skips, without Caddy)
+        env:
+          SAY_UNCHEESE_REQUIRE_CADDY: "1"
+        run: python -m pytest -q deploy/tests/test_caddyfile.py
 
   rust:
     name: rust (card worker fmt, clippy, tests on Linux)

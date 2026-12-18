@@ -2,8 +2,19 @@
 
 Caddy serves `GET` and `HEAD` at `https://pictures.$VM_HOST/p/*` and
 `https://backgrounds.$VM_HOST/b/*`. Send `X-Helper-Id` with each asset request.
-Both hosts also serve `GET /health`. Caddy returns 404 for every other route
+Both hosts also serve `GET /health` and `GET /version` (the full commit SHA of
+the running release, or `unknown`). Caddy returns 404 for every other route
 or method, including all admin requests.
+
+### Deploy and roll back
+
+From a clean checkout with a fresh `origin/main`, run
+`VM_HOST=<host> deploy/deploy.sh <sha>`. It sends that commit's archive over IAP,
+unpacks it as a read-only release under `/opt/say-uncheese/releases/<sha>`, points
+`/opt/say-uncheese/app` at it, provisions, and fails unless both origins serve the
+SHA. `deploy/rollback.sh` points `app` back at the previous release and checks the
+same. Then run `python3 -I scripts/check_live.py https://pictures.$VM_HOST --sha <sha>`
+to confirm the public route.
 
 ### Add an asset
 
