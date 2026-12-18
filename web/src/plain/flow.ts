@@ -26,7 +26,7 @@ export type State = {
   committed: boolean;
   ready: boolean;
   status?: string;
-  pending?: { request: string; helper: string }[];
+  pending?: { request: string; helper: string; expiresAt: number }[];
 };
 
 export const initial: State = { screen: "draw", after: 0, tiles: [], committed: false, ready: false };
@@ -57,7 +57,10 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     const pending = state.pending ?? [];
     if (typeof request === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(request) &&
         typeof helper === "string" && !pending.some(p => p.request === request)) {
-      next.pending = [...pending, { request, helper }];
+      // The event has no deadline. Mirror the workshop config from arrival.
+      const seconds = Number(import.meta.env.VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT);
+      const windowMs = (Number.isFinite(seconds) && seconds > 0 ? seconds : 120) * 1000;
+      next.pending = [...pending, { request, helper, expiresAt: Date.now() + windowMs }];
     }
     return next;
   }

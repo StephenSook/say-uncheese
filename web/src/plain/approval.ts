@@ -1,19 +1,21 @@
 import { ApiError, type Api } from "../api/client";
 import type { State } from "./flow";
 
-export function approvals(api: Api, dismiss: (request: string) => void, fail: (error: unknown) => void) {
+export function approvals(api: Api, dismiss: (request: string, expired?: boolean) => void,
+  fail: (error: unknown) => void) {
   const list = document.createElement("div");
-  const groups = new Map<string, HTMLElement>();
+  const groups = new Map<string, { group: HTMLElement; timer: number }>();
 
   function show(pending: State["pending"] = []) {
     let focus = groups.size === 0;
-    for (const [request, group] of groups) {
+    for (const [request, { group, timer }] of groups) {
       if (pending.some(p => p.request === request)) continue;
       if (group.contains(document.activeElement)) focus = true;
+      window.clearTimeout(timer);
       groups.delete(request);
       group.remove();
     }
-    for (const { request, helper } of pending) {
+    for (const { request, helper, expiresAt } of pending) {
       if (groups.has(request)) continue;
       const group = document.createElement("div");
       group.setAttribute("role", "group");
@@ -28,13 +30,21 @@ export function approvals(api: Api, dismiss: (request: string) => void, fail: (e
       group.onkeydown = event => {
         if (event.key === "Escape") decline.click();
       };
+      function expire() {
+        allow.disabled = decline.disabled = true;
+        dismiss(request, true);
+      }
       allow.onclick = async () => {
+        if (Date.now() >= expiresAt) return expire();
         allow.disabled = decline.disabled = true;
         try {
           await api.approve(request);
         } catch (error) {
           if (!groups.has(request)) return;
-          if (!(error instanceof ApiError && [404, 409].includes(error.status))) {
+          const status = error instanceof ApiError ? error.status : 0;
+          if (status === 401 || status === 403) return fail(error);
+          if (status === 404 || Date.now() >= expiresAt) return expire();
+          if (status !== 409) {
             allow.disabled = decline.disabled = false;
             fail(error);
             return;
@@ -43,7 +53,10 @@ export function approvals(api: Api, dismiss: (request: string) => void, fail: (e
         if (groups.has(request)) dismiss(request);
       };
       group.append(allow, decline);
-      groups.set(request, group);
+      const timer = window.setTimeout(() => {
+        if (!allow.disabled) expire();
+      }, expiresAt - Date.now());
+      groups.set(request, { group, timer });
       list.append(group);
     }
     if (focus) list.querySelector("button")?.focus();

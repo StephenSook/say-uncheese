@@ -10,6 +10,7 @@ afterEach(() => {
   root.remove();
   sessionStorage.clear();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -92,6 +93,70 @@ test("retry a network failure but close an expired request", async () => {
   expect(button("Allow")!.disabled).toBe(false);
   button("Allow")!.click();
   await vi.advanceTimersByTimeAsync(1);
+  expect(button("Allow")).toBeUndefined();
+  expect(root.querySelector('[role="alert"]')?.textContent).toBe("This request expired.");
+});
+
+test("disable Allow at the server's default window even after a reload", async () => {
+  const { ask, post } = start();
+  await ask(1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  stop();
+  stop = mount(root);
+  const allow = button("Allow")!;
+  await vi.advanceTimersByTimeAsync(59_998);
+  expect(allow.disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(allow.disabled).toBe(true);
+  allow.click();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test("drop only expired prompts from a saved workshop", async () => {
+  const { ask } = start();
+  await ask(1);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await ask(2);
+  stop();
+  vi.setSystemTime(Date.now() + 90_000);
+  stop = mount(root);
+  expect(root.textContent).not.toContain("helper-1");
+  expect(root.textContent).toContain("helper-2");
+  const saved = JSON.parse(sessionStorage.getItem("workshop")!);
+  expect(saved.state.pending.map((p: { request: string }) => p.request)).toEqual(["request_2"]);
+});
+
+test("check the configured deadline on click even if timers have not run", async () => {
+  vi.stubEnv("VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT", "5");
+  const { ask, post } = start();
+  await ask(1);
+  vi.setSystemTime(Date.now() + 5000);
+  button("Allow")!.click();
+  expect(post.mock.calls.length).toBe(0);
+});
+
+test("retire expiry timers when the workshop closes", async () => {
+  const { ask, post } = start();
+  await ask(1);
+  post.mockResolvedValueOnce(Response.json({ error: "session", fix: "Start again." }, { status: 403 }));
+  button("Allow")!.click();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(button("Start over")).toBeDefined();
+  expect(sessionStorage.getItem("workshop") === null).toBe(true);
+});
+
+test("let the server decide an approval sent just before expiry", async () => {
+  const { ask, post } = start();
+  await ask(1);
+  let finish!: () => void;
+  post.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve(Response.json({ approved: true }));
+  }));
+  button("Allow")!.click();
+  await vi.advanceTimersByTimeAsync(120_000);
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(root.textContent).not.toContain("expired");
   expect(button("Allow")).toBeUndefined();
 });
 

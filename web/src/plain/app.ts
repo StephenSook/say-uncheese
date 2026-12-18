@@ -15,6 +15,8 @@ function restore(): Saved | undefined {
     const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
     if (saved?.picturePending) return;
     if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) {
+      const state: State = saved.state;
+      state.pending = state.pending?.filter(p => p.expiresAt > Date.now());
       return saved;
     }
   } catch { /* Storage may be unavailable inside an iframe. */ }
@@ -44,6 +46,7 @@ export function mount(root: HTMLElement) {
     alert.textContent = error instanceof ApiError ? error.fix : "Try again.";
     if (error instanceof ApiError && [401, 403].includes(error.status)) {
       stream?.abort();
+      prompts.show([]);
       try { sessionStorage.removeItem("workshop"); } catch { /* No session storage. */ }
       const restart = document.createElement("button");
       restart.textContent = "Start over";
@@ -53,9 +56,9 @@ export function mount(root: HTMLElement) {
   }
 
   const cards = wall();
-  const prompts = approvals(api, request => {
+  const prompts = approvals(api, (request, expired) => {
     if (page.signal.aborted) return;
-    alert.textContent = "";
+    alert.textContent = expired ? "This request expired." : "";
     state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
     showCards();
   }, fail);
@@ -210,6 +213,7 @@ export function mount(root: HTMLElement) {
   return () => {
     page.abort();
     stream?.abort();
+    prompts.show([]);
     back.cancel();
   };
 }
