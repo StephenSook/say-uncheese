@@ -60,7 +60,7 @@ Start the picture server in its own terminal.
 ```
 
 Start the API in a second terminal. It listens on `127.0.0.1:8080`.
-Use the exact page origin without a trailing slash.
+Use the exact page origin without a trailing slash. To serve the same page from two hosts (the site and its mirror), list both, separated by a comma and no space: `https://say-uncheese-web.vercel.app,https://say-uncheese.netlify.app`. The API returns the matching listed origin in its CORS header. It refuses preflight requests from any other origin and leaves CORS headers off their ordinary responses, so a browser on another site cannot read them.
 
 ```sh
 .venv/bin/python -B -m services.api

@@ -158,25 +158,31 @@ class ApiApp:
         *,
         clock: Callable[[], float] = time.monotonic,
     ):
-        origin = urlsplit(page_origin)
-        if (
-            origin.scheme not in ("http", "https")
-            or not origin.hostname
-            or origin.username is not None
-            or any(c.isspace() for c in page_origin)
-            or page_origin != f"{origin.scheme}://{origin.netloc}"
-        ):
-            raise ValueError("Use a page origin with scheme, host and optional port.")
+        # One or more exact page origins, separated by commas (the site and its mirror).
+        origins = tuple(page_origin.split(","))
+        for one in origins:
+            origin = urlsplit(one)
+            if (
+                origin.scheme not in ("http", "https")
+                or not origin.hostname
+                or origin.username is not None
+                or any(c.isspace() for c in one)
+                or one != f"{origin.scheme}://{origin.netloc}"
+            ):
+                raise ValueError("Use page origins with scheme, host and optional port.")
+        if len(set(origins)) != len(origins):
+            raise ValueError("List each page origin once.")
         self.service = service
         self.sessions = sessions
-        self.page_origin = page_origin
+        self.page_origins = origins
         self.clock = clock
         self._create_lock = Lock()
         self._credits = _CREATE_BURST
         self._refilled = clock()
 
     def __call__(self, environ, start_response):
-        allowed = environ.get("HTTP_ORIGIN") == self.page_origin
+        origin = environ.get("HTTP_ORIGIN")
+        allowed = origin in self.page_origins
         try:
             result = self._dispatch(environ, allowed)
         except _BadRequest as exc:
@@ -193,7 +199,7 @@ class ApiApp:
             result = _error(500, "internal", "Try the request again.")
         headers = [*_HEADERS, ("Vary", "Origin"), *result.headers]
         if allowed:
-            headers.append(("Access-Control-Allow-Origin", self.page_origin))
+            headers.append(("Access-Control-Allow-Origin", origin))
         if result.status != 204:
             headers.append(("Content-Type", result.media))
             if isinstance(result.body, bytes):

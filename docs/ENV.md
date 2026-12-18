@@ -62,7 +62,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
-| `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origin, no trailing slash) | no | empty |
+| `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origins, comma-separated, no spaces, no trailing slash) | no | empty |
 | `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET_WITHHOLD` | Live tester | no | empty |

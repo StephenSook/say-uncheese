@@ -43,7 +43,7 @@ def test_live_factory_and_shutdown(monkeypatch, tmp_path):
         assert isinstance(room.env, LiveEnvironment)
         assert room.expected == ["helper-1", "helper-2"]
         assert room.env.gateway.guard_ledger == room.path
-        assert app.page_origin == "https://page.example.org"
+        assert app.page_origins == ("https://page.example.org",)
     finally:
         shutdown(app)
     assert app.service.numbers()["workshops_open"] == 0
