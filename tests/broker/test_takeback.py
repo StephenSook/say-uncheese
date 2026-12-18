@@ -2101,3 +2101,30 @@ def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, l
     assert all(data == original for _, data in pushed)
     (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
     assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)
+
+
+def test_current_facts_after_resume_and_repush():
+    def row(name, helper="a", **fields):
+        return dict(event=name, helper=helper, **fields)
+
+    kept = [row("fetch.denied", "b"), row("download.not_cut"), row("fetch.not_denied")]
+    events = [
+        {"event": "takeback.committed"},
+        row("policy.loaded", "c"),
+        row("download.cut", "c"),
+        {"event": "takeback.resumed"},
+        row("fetch.denied", "c"),
+        row("policy.loaded"),
+        row("policy.loaded", "b"),
+        row("download.cut"),
+        kept[0],
+        row("quarantine.repushed"),
+        row("download.not_cut", duplicate=True),
+        kept[1],
+        kept[2],
+        row("policy.loaded", "unknown"),
+        row("regrant.allowed", "unknown"),
+        row("regrant.refused", unsupported=True),
+    ]
+    assert tb.current_facts(events, ["a", "b", "c"]) == kept
+    assert tb.current_facts(events[4:], ["a", "b"]) == []

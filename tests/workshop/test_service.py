@@ -258,6 +258,8 @@ def test_broker_scope_and_incomplete_rebuild(service, env):
     env.events.extend(
         [
             {"event": "download.cut", "helper": HELPERS[0], "workshop": "other"},
+            {"event": "policy.loaded", "helper": HELPERS[1]},
+            {"event": "policy.loaded", "helper": HELPERS[2]},
             {"event": "download.cut", "helper": HELPERS[1], "unsupported": True},
             {"event": "download.cut", "helper": HELPERS[2]},
             {"event": "card.none_unsent", "helper": HELPERS[1]},
@@ -575,3 +577,28 @@ def test_invalid_status_is_private(service, env):
         service.take_back("one")
     assert "takeback" not in service.receipt("one")
     assert not any(b"receipt.ready" in line for line in service.events("one").stream(0, 0))
+
+
+def test_current_facts_on_page(service, env):
+    helper = HELPERS[1]
+    env.events.extend(
+        [
+            {"event": "takeback.resumed"},
+            {"event": "policy.loaded", "helper": helper},
+            {"event": "download.cut", "helper": helper},
+            {"event": "quarantine.repushed", "helper": helper},
+            {"event": "download.not_cut", "helper": helper},
+            {"event": "download.not_cut", "helper": helper},
+            {"event": "takeback.resumed", "asset": "other"},
+            {"event": "quarantine.repushed", "helper": helper, "revision": -1},
+        ]
+    )
+    env.status = "incomplete"
+    ready(service)
+    service.take_back("one")
+    events = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [
+        (e["name"], e["data"])
+        for e in events
+        if e["name"].startswith(("download.", "fetch.", "regrant.", "policy.", "takeback."))
+    ] == [("policy.loaded", {"helper": helper}), ("download.not_cut", {"helper": helper})]

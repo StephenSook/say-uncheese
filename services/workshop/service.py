@@ -18,6 +18,7 @@ from threading import Condition, Thread, Timer
 from services.api.events import EventLog
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
 from services.broker.helpers import ASSET, Decision
+from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
@@ -32,7 +33,6 @@ _RETRY_DELAY = 0.5
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
 _HELPER_EVENTS = {
-    "policy.loaded",
     "download.cut",
     "download.none_open",
     "download.not_cut",
@@ -235,6 +235,23 @@ class _Workshop:
             raise ValueError("Missing replacement outcomes.")
         return accounting, releases, events
 
+    def publish(self, outcome):
+        rows = [
+            row
+            for row in outcome.events
+            if row.get("revision") == outcome.revision
+            and row.get("asset") == self.digest
+            and row.get("workshop") == self.wid
+        ]
+        for row in current_progress(rows):
+            if row["event"] == "takeback.committed":
+                self.log.append("takeback.committed", {"revision": outcome.revision})
+            elif row.get("helper") in self.helpers:
+                self.log.append("policy.loaded", {"helper": row["helper"]})
+        for row in current_facts(rows, self.helpers):
+            if row["event"] in _HELPER_EVENTS:
+                self.log.append(row["event"], {"helper": row["helper"]})
+
     def take_back(self):
         with self.changed:
             self.require("ready", "failed")
@@ -253,19 +270,7 @@ class _Workshop:
                     dict(card=f"c{version}", state=ledger.card_state(version))
                     for version in versions
                 ]
-                for row in outcome.events:
-                    name = row.get("event")
-                    if (
-                        row.get("unsupported")
-                        or row.get("revision") != outcome.revision
-                        or row.get("asset") != self.digest
-                        or row.get("workshop") != self.wid
-                    ):
-                        continue
-                    if name == "takeback.committed":
-                        self.log.append(name, {"revision": outcome.revision})
-                    elif name in _HELPER_EVENTS and row.get("helper") in self.helpers:
-                        self.log.append(name, {"helper": row["helper"]})
+                self.publish(outcome)
                 self.released.update(releases)
                 for name, data in events:
                     self.log.append(name, data)
