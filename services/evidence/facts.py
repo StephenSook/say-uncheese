@@ -150,16 +150,14 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         default=float("inf"),
     )
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
-    deny = next(
-        (
-            r
-            for r in events
-            if _closure(r) and (not open_before or (_first(r) > _last(load) and _last(r) < end))
-        ),
-        None,
-    )
-    if deny:
+    closures = [r for r in events if _closure(r)]
+    if open_before:
+        closures = [r for r in closures if _first(r) > _last(load) and _last(r) < end]
+    deny = closures[0] if closures else None
+    if len(closures) == 1:
         evidence["deny"] = deny
+    elif closures:
+        evidence["closures"] = closures
     if (
         type(size) is not int
         or size <= 0
@@ -170,6 +168,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         )
     ):
         reason = "inconsistent size or counters"
+    elif open_before > 1:
+        reason = "ordering unproven for more than one open download"
     elif open_before == 0:
         for row in records:
             if row["event"] == "gap" and row["source"].partition(":")[0] == "sandbox-logs.txt":
@@ -180,7 +180,12 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
             reason = "idle counters changed"
         else:
             return Fact("none_open", evidence)
-    elif not deny or deny["event"] != "deny" or not _stale(deny) or "unjoined_reason" in deny:
+    elif (
+        len(closures) != 1
+        or deny["event"] != "deny"
+        or not _stale(deny)
+        or "unjoined_reason" in deny
+    ):
         reason = "no clear stale generation denial under this policy"
     elif before["closed_first"] != "none":
         reason = "origin already recorded an earlier closure"
@@ -188,7 +193,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         reason = "a download completed"
     elif server:
         reason = "the origin closed a download"
-    elif client != open_before:
+    elif client != 1:
         reason = "a download is still open"
     elif after["bytes_sent"] >= after["requests"] * size:
         reason = "the origin sent all bytes"

@@ -129,10 +129,10 @@ def test_cut_needs_short_client_close(tmp_path, after):
 
 
 @pytest.mark.parametrize(
-    ("client", "server", "completed", "status"),
-    [(2, 0, 0, "cut"), (1, 0, 0, "not_cut"), (1, 1, 0, "not_cut"), (0, 0, 2, "not_cut")],
+    ("client", "server", "completed"),
+    [(2, 0, 0), (1, 0, 0), (1, 1, 0), (0, 0, 2)],
 )
-def test_every_open_download_must_be_cut(tmp_path, client, server, completed, status):
+def test_multiple_open_downloads_lack_ordering(tmp_path, client, server, completed):
     after = TWO_OPEN | {
         "closed_first": "client" if client else "none",
         "closed_client": client,
@@ -142,9 +142,8 @@ def test_every_open_download_must_be_cut(tmp_path, client, server, completed, st
     }
     params = CUT | {"before": TWO_OPEN, "after": after}
     result = facts.cut(attempt(tmp_path, LOAD, STALE), **params)
-    assert result.status == status
-    if client == 1 and not server:
-        assert result.evidence["reason"] == "a download is still open"
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "ordering unproven for more than one open download"
     assert result.evidence["open_before"] == 2
     assert result.evidence["closed_client_delta"] == client
     assert result.evidence["closed_server_delta"] == server
@@ -174,7 +173,8 @@ def test_completion_with_short_client_close_is_not_a_cut(tmp_path):
     }
     params = CUT | {"before": TWO_OPEN, "after": after}
     result = facts.cut(attempt(tmp_path, LOAD, STALE), **params)
-    assert result.status == "not_cut" and result.evidence["reason"] == "a download completed"
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "ordering unproven for more than one open download"
 
 
 def test_none_open_rejects_changed_bytes(tmp_path):
@@ -754,3 +754,12 @@ def test_regrant_needs_same_helper(examples, field):
     row = grant(records).evidence[field]
     changed = [r | {"helper_id": "helper-b"} if r is row else r for r in records]
     assert grant(changed).status == "could_not_check"
+
+
+@pytest.mark.parametrize("offset,status", [(2, "cut"), (3, "not_cut")])
+def test_exactly_one_deduplicated_closure(tmp_path, offset, status):
+    records = attempt(tmp_path, LOAD, STALE, at(STALE, LOAD_MS + offset))
+    result = facts.cut(records, **CUT)
+    assert result.status == status
+    if status == "not_cut":
+        assert result.evidence["reason"]
