@@ -1,0 +1,38 @@
+.postmark-loader {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  align-content: end;
+  padding: clamp(1rem, 5vw, 4rem);
+  background: var(--c-paper-eggnog);
+  z-index: 10;
+}
+.postmark-loader span { margin: 0 auto .8rem 0; }
+.postmark-loader [hidden] { display: none; }
+.postmark-loader strong {
+  position: absolute;
+  top: 7%;
+  right: 6%;
+  display: grid;
+  place-items: center;
+  width: 1.9em;
+  aspect-ratio: 1;
+  border: 8px double var(--c-ink-chimney);
+  border-radius: 50% 49% 51% 48%;
+  font: clamp(3rem, 13vmin, 8rem)/1 "Protest Riot", sans-serif;
+  transform: rotate(9deg);
+  transition: opacity var(--t-counter-roll) var(--ease-snap);
+}
+.postmark-loader strong::before, .postmark-loader strong::after {
+  content: "";
+  position: absolute;
+  width: 46%;
+  height: 9%;
+  border-block: 3px solid var(--c-ink-chimney);
+  border-radius: 50%;
+}
+.postmark-loader strong::before { top: 10%; }
+.postmark-loader strong::after { bottom: 10%; }
+.postmark-loader .still { transition: none; }

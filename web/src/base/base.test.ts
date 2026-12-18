@@ -1,5 +1,4 @@
-// @vitest-environment node
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 const read = (path: string) => readFileSync(path, "utf8");
@@ -98,10 +97,28 @@ test("reduced motion also clears delays and smooth scrolling", () => {
   }
 });
 
-test("base.css uses only palette tokens for colour", () => {
-  const css = base().replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\("data:image\/svg\+xml,[^"]+"\)/g, "");
-  expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/i);
-  expect(css).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(/i);
-  const named = /:\s*(?:[^;]*\s)?(?:white|black|red|green|blue|yellow|orange|gray|grey|pink|purple)\b/i;
-  expect(css).not.toMatch(named);
+test("base and components use only palette colours", () => {
+  const { palette } = JSON.parse(read("../design/tokens.json"));
+  const allowed = new Set(Object.values<{ hex: string }>(palette).map(v => v.hex));
+  const files = readdirSync("src/c", { recursive: true, encoding: "utf8" })
+    .filter(path => /\.(css|ts|svg)$/.test(path)).map(path => "src/c/" + path);
+  expect(files.some(path => path.endsWith(".ts"))).toBe(true);
+  expect(files.some(path => path.endsWith(".css"))).toBe(true);
+  const style = document.createElement("span").style;
+  for (const path of ["src/base/base.css", ...files]) {
+    const code = read(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\("data:image\/svg\+xml,[^"]+"\)/g, "");
+    for (const hex of code.match(/#[\da-f]{3,8}\b/gi) ?? []) {
+      expect.soft(!path.endsWith(".css") && allowed.has(hex.toLowerCase()), path + " " + hex).toBe(true);
+    }
+    expect(code, path).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix)\(/i);
+    for (const [, name] of code.matchAll(/--c-([\w-]+)/g)) expect(palette, path).toHaveProperty(name!);
+    // Let the browser recognise named colours, including those in shorthand declarations.
+    const words = path.endsWith(".css") ? (code.match(/:[^;{}]+(?=[;}])/g) ?? []).join(" ") : (code.match(/["'][a-z]+["']/gi) ?? []).join(" ");
+    for (const word of new Set(words.match(/[a-z-]+/gi))) {
+      if (["canvas", "inherit", "initial", "unset", "none"].includes(word)) continue;
+      style.color = "";
+      style.color = word;
+      expect(style.color, path + " " + word).not.toMatch(/^(?:rgb|transparent|[a-z]+$)/i);
+    }
+  }
 });
