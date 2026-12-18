@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
-from threading import Event
+from threading import Event, current_thread
 
 import pytest
 
@@ -179,6 +179,7 @@ def test_expire_on_token_deadline(service, env):
     now[0] += 4
     call(app, "GET", base + "/receipt", 401, auth=auth)
     assert service.status()["workshops_open"] == 0
+    wait_for_eviction(service, base.split("/")[-1])
     assert env.calls.count(("teardown",)) == 1
     workshop(app)
     assert env.calls.count(("teardown",)) == 1
@@ -217,6 +218,7 @@ def test_expiry_does_not_block_other_workshops(tmp_path, env):
             cleanup = pool.submit(service.status)
             try:
                 assert began.wait(1)
+                assert cleanup.result(timeout=1)["workshops_open"] == 1
                 live = pool.submit(service.receipt, "two")
                 assert live.result(timeout=1)["state"] == "new"
             finally:
@@ -296,20 +298,49 @@ def test_expire_without_more_requests(service, env):
     assert env.calls.count(("teardown",)) == 1
 
 
-def test_teardown_failure_does_not_strand_other_rooms(tmp_path, env):
+def wait_for_eviction(service, wid):
+    with service._lock:
+        assert service._lock.wait_for(lambda: wid not in service._rooms, timeout=3)
+
+
+def test_teardown_failure_does_not_strand_other_rooms(tmp_path, env, caplog):
     other = replace(env, calls=[], stopped=Event())
     factory = {"one": env.factory, "two": other.factory}
 
+    allow, attempted = Event(), Event()
+    threads = []
+    teardown = env.teardown
+
     def broken():
-        raise OSError("teardown failed")
+        threads.append(current_thread())
+        attempted.set()
+        if not allow.is_set():
+            raise OSError("gateway detail")
+        return teardown()
 
     env.teardown = broken
     config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
-    service = Workshops(config, lambda wid, path: factory[wid](wid, path))
-    service.create("one", None)
-    service.create("two", None)
-    with pytest.raises(Busy):
-        service.close()
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None)
+        log = service.events("one")
+        remaining = 0
+        try:
+            assert service.status()["workshops_open"] == 1
+            assert attempted.wait(1)
+            assert service.numbers()["workshops_open"] == 1
+            assert service.receipt("two")["state"] == "new"
+            with pytest.raises(Busy):
+                service.create("three", None)
+            assert not list(log.stream(0, 0))
+        finally:
+            allow.set()
+        wait_for_eviction(service, "one")
+        assert len(threads) >= 2 and len(set(threads)) == 1
+        assert threads[0] is not current_thread()
+        assert "cleanup failed" in caplog.text and "gateway detail" not in caplog.text
+        service.create("one", None)
     assert other.stopped.is_set()
 
 
@@ -464,3 +495,40 @@ def test_factory_failure_releases_directory_and_reservation(service, env):
     service.factory = env.factory
     service.create("one", None)
     assert service.status()["workshops_open"] == 1
+
+
+def test_early_timer_rearms(service, env):
+    delays = iter([0.01, 0.02, 0])
+    service.create("one", None, remaining=lambda: next(delays, 0))
+    assert env.stopped.wait(1)
+
+
+def test_slow_worker_does_not_strand_cleanup(tmp_path, env, caplog):
+    began, finish = Event(), Event()
+    other = replace(env, calls=[], stopped=Event())
+
+    def boot():
+        began.set()
+        assert finish.wait(4)
+        return HELPERS
+
+    env.boot = boot
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence", workshops_max=2)
+    factory = {"one": env.factory, "two": other.factory}
+    with closing(Workshops(config, lambda wid, path: factory[wid](wid, path))) as service:
+        remaining = 10
+        service.create("one", None, remaining=lambda: remaining)
+        service.create("two", None, remaining=lambda: remaining)
+        service.put_picture("one", PNG)
+        service.grant("one")
+        assert began.wait(1)
+        remaining = 0
+        with ThreadPoolExecutor(1) as pool:
+            try:
+                assert pool.submit(service.numbers).result(timeout=1)["workshops_open"] == 0
+                assert other.stopped.wait(1)
+                assert "worker still running" in caplog.text
+                assert not env.stopped.is_set()
+            finally:
+                finish.set()
+        assert env.stopped.wait(2)

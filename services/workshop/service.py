@@ -1,5 +1,6 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import logging
 import re
 import secrets
 import shutil
@@ -12,7 +13,7 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkdtemp
-from threading import Condition, Lock, Thread, Timer
+from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
@@ -24,6 +25,10 @@ from services.renderer_py.render import CARDS, TEMPLATES
 
 from .config import Config
 from .environment import AccessRequest, CardRequest, Environment
+
+_LOG = logging.getLogger(__name__)
+_WORKER_TIMEOUT = 0.1
+_RETRY_DELAY = 0.5
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
 _HELPER_EVENTS = {
@@ -54,6 +59,7 @@ class _Workshop:
         self.state = "new"
         self.changed = Condition()
         self.expired = False
+        self.timer = None
         self.origin_id = ""
         self.digest = ""
         self.helpers = []
@@ -277,55 +283,91 @@ class Workshops:
         self.config = config
         self.factory = factory
         self.origin = PictureApp(config.origin_root)
-        self._lock = Lock()
+        self._lock = Condition()
         self._creating: set[str] = set()
         self._rooms: dict[str, _Workshop] = {}
         self._made = self._completed = 0
 
+        self._closed = False
+        self._requested = False
+        self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
+        self._cleaner.start()
+
+    def _wake(self):
+        self._requested = True
+        self._lock.notify_all()
+
+    def _deadline(self, room):
+        with self._lock:
+            if room.expired:
+                return
+            delay = room.remaining()
+            if delay <= 0 or self._closed:
+                room.expired = True
+                self._wake()
+                return
+            # The session clock can move independently of the timer.
+            room.timer = Timer(delay, self._deadline, args=(room,))
+            room.timer.daemon = True
+            room.timer.start()
+
+    def _expire(self):
+        with self._lock:
+            for room in self._rooms.values():
+                if room.expired or room.remaining() <= 0:
+                    room.expired = True
+                    self._wake()
+
     def _evict(self, room):
-        room.timer.cancel()
+        if room.timer:
+            room.timer.cancel()
         with room.changed:
             room.changed.notify_all()
-            room.changed.wait_for(lambda: room.state != "taking_back")
+            if room.state == "taking_back":
+                return
         if room.worker.ident is not None:
-            room.worker.join()
-        try:
-            room.env.teardown()
-        finally:
-            with self._lock:
-                self._made += room.made
-                self._completed += room.completed
-                del self._rooms[room.wid]
-
-    def _expire(self, *, shutdown=False):
-        # Claim cleanup once. Keep its capacity reserved until teardown finishes.
+            room.worker.join(timeout=_WORKER_TIMEOUT)
+            if room.worker.is_alive():
+                _LOG.warning("Workshop worker still running. Retrying cleanup.")
+                return
+        room.env.teardown()
         with self._lock:
-            rooms = [
-                room
-                for room in self._rooms.values()
-                if not room.expired and (shutdown or room.remaining() <= 0)
-            ]
+            self._made += room.made
+            self._completed += room.completed
+            del self._rooms[room.wid]
+            self._lock.notify_all()
+
+    def _cleanup(self):
+        # Expired rooms stay in the registry and reserve capacity until cleanup succeeds.
+        while True:
+            with self._lock:
+                if self._closed and not self._creating and not self._rooms:
+                    return
+                retry = any(room.expired for room in self._rooms.values())
+                self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
+                self._requested = False
+                rooms = [room for room in self._rooms.values() if room.expired]
             for room in rooms:
-                room.expired = True
-        failed = False
-        for room in rooms:
-            try:
-                self._evict(room)
-            except Exception:
-                # Finish the other cleanups without exposing gateway diagnostics.
-                failed = True
-        if failed:
-            raise Busy("Workshop teardown failed.")
+                try:
+                    self._evict(room)
+                except Exception as exc:
+                    _LOG.warning("Workshop cleanup failed (%s). Retrying.", type(exc).__name__)
 
     def close(self):
-        """Drain worker calls and tear down all workshops on process shutdown."""
-        self._expire(shutdown=True)
+        """Stop accepting visitors and give the cleanup thread time to drain."""
+        with self._lock:
+            self._closed = True
+            for room in self._rooms.values():
+                room.expired = True
+            self._wake()
+        self._cleaner.join(timeout=1)
 
     def create(self, workshop_id, sender_name, *, remaining=None):
         self._expire()
         with self._lock:
             if (
-                workshop_id in self._rooms
+                self._closed
+                or workshop_id in self._rooms
                 or workshop_id in self._creating
                 or len(self._rooms) + len(self._creating) >= self.config.workshops_max
             ):
@@ -348,15 +390,16 @@ class Workshops:
         except BaseException:
             with self._lock:
                 self._creating.remove(workshop_id)
+                self._wake()
             if path is not None:
                 shutil.rmtree(path.parent)
             raise
         with self._lock:
             self._creating.remove(workshop_id)
             self._rooms[workshop_id] = room
-            room.timer = Timer(remaining(), self._expire)
-            room.timer.daemon = True
-            room.timer.start()
+            self._deadline(room)
+            if self._closed:
+                raise Busy
 
     def _room(self, wid):
         self._expire()
