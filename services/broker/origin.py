@@ -29,6 +29,10 @@ class OriginError(RuntimeError):
     """The origin refused or could not be reached. The message names the action."""
 
 
+class OriginTimeout(OriginError, TimeoutError):
+    """The budget expired. A request already sent may still have taken effect."""
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # urllib then raises HTTPError with the redirect status
@@ -90,13 +94,15 @@ class OriginAdmin:
     def _call(self, method: str, asset_id: str, action: str, timeout: float | None) -> bytes:
         if not isinstance(asset_id, str) or not _ASSET.fullmatch(asset_id):
             raise ValueError("Use the origin's asset id (22 to 100 of A-Z, a-z, 0-9, _ and -).")
+        wait = self.timeout if timeout is None else min(timeout, self.timeout)
+        if wait <= 0:
+            raise OriginTimeout(f"{action}: no time left")
         request = urllib.request.Request(
             f"{self.base_url}/admin/{asset_id}/{action}",
             method=method,
             data=b"" if method == "POST" else None,
             headers={"Authorization": f"Bearer {self.token}"},
         )
-        wait = self.timeout if timeout is None else max(0.001, min(timeout, self.timeout))
         # Every failure becomes OriginError naming only the action and an error type or
         # status, never the token or any of the response's own text.
         try:
@@ -107,7 +113,10 @@ class OriginAdmin:
             raise OriginError(f"{action}: HTTP {error.code}") from None
         except http.client.HTTPException as error:
             raise OriginError(f"{action}: bad response ({type(error).__name__})") from None
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
+            cause = error.reason if isinstance(error, urllib.error.URLError) else error
+            if isinstance(cause, TimeoutError):
+                raise OriginTimeout(f"{action}: timed out") from None
             raise OriginError(f"{action}: unreachable ({type(error).__name__})") from None
         if len(body) > _LIMIT:
             raise OriginError(f"{action}: response too large")

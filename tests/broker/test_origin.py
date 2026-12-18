@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingMixIn
 from unittest.mock import patch
+from urllib.error import URLError
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 import pytest
@@ -228,6 +229,26 @@ def test_unreachable_origin_is_an_error():
         pytest.raises(OriginError, match="takeback: unreachable"),
     ):
         OriginAdmin("http://127.0.0.1:9", TOKEN, timeout=2).takeback(ASSET)
+
+
+@pytest.mark.parametrize("budget", [0, -1])
+def test_expired_budget_never_opens_a_connection(budget):
+    admin = OriginAdmin("http://127.0.0.1:8090", TOKEN)
+    with patch("services.broker.origin._OPENER.open") as send:
+        with pytest.raises(TimeoutError, match="^purge: no time left$") as caught:
+            admin.purge(ASSET, timeout=budget)
+        send.assert_not_called()
+    assert isinstance(caught.value, OriginError)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), URLError(TimeoutError())])
+def test_socket_timeout_follows_purge_timeout_path(error):
+    admin = OriginAdmin("http://127.0.0.1:8090", TOKEN)
+    with patch("services.broker.origin._OPENER.open", side_effect=error) as send:
+        with pytest.raises(TimeoutError, match="^purge: timed out$") as caught:
+            admin.purge(ASSET, timeout=0.0005)
+        assert send.call_args.kwargs["timeout"] == 0.0005
+    assert isinstance(caught.value, OriginError)
 
 
 def test_from_env(monkeypatch):
