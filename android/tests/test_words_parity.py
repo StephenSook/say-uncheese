@@ -6,12 +6,21 @@ from pathlib import Path
 
 import pytest
 
+from scripts.check_words_parity_android import literals
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def check(root):
     return subprocess.run(
-        [sys.executable, "-B", "-I", ROOT / "scripts/check_words_parity_android.py", "--root", root],
+        [
+            sys.executable,
+            "-B",
+            "-I",
+            ROOT / "scripts/check_words_parity_android.py",
+            "--root",
+            root,
+        ],
         text=True,
         capture_output=True,
     )
@@ -53,3 +62,12 @@ def test_words(tmp_path, change):
             }[change]
         )
     assert check(tmp_path).returncode == 1
+
+
+@pytest.mark.parametrize("name", ["Summary.kt", "WallState.kt"])
+def test_comma_before_a_quote_does_not_hide_copy(tmp_path, name):
+    source = tmp_path / name
+    source.write_text('when (state) {\n    "released", "sent" -> Words.stamp.sent\n}')
+    assert list(literals(source)) == []
+    source.write_text('listOf("Wrong", "")')
+    assert list(literals(source)) == [f"{name}:1: move copy to Words.kt"]

@@ -56,7 +56,8 @@ def literals(path):
         # The UI also compares wire states, reads PNG chunks and draws vector paths.
         if before.endswith(("==", "!=")) or after.startswith("->"):
             continue
-        if path.name in {"Summary.kt", "WallState.kt"} and after.startswith(', "'):
+        # Allow grouped when labels only if the list ends at a branch arrow.
+        if re.match(r"(?:,\s*" + STRING + r"\s*)+->", after):
             continue
         if value == "text/plain" and before.endswith("type ="):
             continue
