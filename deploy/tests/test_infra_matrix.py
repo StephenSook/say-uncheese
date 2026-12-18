@@ -2,7 +2,10 @@
 
 import hashlib
 import json
+import os
+import shutil
 import subprocess
+import sys
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -285,3 +288,122 @@ def test_worker_import_check():
     check = (ROOT / "deploy/check_worker.sh").read_text()
     assert '"$PREFIX"/venv/*' in check
     assert '"$PREFIX/venv/bin/python" -I -B -c "import grpc, yaml, PIL, numpy, cv2"' in check
+
+
+@pytest.fixture
+def wrapper(tmp_path):
+    script = tmp_path / "deploy/run_infra_matrix.sh"
+    script.parent.mkdir()
+    if (ROOT / "deploy/run_infra_matrix.sh").exists():
+        shutil.copyfile(ROOT / "deploy/run_infra_matrix.sh", script)
+    fake = tmp_path / "gcloud"
+    source = (ROOT / "deploy/tests/fake_infra_gcloud.py").read_text()
+    fake.write_text(f"#!{sys.executable} -B\n" + source)
+    fake.chmod(0o755)
+    prefix = tmp_path / "prefix"
+    (prefix / "app").mkdir(parents=True)
+    for binary in (prefix / "venv/bin/python", tmp_path / ".venv/bin/python"):
+        binary.parent.mkdir(parents=True)
+        binary.write_text(
+            """#!/usr/bin/env bash
+set -eu
+[[ "$1 $2 $3 $4" == "-B -m eval.infra_matrix --out" ]]
+if [ "$PWD" != "$FAKE_VM" ]; then
+  [[ "$PWD" == "$FAKE_VM/prefix/app" ]]
+  [[ "$OPENSHELL_PREFIX" == "$FAKE_VM/prefix/openshell" ]]
+fi
+echo "$*" > "$FAKE_VM/ran"
+mkdir -p "$5"
+cp "$FAKE_VM/report" "$5/summary.json"
+echo proof > "$5/extra"
+exit "$(cat "$FAKE_VM/code")"
+"""
+        )
+        binary.chmod(0o755)
+
+    def run(*args, fault="", code=0, **options):
+        assert script.exists(), "missing infra wrapper"
+        guarded = "--with-guard" in args
+        keys = BASE + (["bindings"] if guarded else []) + ["cleanup"]
+        rows = {key: {"status": "PASS", "evidence": {"ok": True}} for key in keys}
+        if code:
+            rows["policy"]["status"] = "FAIL"
+        report = {
+            "rows": rows,
+            "with_guard": guarded,
+            "counts": {"PASS": len(rows) - bool(code), "FAIL": int(bool(code))},
+        }
+        if fault == "short":
+            del rows["cleanup"]
+        if fault == "unguarded":
+            report["with_guard"] = False
+        if fault == "failed":
+            rows["policy"]["status"] = "FAIL"
+        (tmp_path / "report").write_text(json.dumps(report))
+        (tmp_path / "code").write_text(str(code))
+        return subprocess.run(
+            ["bash", script, *args],
+            cwd=tmp_path,
+            env={
+                "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+                "FAKE_VM": str(tmp_path),
+                "FAIL_TRANSFER": fault,
+                **options,
+            },
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+
+    return run
+
+
+@pytest.mark.parametrize(
+    "args", [(), ("--with-guard",), ("bad;name",), ("vm", "--bad"), ("vm", "--with-guard", "extra")]
+)
+def test_wrapper_usage(wrapper, tmp_path, args):
+    result = wrapper(*args)
+    assert result.returncode != 0 and "Usage" in result.stderr
+    assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("code", [0, 17])
+def test_wrapper_remote(wrapper, tmp_path, code):
+    result = wrapper("test-worker", "--with-guard", code=code)
+    assert result.returncode == code, result.stderr
+    calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+    assert [call[1] for call in calls] == ["ssh", "scp", "ssh"]
+    for call in calls:
+        assert call[2:7] == [
+            "--project",
+            "say-uncheese-2026",
+            "--zone",
+            "us-east1-b",
+            "--tunnel-through-iap",
+        ]
+    assert "/venv/bin/python -B -m eval.infra_matrix" in (tmp_path / "as-gateway").read_text()
+    assert (tmp_path / "ran").read_text().strip().endswith("--with-guard")
+    [summary] = (tmp_path / ".run/infra-matrix").glob("*/summary.json")
+    assert summary.read_bytes() == (tmp_path / "report").read_bytes()
+    assert (summary.parent / "extra").read_text() == "proof\n"
+    assert ("FAIL policy" if code else "PASS policy") in result.stdout
+    assert not list(tmp_path.glob("su-infra-*"))
+
+
+@pytest.mark.parametrize("fault", ["scp", "missing", "empty", "short", "unguarded", "failed"])
+def test_wrapper_bad_copy(wrapper, tmp_path, fault):
+    result = wrapper(
+        "test-worker", "--with-guard", fault=fault, PROJECT="alternate", ZONE="different"
+    )
+    assert result.returncode != 0
+    calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+    assert any(call[1] == "scp" for call in calls)
+    assert all("alternate" in call and "different" in call for call in calls)
+
+
+def test_wrapper_local(wrapper, tmp_path):
+    result = wrapper("local")
+    assert result.returncode == 0, result.stderr
+    assert "PASS pins" in result.stdout and "bindings" not in result.stdout
+    assert "--with-guard" not in (tmp_path / "ran").read_text()
+    assert not (tmp_path / "calls").exists()
