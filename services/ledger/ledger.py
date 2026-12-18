@@ -1,0 +1,396 @@
+"""One trusted workshop per SQLite file. Each worker owns its connection.
+
+send() provides at-most-once delivery. The release transaction clears the bytes.
+A crash between commit and return loses that delivery. A retry cannot send it twice.
+"""
+
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+from . import receipt, withdrawn_rules
+
+
+class Denied(Exception):
+    """Consent, revision or job state does not allow this action."""
+
+
+@dataclass(frozen=True, repr=False)
+class Fence:
+    version_id: int
+    revision: int
+
+
+@dataclass(frozen=True)
+class TakeBackResult:
+    revision: int
+    superseded: list[int]
+    replacements: list[int]
+
+
+@dataclass(frozen=True)
+class Job:
+    version: int
+    card: str
+    stage: str
+    replaces: int | None
+
+
+SCHEMA = Path(__file__).with_name("schema.sql").read_text()
+
+
+def _asset(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError("Expected a lowercase SHA-256 digest")
+    return value
+
+
+def _version_id(value):
+    if type(value) is not int:
+        raise ValueError("version_id must be a plain int")
+
+
+class Ledger:
+    def __init__(self, path):
+        if not path or str(path) == ":memory:":
+            raise ValueError("Expected a private workshop file")
+        try:
+            Path(path).touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            if Path(path).stat().st_mode & 0o077:
+                raise PermissionError("Expected an owner-only workshop file") from None
+        self.db = sqlite3.connect(path, isolation_level=None)
+        try:
+            if self.db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                raise RuntimeError("This ledger requires a file with WAL support")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("PRAGMA foreign_keys=ON")
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.db.close()
+
+    @contextmanager
+    def _write(self):
+        # Acquire the writer slot before reading any state used for a decision.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    @property
+    def revision(self):
+        return self.db.execute(
+            "SELECT COALESCE(MAX(revision),0) FROM events WHERE asset IS NOT NULL"
+        ).fetchone()[0]
+
+    def _consent(self, asset):
+        return self.db.execute(
+            "SELECT kind, revision FROM current_consent WHERE asset=?", (_asset(asset),)
+        ).fetchone()
+
+    def _change(self, asset, kind):
+        rev = self.revision + 1
+        self.db.execute("INSERT INTO events(revision,kind,asset) VALUES(?,?,?)", (rev, kind, asset))
+        return rev
+
+    def grant(self, asset_id):
+        """An old initial grant request cannot undo a withdrawal."""
+        with self._write():
+            prior = self._consent(asset_id)
+            if prior is None:
+                return self._change(asset_id, "grant")
+            if prior[0] == "withdraw":
+                raise Denied("Explicit restoration required")
+            return prior[1]
+
+    def restore(self, asset_id, withdrawal_revision):
+        with self._write():
+            if type(withdrawal_revision) is not int or self._consent(asset_id) != (
+                "withdraw",
+                withdrawal_revision,
+            ):
+                raise Denied("Expected the current withdrawal")
+            withdrawn_rules.remove(self.db, asset_id)
+            return self._change(asset_id, "grant")
+
+    def list_withdrawn(self):
+        return withdrawn_rules.list_withdrawn(self.db)
+
+    def _record(self, version, kind, rev):
+        self.db.execute(
+            "INSERT INTO events(version,kind,revision) VALUES(?,?,?)",
+            (version, kind, rev),
+        )
+
+    def manifest(self, version):
+        _version_id(version)
+        rows = self.db.execute(
+            """SELECT d.asset FROM versions v LEFT JOIN dependencies d ON d.version=v.id
+               WHERE v.id=? ORDER BY d.asset""",
+            (version,),
+        ).fetchall()
+        if not rows:
+            raise Denied("Unknown version")
+        return tuple(asset for (asset,) in rows if asset is not None)
+
+    def pending(self):
+        """Snapshot for a worker. Each operation rechecks the job at commit."""
+        return [
+            Job(*row)
+            for row in self.db.execute(
+                "SELECT version,card,stage,replaces FROM jobs ORDER BY version"
+            )
+        ]
+
+    def sent_versions(self, asset_id):
+        """List releases that a take-back cannot recall."""
+        if self._consent(asset_id) is None:
+            raise Denied("Unknown asset")
+        return [
+            row[0]
+            for row in self.db.execute(
+                """SELECT v.id FROM versions v JOIN dependencies d ON d.version=v.id
+                   WHERE d.asset=? AND v.state='sent' ORDER BY v.id""",
+                (asset_id,),
+            )
+        ]
+
+    def _enqueue(self, card, assets, rev, replaces=None):
+        version = self.db.execute(
+            """INSERT INTO versions(card,replaces,withdrawal_revision,state)
+               VALUES(?,?,?,'render')""",
+            (card, replaces, rev if replaces is not None else None),
+        ).lastrowid
+        for asset in assets:
+            grant = self._consent(asset)
+            if not grant or grant[0] != "grant":
+                raise Denied("Missing active grant")
+            self.db.execute("INSERT INTO dependencies VALUES(?,?,?)", (version, asset, grant[1]))
+        self._record(version, "queue", rev)
+        return version
+
+    def queue(self, card, assets, expected_revision):
+        """Register all inputs before giving a render job to a worker."""
+        if type(card) is not str or not card.strip() or "\x00" in card:
+            raise ValueError("card must be a nonempty string without nulls")
+        inputs = sorted({_asset(a) for a in assets})
+        with self._write():
+            self._expect(expected_revision)
+            return self._enqueue(card, inputs, expected_revision)
+
+    def take_back(
+        self, asset_id, rules=withdrawn_rules.UNSET, *, rule=withdrawn_rules.UNSET
+    ) -> TakeBackResult:
+        """Pair pending versions with their replacements in the same write."""
+        rules = withdrawn_rules.validate(rules, rule)
+        with self._write():
+            prior = self._consent(asset_id)
+            if prior is None:
+                raise Denied("Unknown asset")
+            if prior[0] == "withdraw":
+                withdrawn_rules.add(self.db, asset_id, prior[1], rules)
+                return TakeBackResult(prior[1], [], [])
+            controls = self.db.execute(
+                """SELECT v.id,v.digest FROM versions v
+                   WHERE v.card IN (
+                       SELECT used.card FROM versions used
+                       JOIN dependencies d ON d.version=used.id WHERE d.asset=?
+                   ) AND NOT EXISTS (SELECT 1 FROM dependencies WHERE version=v.id)""",
+                (asset_id,),
+            ).fetchall()
+            rev = self._change(asset_id, "withdraw")
+            self.db.executemany(
+                """INSERT INTO withdrawal_snapshots(withdrawal_revision,version_id,digest)
+                   VALUES(?,?,?)""",
+                ((rev, version, digest) for version, digest in controls),
+            )
+            withdrawn_rules.add(self.db, asset_id, rev, rules)
+            affected = self.db.execute(
+                """SELECT v.id, v.card FROM versions v
+                   JOIN dependencies d ON d.version=v.id
+                   WHERE d.asset=? AND v.state IN ('render','collect','deliver')
+                   ORDER BY v.id""",
+                (asset_id,),
+            ).fetchall()
+            replacements = []
+            for old, card in affected:
+                self.db.execute(
+                    "UPDATE versions SET state='superseded',candidate=NULL WHERE id=?",
+                    (old,),
+                )
+                self._record(old, "supersede", rev)
+                remaining = [a for a in self.manifest(old) if a != asset_id]
+                new = self._enqueue(card, remaining, rev, replaces=old)
+                replacements.append(new)
+            return TakeBackResult(rev, [old for old, _ in affected], replacements)
+
+    def _expect(self, rev):
+        if type(rev) is not int or rev != self.revision:
+            raise Denied("Stale revision")
+
+    def _check(self, version, stage):
+        # Fail closed if a grant is absent, withdrawn or replaced.
+        row = self.db.execute(
+            """SELECT candidate,digest FROM versions WHERE id=? AND state=?
+               AND NOT EXISTS (
+                   SELECT 1 FROM dependencies d
+                   LEFT JOIN current_consent c ON c.asset=d.asset
+                   WHERE d.version=versions.id AND
+                     (c.kind IS NOT 'grant' OR c.revision != d.grant_revision)
+               )""",
+            (version, stage),
+        ).fetchone()
+        if row is None:
+            raise Denied("Inactive job or invalid grant")
+        return row
+
+    def render(self, version, renderer):
+        """Run trusted rendering outside the lock. Discard late completions."""
+        _version_id(version)
+        self._check(version, "render")
+        inputs = self.manifest(version)
+        try:
+            data = renderer(inputs)
+            if not isinstance(data, bytes) or not data:
+                raise ValueError("Expected nonempty card bytes")
+        except Exception:
+            # A late failure must not override a competing worker's success.
+            with self._write():
+                self.db.execute(
+                    """INSERT INTO failed_builds(version_id)
+                       SELECT id FROM versions
+                       WHERE id=? AND replaces IS NOT NULL AND state='render'
+                       ON CONFLICT DO NOTHING""",
+                    (version,),
+                )
+            raise
+        digest = sha256(data).hexdigest()
+        with self._write():
+            self._check(version, "render")
+            self.db.execute("DELETE FROM failed_builds WHERE version_id=?", (version,))
+            self.db.execute(
+                "UPDATE versions SET state='collect',candidate=?,digest=? WHERE id=?",
+                (data, digest, version),
+            )
+            self._record(version, "render", self.revision)
+
+    @staticmethod
+    def _verified(row):
+        data, digest = row
+        if not data or sha256(data).hexdigest() != digest:
+            raise Denied("Card digest mismatch")
+        return data
+
+    def collect(self, version):
+        _version_id(version)
+        with self._write():
+            self._verified(self._check(version, "collect"))
+            self.db.execute("UPDATE versions SET state='deliver' WHERE id=?", (version,))
+            self._record(version, "collect", self.revision)
+
+    def authorize(self, version_id, expected_revision) -> Fence:
+        """Reserve delivery at this revision. A retry returns the same fence."""
+        _version_id(version_id)
+        with self._write():
+            self._expect(expected_revision)
+            self._check(version_id, "deliver")
+            fence = Fence(version_id, expected_revision)
+            if not self._authorized(fence):
+                self._record(version_id, "authorize", expected_revision)
+            return fence
+
+    def _authorized(self, fence):
+        return (
+            self.db.execute(
+                """SELECT 1 FROM events
+                   WHERE version=? AND revision=? AND kind='authorize'""",
+                (fence.version_id, fence.revision),
+            ).fetchone()
+            is not None
+        )
+
+    def send(self, version_id, fence: Fence) -> bytes:
+        """Commit local release once. Return bytes only after the commit."""
+        _version_id(version_id)
+        _version_id(fence.version_id)
+        if fence.version_id != version_id:
+            raise Denied("Fence belongs to another version")
+        with self._write():
+            self._expect(fence.revision)
+            if not self._authorized(fence):
+                raise Denied("No authorization for this version and revision")
+            data = self._verified(self._check(version_id, "deliver"))
+            self.db.execute(
+                "UPDATE versions SET state='sent',candidate=NULL WHERE id=?",
+                (version_id,),
+            )
+            self._record(version_id, "send", fence.revision)
+        return data
+
+    def card_state(self, version_id):
+        """Follow replacements for a retired id. Only a direct release is already sent."""
+        if type(version_id) is not int or not 0 < version_id < 2**63:
+            return "unknown"
+        row = self.db.execute(
+            """WITH RECURSIVE chain(id) AS (
+                   SELECT id FROM versions WHERE id=?
+                   UNION ALL
+                   SELECT v.id FROM versions v JOIN chain ON v.replaces=chain.id
+               )
+               SELECT v.id, v.state, v.replaces,
+                      EXISTS(SELECT 1 FROM dependencies WHERE version=v.id)
+               FROM chain JOIN versions v ON v.id=chain.id
+               WHERE v.state != 'superseded'""",
+            (version_id,),
+        ).fetchone()
+        if row is None:
+            return "unknown"
+        current, stage, replaces, has_picture = row
+        if current == version_id and stage == "sent":
+            return "already_sent"
+        if replaces is not None:
+            return "not_rebuilt_yet" if stage == "render" else "rebuilt"
+        return "has_picture" if has_picture else "untouched"
+
+    def record_release_check(self, version_id, passed: bool):
+        """Save the caller's verdict once. A matching retry is harmless."""
+        _version_id(version_id)
+        if type(passed) is not bool:
+            raise ValueError("Expected a boolean release check")
+        with self._write():
+            updated = self.db.execute(
+                """UPDATE versions SET release_check=? WHERE id=? AND state='sent'
+                   AND (release_check IS NULL OR release_check=?)""",
+                (passed, version_id, passed),
+            )
+            if not updated.rowcount:
+                raise Denied("Expected a sent version without a conflicting check")
+
+    def accounting(self, asset_id, withdrawal_revision) -> dict:
+        """Read one receipt. F aliases failed, excluding pending work.
+
+        S counts prior sends that cannot be recalled. Only replacements enter N.
+        K counts checked successes, so K + failed + pending must equal N.
+        """
+        rev = withdrawal_revision
+        if type(rev) is not int:
+            raise Denied("Unknown withdrawal")
+        with self.db:
+            self.db.execute("BEGIN")
+            event = self.db.execute(
+                "SELECT seq FROM events WHERE asset=? AND revision=? AND kind='withdraw'",
+                (_asset(asset_id), rev),
+            ).fetchone()
+            if event is None:
+                raise Denied("Unknown withdrawal")
+            return receipt.read(self.db, asset_id, rev, event[0])
