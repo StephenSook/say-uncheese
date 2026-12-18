@@ -176,6 +176,7 @@ private struct CardTile: View {
                 }
             }
             .accessibilityHidden(true)
+            .overlay { Sticker(state: tile.sticker).id(tile.sticker) }
             Text(tile.queue.template).bold()
             Text(tile.queue.helper)
             switch tile.state {

@@ -5,6 +5,7 @@ struct WallState: Equatable {
         var id: String { queue.card }
         var version: String
         var state = State.queued
+        var sticker = StickerState.none
     }
 
     private(set) var lastSeq = 0
@@ -33,16 +34,23 @@ struct WallState: Equatable {
         case .fetching(let item), .made(let item):
             guard let i = tiles.firstIndex(where: { $0.id == item.card && $0.queue.helper == item.helper }),
                   [.queued, .fetching].contains(tiles[i].state) else { return }
-            if case .made = event.data { tiles[i].state = .made }
-            else { tiles[i].state = .fetching }
+            if case .made = event.data {
+                tiles[i].state = .made
+                if revision == nil && tiles[i].queue.picture { tiles[i].sticker = .placed }
+            } else { tiles[i].state = .fetching }
         case .released(let release):
             guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card })
             else { return }
             tiles[i].version = release.card
             tiles[i].state = .sent
+            let keep = tiles[i].id == release.card && tiles[i].sticker != .none
+            tiles[i].sticker = keep ? .kept : .none
         case .committed(let commit):
             guard revision != commit.revision else { return }
             revision = commit.revision
+            for i in tiles.indices where tiles[i].sticker == .placed {
+                tiles[i].sticker = .peeled
+            }
             facts.removeAll()
             requests.removeAll()
             receiptStatus = nil
