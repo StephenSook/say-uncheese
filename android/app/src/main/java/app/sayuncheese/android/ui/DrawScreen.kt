@@ -187,11 +187,11 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
         else {
             if (error != null) Label(error, P.textBerry)
             if (drawing.strokes > 0) {
-                Action(if (error == null) "Make cards" else Words.common.retry, P.goldTinsel) {
+                Action(if (error == null) Words.app.make else Words.common.retry, P.goldTinsel) {
                     submit(drawing.png())
                 }
             }
-            Action("Use a doodle", P.blueFrost, drawing::doodle)
+            Action(Words.app.doodle, P.blueFrost, drawing::doodle)
             Action(Words.draw.clear, onClick = drawing::clear)
         }
     }

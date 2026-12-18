@@ -162,5 +162,5 @@ private fun Preview(id: String, load: suspend (String) -> ByteArray) {
         }
     }
     image?.let { OpenCard(it, id) }
-    if (failed) Label(Words.wall.unavailable, P.textBerry)
+    if (failed) Label(Words.app.unavailable, P.textBerry)
 }

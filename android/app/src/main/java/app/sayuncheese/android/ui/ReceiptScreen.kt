@@ -101,12 +101,12 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
         if (busy) Label(Words.loader.loading)
         else {
             summary.share?.let { text ->
-                Action("Share") {
+                Action(Words.app.share) {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
                     }
-                    context.startActivity(Intent.createChooser(send, "Share"))
+                    context.startActivity(Intent.createChooser(send, Words.app.share))
                 }
             }
             Action(Words.wall.cards, P.blueFrost, back)

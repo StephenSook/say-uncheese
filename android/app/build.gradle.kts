@@ -67,3 +67,23 @@ dependencies {
     testImplementation(libs.compose.ui.test.junit4)
     testImplementation(libs.espresso.core)
 }
+
+// Run inside the existing Android CI job. Local Android-only worktrees can lack the web lane.
+val repository = rootProject.projectDir.parentFile
+val checkWordsParity = tasks.register<Exec>("checkWordsParity") {
+    workingDir(repository)
+    commandLine("python3", "-B", "-I", "scripts/check_words_parity.py")
+}
+val checkWebTiming = tasks.register<Exec>("checkWebTiming") {
+    workingDir(repository)
+    commandLine("python3", "-B", "-I", "android/gen_web_timing.py", "--check")
+}
+val integrated = repository.resolve("web/src/c").isDirectory || System.getenv("CI") == "true"
+val snapshots = !System.getenv("UNCHEESE_SNAPSHOT_DIR").isNullOrBlank()
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    if (integrated) dependsOn(checkWordsParity, checkWebTiming)
+    if (snapshots) {
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf("Export design snapshots") { true }
+    }
+}

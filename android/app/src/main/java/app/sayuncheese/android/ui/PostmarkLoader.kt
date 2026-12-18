@@ -113,5 +113,5 @@ internal fun PostmarkPanel(percent: Int, stalled: Boolean, retry: () -> Unit, sk
 
 @Composable
 private fun BoxScope.HeadingAtCenter() {
-    Box(Modifier.align(Alignment.Center)) { Heading("Say Uncheese") }
+    Box(Modifier.align(Alignment.Center)) { Heading(Words.app.title) }
 }

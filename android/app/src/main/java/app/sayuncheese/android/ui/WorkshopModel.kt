@@ -30,7 +30,7 @@ class WorkshopModel : ViewModel() {
         } catch (e: ApiError) {
             error = e.fix
         } catch (_: Exception) {
-            error = "Could not reach the workshop. Try again."
+            error = Words.app.offline
         }
     }
 
@@ -67,7 +67,7 @@ class WorkshopModel : ViewModel() {
         if (wall?.requests?.containsKey(request) != true) return@action
         // There is no denial endpoint. Declining leaves the draft unapproved.
         if (allow && !api.approve(checkNotNull(session), request).approved) {
-            error = "The workshop did not approve this request."
+            error = Words.app.denied
             return@action
         }
         wall = wall?.let { it.copy(requests = it.requests - request) }

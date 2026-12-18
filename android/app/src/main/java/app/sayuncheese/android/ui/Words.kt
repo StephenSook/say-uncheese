@@ -1,13 +1,22 @@
 package app.sayuncheese.android.ui
 
 object Words {
+    object app {
+        const val unavailable = "Card unavailable"
+        const val title = "Say Uncheese"
+        const val receipt = "View receipt"
+        const val make = "Make cards"
+        const val doodle = "Use a doodle"
+        const val share = "Share"
+        const val offline = "Could not reach the workshop. Try again."
+        const val denied = "The workshop did not approve this request."
+    }
     object wall {
         const val cards = "Cards"
         const val queued = "Queued"
         const val fetching = "Fetching"
         const val made = "Made"
         const val none_unsent = "Nothing unsent"
-        const val unavailable = "Card unavailable"
     }
     object stamp {
         const val cut = "Stopped by OpenShell"
@@ -25,8 +34,6 @@ object Words {
     object hold {
         const val label = "Hold to withdraw"
         const val confirm = "Confirm"
-        const val cancel = "Cancel"
-        const val question = "Withdraw your drawing?"
     }
     object approve {
         const val allow = "Allow"

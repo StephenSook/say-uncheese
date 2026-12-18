@@ -49,7 +49,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
         else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall) {
             if (!model.busy) {
                 when {
-                    model.canReadReceipt -> Action("View receipt", onClick = model::showReceipt)
+                    model.canReadReceipt -> Action(Words.app.receipt, onClick = model::showReceipt)
                     wall.committed -> Label(Words.loader.loading)
                     else -> HoldButton(model::withdraw)
                 }

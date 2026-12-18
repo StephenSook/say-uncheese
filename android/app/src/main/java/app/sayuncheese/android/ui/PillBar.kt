@@ -35,5 +35,5 @@ internal fun PillBar(scroll: ScrollState) {
         drawRoundRect(P.inkChimney, Offset(shift, shift), size,
             CornerRadius(minOf(radius.toPx(), size.height / 2)), alpha = progress)
     }.background(P.paperEggnog, shape).border(3.dp, lerp(P.paperEggnog, P.inkChimney, progress), shape)
-        .padding(12.dp), Alignment.Center) { Label("Say Uncheese") }
+        .padding(12.dp), Alignment.Center) { Label(Words.app.title) }
 }
