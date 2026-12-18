@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from services.evidence.collector import collect
+from services.evidence.collector import _events, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -759,6 +759,50 @@ def test_conflicting_source_id(attempt, source):
     group = [r for r in records if r["source"].startswith(path.name)]
     assert all(not r["joined"] and "refused_by" not in r for r in group)
     assert any(r.get("gap", "").startswith("conflicting_") for r in group)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("actor", "gateway:other"),
+        ("rejection_reason", "Other"),
+        ("rejection_reason", "already covered by approved chunk other"),
+    ],
+)
+def test_rejection_mirror_conflict(attempt, field, value):
+    path = attempt / "gateway/gateway-ocsf.jsonl"
+    fields = {"chunk_id": "test", "actor": "gateway:auto", "rejection_reason": "Denied"}
+    event = {"class_name": "Device Config State Change", "state": "REJECTED", "time": 1000}
+    write_rows(path, [event | {"unmapped": fields}])
+    mirror = fields | {field: value}
+    (attempt / "sandbox-logs.txt").write_text(
+        "[1.000] [gateway] [OCSF ] [ocsf] CONFIG:REJECTED [INFO] gateway rejected draft "
+        f"chunk test: rule [chunk_id:test rejection_reason:{mirror['rejection_reason']} "
+        f"actor:{mirror['actor']}]"
+    )
+    records = collect(attempt, path.parent)
+    (row,) = [r for r in records if r["event"] == "REJECTED"]
+    assert row[field] == fields[field] and "outcome" not in row
+    assert not row["joined"] and "refused_by" not in row
+    (gap,) = gaps(records, path.name)
+    assert row["unjoined_reason"] == gap["gap"] == "conflicting_" + field
+    assert gap["values"] == [fields[field], value]
+    assert gap["other"] == row["sandbox_source"] == "sandbox-logs.txt:1"
+
+
+def test_outcome_mirror_conflict():
+    event = {
+        "source": "ocsf-events.json:1",
+        "event": "REJECTED",
+        "time_ms": 1,
+        "outcome": "refused",
+        "refused_by": "openshell_policy",
+    }
+    text = event | {"source": "sandbox-logs.txt:1", "outcome": "duplicate"}
+    records = list(_events([event], [text]))
+    assert event["outcome"] == "refused" and "refused_by" not in event
+    assert event["unjoined_reason"] == "conflicting_outcome"
+    assert records[1]["values"] == ["refused", "duplicate"]
 
 
 @pytest.mark.parametrize("source", ["text", "empty", "chunk_id", "actor", "rejection_reason"])

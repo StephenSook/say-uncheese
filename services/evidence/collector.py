@@ -593,9 +593,18 @@ def _events(structured, sandbox):
                 event = mirrors[key].popleft()
                 row["time_ms"] = event["time_ms"]
                 event["sandbox_source"] = row["source"]
-                event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
-                if event.get("outcome") == "duplicate":
-                    event.pop("refused_by", None)
+                for name in ("actor", "rejection_reason", "outcome"):
+                    if name in event and name in row and event[name] != row[name]:
+                        yield _problem(
+                            event,
+                            "conflicting_" + name,
+                            values=[event[name], row[name]],
+                            other=row["source"],
+                        )
+                if "unjoined_reason" not in event:
+                    event.update(_pick(row, "proposal_source proposal_time_ms actor outcome"))
+                    if event.get("outcome") == "duplicate":
+                        event.pop("refused_by", None)
                 break
         else:
             yield row
