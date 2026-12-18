@@ -111,6 +111,21 @@ def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
     return out, cut
 
 
+def _load_value(con: sqlite3.Connection, column: str, cap: int, rowid: int) -> bytes | None:
+    """One transcript value as bytes, or None when the row is gone or the value is over cap.
+
+    octet_length() reads the stored size without loading the value, for TEXT and BLOB.
+    """
+    if column not in ("event_json", "event_zstd"):
+        raise ValueError(column)
+    got = con.execute(
+        f"SELECT CASE WHEN octet_length({column}) <= ? THEN CAST({column} AS BLOB) END "
+        "FROM transcript_events WHERE rowid = ?",
+        (cap, rowid),
+    ).fetchone()
+    return None if got is None or got[0] is None else bytes(got[0])
+
+
 DENIED = (
     "group:web",
     "group:media",
@@ -327,16 +342,9 @@ class HelperProfile:
         # (neither loads the value), then each value is loaded alone, and only when it is
         # under its load cap. The session also has a total byte budget.
         listing = (
-            "SELECT seq, created_at, message_role, octet_length(event_json), length(event_zstd) "
-            "FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ?"
-        )
-        load_text = (
-            "SELECT CASE WHEN octet_length(event_json) <= ? THEN CAST(event_json AS BLOB) END "
-            "FROM transcript_events WHERE session_id = ? AND seq = ?"
-        )
-        load_packed = (
-            "SELECT CASE WHEN length(event_zstd) <= ? THEN event_zstd END "
-            "FROM transcript_events WHERE session_id = ? AND seq = ?"
+            "SELECT rowid, seq, created_at, message_role, "
+            "octet_length(event_json), octet_length(event_zstd) "
+            "FROM transcript_events WHERE session_id = ? ORDER BY seq, rowid LIMIT ?"
         )
         events: list[dict] = []
         kept = 0
@@ -345,20 +353,20 @@ class HelperProfile:
         con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
         try:
             found = con.execute(listing, (session_id, TRANSCRIPT_EVENTS_MAX + 1)).fetchall()
-            for seq, created_at, role, size, packed_size in found:
+            for rowid, seq, created_at, role, size, packed_size in found:
                 if kept == TRANSCRIPT_EVENTS_MAX:
                     stop = "events"
                     break
                 row = {"session_id": session_id, "seq": seq, "created_at": created_at}
                 row["message_role"] = role
                 if size is None and packed_size is not None:
-                    packed = None
-                    if packed_size <= TRANSCRIPT_PACKED_MAX:
-                        (packed,) = con.execute(
-                            load_packed, (TRANSCRIPT_PACKED_MAX, session_id, seq)
-                        ).fetchone()
-                    if packed is None:
+                    if packed_size > TRANSCRIPT_PACKED_MAX:
                         events.append(row | {"event": None, "packed_too_large": True})
+                        kept += 1
+                        continue
+                    packed = _load_value(con, "event_zstd", TRANSCRIPT_PACKED_MAX, rowid)
+                    if packed is None:
+                        events.append(row | {"event": None, "missing": True})
                         kept += 1
                         continue
                     got = _unpack_capped(packed)
@@ -368,16 +376,16 @@ class HelperProfile:
                         continue
                     data, cut = got
                 elif size is not None:
-                    head = None
-                    if size <= TRANSCRIPT_TEXT_MAX:
-                        (head,) = con.execute(
-                            load_text, (TRANSCRIPT_TEXT_MAX, session_id, seq)
-                        ).fetchone()
-                    if head is None:
+                    if size > TRANSCRIPT_TEXT_MAX:
                         events.append(row | {"event": None, "too_large": True, "bytes": size})
                         kept += 1
                         continue
-                    data = bytes(head)
+                    head = _load_value(con, "event_json", TRANSCRIPT_TEXT_MAX, rowid)
+                    if head is None:
+                        events.append(row | {"event": None, "missing": True})
+                        kept += 1
+                        continue
+                    data = head
                     cut = len(data) > TRANSCRIPT_EVENT_MAX
                 else:
                     data, cut = b"", False

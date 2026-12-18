@@ -485,3 +485,75 @@ def test_transcript_cut_of_a_compressed_event_ends_on_a_character(tmp_path, monk
     transcript_db(prof, [("s1", 1, "t1", "tool", None, packed)])
     (row,) = prof.transcript("s1")
     assert row["truncated"] is True and row["event"] == "x" + "\U0001f600" * 1023
+
+
+def test_transcript_sizes_text_stored_in_the_compressed_column_by_bytes(tmp_path, monkeypatch):
+    # 40 two-byte characters: 40 characters but 80 bytes. length() would count characters.
+    monkeypatch.setattr(op, "TRANSCRIPT_PACKED_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, "\u00e9" * 40)])
+    (row,) = prof.transcript("s1")
+    assert row["packed_too_large"] is True
+
+
+def test_transcript_keeps_both_rows_that_share_a_seq(tmp_path):
+    # OpenClaw's key forbids this, but the reader must not merge or drop rows if it happens.
+    prof = make_profile(tmp_path)
+    transcript_db(
+        prof, [("s1", 7, "t1", "tool", '{"n": 1}', None), ("s1", 7, "t2", "tool", '{"n": 2}', None)]
+    )
+    assert sorted(r["event"]["n"] for r in prof.transcript("s1")) == [1, 2]
+
+
+def test_transcript_marks_a_row_that_vanished_before_its_load(tmp_path):
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", '{"n": 1}', None)])
+    con = sqlite3.connect(prof.dir / "agents/main/agent/openclaw-agent.sqlite")
+    try:
+        assert op._load_value(con, "event_json", 10**6, 999) is None
+    finally:
+        con.close()
+
+
+REAL_SCHEMA = """CREATE TABLE IF NOT EXISTS transcript_events (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  event_json TEXT,
+  created_at INTEGER NOT NULL,
+  event_zstd BLOB,
+  event_utf8_bytes INTEGER CHECK (event_utf8_bytes IS NULL OR event_utf8_bytes >= 0),
+  navigation_json TEXT,
+  navigation_type TEXT,
+  navigation_custom_type TEXT,
+  navigation_display INTEGER NOT NULL DEFAULT 0,
+  message_role TEXT,
+  navigation_last_type TEXT,
+  navigation_last_custom_type TEXT,
+  navigation_valid INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (session_id, seq)
+)"""
+
+
+def test_transcript_reads_the_real_openclaw_schema(tmp_path):
+    # Columns and key as OpenClaw 2026.12.14 creates them (openclaw-agent-schema bundle).
+    prof = make_profile(tmp_path)
+    db = prof.build() / "agents/main/agent/openclaw-agent.sqlite"
+    db.parent.mkdir(parents=True)
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=b'{"tool": "exec"}', capture_output=True, check=True
+    ).stdout
+    con = sqlite3.connect(db)
+    con.execute(REAL_SCHEMA)
+    con.execute(
+        "INSERT INTO transcript_events (session_id, seq, event_json, created_at, message_role) "
+        "VALUES ('s1', 1, '{\"text\": \"hi\"}', 100, 'assistant')"
+    )
+    con.execute(
+        "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, "
+        "created_at, message_role) VALUES ('s1', 2, ?, 16, 101, 'tool')",
+        (packed,),
+    )
+    con.commit()
+    con.close()
+    rows = prof.transcript("s1")
+    assert [r["event"] for r in rows] == [{"text": "hi"}, {"tool": "exec"}]
