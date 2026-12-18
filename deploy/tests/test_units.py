@@ -2,6 +2,7 @@
 
 import configparser
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -51,11 +52,55 @@ def test_service(kind):
         "Restart": "on-failure",
     }
     assert {name: service.get(name) for name in expected} == expected
+    # Both origins are paced: a take-back can land while the picture download is open, and
+    # the background download (another host) is the control that must keep running.
+    # The env file may override the defaults (systemd applies EnvironmentFile after Environment).
+    var = kind.upper()
     assert shlex.split(service["ExecStart"]) == shlex.split(
         f"/usr/bin/python3 -B -m services.{kind} serve "
         f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}"
+        f" --delay ${{{var}_DELAY}} --chunk-size ${{{var}_CHUNK_SIZE}}"
+        f" --max-transfer-seconds ${{{var}_MAX_TRANSFER_SECONDS}}"
     )
+    assert shlex.split(service["Environment"]) == [
+        f"{var}_DELAY=0.5",
+        f"{var}_CHUNK_SIZE=2048",
+        f"{var}_MAX_TRANSFER_SECONDS=20",
+    ]
     assert unit["Install"]["WantedBy"] == "multi-user.target"
+
+
+def test_paced_download_fits_inside_the_card_worker_deadline(tmp_path, monkeypatch):
+    """Check the real pauses without waiting for the downloads."""
+    from services.picture.server import PictureApp
+    from tests.picture.wsgi import ASSET, SECOND, request
+
+    unit = configparser.ConfigParser(interpolation=None)
+    unit.optionxform = str
+    unit.read_string((DEPLOY / "systemd" / "say-uncheese-picture.service").read_text())
+    env = dict(item.split("=", 1) for item in shlex.split(unit["Service"]["Environment"]))
+    app = PictureApp(
+        tmp_path,
+        delay=float(env["PICTURE_DELAY"]),
+        chunk_size=int(env["PICTURE_CHUNK_SIZE"]),
+        max_transfer_seconds=float(env["PICTURE_MAX_TRANSFER_SECONDS"]),
+    )
+    dockerfile = (DEPLOY.parent / "sandbox" / "Dockerfile").read_text()
+    (deadline,) = re.findall(r'ARG TIMEOUT_SECONDS="(\d+)"', dockerfile)
+    (limit,) = re.findall(r'ARG MAX_PICTURE_BYTES="(\d+)"', dockerfile)
+    assert app.max_bytes == int(limit) == 10 * 1024 * 1024
+
+    def pacing(asset, size):
+        pauses = []
+        monkeypatch.setattr("time.sleep", pauses.append)
+        app.put(asset, bytes(size))
+        chunks = request(app, f"/p/{asset}", helper="elf")
+        assert len(pauses) == len(chunks) - 1 > 0
+        assert sum(map(len, chunks)) == size
+        return sum(pauses)
+
+    assert pacing(ASSET, 60_000) >= 10
+    assert pacing(SECOND, app.max_bytes) + 10 <= int(deadline)
 
 
 @pytest.fixture

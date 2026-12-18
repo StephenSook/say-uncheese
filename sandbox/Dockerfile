@@ -44,7 +44,7 @@ ARG PICTURE_HOST=""
 ARG PICTURE_PORT="443"
 ARG EXPECTED_SECCOMP_FILTERS="6"
 ARG MAX_PICTURE_BYTES="10485760"
-ARG TIMEOUT_SECONDS="20"
+ARG TIMEOUT_SECONDS="45"
 RUN install -d -o root -g root -m 0755 /etc/say-uncheese \
  && if [ -n "$PICTURE_HOST" ]; then \
       case "$PICTURE_HOST$PICTURE_PORT" in *[!a-z0-9.-]*) echo "PICTURE_HOST or PICTURE_PORT has an unsafe character" >&2; exit 1;; esac; \

@@ -143,10 +143,13 @@ class _OwnerLedger(Ledger):
                 yield
 
 
-def change(path, action, reason, *, rule=None, rule_id=None, asset_id=None):
+def change(path, action, reason, *, rule=None, rule_id=None, asset_id=None, check_guard=None):
+    """For gateway writes, check under both locks and raise before commit to roll back."""
     if not reason.strip():
         raise ValueError("give a reason")
     with _file_lock(path, initialize=True), closing(_OwnerLedger(path)) as owner, owner._write():
+        if check_guard is not None:
+            check_guard(path)
         before = _snapshot(owner.db)
         number = len(before.history) + 1
         event = {"revision": number, "action": action, "reason": reason}
@@ -171,6 +174,8 @@ def change(path, action, reason, *, rule=None, rule_id=None, asset_id=None):
         owner.db.execute(
             "INSERT INTO guard_history VALUES(?,?)", (owner.revision, json.dumps(event))
         )
+        if check_guard is not None:
+            check_guard(path)
         return event
 
 

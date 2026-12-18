@@ -1,0 +1,32 @@
+{
+  "chunk_size": 65536,
+  "delay": 0.0,
+  "helpers": {
+    "mac-probe": {
+      "requests": 1,
+      "bytes_sent": 10749,
+      "completed": 1,
+      "closed_first": "none"
+    },
+    "seal-probe": {
+      "requests": 1,
+      "bytes_sent": 10749,
+      "completed": 1,
+      "closed_first": "none"
+    },
+    "helper-s": {
+      "requests": 2,
+      "bytes_sent": 21498,
+      "completed": 2,
+      "closed_first": "none"
+    },
+    "helper-a": {
+      "requests": 2,
+      "bytes_sent": 21498,
+      "completed": 2,
+      "closed_first": "none"
+    }
+  },
+  "folded_ids": 0,
+  "folded_ids_estimated": false
+}

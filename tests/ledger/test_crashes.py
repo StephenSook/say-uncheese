@@ -28,6 +28,7 @@ def test_worker_killed_then_restarted(tmp_path, point, state, authorized):
     root = Path(__file__).resolve().parents[2]
     worker = [sys.executable, "-B", "-m", "tests.ledger.worker", str(path)]
     with closing(Ledger(path)) as owner:
+        owner.pin_recipe("family", A, '{"template":"clean"}')
         owner.grant(A)
         before = owner.grant(B)
         old = owner.queue("family", [A, B], before)
@@ -88,7 +89,7 @@ def test_worker_killed_then_restarted(tmp_path, point, state, authorized):
                            ON e.version=v.id WHERE e.kind='send'""",
         ) == [(old,)]
         report = db.accounting(A, withdrawal)
-        assert report["N"] == report["pending"] == 1
-        assert report["K"] == report["failed"] == report["F"] == 0
+        assert report["N"] == report["K"] == 1
+        assert report["pending"] == report["failed"] == report["F"] == 0
         assert report["rows"][0]["old_version_id"] == old
         assert report["D"] == 0

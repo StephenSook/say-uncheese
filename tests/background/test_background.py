@@ -49,6 +49,8 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
         "requests": 1,
         "bytes_sent": 2,
         "completed": 0,
+        "closed_client": 1,
+        "closed_server": 0,
         "closed_first": "client",
     }
     request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
