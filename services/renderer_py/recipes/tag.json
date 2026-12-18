@@ -1,0 +1,7 @@
+{
+  "template": "tag-v1",
+  "greeting": "With love",
+  "layout": {"offset": 0, "text_size": 62},
+  "fallback": "fir",
+  "assets": {}
+}

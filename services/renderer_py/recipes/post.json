@@ -1,0 +1,7 @@
+{
+  "template": "post-v1",
+  "greeting": "From our home to yours",
+  "layout": {"offset": 10, "text_size": 65},
+  "fallback": "alpine",
+  "assets": {}
+}

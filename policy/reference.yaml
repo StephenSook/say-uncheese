@@ -1,0 +1,27 @@
+# Reference sandbox for the gateway boot check: the helper base plus one allowed
+# GET (the background origin's health route) for one binary. Everything else is
+# denied, so one boot shows both an allow and a deny in OpenShell's own log.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc, /var/log]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+network_policies:
+  reference_health:
+    name: reference_health
+    endpoints:
+      - host: backgrounds.34-139-149-224.sslip.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /health
+    binaries:
+      - path: /usr/bin/python3.12

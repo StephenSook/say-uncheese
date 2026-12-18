@@ -1,0 +1,7 @@
+{
+  "template": "foil-v1",
+  "greeting": "Warm wishes for Christmas",
+  "layout": {"offset": -10, "text_size": 64},
+  "fallback": "fir",
+  "assets": {}
+}

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Provision the Say Uncheese worker (Ubuntu 24.04, x86_64). Safe to re-run.
+# Installs: Docker (Ubuntu package), Caddy (official apt repo) for TLS on 443,
+# pinned OpenShell (scripts/install_openshell.sh), Node 24 (official tarball,
+# SHA-256 checked) and pinned OpenClaw plus its OpenShell plugin.
+# Run on the worker from a checkout of this repo: sudo -E bash deploy/provision.sh
+# Env: VM_HOST (public TLS hostname, required).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+: "${VM_HOST:?set VM_HOST to the public TLS hostname}"
+[ "$(id -u)" -eq 0 ] || { echo "provision: run with sudo" >&2; exit 1; }
+[ "$(uname -s)-$(uname -m)" = "Linux-x86_64" ] || { echo "provision: Linux x86_64 only" >&2; exit 1; }
+
+NODE_VERSION="24.24.0"
+OPENCLAW_VERSION="2026.12.14"
+SVC_USER="uncheese"
+PREFIX="/opt/say-uncheese"
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -q
+apt-get install -y -q --no-install-recommends \
+  ca-certificates curl gnupg docker.io python3.12 python3.12-venv git jq \
+  debian-keyring debian-archive-keyring apt-transport-https
+
+# Caddy from its official repository.
+if ! command -v caddy >/dev/null 2>&1; then
+  curl -fsSL "https://dl.cloudsmith.io/public/caddy/stable/gpg.key" \
+    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -fsSL "https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt" \
+    > /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -q
+  apt-get install -y -q caddy
+fi
+
+# Two service users, neither can log in.
+# - $API_USER runs the internet-facing API. It is NOT in the docker group.
+# - $GW_USER runs the OpenShell gateway and the card worker. The gateway needs
+#   the Docker socket, which is root-equivalent, so only this process gets it;
+#   the API reaches the gateway over mutual TLS, never through Docker.
+# Binaries live under a root-owned prefix; each user may write only its state dir.
+API_USER="${SVC_USER}-api"
+GW_USER="${SVC_USER}-gw"
+# This script supports fresh machines only. An earlier single-user layout is not
+# migrated: a machine that ever ran it is deleted and recreated instead.
+if id -u "$SVC_USER" >/dev/null 2>&1; then
+  echo "provision: legacy user $SVC_USER exists; recreate this machine instead of upgrading it" >&2
+  exit 1
+fi
+for u in "$API_USER" "$GW_USER"; do
+  id -u "$u" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$u"
+done
+usermod -aG docker "$GW_USER"
+if id -nG "$API_USER" | tr ' ' '\n' | grep -qx docker; then
+  gpasswd -d "$API_USER" docker
+fi
+install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/state"
+chown root:root "$PREFIX" "$PREFIX/state"
+chmod 0755 "$PREFIX" "$PREFIX/state"
+install -d -o "$API_USER" -g "$API_USER" -m 0750 "$PREFIX/state/api"
+install -d -o "$GW_USER" -g "$GW_USER" -m 0750 "$PREFIX/state/gw"
+
+# Pinned OpenShell (every tarball checked against scripts/openshell.lock).
+PREFIX="$PREFIX/openshell" bash "$root/scripts/install_openshell.sh"
+
+# Node 24, verified against the release's SHASUMS256.txt. Stage on the same filesystem.
+cleanup_node() {
+  if [ "$swapping" = yes ]; then
+    # Preserve the backup if a recovery move itself fails.
+    if [ ! -e "$work/node" ]; then
+      mv "$PREFIX/node" "$work/node" || return 1
+    fi
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$PREFIX/node" || return 1
+    fi
+  fi
+  rm -rf --one-file-system "${work:?}"
+}
+check_node() {
+  local actual
+  actual="$("$1/bin/node" --version)"
+  [ "$actual" = "v$NODE_VERSION" ] || { echo "provision: unexpected Node $actual" >&2; exit 1; }
+}
+swapping=no
+work="$(mktemp -d "$PREFIX/.node.XXXXXXXX")"
+trap cleanup_node EXIT
+tarball="node-v$NODE_VERSION-linux-x64.tar.xz"
+curl -fsSL -o "$work/$tarball" "https://nodejs.org/dist/v$NODE_VERSION/$tarball"
+curl -fsSL -o "$work/SHASUMS256.txt" "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt"
+(cd "$work" && grep " $tarball\$" SHASUMS256.txt | sha256sum -c -)
+install -d -o root -g root -m 0755 "$work/node"
+tar --no-same-owner -xJf "$work/$tarball" -C "$work/node" --strip-components 1
+check_node "$work/node"
+swapping=yes
+if [ -e "$PREFIX/node" ]; then
+  mv "$PREFIX/node" "$work/previous"
+fi
+mv "$work/node" "$PREFIX/node"
+check_node "$PREFIX/node"
+swapping=no
+cleanup_node
+trap - EXIT
+
+# Pinned OpenClaw.
+PATH="$PREFIX/node/bin:$PATH" npm install -g --prefix "$PREFIX/openclaw" "openclaw@$OPENCLAW_VERSION"
+PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version
+
+# Every binary file is root-owned and writable by root only.
+for d in node openclaw openshell; do
+  chown -R --no-dereference root:root "$PREFIX/$d"
+  chmod -R go-w "$PREFIX/$d"
+done
+
+# Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
+caddyfile=/etc/caddy/Caddyfile
+cleanup_caddy() {
+  if [ "$swapping" = yes ] && [ ! -e "$work/Caddyfile" ]; then
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$caddyfile" || return 1
+    else
+      rm -f "$caddyfile"
+    fi
+  fi
+  rm -rf "${work:?}"
+}
+swapping=no
+work="$(mktemp -d /etc/caddy/.config.XXXXXXXX)"
+trap cleanup_caddy EXIT
+cat > "$work/Caddyfile" <<CADDY
+{
+	auto_https disable_redirects
+}
+
+$VM_HOST:443 {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
+CADDY
+chmod 0644 "$work/Caddyfile"
+caddy validate --config "$work/Caddyfile" --adapter caddyfile
+if [ -e "$caddyfile" ]; then
+  cp -p "$caddyfile" "$work/previous"
+fi
+swapping=yes
+mv "$work/Caddyfile" "$caddyfile"
+systemctl enable --now docker caddy
+systemctl reload caddy
+swapping=no
+cleanup_caddy
+trap - EXIT
+echo "provision: done for $VM_HOST"
