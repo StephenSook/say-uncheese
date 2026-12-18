@@ -118,6 +118,18 @@ def turn_record(out) -> dict:
     return record
 
 
+def session_ids(*turns: dict) -> list[str]:
+    """Distinct OpenClaw session ids the turns report, in order."""
+    ids: list[str] = []
+    for turn in turns:
+        meta = turn.get("meta") if isinstance(turn.get("meta"), dict) else {}
+        agent = meta.get("agentMeta") if isinstance(meta.get("agentMeta"), dict) else {}
+        sid = agent.get("sessionId")
+        if isinstance(sid, str) and sid and sid not in ids:
+            ids.append(sid)
+    return ids
+
+
 def picture_allow_lines(log_text: str, host: str, path: str) -> list[str]:
     """OpenShell's own ALLOWED lines for exactly this picture URL (port 443 is implicit)."""
     url = re.escape(f"https://{host}{path}")
@@ -248,13 +260,26 @@ class HelperRunner:
             raise RunError(f"could not read the nodename of {sandbox}")
         return name
 
-    def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str]:
-        out = self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout)
-        attempt.save("turn-warm.json", turn_record(out))
+    def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str, dict]:
+        turn = turn_record(self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout))
+        attempt.save("turn-warm.json", turn)
         sandbox = self.sandbox_of(session_key)
         if sandbox not in self.gateway.sandboxes:
             self.gateway.sandboxes.append(sandbox)
-        return sandbox, self.nodename(sandbox)
+        return sandbox, self.nodename(sandbox), turn
+
+    def save_transcript(self, attempt: Attempt, *turns: dict) -> None:
+        """Keep the agent's own tool calls; a read failure is recorded, never raised."""
+        read = getattr(self.profile, "transcript", None)
+        if read is None:
+            return
+        rows: list[dict] = []
+        for sid in session_ids(*turns):
+            try:
+                rows.extend(read(sid))
+            except Exception as exc:  # noqa: BLE001 - evidence capture must not end the run
+                rows.append({"session_id": sid, "transcript_error": f"{type(exc).__name__}: {exc}"})
+        attempt.save("transcript.jsonl", "".join(json.dumps(r, default=str) + "\n" for r in rows))
 
     def _ledger_digest(self, version: int, card: dict, errors: list[str]) -> bool:
         data = Path(card["path"]).read_bytes()
@@ -267,7 +292,7 @@ class HelperRunner:
     def make_card(self, job: CardJob, *, stamp: str | None = None) -> CardResult:
         attempt = Attempt(self.evidence_root, job.job_id, stamp)
         attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
-        sandbox, node = self.warm(job.session_key, attempt)
+        sandbox, node, warm_turn = self.warm(job.session_key, attempt)
         version = self.ledger.queue(job.job_id, [job.asset_sha256], self.ledger.revision)
         self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
         watcher = ApprovalWatcher(
@@ -284,6 +309,7 @@ class HelperRunner:
             watcher.stop()
         turn = turn_record(out)
         attempt.save("turn-card.json", turn)
+        self.save_transcript(attempt, warm_turn, turn)
 
         errors: list[str] = []
         cards = self.intake.cards(job.job_id)

@@ -33,8 +33,11 @@ def done(stdout="", rc=0, stderr=""):
     return subprocess.CompletedProcess([], rc, stdout=stdout, stderr=stderr)
 
 
-def reply(text):
-    return done(json.dumps({"payloads": [{"text": text}], "meta": {"durationMs": 5}}))
+def reply(text, session_id=None):
+    meta = {"durationMs": 5}
+    if session_id is not None:
+        meta["agentMeta"] = {"sessionId": session_id}
+    return done(json.dumps({"payloads": [{"text": text}], "meta": meta}))
 
 
 def shown(chunk="c1", path="/p/drawing-1", refusal=None):
@@ -326,3 +329,49 @@ def test_watcher_stops_even_when_the_card_turn_crashes(tmp_path, ledger):
         r.make_card(job(), stamp="S2")
     log = (tmp_path / "attempts" / "S2-card-a-1" / "approvals.jsonl").read_text()
     assert json.loads(log.splitlines()[-1])["event"] == "stop"
+
+
+class TranscriptProfile(FakeProfile):
+    """A profile whose turns report a session id and whose transcript can be read."""
+
+    def __init__(self, card_turn, fail=False):
+        super().__init__(card_turn)
+        self.fail = fail
+        self.read = []
+
+    def agent_turn(self, session_key, message, timeout_s=600):
+        out = super().agent_turn(session_key, message, timeout_s)
+        data = json.loads(out.stdout)
+        data["meta"]["agentMeta"] = {"sessionId": "sess-1"}
+        return done(json.dumps(data))
+
+    def transcript(self, session_id):
+        self.read.append(session_id)
+        if self.fail:
+            raise OSError("database is locked")
+        return [{"session_id": session_id, "seq": 1, "event": {"tool": "exec"}}]
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["read", "read-fails"])
+def test_make_card_keeps_the_agent_transcript(tmp_path, ledger, fail):
+    # A failed card is only debuggable from the agent's own tool calls; the
+    # gateway deletes its state folder (and OpenClaw's database) at teardown.
+    profile = TranscriptProfile(lambda: reply("NO_ACCESS"), fail=fail)
+    result = runner(tmp_path, ledger, profile, FakeIntake(tmp_path)).make_card(job())
+    assert profile.read == ["sess-1"]  # both turns share one session: read once
+    rows = [
+        json.loads(line)
+        for line in (Path(result.attempt) / "transcript.jsonl").read_text().splitlines()
+        if line
+    ]
+    if fail:
+        assert rows == [{"session_id": "sess-1", "transcript_error": "OSError: database is locked"}]
+    else:
+        assert rows == [{"session_id": "sess-1", "seq": 1, "event": {"tool": "exec"}}]
+    assert result.errors == ["the intake holds no card for this job"]
+
+
+def test_make_card_without_a_transcript_reader_writes_none(tmp_path, ledger):
+    result = runner(tmp_path, ledger, FakeProfile(lambda: reply("NO_ACCESS")), FakeIntake(tmp_path))
+    result = result.make_card(job())
+    assert not (Path(result.attempt) / "transcript.jsonl").exists()
