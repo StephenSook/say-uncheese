@@ -1,3 +1,4 @@
+import { words } from "./words";
 import type { WorkshopEvent } from "../api/events";
 import { type colors, durations as d } from "../base/tokens.gen";
 import { reducedMotion, watchMotion } from "./motion";
@@ -32,7 +33,7 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
     if (destroyed) return;
     const label = document.createElement("span");
     label.className = "rebuilt-label";
-    label.textContent = "Rebuilt";
+    label.textContent = words.stamp.rebuilt;
     s.tile.append(label);
     labels.add(label);
   }

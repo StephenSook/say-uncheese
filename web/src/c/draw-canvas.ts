@@ -1,3 +1,4 @@
+import { words } from "./words";
 import { getStroke } from "perfect-freehand";
 import { canvasPng, preparePng } from "../api/png";
 import { colors } from "../base/tokens.gen";
@@ -9,10 +10,10 @@ export function drawCanvas(root: HTMLElement) {
   canvas.className = "draw-canvas";
   canvas.width = canvas.height = 512;
   canvas.tabIndex = 0;
-  canvas.setAttribute("aria-label", "Draw your face");
+  canvas.setAttribute("aria-label", words.draw.label);
   const clear = document.createElement("button");
   clear.type = "button";
-  clear.textContent = "Clear";
+  clear.textContent = words.draw.clear;
   const hint = document.createElement("p");
   hint.id = "draw-position-" + ++serial;
   hint.setAttribute("aria-live", "polite");
@@ -29,7 +30,7 @@ export function drawCanvas(root: HTMLElement) {
   function reset() {
     active = undefined;
     x = y = 256;
-    hint.textContent = "Use the arrow keys to move. Hold Shift to draw.";
+    hint.textContent = words.draw.guide;
     ctx.fillStyle = colors.cardSnow;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -85,7 +86,7 @@ export function drawCanvas(root: HTMLElement) {
     }
     e.preventDefault();
     if (e.shiftKey) ink([from, [x, y]]);
-    hint.textContent = "Position " + x + ", " + y + ". Hold Shift and use the arrow keys to draw.";
+    hint.textContent = words.draw.position + " " + x + ", " + y + ". " + words.draw.guide;
   }, { signal });
   clear.addEventListener("click", reset, { signal });
   reset();
