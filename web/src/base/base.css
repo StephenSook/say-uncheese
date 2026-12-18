@@ -59,8 +59,13 @@ a {
   color: inherit;
 }
 
-button {
+/* Only the press-and-hold button keeps the pointer; others still scroll the page on touch. */
+button.hold {
   touch-action: none;
+}
+
+button {
+  touch-action: manipulation;
   user-select: none;
   background: var(--c-ink-chimney);
   color: var(--c-paper-eggnog);

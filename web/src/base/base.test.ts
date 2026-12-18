@@ -82,3 +82,11 @@ test("reduced motion covers animations and transitions, including pseudo-element
   expect(block).toContain("animation-duration: 0.01ms !important");
   expect(block).toContain("transition-duration: 0.01ms !important");
 });
+
+test("only the hold button stops touch scrolling", () => {
+  const css = base().replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = Array.from(css.matchAll(/([^{}]+)\{([^}]*)\}/g), m => [m[1]!.trim(), m[2]!] as const);
+  const stopping = blocks.filter(([, body]) => /touch-action:\s*none/.test(body)).map(([sel]) => sel);
+  expect(stopping).toEqual(["button.hold"]);
+  expect(read("src/plain/takeback.ts")).toContain('button.className = "hold";');
+});
