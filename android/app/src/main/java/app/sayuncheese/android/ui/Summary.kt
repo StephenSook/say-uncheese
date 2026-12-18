@@ -6,16 +6,6 @@ import kotlinx.serialization.json.*
 
 class Summary(data: Receipt) {
     val equation = checkLine(data)
-    private val settled = equation != null && listOfNotNull(data.pending, data.unverified)
-        .all { count(it) == 0L }
-    val headline = when (data.takeback) {
-        "complete", "already_taken_back", "no_helpers" ->
-            if (settled) Words.common.takenBack else receipt.incomplete
-        "incomplete" -> receipt.incomplete
-        "superseded" -> receipt.superseded
-        else -> receipt.unknown
-    }
-    val retry = headline == receipt.incomplete
     private val fields = linkedMapOf(
         receipt.N to data.N, receipt.K to data.K, receipt.F to data.F,
         receipt.pending to data.pending, receipt.unverified to data.unverified,
@@ -31,7 +21,7 @@ class Summary(data: Receipt) {
     private fun checkLine(data: Receipt): String? {
         val n = count(data.N) ?: return null
         val terms = mutableListOf(count(data.K) ?: return null, count(data.F) ?: return null)
-        for (field in listOfNotNull(data.pending, data.unverified)) {
+        for (field in listOf(data.pending, data.unverified)) {
             val value = count(field) ?: return null
             if (value > 0) terms.add(value)
         }
@@ -46,10 +36,18 @@ class Summary(data: Receipt) {
             if (value != 0L || label !in hideZero) put(label, value)
         }
     }
-    // Sharing still requires a complete ledger, including the duplicate failed field if supplied.
     val counts = visible?.takeIf {
-        fields.values.all { count(it) != null } && (data.failed == null || data.failed == data.F)
+        fields.values.all { count(it) != null } && data.failed == data.F
     }
+    private val settled = count(data.pending) == 0L && count(data.unverified) == 0L
+    val headline = if (equation == null) receipt.incomplete else when (data.takeback) {
+        "complete", "already_taken_back", "no_helpers" ->
+            if (settled) Words.common.takenBack else receipt.incomplete
+        "incomplete" -> receipt.incomplete
+        "superseded" -> receipt.superseded
+        else -> receipt.unknown
+    }
+    val retry = headline == receipt.incomplete
     val guide = when {
         data.takeback == "no_helpers" -> receipt.guide
         counts == null -> Words.common.guide

@@ -12,7 +12,7 @@ class ReceiptScreenTest {
         val data = Receipt("done", K = JsonPrimitive(6), F = JsonPrimitive(3), N = JsonPrimitive(12),
             pending = JsonPrimitive(1), unverified = JsonPrimitive(2))
         assertEquals("6 + 3 + 1 + 2 = 12", Summary(data).equation)
-        assertEquals("6 + 3 = 9", Summary(data.copy(N = JsonPrimitive(9), pending = null,
+        assertNull(Summary(data.copy(N = JsonPrimitive(9), pending = null,
             unverified = null)).equation)
         assertNull(Summary(data.copy(K = JsonPrimitive(0))).equation)
         assertEquals(0L, rollingValue(12, 1, D.counterStagger, false))
