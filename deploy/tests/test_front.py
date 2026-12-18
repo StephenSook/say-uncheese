@@ -128,6 +128,9 @@ def test_deploy_guide_matches_the_hosts():
 def test_deploy_script_uses_the_signed_in_clis():
     script = Path("scripts/deploy_front.sh").read_text()
     assert "--token" not in script
+    # The build uses only the release commit's files, never untracked or ignored local files.
+    assert 'git archive "$sha"' in script
+    assert "git status" not in script
     for name in ("VERCEL_TOKEN", "NETLIFY_AUTH_TOKEN"):
         assert name not in script
     # It deploys only from a folder linked to this project, checks the mirror budget,

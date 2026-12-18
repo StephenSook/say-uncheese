@@ -10,11 +10,16 @@ case "$target" in both|vercel|netlify) ;; *) echo "usage: $0 [both|vercel|netlif
 
 fail() { echo "deploy_front: $*" >&2; exit 1; }
 
-# The release must be a clean commit that is already on origin/main.
-[ -z "$(git status --porcelain --untracked-files=no)" ] || fail "commit or stash tracked changes first"
+# Release the commit at HEAD, which must already be on origin/main. Everything below runs in a
+# clean export of that commit, so untracked or ignored files here can never reach the build.
 git fetch -q origin main
 sha=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$sha" origin/main || fail "HEAD $sha is not on origin/main"
+work=$(mktemp -d)
+trap 'python3 -I -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$work"' EXIT
+mkdir "$work/src"
+git archive "$sha" | tar -x -C "$work/src"
+cd "$work/src"
 
 # The local CLIs must match the pins in versions.lock.
 pin() { sed -n "s/^$1=//p" versions.lock; }
@@ -27,9 +32,6 @@ setting() { python3 -I -c 'import sys, tomllib; print(tomllib.load(open("deploy/
 api=$(setting api_origin); team=$(setting vercel_team); project=$(setting vercel_project)
 main_url=$(setting vercel_url); mirror_url=$(setting netlify_url); site_name=$(setting netlify_site); cap=$(setting monthly_cap)
 python3 -B -I scripts/gen_front_config.py --check
-
-work=$(mktemp -d)
-trap 'python3 -I -c "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$work"' EXIT
 
 # Build once, stamped with the release SHA.
 (cd web && npm ci --no-audit --no-fund >/dev/null && \

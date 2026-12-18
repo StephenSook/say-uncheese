@@ -11,7 +11,7 @@ The web front is one static build served from two hosts:
 
 The release runs on the owner's machine with the `vercel` and `netlify` CLIs already signed in. No deploy token is created or stored, in the repository or in GitHub.
 
-1. Check out the commit to release. It must be clean and already on `origin/main`.
+1. Check out the commit to release. It must already be on `origin/main`. The script builds from a clean export of that commit (`git archive`), so untracked or ignored local files never reach the build.
 2. Run `scripts/deploy_front.sh` (the same as `scripts/deploy_front.sh both`).
 
 The script:
