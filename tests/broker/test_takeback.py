@@ -2073,3 +2073,31 @@ def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
     assert report.status == "complete"
     assert "takeback.resumed" in names(report)
     assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
+
+
+def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    original = hs[0].replacement_policy.read_bytes()
+    run, log, policies = make(tmp_path, ledger, hs)
+    pushed = recording_pushes(policies)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def meddle(helper):
+        if helper.sandbox == "sb-0" and ("fact.rebuild", helper.helper_id) not in log:
+            Path(helper.replacement_policy).write_text("version: 9\n")  # our saved copy
+            policy = policies.policy[helper.sandbox]
+            policy.version += 1
+            policy.network_policies["picture"].CopyFrom(picture_rule())  # and a late grant
+        return rebuild(helper)
+
+    run.facts.rebuild = meddle
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "quarantine.repushed" in names(report)
+    restored = [e for e in report.events if e["event"] == "policy.copy_restored"]
+    assert [e["helper"] for e in restored] == ["helper-0"]
+    assert [sandbox for sandbox, _ in pushed] == ["sb-0", "sb-1", "sb-0"]
+    assert all(data == original for _, data in pushed)
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)

@@ -131,6 +131,7 @@ KNOWN_EVENTS = {
     "origin.closed_to_new_requests",
     "record.unreadable_lines",
     "policy.loaded",
+    "policy.copy_restored",
     "takeback.interrupted",
     "takeback.repeat",
     "receipt.ready",
@@ -228,6 +229,21 @@ def _digest(*parts: bytes) -> str:
         h.update(len(part).to_bytes(8, "big"))
         h.update(part)
     return h.hexdigest()
+
+
+def _write_private(target: Path, data: bytes) -> None:
+    """Replace `target` atomically with `data`, readable only by this user."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def binding_print(helper: HelperBinding) -> str:
@@ -399,6 +415,7 @@ class _Bound:
     sandbox: str
     policy: Path
     print: str
+    data: bytes = field(default=b"", repr=False)  # the bytes `print` names
 
     @property
     def binding(self) -> HelperBinding:
@@ -508,18 +525,19 @@ class TakeBack:
         name = Path(source).name
         target = folder / (name if name not in ("", ".", "..") else "policy.yaml")
         if not target.is_file() or target.read_bytes() != data:
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd, temporary = tempfile.mkstemp(dir=folder)
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.chmod(temporary, 0o600)
-                os.replace(temporary, target)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            _write_private(target, data)
         return target, data
+
+    def _restore_copy(self, helper: _Bound) -> None:
+        """Put back the bytes the receipt names before anything can push the copy again.
+        A facts call between the push and quarantine sees the copy's path and could edit it."""
+        try:
+            same = helper.policy.read_bytes() == helper.data
+        except FileNotFoundError:
+            same = False
+        if not same:
+            _write_private(helper.policy, helper.data)
+            self._event("policy.copy_restored", helper=helper.helper_id)
 
     def _snapshot(self, helpers: list[HelperBinding]) -> tuple[_Bound, ...]:
         """Fix the helpers for this run, so a caller changing its list or a policy file
@@ -528,7 +546,7 @@ class TakeBack:
         for h in helpers:
             policy, data = self._keep_policy(h.replacement_policy)
             print_ = _digest(h.helper_id.encode(), h.sandbox.encode(), data)
-            bound.append(_Bound(h.helper_id, h.sandbox, policy, print_))
+            bound.append(_Bound(h.helper_id, h.sandbox, policy, print_, data))
         return tuple(bound)
 
     def _withdrawn(self) -> list[dict]:
@@ -744,6 +762,7 @@ class TakeBack:
                 self.settled_versions[helper.helper_id] = event["version"]
 
         floor = self.clean_versions.get(helper.helper_id, 0)
+        self._restore_copy(helper)  # settle may repush this copy
         got = self.quarantine.settle(helper.sandbox, helper.policy, rules, record, floor=floor)
         return got == "settled"
 
