@@ -69,4 +69,5 @@ Service entries describe intended use.
 | windows_x86_64_msvc | 0.52.6 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | yasna | 0.5.2 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | zeroize | 1.9.2 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| zizmor | 1.33.1 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
 | zmij | 1.0.23 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
