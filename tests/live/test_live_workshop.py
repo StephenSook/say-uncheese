@@ -51,8 +51,12 @@ def run_workshop(app, *, timeout=1500):
     events = [json.loads(line) for line in get("/events?wait=0")]
     made = Counter(row["data"]["helper"] for row in events if row["name"] == "card.made")
     assert made == dict.fromkeys(helpers, 2)
-    assert post("/takeback")["status"] == "complete"
+    before = len(events)
+    result = post("/takeback")
     receipt = get("/receipt")
+    if result.get("status") != "complete":
+        tail = [json.loads(line) for line in get("/events?wait=0")][before:]
+        pytest.fail(json.dumps({"takeback": result, "receipt": receipt, "events": tail}, indent=1))
     assert receipt["state"] == "done" and receipt["takeback"] == "complete"
     assert receipt["K"] + receipt["F"] + receipt["pending"] + receipt["unverified"] == receipt["N"]
     assert receipt["D"] == 0
