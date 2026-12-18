@@ -75,7 +75,11 @@ def _inspect(data: bytes) -> None:
     size = None
     compressed = bytearray()
     seen = set()
+    chunks = 0
     while pos < len(data):
+        chunks += 1
+        if chunks > 256:
+            raise ValueError("too_many_chunks")
         if pos + 12 > len(data):
             raise ValueError("truncated")
         length, kind = struct.unpack_from(">I4s", data, pos)
@@ -95,6 +99,8 @@ def _inspect(data: bytes) -> None:
             if kind in seen or b"IDAT" in seen:
                 raise ValueError("chunk")
         elif kind == b"IDAT":
+            if not length:
+                raise ValueError("empty_idat")
             compressed.extend(payload)
         elif kind == b"IEND":
             if length:

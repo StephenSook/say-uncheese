@@ -31,6 +31,23 @@ def check(data):
     return validate_png(data)
 
 
+def test_chunk_count():
+    pixels = zlib.compress(bytes(301), level=0)
+
+    def split(n):
+        singles = b"".join(chunk(b"IDAT", bytes([b])) for b in pixels[:n])
+        return SIGNATURE + header(100) + singles + chunk(b"IDAT", pixels[n:]) + END
+
+    check(split(253))
+    with pytest.raises(ValueError, match="^too_many_chunks$"):
+        check(split(254))
+
+
+def test_empty_idat():
+    with pytest.raises(ValueError, match="^empty_idat$"):
+        check(SIGNATURE + header() + chunk(b"IDAT") + PIXEL + END)
+
+
 @pytest.mark.parametrize("mode", ["1", "L", "P", "RGB", "RGBA", "I;16"])
 def test_original_picture(mode):
     out = BytesIO()

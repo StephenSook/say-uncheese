@@ -93,7 +93,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "PNG only, up to 2097152 bytes and 2048 pixels per side. Only IHDR, PLTE, tRNS, IDAT and IEND chunks are accepted.",
+          "description": "PNG only, up to 2097152 bytes and 2048 pixels per side. Send at most 256 chunks. Only IHDR, PLTE, tRNS, nonempty IDAT and IEND chunks are accepted.",
           "content": {
             "image/png": {
               "schema": {
