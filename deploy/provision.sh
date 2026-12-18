@@ -32,10 +32,31 @@ if ! command -v caddy >/dev/null 2>&1; then
   apt-get install -y -q caddy
 fi
 
-# Service user: owns the app, may use Docker, cannot log in.
-id -u "$SVC_USER" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$SVC_USER"
-usermod -aG docker "$SVC_USER"
-install -d -o "$SVC_USER" -g "$SVC_USER" -m 0750 "$PREFIX" "$PREFIX/state"
+# Two service users, neither can log in.
+# - $API_USER runs the internet-facing API. It is NOT in the docker group.
+# - $GW_USER runs the OpenShell gateway and the card worker. The gateway needs
+#   the Docker socket, which is root-equivalent, so only this process gets it;
+#   the API reaches the gateway over mutual TLS, never through Docker.
+# Binaries live under a root-owned prefix; each user may write only its state dir.
+API_USER="${SVC_USER}-api"
+GW_USER="${SVC_USER}-gw"
+for u in "$API_USER" "$GW_USER"; do
+  id -u "$u" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$u"
+done
+usermod -aG docker "$GW_USER"
+if id -nG "$API_USER" | tr ' ' '\n' | grep -qx docker; then
+  gpasswd -d "$API_USER" docker
+fi
+install -d -o root -g root -m 0755 "$PREFIX" "$PREFIX/state"
+chown root:root "$PREFIX" "$PREFIX/state"
+chmod 0755 "$PREFIX" "$PREFIX/state"
+install -d -o "$API_USER" -g "$API_USER" -m 0750 "$PREFIX/state/api"
+install -d -o "$GW_USER" -g "$GW_USER" -m 0750 "$PREFIX/state/gw"
+# Undo the single-user layout of the first version of this script, if present.
+if id -u "$SVC_USER" >/dev/null 2>&1; then
+  if id -nG "$SVC_USER" | tr ' ' '\n' | grep -qx docker; then gpasswd -d "$SVC_USER" docker; fi
+  usermod --lock --shell /usr/sbin/nologin "$SVC_USER"
+fi
 
 # Pinned OpenShell.
 PREFIX="$PREFIX/openshell" bash "$root/scripts/install_openshell.sh"
