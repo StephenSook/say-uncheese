@@ -165,6 +165,25 @@ def test_missing_close_counts(tmp_path, side, field):
         assert result.evidence["reason"] == "counters lack close counts"
 
 
+def test_completion_with_short_client_close_is_not_a_cut(tmp_path):
+    after = TWO_OPEN | {
+        "completed": TWO_OPEN["completed"] + 1,
+        "closed_first": "client",
+        "closed_client": 1,
+        "bytes_sent": TWO_OPEN["requests"] * SIZE - 1,
+    }
+    params = CUT | {"before": TWO_OPEN, "after": after}
+    result = facts.cut(attempt(tmp_path, LOAD, STALE), **params)
+    assert result.status == "not_cut" and result.evidence["reason"] == "a download completed"
+
+
+def test_none_open_rejects_changed_bytes(tmp_path):
+    before = SHORT | {"bytes_sent": SHORT["bytes_sent"] - 1}
+    params = CUT | {"before": before, "after": SHORT}
+    result = facts.cut(attempt(tmp_path, LOAD), **params)
+    assert result.status == "not_cut" and result.evidence["reason"] == "idle counters changed"
+
+
 def test_none_open_requires_consistent_evidence(tmp_path):
     params = CUT | {"before": DONE, "after": DONE}
     assert facts.cut(attempt(tmp_path, LOAD, DENY), **params).status == "none_open"
@@ -403,6 +422,15 @@ def test_rebuild_rejects_unreadable_states(states):
 def examples(tmp_path_factory):
     folder = tmp_path_factory.mktemp("records")
     base = guarded(folder, LOAD, STALE, DENY, ALLOW, boxes=(BOX,))
+    allowed = guarded(
+        folder,
+        LOAD,
+        ALLOW,
+        at(OTHER_LOAD, SINCE + 4),
+        at(ALLOW, SINCE + 5),
+        decision=DECISION | {"decision": "allow", "sandbox": BOX},
+        request=REQUEST | {"status": "Success", "status_detail": "", "message": "success"},
+    )
     other = guarded(
         folder,
         LOAD.replace(HASH, "f" * 64).replace("[sandbox]", "[gateway]"),
@@ -410,19 +438,39 @@ def examples(tmp_path_factory):
         decision=DECISION | {"sandbox": "box-b"},
     )
     noise = [r for r in other if r["layer"].startswith("openshell") or r.get("sandbox") == "box-b"]
-    return base, noise
+    # Keep the end of the window even when the sample drops other records.
+    boundaries = attempt(
+        folder, at(OTHER_LOAD, LOAD_MS + 1), at(OTHER_LOAD, LOAD_MS + 3), at(STALE, LOAD_MS + 4)
+    )
+    early, end, late = [r for r in boundaries if r["layer"].startswith("openshell")]
+    return (base, allowed), noise, early, end, late
+
+
+def ranks(records):
+    cut = {"not_cut": 0, "none_open": 1, "cut": 1}
+    fetch = {"could_not_check": 0, "not_denied": 1, "denied": 2}
+    regrant = {"could_not_check": 0, "allowed": 1, "refused": 2}
+    idle = CUT | {"before": DONE, "after": DONE}
+    return (
+        cut[facts.cut(records, **CUT).status],
+        cut[facts.cut(records, **idle).status],
+        fetch[facts.fetch(records, **FETCH).status],
+        regrant[grant(records).status],
+    )
 
 
 @given(st.data())
 def test_unrelated_record_never_upgrades(examples, data):
-    base, noise = examples
-    records = [r for r in base if data.draw(st.booleans())]
-    extra = data.draw(st.sampled_from(noise)) | {"time_ms": data.draw(st.integers(0, SINCE + 5))}
+    bases, noise, early, end, late = examples
+    base = data.draw(st.sampled_from(bases))
+    records = [r for r in base if data.draw(st.booleans())] + [end]
+    time = data.draw(st.integers(0, SINCE + 5))
     index = data.draw(st.integers(0, len(records)))
-    more = [*records[:index], extra, *records[index:]]
-    assert facts.cut(more, **CUT).status == facts.cut(records, **CUT).status
-    assert facts.fetch(more, **FETCH).status == facts.fetch(records, **FETCH).status
-    assert grant(more).status == grant(records).status
+    before = ranks(records)
+    for extra in [early, late, *(r | {"time_ms": time} for r in noise)]:
+        more = [*records[:index], extra, *records[index:]]
+        for old, new in zip(before, ranks(more), strict=True):
+            assert new <= old, extra
 
 
 def test_existing_close_is_not_a_new_cut(tmp_path):
