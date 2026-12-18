@@ -163,9 +163,12 @@ class Quarantine(Protocol):
         rules: list[dict],
         revision: int,
         record: Callable[..., Any],
+        floor: int = 0,
     ) -> str: ...
 
-    def final_check(self, sandbox: str, rules: list[dict], revision: int) -> str | None: ...
+    def final_check(
+        self, sandbox: str, rules: list[dict], revision: int, floor: int = 0
+    ) -> str | None: ...
 
 
 class Facts(Protocol):
@@ -262,6 +265,14 @@ def order_problems(attempt: list[dict], helper_ids: list[str], *, finished: bool
         problems.append("one attempt holds a single start event")
     if finished and (not names or names[-1] != "receipt.ready"):
         problems.append("receipt.ready must come last")
+    if (
+        finished
+        and names
+        and names[-1] == "receipt.ready"
+        and attempt[-1].get("status") == "complete"
+        and "picture.purged" not in names
+    ):
+        problems.append("a complete receipt needs picture.purged before it")
     loaded: set[str] = set()
     for e in attempt:
         helper, name = e.get("helper"), e.get("event")
@@ -375,6 +386,11 @@ class TakeBack:
         self.attempt_start = 0
         self.asset: str | None = None
         self.revision: int | None = None
+        # The ledger revision read right after this run's withdrawal committed: guarded
+        # writes decided at or below it may predate a rule this run added.
+        self.cutoff: int | None = None
+        self.clean_versions: dict[str, int] = {}  # helper -> version its readback proved
+        self.settled_versions: dict[str, int] = {}  # helper -> version it settled at
 
     # -- the event record ---------------------------------------------------------
     def _event(self, name: str, **fields) -> dict:
@@ -587,6 +603,10 @@ class TakeBack:
         if any(line > self.positions[last] for line in self.bad):
             return False
         receipt = self.events[last]
+        start = max(i for i, n in enumerate(names[:last]) if n in STARTS)
+        helper_ids = [b.helper_id for b in binds]
+        if order_problems(self.events[start : last + 1], helper_ids, finished=True):
+            return False
         return (
             receipt.get("status") == "complete"
             and receipt.get("inputs") == inputs
@@ -625,6 +645,7 @@ class TakeBack:
         # A repeat returns the earlier withdrawal's revision, which is never above `before`.
         fresh = result.revision > before
         self.asset, self.revision = asset_id, result.revision
+        self.cutoff = max(result.revision, self.ledger.revision)
         # Close the origin before reading or writing the record, so an unreadable or
         # unwritable record never leaves the picture served. Idempotent at the origin.
         self.picture.takeback(origin_id)
@@ -650,6 +671,7 @@ class TakeBack:
             self._event("policy.still_grants", helper=helper.helper_id, rules=left)
             return False
         self._event("policy.clean", helper=helper.helper_id, version=got.version)
+        self.clean_versions[helper.helper_id] = got.version
         return True
 
     def _gather(self, helper: _Bound) -> list[tuple[str, bool]]:
@@ -678,9 +700,14 @@ class TakeBack:
         def record(name: str, **fields) -> None:
             if name not in QUARANTINE:
                 raise ValueError(f"unknown quarantine event {name!r}")
-            self._event(name, helper=helper.helper_id, **fields)
+            event = self._event(name, helper=helper.helper_id, **fields)
+            if name == "quarantine.settled" and isinstance(event.get("version"), int):
+                self.settled_versions[helper.helper_id] = event["version"]
 
-        got = self.quarantine.settle(helper.sandbox, helper.policy, rules, self.revision, record)
+        floor = self.clean_versions.get(helper.helper_id, 0)
+        got = self.quarantine.settle(
+            helper.sandbox, helper.policy, rules, self.cutoff, record, floor=floor
+        )
         return got == "settled"
 
     def _purge(self, origin_id: str, binds: tuple[_Bound, ...], rules: list[dict]) -> str:
@@ -699,7 +726,8 @@ class TakeBack:
             # No grant, take-back or restore can land while the slot is held, and the
             # guard cannot decide a write either, so these readbacks hold until the purge.
             for b in binds:
-                reason = self.quarantine.final_check(b.sandbox, rules, self.revision)
+                floor = self.settled_versions.get(b.helper_id, 0)
+                reason = self.quarantine.final_check(b.sandbox, rules, self.cutoff, floor=floor)
                 if reason:
                     unsettled.append((b.helper_id, reason))
             if not unsettled:
