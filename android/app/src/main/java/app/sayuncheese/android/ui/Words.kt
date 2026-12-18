@@ -7,6 +7,7 @@ object Words {
         const val fetching = "Fetching"
         const val made = "Made"
         const val none_unsent = "Nothing unsent"
+        const val unavailable = "Card unavailable"
     }
     object stamp {
         const val cut = "Stopped by OpenShell"
@@ -24,6 +25,13 @@ object Words {
     object hold {
         const val label = "Hold to withdraw"
         const val confirm = "Confirm"
+        const val cancel = "Cancel"
+        const val question = "Withdraw your drawing?"
+    }
+    object approve {
+        const val allow = "Allow"
+        const val deny = "Don't allow"
+        fun question(helper: String) = "Allow $helper to use your drawing?"
     }
     object receipt {
         const val guide = "No helper started"

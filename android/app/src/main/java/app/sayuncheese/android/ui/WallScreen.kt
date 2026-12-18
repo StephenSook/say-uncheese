@@ -53,7 +53,7 @@ fun WallScreen(
     }
     if (!busy) state.requests.values.firstOrNull()?.let { access ->
         key(access.request) {
-            Choice("Allow ${access.helper} to use your drawing?", "Allow", "Don't allow") {
+            Choice(Words.approve.question(access.helper), Words.approve.allow, Words.approve.deny) {
                 decide(access.request, it)
             }
         }
@@ -77,5 +77,5 @@ private fun Preview(id: String, template: String, load: suspend (String) -> Byte
         }
     }
     image?.let { Image(it, "$template card", Modifier.fillMaxWidth().heightIn(max = 240.dp)) }
-    if (failed) Label("Could not load this card.", P.textBerry)
+    if (failed) Label(Words.wall.unavailable, P.textBerry)
 }

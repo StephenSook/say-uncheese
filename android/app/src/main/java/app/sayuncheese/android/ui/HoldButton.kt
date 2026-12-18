@@ -95,7 +95,7 @@ fun HoldButton(onConfirm: () -> Unit) {
         Label(Words.hold.label, P.paperEggnog)
     }
     if (dialog) {
-        Choice("Withdraw your drawing?", Words.hold.confirm, "Cancel") {
+        Choice(Words.hold.question, Words.hold.confirm, Words.hold.cancel) {
             dialog = false
             if (it) hold.confirm() else hold.cancel()
         }
