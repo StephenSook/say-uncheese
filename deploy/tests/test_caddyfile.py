@@ -112,17 +112,45 @@ def test_provision_render(rendered, tmp_path):
 
 
 def check_if_available(rendered):
-    if shutil.which("caddy"):
+    if os.environ.get("SAY_UNCHEESE_REQUIRE_CADDY") != "1" and not shutil.which("caddy"):
+        return
+    try:
         check_adapted_routes(rendered)
-    elif os.environ.get("SAY_UNCHEESE_REQUIRE_CADDY") == "1":
+    except FileNotFoundError:
         pytest.fail("SAY_UNCHEESE_REQUIRE_CADDY=1 requires caddy on PATH")
 
 
-def test_required_caddy_missing(rendered, monkeypatch):
+def test_required_caddy_missing(rendered, monkeypatch, tmp_path):
     monkeypatch.setenv("SAY_UNCHEESE_REQUIRE_CADDY", "1")
-    monkeypatch.setattr(shutil, "which", lambda _: None)
+    monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(pytest.fail.Exception, match="caddy"):
         check_if_available(rendered)
+
+
+def test_provision_runs_adapter(rendered, tmp_path, monkeypatch):
+    caddy = tmp_path / "caddy"
+    caddy.write_text(
+        "#!/bin/sh\n"
+        'printf "%s\\n" "$@" > "$0.args"\n'
+        'cat > "$0.input"\n'
+        """echo '{"apps":{"http":{"servers":{}}}}'\n"""
+    )
+    caddy.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.delenv("SAY_UNCHEESE_REQUIRE_CADDY", raising=False)
+    for required in (False, True):
+        if required:
+            # The CI path must try the executable even without optional discovery.
+            monkeypatch.setenv("SAY_UNCHEESE_REQUIRE_CADDY", "1")
+            monkeypatch.setattr(shutil, "which", lambda _: None)
+        # Empty servers must reach the route assertions.
+        with pytest.raises(AssertionError, match="unexpected proxy routes"):
+            test_provision_render(rendered, tmp_path)
+        args = tmp_path / "caddy.args"
+        assert args.read_text().splitlines() == ["adapt", "--config", "-", "--adapter", "caddyfile"]
+        assert (tmp_path / "caddy.input").read_text() == rendered
+        args.unlink()
+        (tmp_path / "caddy.input").unlink()
 
 
 def test_adapted_version_routes(rendered, monkeypatch):
@@ -175,5 +203,5 @@ def check_adapted_routes(rendered):
             (["GET", "HEAD"], [f"/{prefix}/*"]),
             (["GET"], ["/health"]),
             (["GET"], ["/version"]),
-        ]
+        ], f"unexpected proxy routes for {site}"
         assert fallback == [404]
