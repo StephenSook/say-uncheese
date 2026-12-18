@@ -31,3 +31,7 @@ afterEach(() => {
     document.body.replaceChildren();
   }
 });
+
+export function event(name: import("../api/events").WorkshopEvent["name"], data: Record<string, unknown>, seq = 1) {
+  return { name, data, seq, time: new Date().toISOString() };
+}
