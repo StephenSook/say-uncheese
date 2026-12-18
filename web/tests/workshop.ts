@@ -17,7 +17,19 @@ export async function makeCards(page: Page) {
     await page.mouse.up();
   }
   await page.getByRole("button", { name: "Make cards" }).click();
-  await expect(stamp(page, "Has your photo")).toHaveCount(3);
+  await expect(page.getByRole("group")).toHaveCount(3);
+  await expect(stamp(page, "Has your photo")).toHaveCount(0);
+  for (const n of [1, 2, 3]) {
+    const prompt = page.getByRole("group", { name: "helper-" + n + " wants to fetch your picture" });
+    const allow = prompt.getByRole("button", { name: "Allow", exact: true });
+    if (n === 1) await expect(allow).toBeFocused();
+    const approved = page.waitForResponse(r =>
+      r.url().endsWith("/approve") && r.request().method() === "POST");
+    await allow.click();
+    expect(await (await approved).json()).toEqual({ approved: true });
+    await expect(prompt).toHaveCount(0);
+    await expect(stamp(page, "Has your photo")).toHaveCount(n);
+  }
   await expect(page.getByRole("listitem")).toHaveCount(3);
 }
 
@@ -35,9 +47,12 @@ export async function takeBack(page: Page) {
 
 export async function expectResult(page: Page) {
   await expect(stamp(page, "Stopped by OpenShell")).toHaveCount(1);
-  await expect(stamp(page, "Refused")).toHaveCount(1);
+  await expect(stamp(page, "Refused")).toHaveCount(2);
   await expect(stamp(page, "Rebuilt")).toHaveCount(2);
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
   await expect(page.getByRole("listitem")).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
+  await expect(page.locator('[data-card="c1"] span')).toHaveCount(1);
+  await expect(page.locator('[data-card="c4"]')).toContainText("Stopped by OpenShell");
+  await expect(page.locator('[data-card="c5"]')).toContainText("Refused");
 }
