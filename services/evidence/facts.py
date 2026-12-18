@@ -319,10 +319,16 @@ def regrant(records, *, sandbox, since_ms) -> Fact:
 
 def rebuild(states: dict[int, str]) -> Fact:
     """A card that was already sent cannot be rebuilt."""
+    if not isinstance(states, dict) or any(
+        type(version) is not int or type(state) is not str for version, state in states.items()
+    ):
+        return Fact("not_rebuilt", {"reason": "unreadable states"})
     sent = sorted(version for version, state in states.items() if state == "already sent")
     evidence = {"states": dict(states), "already_sent": sent}
     if not states:
         return Fact("not_rebuilt", evidence | {"reason": "no cards"})
+    if len(sent) == len(states):
+        return Fact("none_unsent", evidence)
     if any(s not in ("rebuilt", "already sent") for s in states.values()):
         return Fact("not_rebuilt", evidence | {"reason": "unsent card not rebuilt"})
     return Fact("rebuilt", evidence)

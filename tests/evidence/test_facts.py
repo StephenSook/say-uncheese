@@ -364,7 +364,8 @@ def test_allow_needs_proof_of_picture_access_under_new_load(tmp_path, retry):
     [
         ({1: "rebuilt"}, "rebuilt"),
         ({1: "rebuilt", 2: "already sent"}, "rebuilt"),
-        ({2: "already sent"}, "rebuilt"),
+        ({2: "already sent"}, "none_unsent"),
+        ({3: "already sent", 1: "already sent"}, "none_unsent"),
         ({1: "rebuilt", 2: "not rebuilt"}, "not_rebuilt"),
         ({1: "unknown"}, "not_rebuilt"),
         ({}, "not_rebuilt"),
@@ -374,9 +375,28 @@ def test_rebuild(states, status):
     result = facts.rebuild(states)
     assert result.status == status
     assert result.evidence["states"] == states
-    assert result.evidence["already_sent"] == [v for v, s in states.items() if s == "already sent"]
+    assert result.evidence["already_sent"] == sorted(
+        v for v, s in states.items() if s == "already sent"
+    )
     if not states:
         assert result.evidence["reason"] == "no cards"
+
+
+@pytest.mark.parametrize(
+    "states",
+    [
+        None,
+        [],
+        {True: "rebuilt"},
+        {"1": "rebuilt"},
+        {1: "already sent", "other": "already sent"},
+        {1: None},
+        {1: "rebuilt", 2: []},
+    ],
+)
+def test_rebuild_rejects_unreadable_states(states):
+    result = facts.rebuild(states)
+    assert result.status == "not_rebuilt" and result.evidence["reason"] == "unreadable states"
 
 
 @pytest.fixture(scope="module")
