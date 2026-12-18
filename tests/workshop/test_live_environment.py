@@ -1,0 +1,432 @@
+"""Exercise the real runner, intake, broker and ledger without starting a listener."""
+
+import fcntl
+import json
+import secrets
+import sys
+from contextlib import closing, nullcontext
+from hashlib import sha256
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import grpc
+import pytest
+
+from services.broker import settle
+from services.broker.gateway import Gateway, GatewayError
+from services.broker.grants import Approved, Approver, Shown
+from services.broker.helpers import Decision
+from services.broker.openclaw_profile import HelperProfile
+from services.broker.origin import OriginAdmin
+from services.broker.takeback import check_order
+from services.evidence.collector import WORKER
+from services.guard.gen import openshell_pb2_grpc as rpc
+from services.guard.gen import sandbox_pb2 as sb
+from services.ledger import Ledger
+from services.picture.server import PictureApp
+from services.renderer_py.render import approved_recipe, render
+from services.workshop.environment import CardRequest, PartialBoot
+from services.workshop.live import LiveEnvironment, LiveSettings
+from services.workshop.service import Workshops
+from tests.api.test_images import PNG
+from tests.card_intake.test_server import request
+from tests.evidence.test_facts import (
+    ALLOW,
+    DECISION,
+    DENY,
+    FIXTURES,
+    HASH,
+    HOST,
+    JOB,
+    LOAD,
+    LOAD_MS,
+    at,
+)
+from tests.workshop.test_live_facts import INITIAL, LOADED, SUBMIT
+
+ASSET = JOB["asset_id"]
+DIGEST = sha256(PNG).hexdigest()
+HELPER = "helper-1"
+NODE = "abcdef012345"
+
+CLI = """
+import json,os,sys
+from pathlib import Path
+root=Path(__file__).parent
+assert 'PRIVATE_ADMIN' not in os.environ and 'SAY_UNCHEESE_SESSION_KEY' not in os.environ
+args=sys.argv[3:]
+with (root/'calls').open('a') as f:
+    print(json.dumps(args),file=f)
+if (root/'fail').exists() and (root/'fail').read_text() in ' '.join(args):
+    sys.exit(1)
+if args[0]=='logs':
+    print((root/'logs').read_text())
+elif args[:2]==['policy','set']:
+    print((root/'push').read_text(),file=sys.stderr)
+    with (root/'logs').open('a') as f:
+        print((root/'load').read_text(),file=f)
+elif args[:2]==['sandbox','exec']:
+    if args[-1] in ("warm","-n","card") or "card" in args:
+        print('abcdef012345')
+    else:
+        with (root/'logs').open('a') as f:
+            print((root/'denied').read_text(),file=f)
+        print('NO_ACCESS')
+        sys.exit(1)
+"""
+
+
+@pytest.fixture
+def stack(tmp_path, monkeypatch):
+    cli = tmp_path / "openshell"
+    cli.write_text(f"#!{sys.executable} -B\n" + CLI)
+    cli.chmod(0o700)
+    for name, value in {
+        "logs": INITIAL + "\n" + at(ALLOW, LOAD_MS - 10) + "\n",
+        "push": SUBMIT + LOADED,
+        "load": LOAD,
+        "denied": DENY,
+    }.items():
+        (tmp_path / name).write_text(value)
+    private = secrets.token_urlsafe()
+    monkeypatch.setenv("PRIVATE_ADMIN", private)
+    monkeypatch.setenv("SAY_UNCHEESE_SESSION_KEY", secrets.token_urlsafe())
+    for name, value in {
+        "PICTURE_HOST": HOST,
+        "PICTURE_ADMIN": "http://127.0.0.1:8090",
+        "PICTURE_TOKEN_ENV": "PRIVATE_ADMIN",
+        "BACKGROUND_HOST": "background.example.test",
+        "ORIGIN_ROOT": str(tmp_path / "origin"),
+        "EVIDENCE_ROOT": str(tmp_path / "evidence"),
+        "GATEWAY_CLI": str(cli),
+        "HELPER_COUNT": "1",
+        "GATEWAY_ENDPOINT": "https://127.0.0.1:17691",
+    }.items():
+        monkeypatch.setenv("SAY_UNCHEESE_" + name, value)
+    settings = LiveSettings.from_env()
+    path = tmp_path / "room" / "ledger.db"
+    path.parent.mkdir()
+    with closing(Ledger(path)) as ledger:
+        for template in ("globe-v1", "foil-v1"):
+            ledger.pin_recipe(template, DIGEST, json.dumps(approved_recipe(template)))
+        ledger.grant(DIGEST)
+    app = PictureApp(settings.config.origin_root)
+    app.put(ASSET, PNG)
+    server = Mock()
+    stopped = Event()
+    server.serve_forever.side_effect = lambda: stopped.wait(10)
+    server.shutdown.side_effect = stopped.set
+    case = SimpleNamespace(
+        settings=settings,
+        path=path,
+        app=app,
+        server=server,
+        boxes={},
+        reads=0,
+        approved=Event(),
+        calls=lambda: [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()],
+    )
+
+    def start(gw):
+        assert gw.guard_ledger == path
+        gw.state = tmp_path / "state"
+        gw.state.mkdir()
+        (gw.state / "home").mkdir()
+        gw._ready = True
+        gw.proc = Mock(pid=123, returncode=None)
+        gw.proc.poll.return_value = None
+        gw._guard = Mock(pid=124, returncode=None)
+        decisions = path.with_name("decisions.jsonl")
+        decisions.touch()
+        gw._decisions = (decisions, 0)
+        return gw
+
+    def terminate(proc):
+        if proc:
+            proc.returncode = 0
+
+    def turn(profile, session, message, timeout):
+        helper = session.split(":")[-1]
+        case.boxes[session] = ["box-" + helper]
+        if "uname" in message:
+            return profile.gateway.exec("box-" + helper, "warm")
+        job = message.split("Job id: ")[1].split(".")[0]
+        item = case.env.intake.jobs[job]
+        assert case.approved.wait(3)
+        request(
+            case.env.intake,
+            "POST",
+            f"/intake/{job}",
+            201,
+            PNG,
+            HTTP_X_SANDBOX_ID=NODE,
+            HTTP_X_HELPER_ID=helper,
+            HTTP_X_RECIPE_ID=next(iter(item.recipes)),
+            HTTP_X_PHOTO="present",
+            CONTENT_LENGTH=str(len(PNG)),
+            CONTENT_TYPE="application/octet-stream",
+        )
+        case.reads += 1
+        return profile.gateway.exec("box-" + helper, "card", job)
+
+    def counters(admin, asset):
+        return {
+            "helpers": {
+                HELPER: dict(
+                    requests=case.reads,
+                    completed=case.reads,
+                    bytes_sent=len(PNG) * case.reads,
+                    closed_client=0,
+                    closed_server=0,
+                    closed_first="none",
+                )
+            }
+        }
+
+    monkeypatch.setattr(OriginAdmin, "counters", counters)
+
+    def action(name):
+        def post(admin, asset, **kwargs):
+            from tests.picture.wsgi import request as origin
+
+            origin(app, f"/admin/{asset}/{name}", method="POST", auth=private)
+
+        return post
+
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", private)
+    monkeypatch.setattr(OriginAdmin, "takeback", action("takeback"))
+    monkeypatch.setattr(OriginAdmin, "purge", action("purge"))
+    monkeypatch.setattr("services.workshop.live.make_server", lambda *args: server)
+    monkeypatch.setattr(Gateway, "start", start)
+    monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
+    monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
+    monkeypatch.setattr(Gateway, "channel", lambda self: nullcontext())
+    monkeypatch.setattr(
+        Gateway,
+        "supervisor_ocsf_events",
+        lambda self, box: [
+            dict(
+                class_name="Device Config State Change",
+                state="Loaded",
+                time=LOAD_MS - 100,
+                unmapped={"policy_hash": HASH},
+            )
+        ],
+    )
+    monkeypatch.setattr(HelperProfile, "build", lambda self: setattr(self, "dir", tmp_path))
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    monkeypatch.setattr(HelperProfile, "sandboxes", lambda self: case.boxes)
+
+    class Stub:
+        def GetSandboxConfig(self, query, timeout):
+            return sb.GetSandboxConfigResponse(
+                version=3,
+                configuration_admitted=True,
+                policy_source=sb.POLICY_SOURCE_SANDBOX,
+                policy=sb.SandboxPolicy(version=1),
+            )
+
+        def GetDraftPolicy(self, query, timeout):
+            return SimpleNamespace(chunks=[])
+
+        def UpdateConfig(self, query, timeout):
+            gw = case.env.gateway
+            row = DECISION | {"matched_rule_id": "p-2"}
+            with gw.decisions_since[0].open("a") as stream:
+                print(json.dumps(row), file=stream)
+            for src, dest in (
+                ("gateway.log.txt", "gateway.log"),
+                ("gateway-ocsf.jsonl", "gateway-ocsf.jsonl"),
+            ):
+                (gw.state / dest).write_bytes((FIXTURES / "gateway" / src).read_bytes())
+            error = grpc.RpcError()
+            error.code = lambda: grpc.StatusCode.PERMISSION_DENIED
+            raise error
+
+    monkeypatch.setattr(rpc, "OpenShellStub", lambda channel: Stub())
+    real_settle = settle.for_gateway
+    monkeypatch.setattr(settle, "for_gateway", lambda *a, **kw: real_settle(*a, **kw, interval=0))
+    monkeypatch.setattr("services.workshop.live_facts.time", SimpleNamespace(sleep=lambda _: None))
+    review = secrets.token_urlsafe()
+    draft = Shown("chunk", review, "GET", DIGEST, None, JOB["picture_path"])
+    monkeypatch.setattr(
+        Approver, "pending", lambda self, box: [] if case.approved.is_set() else [draft]
+    )
+
+    def approve(self, box, chunk, digest, path):
+        assert (chunk, digest, path) == ("chunk", DIGEST, JOB["picture_path"])
+        case.approved.set()
+        return Approved(2)
+
+    monkeypatch.setattr(Approver, "approve", approve)
+    case.env = LiveEnvironment("room", path, settings)
+    yield case
+    for file in path.parent.rglob("*"):
+        if file.suffix in {".json", ".jsonl", ".txt", ".log"}:
+            data = file.read_bytes()
+            if private.encode() in data or review.encode() in data or PNG in data:
+                pytest.fail("Private data in evidence")
+
+
+def queue(case, template="globe-v1"):
+    with closing(Ledger(case.path)) as ledger:
+        version = ledger.queue(template, [DIGEST], ledger.revision)
+    return CardRequest(version, HELPER, template, ASSET, DIGEST)
+
+
+def test_complete_run(stack):
+    env = stack.env
+    helpers = env.boot()
+    assert helpers == [HELPER]
+    shown = []
+
+    def decide(draft):
+        shown.append(draft)
+        return Decision(True, "test-fixture:workshop")
+
+    for template in ("globe-v1", "foil-v1"):
+        job = queue(stack, template)
+        result = env.make_card(job, decide)
+        assert result.fetched and result.card_bytes and result.error is None
+        with closing(Ledger(stack.path)) as ledger:
+            assert ledger.version_digest(job.version) is None
+            ledger.render(job.version, lambda _, r=result: r.card_bytes)
+            ledger.collect(job.version)
+            if template == "globe-v1":
+                ledger.send(job.version, ledger.authorize(job.version, ledger.revision))
+    (draft,) = shown
+    assert draft.helper == HELPER and draft.shown_sha256 == DIGEST
+    assert draft.binary == WORKER and draft.request_id != "chunk"
+    assert env.render_plain("tag-v1") == render(approved_recipe("tag-v1"))
+    out = env.take_back(DIGEST, ASSET, helpers)
+    assert check_order(out.events, helpers) == []
+    names = [e["event"] for e in out.events]
+    assert out.status == "complete", names
+    assert (
+        names.index("download.none_open")
+        < names.index("fetch.denied")
+        < names.index("regrant.refused")
+        < names.index("card.rebuilt")
+        < names.index("quarantine.settled")
+        < names.index("picture.purged")
+    )
+    assert not stack.app._path(ASSET).exists()
+    (rebuilt,) = env.rebuild(DIGEST, out.revision)
+    assert rebuilt.card_bytes == render(approved_recipe("foil-v1"))
+    assert env.rebuild(DIGEST, out.revision) == [rebuilt]
+    with closing(Ledger(stack.path)) as ledger:
+        assert len(ledger.releases()) == 2
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert not env.teardown()["sandboxes_deleted"]
+    stack.server.shutdown.assert_called_once()
+    stack.server.server_close.assert_called_once()
+    calls = stack.calls()
+    assert calls[0][-1] == "warm"
+    turns = [i for i, c in enumerate(calls) if "card" in c]
+    assert len(turns) == 2
+    before, after = [i for i, c in enumerate(calls) if c[0] == "logs" and i > turns[-1]][1:3]
+    push = next(i for i, c in enumerate(calls) if c[:2] == ["policy", "set"])
+    probe = next(i for i, c in enumerate(calls) if WORKER in c)
+    delete = next(i for i, c in enumerate(calls) if c[:2] == ["sandbox", "delete"])
+    assert turns[-1] < before < push < after < probe < delete
+    assert not list(stack.path.parent.rglob("*.png"))
+
+
+@pytest.mark.parametrize(
+    "failure", ["gateway", "profile", "listener", "first", "second", "card", "push"]
+)
+def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
+    def fail(*a, **kw):
+        raise OSError("interrupted")
+
+    if failure == "gateway":
+        monkeypatch.setattr(Gateway, "start", fail)
+    if failure == "profile":
+        monkeypatch.setattr(HelperProfile, "build", fail)
+    if failure == "listener":
+        monkeypatch.setattr("services.workshop.live.make_server", fail)
+    if failure in ("first", "second"):
+        monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
+        stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+        original = HelperProfile.agent_turn
+
+        def interrupt(profile, session, *args):
+            if session.endswith("2" if failure == "second" else "1"):
+                fail()
+            return original(profile, session, *args)
+
+        monkeypatch.setattr(HelperProfile, "agent_turn", interrupt)
+    env = stack.env
+    if failure in ("card", "push"):
+        env.boot()
+        if failure == "card":
+            monkeypatch.setattr(HelperProfile, "agent_turn", fail)
+            outcome = env.make_card(queue(stack), lambda _: Decision(False, "test-fixture:no"))
+            assert outcome.error and not outcome.card_bytes
+        else:
+            (tmp_path / "fail").write_text("policy set")
+            with pytest.raises(GatewayError):
+                env.take_back(DIGEST, ASSET, [HELPER])
+    else:
+        with pytest.raises(OSError) as error:
+            env.boot()
+        if failure == "second":
+            assert isinstance(error.value, PartialBoot) and error.value.helpers == [HELPER]
+    report = env.teardown()
+    assert report["sandboxes_deleted"] == (
+        ["box-helper-1"] if failure in ("second", "card", "push") else []
+    )
+    assert not env.teardown()["sandboxes_deleted"]
+    assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
+
+
+def test_failed_delete_is_retried(stack, tmp_path):
+    stack.env.boot()
+    fail = tmp_path / "fail"
+    fail.write_text("sandbox delete")
+    with pytest.raises(GatewayError):
+        stack.env.teardown()
+    fail.unlink()
+    assert stack.env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+
+
+@pytest.mark.parametrize("count", ["0", "4", "abc"])
+def test_invalid_helper_count(stack, monkeypatch, count):
+    monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", count)
+    with pytest.raises(ValueError, match="HELPER_COUNT"):
+        LiveSettings.from_env()
+
+
+def test_configured_count_does_not_look_like_partial_boot(stack, monkeypatch):
+    env = stack.env
+    monkeypatch.setattr(env, "boot", lambda: [HELPER])
+    monkeypatch.setattr(env, "make_card", lambda *a: SimpleNamespace(fetched=False, error="failed"))
+    with closing(Workshops(stack.settings.config, lambda *_: env, helper_count=1)) as service:
+        service.create("room", None)
+        service.put_picture("room", PNG)
+        service.grant("room")
+        service.wait_for_jobs("room", 5)
+        assert service.receipt("room")["state"] == "ready"
+
+
+def test_recovered_room_waits_for_previous_gateway(stack):
+    directory = stack.env.intake.root
+    directory.mkdir()
+    with stack.path.with_name("gateway.lock").open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        recovered = LiveEnvironment("room", stack.path, stack.settings)
+        with pytest.raises(GatewayError):
+            recovered.teardown()
+    recovered.teardown()
+    assert not directory.exists()
+
+
+def test_changed_session_cannot_run_a_prepared_card(stack):
+    stack.env.boot()
+    job = queue(stack)
+    stack.boxes["agent:main:helper-1"] = ["different"]
+    result = stack.env.make_card(job, lambda _: pytest.fail("unexpected approval"))
+    assert result.error and not result.card_bytes
+    assert not any("card" in cmd for cmd in stack.calls())
+    assert sorted(stack.env.teardown()["sandboxes_deleted"]) == ["box-helper-1", "different"]

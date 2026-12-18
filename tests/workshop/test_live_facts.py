@@ -103,7 +103,7 @@ def live(tmp_path, monkeypatch):
         SIZE,
         {HELPER: attempt},
         lambda helper: case.states,
-        revision=2,
+        revision=lambda: 2,
         settle_seconds=0,
     )
 

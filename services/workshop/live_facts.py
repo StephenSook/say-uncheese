@@ -47,7 +47,7 @@ class LiveFacts:
     size: int
     attempts: dict[str, Path]
     states: Callable[[str], dict[int, str]]
-    revision: int
+    revision: Callable[[], int]
     settle_seconds: float = 5
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
 
@@ -187,9 +187,9 @@ class LiveFacts:
         row = json.loads(line)
         if (
             row["binding_id"] != "validate-UpdateConfig"
-            or row["ledger_revision"] != self.revision
+            or row["ledger_revision"] != self.revision()
             or row["decision"] != ("deny" if refused else "allow")
-            or (refused and row["matched_rule_id"] != f"p-{self.revision}")
+            or (refused and row["matched_rule_id"] != f"p-{self.revision()}")
         ):
             raise ValueError("Unrelated decision")
         if not refused:

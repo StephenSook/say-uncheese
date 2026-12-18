@@ -73,13 +73,14 @@ def _withdraw_origin(root, origin_id):
 
 
 class _Workshop:
-    def __init__(self, wid, sender, config, path, env, remaining):
+    def __init__(self, wid, sender, config, path, env, remaining, helper_count=3):
         self.wid = wid
         self.sender = sender
         self.config = config
         self.path = path
         self.env = env
         self.remaining = remaining
+        self.expected = sorted(_HELPERS)[:helper_count]
         self.log = EventLog()
         self.state = "new"
         self.changed = Condition()
@@ -232,7 +233,7 @@ class _Workshop:
                 self.require("granting")
                 # Keep known helpers for withdrawal even after a partial boot.
                 self.helpers = list(dict.fromkeys(helpers))
-                if sorted(helpers) != sorted(_HELPERS):
+                if sorted(helpers) != self.expected:
                     raise ValueError("Boot must return each workshop helper once.")
                 self.log.append("workshop.ready", {"helpers": self.helpers})
             jobs = self.prepare()
@@ -394,7 +395,12 @@ class _Workshop:
 class Workshops:
     """One process owns the registry. Only the environment talks to the gateway."""
 
-    def __init__(self, config: Config, factory: Callable[[str, Path], Environment]):
+    def __init__(
+        self, config: Config, factory: Callable[[str, Path], Environment], *, helper_count: int = 3
+    ):
+        if type(helper_count) is not int or not 1 <= helper_count <= len(_HELPERS):
+            raise ValueError("Expected one to three helpers.")
+        self.helper_count = helper_count
         self.config = config
         self.factory = factory
         self.origin = PictureApp(config.origin_root)
@@ -569,7 +575,9 @@ class Workshops:
                     return deadline - time.monotonic()
 
             env = self.factory(workshop_id, path)
-            room = _Workshop(workshop_id, sender_name, self.config, path, env, remaining)
+            room = _Workshop(
+                workshop_id, sender_name, self.config, path, env, remaining, self.helper_count
+            )
         except BaseException:
             with self._lock:
                 self._creating.remove(workshop_id)
