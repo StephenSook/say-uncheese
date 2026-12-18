@@ -46,7 +46,8 @@ OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
 TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
 TRANSCRIPT_EVENTS_MAX = 5000  # events kept per session
-TRANSCRIPT_PACKED_MAX = 8 << 20  # compressed bytes read per event
+TRANSCRIPT_PACKED_MAX = 8 << 20  # compressed bytes loaded per event
+TRANSCRIPT_TEXT_MAX = 8 << 20  # text bytes loaded per event (the head is kept)
 TRANSCRIPT_SESSION_MAX = 64 << 20  # UTF-8 bytes kept per session
 
 
@@ -91,8 +92,9 @@ def _kept_text(data: bytes, cut: bool) -> tuple[str, bool]:
 def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
     """Decompress one zstd event, reading at most TRANSCRIPT_EVENT_MAX + 1 bytes of output.
 
-    Returns (bytes kept, cut) where cut says the event was longer than the cap, or None
-    when zstd cannot unpack it.
+    Returns (bytes read, cut) where cut says the event was longer than the cap, or None
+    when zstd cannot unpack it. A cut result keeps its extra byte so the caller can trim
+    to a character boundary.
     """
     with tempfile.NamedTemporaryFile() as src:
         src.write(packed)
@@ -106,7 +108,7 @@ def _unpack_capped(packed: bytes) -> tuple[bytes, bool] | None:
                 proc.kill()
             elif proc.wait(timeout=30) != 0:
                 return None
-    return out[:TRANSCRIPT_EVENT_MAX], cut
+    return out, cut
 
 
 DENIED = (
@@ -320,19 +322,21 @@ class HelperProfile:
         if self.dir is None:
             raise ProfileError("build the profile first")
         db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
-        # Tool output comes from inside the sandbox: every value is bounded in SQL, rows are
-        # read one at a time, and the session has a total byte budget.
-        query = (
-            "SELECT seq, created_at, message_role, "
-            "substr(CAST(event_json AS BLOB), 1, ?), length(CAST(event_json AS BLOB)), "
-            "CASE WHEN length(event_zstd) <= ? THEN event_zstd END, length(event_zstd) "
+        # Tool output comes from inside the sandbox. SQLite loads a whole value for most
+        # functions on it, so sizes come first from octet_length() and length() on the blob
+        # (neither loads the value), then each value is loaded alone, and only when it is
+        # under its load cap. The session also has a total byte budget.
+        listing = (
+            "SELECT seq, created_at, message_role, octet_length(event_json), length(event_zstd) "
             "FROM transcript_events WHERE session_id = ? ORDER BY seq LIMIT ?"
         )
-        args = (
-            TRANSCRIPT_EVENT_MAX + 1,
-            TRANSCRIPT_PACKED_MAX,
-            session_id,
-            TRANSCRIPT_EVENTS_MAX + 1,
+        load_text = (
+            "SELECT CASE WHEN octet_length(event_json) <= ? THEN CAST(event_json AS BLOB) END "
+            "FROM transcript_events WHERE session_id = ? AND seq = ?"
+        )
+        load_packed = (
+            "SELECT CASE WHEN length(event_zstd) <= ? THEN event_zstd END "
+            "FROM transcript_events WHERE session_id = ? AND seq = ?"
         )
         events: list[dict] = []
         kept = 0
@@ -340,13 +344,19 @@ class HelperProfile:
         stop = None
         con = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
         try:
-            for seq, created_at, role, head, size, packed, packed_size in con.execute(query, args):
+            found = con.execute(listing, (session_id, TRANSCRIPT_EVENTS_MAX + 1)).fetchall()
+            for seq, created_at, role, size, packed_size in found:
                 if kept == TRANSCRIPT_EVENTS_MAX:
                     stop = "events"
                     break
                 row = {"session_id": session_id, "seq": seq, "created_at": created_at}
                 row["message_role"] = role
-                if head is None and packed_size is not None:
+                if size is None and packed_size is not None:
+                    packed = None
+                    if packed_size <= TRANSCRIPT_PACKED_MAX:
+                        (packed,) = con.execute(
+                            load_packed, (TRANSCRIPT_PACKED_MAX, session_id, seq)
+                        ).fetchone()
                     if packed is None:
                         events.append(row | {"event": None, "packed_too_large": True})
                         kept += 1
@@ -357,9 +367,20 @@ class HelperProfile:
                         kept += 1
                         continue
                     data, cut = got
+                elif size is not None:
+                    head = None
+                    if size <= TRANSCRIPT_TEXT_MAX:
+                        (head,) = con.execute(
+                            load_text, (TRANSCRIPT_TEXT_MAX, session_id, seq)
+                        ).fetchone()
+                    if head is None:
+                        events.append(row | {"event": None, "too_large": True, "bytes": size})
+                        kept += 1
+                        continue
+                    data = bytes(head)
+                    cut = len(data) > TRANSCRIPT_EVENT_MAX
                 else:
-                    data = bytes(head or b"")
-                    cut = (size or 0) > TRANSCRIPT_EVENT_MAX
+                    data, cut = b"", False
                 raw, cut = _kept_text(data, cut)
                 cost = len(raw.encode("utf-8"))
                 if spent + cost > TRANSCRIPT_SESSION_MAX:
@@ -373,7 +394,7 @@ class HelperProfile:
                 else:
                     try:
                         row["event"] = json.loads(raw) if raw else None
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         row["event"] = raw
                 events.append(row)
         finally:

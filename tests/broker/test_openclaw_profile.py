@@ -7,7 +7,7 @@ import json
 import sqlite3
 import stat
 import subprocess
-import tracemalloc
+import sys
 from pathlib import Path
 
 import pytest
@@ -352,6 +352,8 @@ def test_transcript_flags_a_cut_multibyte_event(tmp_path, monkeypatch):
     assert row["truncated"] is True and isinstance(row["event"], str)
     # The kept text stays within the byte cap after decoding.
     assert len(row["event"].encode("utf-8")) <= 4096
+    # The cut lands on a character boundary: no stray replacement character at the end.
+    assert not row["event"].endswith("\ufffd")
 
 
 def transcript_db(prof, rows):
@@ -367,19 +369,66 @@ def transcript_db(prof, rows):
     con.close()
 
 
-def test_transcript_never_loads_a_whole_huge_value(tmp_path, monkeypatch):
-    # A 32 MiB event: the reader may hold only the capped bytes, not the stored value.
+def transcript_db_add(prof, rows):
+    con = sqlite3.connect(prof.dir / "agents/main/agent/openclaw-agent.sqlite")
+    con.executemany("INSERT INTO transcript_events VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_transcript_keeps_the_head_of_a_value_under_the_load_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
     prof = make_profile(tmp_path)
-    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * (32 << 20), None)])
-    tracemalloc.start()
-    try:
-        (row,) = prof.transcript("s1")
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * (1 << 20), None)])
+    (row,) = prof.transcript("s1")
     assert row["truncated"] is True and row["event"] == "y" * 4096
-    assert peak < 4 << 20, peak
+
+
+def test_transcript_skips_a_value_over_the_load_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "TRANSCRIPT_TEXT_MAX", 64)
+    prof = make_profile(tmp_path)
+    transcript_db(prof, [("s1", 1, "t1", "tool", "y" * 200, None)])
+    (row,) = prof.transcript("s1")
+    assert row["too_large"] is True and row["bytes"] == 200 and row["event"] is None
+
+
+MEMORY_PROBE = r"""
+import json, resource, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+from services.broker import openclaw_profile as op
+
+def peak():
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r if sys.platform == "darwin" else r * 1024
+
+before = peak()
+rows = op.HelperProfile.transcript(SimpleNamespace(dir=Path(sys.argv[2])), "s1")
+print(json.dumps({"delta": peak() - before, "rows": rows}))
+"""
+
+
+def test_transcript_process_memory_stays_bounded(tmp_path):
+    # SQLite loads a whole value for most functions on it (CAST, substr). A 96 MiB text
+    # and a 96 MiB blob must be skipped by size alone, in the whole process, not only in
+    # Python objects (tracemalloc cannot see SQLite's own memory).
+    prof = make_profile(tmp_path)
+    big = 96 << 20
+    transcript_db(
+        prof,
+        [("s1", 1, "t1", "tool", "y" * big, None), ("s1", 2, "t2", "tool", None, b"\0" * big)],
+    )
+    repo = Path(op.__file__).resolve().parents[2]
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", MEMORY_PROBE, str(repo), str(prof.dir)],
+        capture_output=True, text=True, timeout=120, check=True,
+    )  # fmt: skip
+    got = json.loads(out.stdout)
+    first, second = got["rows"]
+    assert first["too_large"] is True and first["bytes"] == big
+    assert second["packed_too_large"] is True
+    assert got["delta"] < 24 << 20, got["delta"]
 
 
 def test_transcript_skips_a_packed_value_over_its_cap(tmp_path, monkeypatch):
@@ -414,3 +463,25 @@ def test_utf8_prefix_never_splits_a_character(char):
         assert data.startswith(out) and len(out) <= limit
         out.decode("utf-8")  # strict: raises if a character was split
         assert len(out) > limit - width
+
+
+def test_transcript_keeps_deeply_nested_json_as_text(tmp_path):
+    prof = make_profile(tmp_path)
+    deep = "[" * 200000 + "]" * 200000
+    transcript_db(prof, [("s1", 1, "t1", "tool", deep[:4000], None)])
+    transcript_db_add(prof, [("s1", 2, "t2", "tool", "[" * 100000, None)])
+    rows = prof.transcript("s1")
+    assert [type(r["event"]) for r in rows] == [str, str]
+
+
+def test_transcript_cut_of_a_compressed_event_ends_on_a_character(tmp_path, monkeypatch):
+    # "x" then 4-byte characters: a 4096-byte cut leaves 3 bytes of a character dangling.
+    monkeypatch.setattr(op, "TRANSCRIPT_EVENT_MAX", 4096)
+    prof = make_profile(tmp_path)
+    text = ("x" + "\U0001f600" * 2000).encode("utf-8")
+    packed = subprocess.run(
+        ["zstd", "-q", "-c"], input=text, capture_output=True, check=True
+    ).stdout
+    transcript_db(prof, [("s1", 1, "t1", "tool", None, packed)])
+    (row,) = prof.transcript("s1")
+    assert row["truncated"] is True and row["event"] == "x" + "\U0001f600" * 1023
