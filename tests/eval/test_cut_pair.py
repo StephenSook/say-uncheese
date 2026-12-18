@@ -281,3 +281,24 @@ def test_sanitized_json_scrubs_values_before_encoding(tmp_path):
     out = cp.sanitized_json(obj, {secret: "<picture>"}, root)
     assert secret not in out and "caf" not in out
     assert '"evidence/x"' in out and "<picture>" in out
+
+
+class _Admin:
+    def __init__(self, report):
+        self.report = report
+
+    def counters(self, _asset_id):
+        return self.report
+
+
+def _asset(report):
+    return cp.Asset("h", "A" * 32, "0", SIZE, _Admin(report), "/p/")
+
+
+def test_open_waits_quietly_before_the_first_request():
+    assert cp._open(_asset({"helpers": {}}), "h1", 1) is None
+
+
+def test_a_missing_row_after_the_arm_is_an_error():
+    with pytest.raises(cp.CutError, match="no counters for h1"):
+        cp._row({"helpers": {}}, "h1")

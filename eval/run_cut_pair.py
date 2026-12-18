@@ -115,7 +115,8 @@ def _wait(predicate, what: str, timeout: float, poll: float = 0.25):
 
 
 def _open(asset: Asset, helper_id: str, min_bytes: int) -> dict | None:
-    row = _row(asset.admin.counters(asset.asset_id), helper_id)
+    # Polled before the helper's first request, so no row yet just means "not open".
+    row = _row(asset.admin.counters(asset.asset_id), helper_id, missing_ok=True)
     return row if open_downloads(row) > 0 and row["bytes_sent"] >= min_bytes else None
 
 
