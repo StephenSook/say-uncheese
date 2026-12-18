@@ -1,0 +1,9 @@
+# Pinned test and build dependencies for Python 3.12 (CI and local use the same pins).
+pytest==9.2.0
+hypothesis==6.177.1
+pillow==13.0.0
+numpy==2.5.5
+opencv-python-headless==4.14.0.94
+piexif==1.1.3
+grpcio==1.80.0
+ruff==0.15.2
