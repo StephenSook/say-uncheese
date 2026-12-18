@@ -40,17 +40,11 @@ fi
 # Binaries live under a root-owned prefix; each user may write only its state dir.
 API_USER="${SVC_USER}-api"
 GW_USER="${SVC_USER}-gw"
-# The first version of this script used one user ($SVC_USER) that owned the whole
-# prefix. Treat anything it could have touched as untrusted: stop its processes,
-# delete the account, and reinstall every binary below from verified downloads.
+# This script supports fresh machines only. An earlier single-user layout is not
+# migrated: a machine that ever ran it is deleted and recreated instead.
 if id -u "$SVC_USER" >/dev/null 2>&1; then
-  pkill -KILL -u "$SVC_USER" 2>/dev/null || true
-  crontab -r -u "$SVC_USER" 2>/dev/null || true
-  loginctl disable-linger "$SVC_USER" 2>/dev/null || true
-  userdel --remove "$SVC_USER" 2>/dev/null || userdel "$SVC_USER"
-  for d in node openclaw openshell state; do
-    [ -e "$PREFIX/$d" ] && rm -rf --one-file-system "${PREFIX:?}/$d"
-  done
+  echo "provision: legacy user $SVC_USER exists; recreate this machine instead of upgrading it" >&2
+  exit 1
 fi
 for u in "$API_USER" "$GW_USER"; do
   id -u "$u" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$u"
