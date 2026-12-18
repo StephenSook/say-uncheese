@@ -83,7 +83,13 @@ FACT_EVENTS = {
         "allowed": "regrant.allowed",
         "could_not_check": "regrant.could_not_check",
     },
-    "rebuild": {"rebuilt": "card.rebuilt", "not_rebuilt": "card.not_rebuilt"},
+    # none_unsent: every card that used the picture had already gone out, so nothing was
+    # left to rebuild. It counts only when the sent cards are saved as evidence.
+    "rebuild": {
+        "rebuilt": "card.rebuilt",
+        "none_unsent": "card.none_unsent",
+        "not_rebuilt": "card.not_rebuilt",
+    },
 }
 FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
 CONFIRMED = {
@@ -92,6 +98,7 @@ CONFIRMED = {
     "fetch.denied",
     "regrant.refused",
     "card.rebuilt",
+    "card.none_unsent",
 }
 FACT_KINDS = {"download", "fetch", "regrant", "card"}
 STARTS = ("takeback.committed", "takeback.resumed")

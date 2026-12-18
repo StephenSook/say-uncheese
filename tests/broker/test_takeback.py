@@ -1984,3 +1984,32 @@ def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path,
     assert [log[i][1] for i in reads] == [h.helper_id for h in hs]
     assert all(i > closed for i in reads)
     assert all(log[i][2] == 0 for i in reads)  # no helper had been pushed yet
+
+
+class AllSentFacts(FakeFacts):
+    """Every card had already gone out: nothing was left to rebuild."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def rebuild(self, helper):
+        self.log.append(("fact.rebuild", helper.helper_id))
+        return tb.Observation("none_unsent", self.evidence)
+
+
+def test_no_unsent_card_counts_when_the_sent_cards_are_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {"already_sent": [7]}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "card.none_unsent" in names(report)
+    assert "card.rebuilt" not in names(report)
+
+
+def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "card.none_unsent (no evidence)" in report.events[-1]["facts"]
