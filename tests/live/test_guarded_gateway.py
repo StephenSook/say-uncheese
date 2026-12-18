@@ -94,6 +94,7 @@ def assert_refusal(evidence: Path, offset: int, status: grpc.StatusCode, rule_id
         assert any(
             "openshell_gateway_interceptors::runtime:" in line
             and "gateway interceptor failed closed" in line
+            and "interceptor=withdrawal-guard binding_id=validate-UpdateConfig" in line
             and (request := UPDATE_REQUEST.search(line))
             and request[1] == responses[0]
             for line in lines

@@ -31,7 +31,8 @@ def test_guard_down_requires_fail_closed_warning_for_denied_request(tmp_path):
     log = tmp_path / "gateway.log"
     request = 'request{method=POST path="/openshell.v1.OpenShell/UpdateConfig" request_id="call"'
     warning = (
-        request + "}: openshell_gateway_interceptors::runtime: gateway interceptor failed closed\n"
+        request + "}: openshell_gateway_interceptors::runtime: gateway interceptor failed closed "
+        "interceptor=withdrawal-guard binding_id=validate-UpdateConfig\n"
     )
 
     def response(status):
