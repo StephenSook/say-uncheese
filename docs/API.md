@@ -89,3 +89,16 @@ Card IDs are `c` followed by the ledger version number. Helpers are
 reports a fetch the helper completed. A rebuilt card gets a new ID. `card.rebuilt`
 and `card.not_rebuilt` both name the original card in `replaces`.
 Events exclude picture bytes, picture hashes, tokens and sender names.
+
+### Take-back attempts
+
+Each finished take-back attempt ends with one `receipt.ready`. A retry is a new
+attempt, and it publishes only its own facts. The helper facts (`policy.loaded`,
+`download.*`, `fetch.*`, `regrant.*` and `card.none_unsent`) describe the latest
+attempt. A client clears every helper's facts at the first helper fact after a
+`receipt.ready`, both live and when it replays the log from the start. Card
+states carry across attempts. The newest receipt's rows decide each card's
+replacement ID.
+
+Retry take-back only while the receipt `state` is `ready` or `failed`. A `done`
+workshop returns 409. Read its receipt instead.
