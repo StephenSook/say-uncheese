@@ -315,6 +315,7 @@ class HelperRunner:
     # back, keep reading (bounded) until the picture's allow line has arrived.
     log_settle: float = 20.0
     log_poll: float = 1.0
+    _sandboxes: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -333,8 +334,9 @@ class HelperRunner:
         turn = turn_record(self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout))
         attempt.save("turn-warm.json", turn)
         sandbox = self.sandbox_of(session_key)
-        if sandbox not in self.gateway.sandboxes:
-            self.gateway.sandboxes.append(sandbox)
+        with self._sandboxes:
+            if sandbox not in self.gateway.sandboxes:
+                self.gateway.sandboxes.append(sandbox)
         return sandbox, self.nodename(sandbox), turn
 
     def save_transcript(self, attempt: Attempt, *turns: dict) -> None:
@@ -402,7 +404,9 @@ class HelperRunner:
         logs, settle = self.settled_logs(sandbox, job.picture_path, wait=fetched)
         attempt.save("log-settle.json", settle)
         attempt.save("sandbox-logs.txt", logs)
-        attempt.save("ocsf-events.json", self.gateway.supervisor_ocsf_events(sandbox))
+        with self._sandboxes:
+            events = self.gateway.supervisor_ocsf_events(sandbox)
+        attempt.save("ocsf-events.json", events)
         origin = self.counters(job.asset_id)
         attempt.save("origin-counters.json", origin)
         allows = picture_allow_lines(logs, self.picture_host, job.picture_path)

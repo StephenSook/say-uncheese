@@ -1,12 +1,19 @@
 """Exercise the workshop boundary without starting any external services."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from hashlib import sha256
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
-from services.broker.helpers import Decision
+from services.broker.helpers import JOB, Decision
+from services.ledger import Ledger
+from services.workshop.environment import CardRequest
 from tests.broker.test_helpers import FakeIntake, FakeProfile, job, reply, runner
+from tests.workshop import live_doubles as doubles
 
 
 class NoLedger:
@@ -42,3 +49,198 @@ def test_service_owns_version_and_render(tmp_path, store, error):
     assert "card png" not in repr(result)
     summary = json.loads((Path(result.attempt) / "summary.json").read_bytes())
     assert summary["ledger_version"] == 17 and "card_bytes" not in summary
+
+
+@pytest.fixture
+def room(monkeypatch, tmp_path):
+    from services.workshop import live
+
+    monkeypatch.setattr(live, "Gateway", doubles.Gateway)
+    monkeypatch.setattr(live, "HelperProfile", doubles.Profile)
+    monkeypatch.setattr(live, "Approver", doubles.Approver)
+    env = live.LiveEnvironment(
+        "One_room",
+        tmp_path / "ledger.db",
+        doubles.settings(tmp_path),
+        doubles.Intake(tmp_path),
+        facts_for=lambda env: facts,
+    )
+    facts = object()
+    env.expected_facts = facts
+    return env
+
+
+def request_for(helper, version=1):
+    return CardRequest(version, helper, "foil-v1", doubles.ORIGIN, doubles.PHOTO)
+
+
+def test_boot_and_parallel_jobs(room):
+    assert room.boot() == doubles.HELPERS
+    root = room.settings.config.evidence_root / "One_room"
+    assert room.gateway.evidence == root / "gateway"
+    assert room.gateway.guard_ledger == room.ledger_path
+    assert room.profile.built and room.profile.model == room.settings.model
+    assert room.profile.image == room.settings.image
+    assert room.approver.options == dict(
+        sandbox_workspace="default",
+        picture_host=doubles.HOST,
+        picture_port=443,
+        worker_binary=doubles.WORKER,
+        prover=room.gateway.prefix / "bin/openshell-prover",
+        boundary_base=Path("policy/boundary/no-photo.yaml").resolve(),
+    )
+    barrier = Barrier(2)
+
+    def make(helper):
+        seen = []
+
+        def decide(request):
+            barrier.wait(timeout=3)
+            seen.append(request)
+            return Decision(len(seen) == 2, "test-fixture:" + helper)
+
+        outcome = room.make_card(request_for(helper), decide)
+        assert outcome.card_bytes == helper.encode() and outcome.fetched and not outcome.error
+        attempt = Path(outcome.attempt)
+        assert attempt.parent == root / "attempts"
+        card = json.loads((attempt / "job.json").read_bytes())
+        assert JOB.fullmatch(card.pop("job_id"))
+        assert card == dict(
+            helper_id=helper,
+            session_key=f"agent:main:{helper}",
+            asset_id=doubles.ORIGIN,
+            asset_sha256=doubles.PHOTO,
+            recipe_id="foil-v1",
+            picture_path=f"/p/{doubles.ORIGIN}",
+        )
+        first, second = seen
+        assert first.request_id != second.request_id
+        for draft in seen:
+            assert draft.public() == dict(
+                request=draft.request_id,
+                helper=helper,
+                method="GET",
+                host=doubles.HOST,
+                path=card["picture_path"],
+                binary=doubles.WORKER,
+            )
+        assert room.approver.calls[f"box-{helper}"] == ("second", second.shown_sha256, second.path)
+        assert second.shown_sha256 == sha256(b"second").hexdigest()
+        return second.request_id
+
+    with ThreadPoolExecutor(2) as pool:
+        assert len(set(pool.map(make, doubles.HELPERS[:2]))) == 2
+    assert len(room.intake.jobs) == 2
+
+
+def test_wrong_picture_and_plain_card(room, monkeypatch):
+    room.boot()
+    room.intake.photo = "ae" * 32
+    result = room.make_card(request_for("helper-1"), lambda _: Decision(True, "test-fixture:yes"))
+    assert not result.fetched and result.card_bytes is None
+    assert result.error == "the card holds a different picture than this job's"
+    monkeypatch.setattr("services.renderer_py.render.render", doubles.render)
+    assert room.render_plain("tag-v1") == b"tag-v1"
+
+
+@pytest.mark.parametrize("step", ["start", "profile", "build", "approver", "runner"])
+def test_boot_failure(room, monkeypatch, step):
+    from services.workshop import live
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("private detail")
+
+    target, name = {
+        "start": (doubles.Gateway, "start"),
+        "profile": (live, "HelperProfile"),
+        "build": (doubles.Profile, "build"),
+        "approver": (live, "Approver"),
+        "runner": (live, "HelperRunner"),
+    }[step]
+    monkeypatch.setattr(target, name, fail)
+    with pytest.raises(EnvironmentError, match="workshop"):
+        room.boot()
+    assert len(room.gateway.stops) == 1
+    room.teardown()
+    assert len(room.gateway.stops) == 1
+
+
+def test_teardown_twice(room):
+    room.boot()
+    room.gateway.sandboxes.append("box-helper-1")
+    first = room.teardown()
+    assert first == room.teardown()
+    assert first == dict(state_removed=True, errors=[], leftover_containers=["left"])
+    assert room.gateway.stops == [[f"box-{h}" for h in doubles.HELPERS]]
+    assert json.loads((room.gateway.evidence / "teardown.json").read_bytes()) == first
+
+
+def test_take_back_binds_every_session(room, monkeypatch):
+    from services.broker.settle import Settle
+    from services.workshop import live
+
+    room.boot()
+    with closing(Ledger(room.ledger_path)) as ledger:
+        ledger.grant(doubles.PHOTO)
+    calls = []
+
+    def capture(**options):
+        calls.append(doubles.TakeBack(**options))
+        return calls[-1]
+
+    monkeypatch.setattr(live, "TakeBack", capture)
+    outcome = room.take_back(doubles.PHOTO, doubles.ORIGIN, doubles.HELPERS)
+    [broker] = calls
+    args = broker.options
+    assert args["workshop_id"] == "One_room"
+    assert args["picture"] is room.settings.admin
+    assert args["facts"] is room.expected_facts
+    assert args["guard_alive"] == room.gateway.guard_alive
+    assert args["policies"].gateway is room.gateway
+    assert isinstance(args["quarantine"], Settle)
+    assert args["evidence"] == room.gateway.evidence.parent / "takeback"
+    asset, origin, rule, helpers = broker.args
+    assert (asset, origin) == (doubles.PHOTO, doubles.ORIGIN)
+    assert rule == dict(
+        host=doubles.HOST, port=443, method="GET", path=f"/p/{origin}", binary=doubles.WORKER
+    )
+    assert [(h.helper_id, h.sandbox) for h in helpers] == [(h, f"box-{h}") for h in doubles.HELPERS]
+    assert all(h.replacement_policy == room.profile.base_policy for h in helpers)
+    with closing(Ledger(room.ledger_path)) as ledger:
+        assert outcome.revision == ledger.revision
+    assert outcome.status == "incomplete" and outcome.events == [{"event": "receipt.ready"}]
+
+
+@pytest.mark.parametrize("check", ["pass", "lost", "error", "wrong-bytes"])
+def test_release_requires_recorded_check(room, monkeypatch, check):
+    asset = doubles.PHOTO
+    with closing(Ledger(room.ledger_path)) as ledger:
+        rev = ledger.grant(asset)
+        old = ledger.queue("foil-v1", [asset], rev)
+        withdrawal = ledger.take_back(asset)
+    if check == "lost":
+        monkeypatch.setattr(Ledger, "record_release_check", lambda *args: None)
+    if check == "error":
+        monkeypatch.setattr("services.renderer_py.render.render", doubles.render)
+    if check == "wrong-bytes":
+        send = Ledger.send
+
+        def wrong(*args):
+            send(*args)
+            return b"changed"
+
+        monkeypatch.setattr(Ledger, "send", wrong)
+    [outcome] = room.rebuild(asset, withdrawal.revision)
+    assert outcome.version == withdrawal.replacements[0] and outcome.replaces == old
+    with closing(Ledger(room.ledger_path)) as ledger:
+        [row] = ledger.accounting(asset, withdrawal.revision)["rows"]
+        if check == "pass":
+            assert row["status"] == "passed" and row["release_check"] is True
+            assert sha256(outcome.card_bytes).hexdigest() == ledger.version_digest(outcome.version)
+            assert outcome.reason is None
+        else:
+            assert outcome.card_bytes is None and outcome.reason in (
+                "failed",
+                "pending",
+                "unverified",
+            )
