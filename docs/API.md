@@ -27,3 +27,35 @@ request ID from the event. It must match `^[A-Za-z0-9_-]{8,64}$`.
 Success returns 200 and `{"approved":true}`. An unknown or decided request
 returns 404 with `error` set to `request`. A wrong workshop state returns 409.
 A token for a different workshop returns 403. The page can preflight with OPTIONS.
+
+## Workshop events
+
+Read one JSON object per line from `GET /v1/workshops/{id}/events`. Use
+`?after=<seq>` to resume after the last event you received. Each object has
+`seq`, `name`, `time` (UTC) and `data`. The table lists all fields in `data`.
+
+| Event | Data |
+| --- | --- |
+| `workshop.ready` | `{helpers: [helper IDs]}` |
+| `access.requested` | `{request: ID, helper: ID, method: string, host: string, path: string, binary: string}` |
+| `grant.loaded` | `{request: ID, helper: ID}` |
+| `card.queued` | `{card: ID, helper: ID, template: string, picture: bool}` |
+| `card.fetching` | `{card: ID, helper: ID}` |
+| `card.made` | `{card: ID, helper: ID}` |
+| `card.released` | `{card: ID, recipient: "mock-recipient"}` |
+| `takeback.committed` | `{revision: integer}` |
+| `policy.loaded` | `{helper: ID}` |
+| `download.cut` | `{helper: ID}` |
+| `download.none_open` | `{helper: ID}` |
+| `fetch.denied` | `{helper: ID}` |
+| `regrant.refused` | `{helper: ID}` |
+| `card.rebuilt` | `{card: ID, replaces: ID}` |
+| `card.not_rebuilt` | `{card: ID, reason: string}` |
+| `card.none_unsent` | `{helper: ID}` |
+| `receipt.ready` | `{}` |
+
+Card IDs are `c` followed by the ledger version number. Helpers are
+`helper-1`, `helper-2` and `helper-3`. The request names one draft.
+`grant.loaded` records the visitor's decision. A later `card.fetching`
+reports a fetch the helper completed. A rebuilt card gets a new ID.
+Events exclude picture bytes, picture hashes, tokens and sender names.
