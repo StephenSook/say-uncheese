@@ -120,22 +120,13 @@ def timing_errors(name, text):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--web-ref", help="Read the web file from this local Git revision")
-    args = parser.parse_args()
-    if not args.web_ref and not (ROOT / "web/src/c").exists():
-        # The isolated iOS branch predates the component merge.
-        args.web_ref = "fc808d7d453b775116967ae31d3e97e22b51ec5f"
-        print(f"Using local web revision {args.web_ref}", file=sys.stderr)
-    web = (
-        subprocess.check_output(["git", "show", f"{args.web_ref}:{WEB}"], cwd=ROOT, text=True)
-        if args.web_ref
-        else (ROOT / WEB).read_text()
-    )
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    if not (ROOT / WEB).is_file():
+        print(f"Missing {WEB}", file=sys.stderr)
+        return 1
+    web = (ROOT / WEB).read_text()
     errors = compare(web, (APP / "Words.swift").read_text())
     command = [sys.executable, "-I", "-B", str(ROOT / "ios/gen_web_timing.py"), "--check"]
-    if args.web_ref:
-        command.extend(["--web-ref", args.web_ref])
     subprocess.run(command, check=True)
     paths = [
         APP / "App.swift",

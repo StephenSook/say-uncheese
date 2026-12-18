@@ -2,7 +2,17 @@
 
 import pytest
 
+from scripts import check_words_parity
 from scripts.check_words_parity import APP, compare, screen_errors, timing_errors
+
+
+def test_missing_web_is_an_error(tmp_path, monkeypatch, capsys):
+    assert (check_words_parity.ROOT / check_words_parity.WEB).is_file()
+    monkeypatch.setattr(check_words_parity, "ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["check_words_parity.py"])
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **kw: pytest.fail("Read Git history"))
+    assert check_words_parity.main() == 1
+    assert check_words_parity.WEB in capsys.readouterr().err
 
 
 def test_changed_or_missing_words():
