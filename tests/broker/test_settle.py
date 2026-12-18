@@ -498,8 +498,8 @@ def test_a_stale_readback_that_grants_does_not_use_up_a_push():
     assert "quarantine.late_grant_found" not in names(events)
 
 
-def stamped(line, when):
-    return line.replace("2026-12-18T16:33:05.980756Z", when)
+def started(when):
+    return f"{when}  INFO openshell_server::cli: Starting OpenShell server bind=127.0.0.1:17691"
 
 
 def timed(did, rev, when):
@@ -508,15 +508,28 @@ def timed(did, rev, when):
     return json.dumps(row)
 
 
-def test_a_decision_from_before_the_gateway_log_began_is_not_in_flight(tmp_path):
+def test_a_decision_from_before_the_gateway_started_is_not_in_flight(tmp_path):
     rows = [
         timed("old", 1, "2026-12-18T16:00:00+00:00"),  # an earlier gateway process
+        timed("edge", 1, "2026-12-18T16:29:55+00:00"),  # inside the clock margin
         timed("new", 1, "2026-12-18T16:40:00+00:00"),
         decision("untimed", 1),
     ]
-    first = stamped(answered("r9"), "2026-12-18T16:30:00.000000Z")
-    d, g = logs(tmp_path, rows, [first])
-    assert st.writes_in_flight(d, g, 2) == ["new", "untimed"]
+    d, g = logs(tmp_path, rows, [started("2026-12-18T16:30:00.000000Z")])
+    assert st.writes_in_flight(d, g, 2) == ["edge", "new", "untimed"]
+
+
+def test_a_log_with_no_startup_line_skips_nothing(tmp_path):
+    rotated = answered("r9")  # stamped, but not the gateway's startup line
+    d, g = logs(tmp_path, [timed("old", 1, "2026-12-18T16:00:00+00:00")], [rotated])
+    assert st.writes_in_flight(d, g, 2) == ["old"]
+
+
+def test_the_latest_startup_line_counts(tmp_path):
+    rows = [timed("between", 1, "2026-12-18T16:20:00+00:00")]
+    lines = [started("2026-12-18T16:10:00.000000Z"), started("2026-12-18T16:30:00.000000Z")]
+    d, g = logs(tmp_path, rows, lines)
+    assert st.writes_in_flight(d, g, 2) == []
 
 
 def test_an_empty_gateway_log_keeps_every_decision(tmp_path):
@@ -525,6 +538,9 @@ def test_an_empty_gateway_log_keeps_every_decision(tmp_path):
 
 
 def test_a_decision_time_without_a_zone_still_counts(tmp_path):
-    first = stamped(answered("r9"), "2026-12-18T16:30:00.000000Z")
-    d, g = logs(tmp_path, [timed("naive", 1, "2026-12-18T16:00:00")], [first])
+    d, g = logs(
+        tmp_path,
+        [timed("naive", 1, "2026-12-18T16:00:00")],
+        [started("2026-12-18T16:30:00.000000Z")],
+    )
     assert st.writes_in_flight(d, g, 2) == ["naive"]

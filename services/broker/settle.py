@@ -24,7 +24,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -46,8 +46,14 @@ _EVALUATED = re.compile(
     r'log_annotations=\{[^}]*"decision_id": "(?P<did>[0-9a-f]+)"'
 )
 _RESPONSE = re.compile(r"openshell_server::multiplex: response\b")
-# Every gateway log line starts with its UTC time, for example 2026-12-18T16:33:05.980756Z.
-_STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s")
+# The gateway prints this once each time its process starts, after its UTC time, e.g.
+# `2026-12-18T16:32:57.868512Z  INFO openshell_server::cli: Starting OpenShell server bind=...`
+_STARTED = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))\s+INFO "
+    r"openshell_server::cli: Starting OpenShell server\b"
+)
+# Clock allowance between the guard's decision times and the gateway's log times.
+CLOCK_MARGIN = timedelta(seconds=10)
 
 
 def _time(value) -> datetime | None:
@@ -58,14 +64,13 @@ def _time(value) -> datetime | None:
     return got if got is not None and got.tzinfo is not None else None
 
 
-def _log_start(text: str) -> datetime | None:
-    """The time of the first stamped line: when the current gateway process began
-    writing this log."""
-    for line in text.splitlines():
-        stamp = _STAMP.match(line)
-        if stamp:
-            return _time(stamp[1])
-    return None
+def _process_start(text: str) -> datetime | None:
+    """When the current gateway process started, less the clock margin: the time of the
+    last startup line in its log. None (skip nothing) when the log has no startup line,
+    for example after a rotation."""
+    starts = [m[1] for m in map(_STARTED.match, text.splitlines()) if m]
+    got = _time(starts[-1]) if starts else None
+    return got - CLOCK_MARGIN if got is not None else None
 
 
 class Readbacks(Protocol):
@@ -98,13 +103,15 @@ def writes_in_flight(decisions: Path, gateway_log: Path, revision: int) -> list[
     read all count as in flight: the quarantine waits rather than guess.
 
     One exception keeps a restarted gateway from stalling every take-back: a decision
-    whose time is earlier than the first line of the current gateway log was made for
-    an earlier gateway process, and its request ended with that process. A decision
-    with no readable time still counts.
+    made more than CLOCK_MARGIN before the current gateway process printed its startup
+    line was made for an earlier process, and its request ended with that process. The
+    anchor is the gateway's own startup line, never just the first line of the log; a
+    log with no startup line skips nothing, and a decision with no readable, zone-aware
+    time always counts.
     """
     log = Path(gateway_log)
     text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
-    start = _log_start(text)
+    start = _process_start(text)
     allowed: list[str] = []
     for line in Path(decisions).read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
