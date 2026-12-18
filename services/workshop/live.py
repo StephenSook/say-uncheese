@@ -395,36 +395,35 @@ class LiveEnvironment:
         with attempt("intake shutdown"):
             self._stop_intake()
         gw = self.gateway
-        # stop() retains state for a retry only while cleanup is unfinished.
         if gw.state is not None:
-            try:
-                for profile in self.profiles.values():
-                    if profile.dir is None:
-                        continue
-                    with attempt("sandbox discovery"):
-                        # Even a failed warm turn can have created a sandbox.
-                        for names in profile.sandboxes().values():
-                            for name in names:
-                                if name not in gw.sandboxes:
-                                    gw.sandboxes.append(name)
-            finally:
-                try:
-                    for name in gw.sandboxes.copy():
-                        with attempt(f"sandbox delete {name}"):
-                            try:
-                                gw.run("sandbox", "delete", name, timeout=60)
-                            except Exception:
-                                if not self._sandbox_gone(name):
-                                    raise
-                            removed.append(name)
-                finally:
-                    # Gateway.stop also deletes tracked names. Do not issue duplicates.
-                    gw.sandboxes.clear()
-                    self.profiles.clear()
-                    with attempt("gateway stop"):
-                        report = gw.stop()
-                        errors.extend(f"gateway stop ({error})" for error in report["errors"])
-                        settings = report["settings_deleted"]
+            for profile in self.profiles.values():
+                if profile.dir is None:
+                    continue
+                with attempt("sandbox discovery"):
+                    # Even a failed warm turn can have created a sandbox.
+                    for names in profile.sandboxes().values():
+                        for name in names:
+                            if name not in gw.sandboxes:
+                                gw.sandboxes.append(name)
+            # The registry can keep deleted names. Retry only the pending list.
+            self.profiles.clear()
+            for name in gw.sandboxes.copy():
+                start = len(errors)
+                with attempt(f"sandbox delete {name}"):
+                    gw.run("sandbox", "delete", name, timeout=60)
+                with attempt(f"sandbox verify {name}"):
+                    if not self._sandbox_gone(name):
+                        raise GatewayError("Sandbox removal unconfirmed")
+                    # A lost reply is harmless only after the gateway confirms removal.
+                    del errors[start:]
+                    gw.sandboxes.remove(name)
+                    removed.append(name)
+            # stop() erases the gateway registration and TLS files needed for retries.
+            if not gw.sandboxes:
+                with attempt("gateway stop"):
+                    report = gw.stop()
+                    errors.extend(f"gateway stop ({error})" for error in report["errors"])
+                    settings = report["settings_deleted"]
         with attempt("gateway lock"):
             self._check_gateway_lock()
         if not errors and self.intake.root.exists():

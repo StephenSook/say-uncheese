@@ -64,7 +64,9 @@ with (root/'calls').open('a') as f:
     print(json.dumps(args),file=f)
 if (root/'fail').exists() and (root/'fail').read_text() in ' '.join(args):
     sys.exit(1)
-if args[0]=='logs':
+if args[:2]==['sandbox','delete']:
+    (root/('deleted-'+args[2])).touch()
+elif args[0]=='logs':
     print((root/'logs').read_text())
 elif args[:2]==['policy','set']:
     print((root/'push').read_text(),file=sys.stderr)
@@ -232,6 +234,7 @@ def stack(tmp_path, monkeypatch):
                     SimpleNamespace(metadata=SimpleNamespace(name=name))
                     for names in case.boxes.values()
                     for name in names
+                    if not (tmp_path / ("deleted-" + name)).exists()
                 ],
                 next_page_token="",
             )
@@ -536,8 +539,8 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     if failure in ("delete", "combined"):
         (tmp_path / "fail").write_text("sandbox delete box-helper-1")
         expected.append("delete box-helper-1")
-    if failure in ("stop", "combined"):
-        gw.stop.side_effect = [OSError(), None]
+    if failure == "stop":
+        gw.stop.side_effect = OSError
         expected.append("gateway stop")
     if failure == "intake":
         stack.server.server_close.side_effect = [OSError(), None]
@@ -545,14 +548,48 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
 
     with pytest.raises(GatewayError) as caught:
         env.teardown()
-    gw.stop.assert_called_once()
     for step in expected:
         assert step in str(caught.value)
     assert ["sandbox", "delete", "other"] in stack.calls()
+    if failure in ("delete", "combined"):
+        assert gw.sandboxes == ["box-helper-1"] and gw.state is not None
+        (tmp_path / "fail").unlink()
+    else:
+        gw.stop.assert_called_once()
     gw.stop.side_effect = None
     env.teardown()
-    assert gw.stop.call_count == (2 if failure in ("stop", "combined") else 1)
+    assert stack.calls().count(["sandbox", "delete", "other"]) == 1
+    assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == (
+        2 if failure in ("delete", "combined") else 1
+    )
+    assert gw.stop.call_count == (2 if failure == "stop" else 1)
     assert gw.proc is gw._guard is gw.state is None
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_teardown_verifies_deletion_and_retains_both_errors(stack, monkeypatch, lost):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    run = gw.run
+
+    def delete(*args, **kwargs):
+        if lost and args[:2] == ("sandbox", "delete"):
+            raise TimeoutError
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw, "run", delete)
+        patch.setattr(env, "_sandbox_gone", Mock(side_effect=OSError))
+        with pytest.raises(GatewayError) as caught:
+            env.teardown()
+        message = str(caught.value)
+        if lost:
+            assert message.index("TimeoutError") < message.index("OSError")
+        assert "verify box-helper-1 (OSError)" in message
+        assert gw.sandboxes == ["box-helper-1"]
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert gw.state is None
 
 
 def test_teardown_counts_a_lost_delete_reply_only_when_sandbox_is_gone(stack, tmp_path):

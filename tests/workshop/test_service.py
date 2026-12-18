@@ -1490,3 +1490,22 @@ def test_take_back_checks_state_under_lock(service, env, monkeypatch):
         monkeypatch.setattr(room, "require", inspect)
         service.take_back("one")
     assert checked.is_set()
+
+
+def test_origin_retirement_failure_still_stops_environment(service, env, monkeypatch):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    room = service._room("one")
+
+    def fail(*args):
+        raise OSError("origin unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("services.workshop.service._withdraw_origin", fail)
+        with pytest.raises(ExceptionGroup):
+            service.close()
+        assert env.stopped.wait(1)
+        assert room.marker.exists() and "one" in service._rooms
+    wait_for_eviction(service, "one")
+    assert not service.origin._path(asset).exists()
+    assert env.calls.count(("teardown",)) == 1

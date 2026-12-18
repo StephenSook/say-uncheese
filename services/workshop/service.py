@@ -499,7 +499,9 @@ class Workshops:
             thread.start()
             room.teardown_thread = thread
             thread.join(timeout=_TEARDOWN_TIMEOUT)
-        if room.teardown_thread.is_alive():
+        # A failed origin removal must not strand the environment. Keep the
+        # marker and room until retirement and environment cleanup both finish.
+        if not room.retired or room.teardown_thread.is_alive():
             return
         if room.keep_ledger:
             room.marker.unlink(missing_ok=True)
@@ -530,8 +532,6 @@ class Workshops:
                 except Exception as exc:
                     _LOG.warning("Workshop retirement failed (%s). Retrying.", type(exc).__name__)
             for room in rooms:
-                if not room.retired:
-                    continue
                 try:
                     self._evict(room)
                 except Exception as exc:
