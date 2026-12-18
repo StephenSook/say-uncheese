@@ -1,0 +1,22 @@
+[Unit]
+Description=Say Uncheese picture origin
+After=network.target
+
+[Service]
+User=uncheese-picture
+EnvironmentFile=/etc/say-uncheese/picture.env
+WorkingDirectory=/opt/say-uncheese/app
+ExecStart=/usr/bin/python3 -B -m services.picture serve --root /opt/say-uncheese/state/picture --host 127.0.0.1 --port 8090
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/say-uncheese/state/picture
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+[Unit]
+Description=Say Uncheese background origin
+After=network.target
+
+[Service]
+User=uncheese-background
+EnvironmentFile=/etc/say-uncheese/background.env
+WorkingDirectory=/opt/say-uncheese/app
+ExecStart=/usr/bin/python3 -B -m services.background serve --root /opt/say-uncheese/state/background --host 127.0.0.1 --port 8092
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/say-uncheese/state/background
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
