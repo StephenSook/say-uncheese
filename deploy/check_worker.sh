@@ -28,7 +28,7 @@ bad_symlinks() {
   find "$PREFIX" -path "$PREFIX/state" -prune -o -type l -print | while read -r l; do
     t="$(readlink -f "$l")" || { echo "$l"; continue; }
     case "$t" in
-      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/releases/*) ;;
+      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/releases/* | "$PREFIX"/venv/*) ;;
       *) echo "$l"; continue ;;
     esac
     [ -e "$t" ] || { echo "$l"; continue; }
@@ -64,6 +64,7 @@ check_version() {
 }
 check "openclaw 2026.12.14" 'PATH="$PREFIX/node/bin:$PATH" check_version openclaw 2026.12.14'
 check "openshell 0.1.12" 'check_version openshell 0.1.12'
+check "worker venv imports" 'sudo -u uncheese-gw "$PREFIX/venv/bin/python" -I -B -c "import grpc, yaml, PIL, numpy, cv2"'
 check "docker active" 'systemctl is-active --quiet docker'
 check "caddy active" 'systemctl is-active --quiet caddy'
 check "only 22 and 443 listening publicly" \

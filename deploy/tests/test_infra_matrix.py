@@ -206,3 +206,82 @@ def test_missing_row_is_failure(tmp_path, monkeypatch):
     code, report = run_matrix(tmp_path, monkeypatch)
     assert code == 1 and report["counts"]["FAIL"] == 1
     assert report["rows"]["bindings"]["status"] == "FAIL"
+
+
+@pytest.fixture
+def provision_venv(tmp_path):
+    source = (ROOT / "deploy/provision.sh").read_text()
+    (tmp_path / "prefix").mkdir()
+    lock = tmp_path / "requirements-worker.txt"
+    lock.write_bytes((ROOT / lock.name).read_bytes())
+    # Run only the venv block. Replace Python before the first invocation.
+    stubs = r"""
+set -euo pipefail
+root=$PWD
+PREFIX=$PWD/prefix
+sha256sum() { shasum -a 256 "$@"; }
+chown() { echo "$*" >> owners; }
+python3.12() {
+    echo "$*" >> creates
+    [[ "$*" == "-m venv --copies $PREFIX/venv" ]]
+    mkdir -p "$PREFIX/venv/bin"
+    cat > "$PREFIX/venv/bin/python" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  *"pip install "*)
+    echo "$*" >> installs
+    [ ! -e fail ] || exit 7
+    awk '/^[a-z]/{print $1}' requirements-worker.txt > prefix/venv/packages
+    ;;
+  *"pip list "*) cat prefix/venv/packages ;;
+  *) exit 9 ;;
+esac
+FAKE
+    chmod 755 "$PREFIX/venv/bin/python"
+}
+"""
+
+    def run():
+        assert "# Worker venv" in source
+        block = source[source.index("# Worker venv") : source.index("# Every binary file")]
+        return subprocess.run(["bash", "-c", stubs + block], cwd=tmp_path, capture_output=True)
+
+    return run
+
+
+def test_venv_install_and_skip(tmp_path, provision_venv):
+    lock = tmp_path / "requirements-worker.txt"
+    venv = tmp_path / "prefix/venv"
+    for _ in range(2):
+        provision_venv().check_returncode()
+    assert len((tmp_path / "creates").read_text().splitlines()) == 1
+    [install] = (tmp_path / "installs").read_text().splitlines()
+    assert f"pip install --require-hashes --only-binary :all: --no-deps -r {lock}" in install
+    assert (venv / ".lock.sha256").read_text().strip() == hashlib.sha256(
+        lock.read_bytes()
+    ).hexdigest()
+    assert f"root:root {venv}" in (tmp_path / "owners").read_text()
+    assert all(not path.stat().st_mode & 0o022 for path in venv.rglob("*"))
+    (venv / "packages").write_text("wrong==1\n")
+    provision_venv().check_returncode()
+    assert len((tmp_path / "installs").read_text().splitlines()) == 2
+    lock.write_text(lock.read_text() + "# changed hash\n")
+    provision_venv().check_returncode()
+    assert len((tmp_path / "installs").read_text().splitlines()) == 3
+
+
+def test_venv_restore(tmp_path, provision_venv):
+    provision_venv().check_returncode()
+    marker = tmp_path / "prefix/venv/.lock.sha256"
+    previous = marker.read_bytes()
+    (tmp_path / "fail").touch()
+    (tmp_path / "requirements-worker.txt").write_text("changed==1\n")
+    assert provision_venv().returncode != 0
+    assert marker.read_bytes() == previous
+
+
+def test_worker_import_check():
+    check = (ROOT / "deploy/check_worker.sh").read_text()
+    assert '"$PREFIX"/venv/*' in check
+    assert '"$PREFIX/venv/bin/python" -I -B -c "import grpc, yaml, PIL, numpy, cv2"' in check
