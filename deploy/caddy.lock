@@ -1,3 +1,5 @@
 # SHA-256 of the official Linux amd64 tar.gz. An empty digest blocks execution.
+# Measured 2026-12-18 from caddy_2.11.9_linux_amd64.tar.gz (18020988 bytes), whose
+# SHA-512 matched the release's published caddy_2.11.9_checksums.txt.
 version = "2.11.9"
-sha256 = ""
+sha256 = "5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb"
