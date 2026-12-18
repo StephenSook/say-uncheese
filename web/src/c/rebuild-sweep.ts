@@ -4,8 +4,10 @@ import { type colors, durations as d } from "../base/tokens.gen";
 import { reducedMotion, watchMotion } from "./motion";
 import "./rebuild-sweep.css";
 
-type Tile = { tile: HTMLElement; color?: keyof typeof colors; swap(card: string): void };
-type Sweep = Tile & { card: string; cover: HTMLElement; timer?: number; swapped: boolean };
+type Tile = {
+  tile: HTMLElement; color?: keyof typeof colors; hasStamp?: boolean; swap(card: string): void;
+};
+type Sweep = Tile & { replaces: string; card: string; cover: HTMLElement; timer?: number; swapped: boolean };
 
 export function createSweeper(getTile: (id: string) => Tile | undefined) {
   const seen = new Set<string>(), sent = new Set<string>();
@@ -30,7 +32,7 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
   function instant(s: Sweep) {
     remove(s);
     swap(s);
-    if (destroyed) return;
+    if (destroyed || s.hasStamp) return;
     const label = document.createElement("span");
     label.className = "rebuilt-label";
     label.textContent = words.stamp.rebuilt;
@@ -75,10 +77,10 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
         return;
       }
       const { replaces, card } = queue.shift()!;
-      if (sent.has(replaces)) continue; // a sent card keeps its photo: never sweep it
+      if (sent.has(replaces) || sent.has(card)) continue;
       const entry = getTile(replaces);
       if (!entry) continue;
-      const sweep = { ...entry, card, cover: document.createElement("div"), swapped: false };
+      const sweep = { ...entry, replaces, card, cover: document.createElement("div"), swapped: false };
       if (still) instant(sweep);
       else {
         rise(sweep);
@@ -93,9 +95,12 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
   });
 
   return {
-    onEvent({ name, data: { replaces, card } }: WorkshopEvent) {
+    onEvent({ name, data }: WorkshopEvent) {
+      const { replaces } = data;
+      const card = data.card ?? data.card_id;
       if (!destroyed && name === "card.released" && typeof card === "string" && card) {
         sent.add(card);
+        for (const s of active) if (s.replaces === card || s.card === card) remove(s);
         return;
       }
       if (destroyed || name !== "card.rebuilt" || typeof replaces !== "string" ||

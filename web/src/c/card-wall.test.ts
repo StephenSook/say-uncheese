@@ -1,0 +1,122 @@
+import { expect, test, vi } from "vitest";
+import { durations as d } from "../base/tokens.gen";
+import { createCardWall, wallState } from "./card-wall";
+import { event, media } from "./test-support";
+
+const helper = "helper-1";
+const other = "helper-2";
+const queue = (card: string, seq: number, owner = helper) =>
+  event("card.queued", { card, helper: owner, template: "globe", picture: true }, seq);
+const first = queue("c1", 1);
+const made = event("card.made", { card: "c1", helper }, 3);
+const back = event("takeback.committed", { revision: 1 }, 6);
+const rebuilt = event("card.rebuilt", { replaces: "c1", card: "c3" }, 12);
+const sent = event("card.released", { card: "c1" }, 13);
+const complete = [
+  first, event("card.fetching", { card: "c1", helper }, 2), made, queue("c2", 4, other),
+  event("card.released", { card: "c2" }, 5), back,
+  event("policy.loaded", { helper }, 7), event("download.cut", { helper }, 8),
+  event("fetch.denied", { helper }, 9), event("regrant.refused", { helper }, 10),
+  event("card.none_unsent", { helper: other }, 11), rebuilt,
+  event("receipt.ready", { status: "complete" }, 13),
+];
+
+function setup(reduce = false) {
+  const motion = media(reduce);
+  const root = document.createElement("main"), onRetry = vi.fn();
+  const wall = createCardWall(root, { onRetry });
+  return { ...wall, root, motion, onRetry };
+}
+
+test("follow reported stages and match replacement and helper facts in sequence order", () => {
+  for (const [i, state] of ["queued", "fetching", "made"].entries()) {
+    expect(wallState(complete.slice(0, i + 1)).tiles[0]?.state).toBe(state);
+  }
+  const result = wallState(complete);
+  expect(result.tiles).toMatchObject([
+    { id: "c1", current: "c3", helper, picture: true, template: "globe", state: "rebuilt",
+      stamps: ["cut", "denied", "refused", "rebuilt"] },
+    { id: "c2", current: "c2", state: "sent", stamps: ["sent"] },
+  ]);
+  expect(result.noneUnsent).toEqual([other]);
+  expect(wallState([...complete, ...complete].reverse())).toEqual(result);
+});
+
+test("ignore unknown cards, stale stages, unknown events and early helper facts", () => {
+  const expected = wallState([first, made, back]);
+  expect(expected.tiles).toMatchObject([{ state: "made", stamps: [] }]);
+  expect(wallState([first, made, event("fetch.denied", { helper }, 4), back,
+    event("card.fetching", { card: "c1" }, 7),
+    event("card.rebuilt", { replaces: "missing", card: "c3" }, 8),
+    { ...made, seq: 9, name: "other" },
+  ])).toEqual(expected);
+});
+
+test("show negative and unchecked results only for their helper", () => {
+  const facts = (names: string[]) => wallState([first, queue("c2", 2, other), back,
+    ...names.map((name, i) => ({ name, seq: i + 7, data: { helper }, time: back.time })),
+  ]).tiles.map(tile => tile.stamps);
+  expect(facts(["download.not_cut", "fetch.not_denied", "regrant.allowed"]))
+    .toEqual([["not_cut", "not_denied", "allowed"], []]);
+  for (const name of ["fetch.could_not_check", "regrant.could_not_check"]) {
+    expect(facts(["download.none_open", name])).toEqual([["none_open", "unchecked"], []]);
+  }
+});
+
+test("announce each helper stamp once across tiles and replays, including reduced swaps", () => {
+  const s = setup(true);
+  const events = [...complete, queue("c4", 14), event("card.none_unsent", { helper: "helper-3" }, 15)];
+  events.forEach(s.apply);
+  events.forEach(s.apply);
+  expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(2);
+  expect(s.root.querySelectorAll("[data-stamp=rebuilt]")).toHaveLength(1);
+  expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
+  expect(s.root.textContent).toContain("Nothing unsent");
+  expect(s.root.textContent).toContain("helper-3");
+  expect(s.root.querySelector("[aria-live=polite]")?.textContent?.match(/Stopped by OpenShell/g)).toHaveLength(1);
+  expect(s.root.querySelector(".peeling,.rebuild-cover,.landing")).toBeNull();
+  s.destroy();
+  s.apply(first);
+  expect(s.root.childElementCount).toBe(0);
+});
+
+test("late releases never peel or sweep, even with legacy ids and a later rebuild", () => {
+  const s = setup();
+  [first, made, back].forEach(s.apply);
+  expect(s.root.querySelector(".peeling")).toBeNull();
+  s.apply({ ...sent, data: { card_id: "c1" } });
+  s.apply({ ...rebuilt, seq: 14 });
+  expect(s.root.textContent).toContain("Sent");
+  expect(s.root.querySelector(".sticker")).toBeTruthy();
+  expect(s.root.querySelector(".peeling,.rebuild-cover")).toBeNull();
+  s.destroy();
+});
+
+test("peel once on rebuild, swap under cover and cancel a running sweep on release", () => {
+  const s = setup();
+  [first, made, back, rebuilt, rebuilt].forEach(s.apply);
+  expect(s.root.querySelectorAll(".peeling")).toHaveLength(1);
+  expect(s.root.querySelectorAll(".rebuild-cover")).toHaveLength(1);
+  vi.advanceTimersByTime(d.rebuildWave);
+  expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
+  s.apply(sent);
+  expect(s.root.querySelector(".peeling,.rebuild-cover,[data-stamp=rebuilt]")).toBeNull();
+  expect(s.root.querySelector("[data-card=c1]")?.textContent).toContain("Sent");
+  s.destroy();
+});
+
+test("show a plain reason, clear retry on success and detach its listener", () => {
+  const s = setup();
+  [first, made, back, event("card.not_rebuilt", { card_id: "c1", reason: "render_failed" }, 7)]
+    .forEach(s.apply);
+  expect(s.root.textContent).toContain("Not rebuilt yet");
+  expect(s.root.textContent).toContain("render failed");
+  const button = s.root.querySelector("button")!;
+  expect(button.textContent).toBe("Try again");
+  button.click();
+  s.apply(rebuilt);
+  expect(s.root.querySelector("button")).toBeNull();
+  s.destroy();
+  button.click();
+  expect(s.onRetry).toHaveBeenCalledOnce();
+});
