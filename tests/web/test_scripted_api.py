@@ -109,9 +109,7 @@ def test_scripted_event_fields(completed):
         for name, data in re.findall(r"\| `([\w.]+)` \| `\{([^}]+)\}` \|", docs)
     }
     assert fields.keys() == EVENT_NAMES
-    # Older API tables omit the original ID on failed rebuilds.
-    if fields["card.not_rebuilt"] == {"card", "reason"}:
-        fields["card.not_rebuilt"].add("replaces")
+    assert fields["card.not_rebuilt"] == {"card", "replaces", "reason"}
     assert {"card.rebuilt", "card.not_rebuilt"} <= {e["name"] for e in events}
     for event in events:
         assert set(event) == {"seq", "time", "name", "data"}
