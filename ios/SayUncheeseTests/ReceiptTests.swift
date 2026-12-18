@@ -2,6 +2,11 @@ import XCTest
 @testable import SayUncheese
 
 final class ReceiptTests: XCTestCase {
+    func testRecoveryShowsWorkshopStateBeforeTakeback() throws {
+        let ready = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-ready.json"))
+        XCTAssertEqual(ReceiptSummary(ready).guide, ready.state)
+    }
+
     func testMissingOrNullCountsCannotFinish() throws {
         for key in ["N", "K", "F", "pending", "unverified"] {
             for value: NSNull? in [nil, NSNull()] {

@@ -4,6 +4,30 @@ struct EventStream: Sendable {
     let api: APIClient
     let workshop: Workshop
 
+    enum Action { case follow, card, receipt, recover }
+
+    enum Failure: Error { case receipt, takeback, broken }
+
+    @MainActor
+    func load(_ action: Action, after: Int, receive: (WorkshopEvent) -> Void) async throws -> Receipt {
+        func read() async throws -> Receipt {
+            do { return try await api.receipt(workshop) }
+            catch { throw Failure.receipt }
+        }
+        if action != .follow {
+            let current = try await read()
+            guard action != .recover, current.state == "ready" || current.state == "failed" else {
+                return current
+            }
+            try Task.checkCancellation()
+            do { _ = try await api.takeback(workshop) }
+            catch { throw Failure.takeback }
+        }
+        do { try await follow(after: after, receive: receive) }
+        catch { throw Failure.broken }
+        return try await read()
+    }
+
     @MainActor
     func follow(after: Int, receive: (WorkshopEvent) -> Void) async throws {
         var last = after

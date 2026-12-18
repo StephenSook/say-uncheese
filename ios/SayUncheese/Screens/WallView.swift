@@ -8,32 +8,32 @@ struct WallView: View {
     @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
     @ViewState private var decided = Set<String>()
-    @ViewState private var failed = false
+    @ViewState private var failure: EventStream.Failure?
+    @ViewState private var action = EventStream.Action.follow
     @ViewState private var attempt = 0
     @ViewState private var receipt: ReceiptSummary?
     @ViewState private var sending = false
-    @ViewState private var sendFailed = false
-    @ViewState private var receiptFailed = false
-    @ViewState private var receiptRequest = 0
 
     var body: some View {
         PillScroll(title: Words.wall.cards) {
             VStack(spacing: 20) {
                 if let receipt {
-                    ReceiptView(summary: receipt, retry: withdraw).disabled(sending)
+                    ReceiptView(summary: receipt, retry: { retry(.receipt) }).disabled(sending)
                 }
-                if receiptFailed {
-                    Text(Words.native.receiptFailed)
-                    Button(Words.common.retry) { receiptRequest += 1 }
+                switch failure {
+                case .receipt, .broken:
+                    if failure == .broken {
+                        Text(Words.wall.broken)
+                    } else {
+                        Text(Words.native.receiptFailed)
+                    }
+                    Button(Words.common.retry) { retry(.recover) }.disabled(sending)
+                case .takeback:
+                    Text(Words.native.sendFailed)
+                case nil:
+                    if wall.tiles.isEmpty && receipt == nil { Text(Words.loader.loading) }
                 }
-                if sendFailed { Text(Words.native.sendFailed) }
-                if failed {
-                    Text(Words.native.wallFailed)
-                    Button(Words.common.retry) { attempt += 1 }
-                } else if wall.tiles.isEmpty {
-                    Text(Words.loader.loading)
-                }
-                CardWall(wall: wall, sweeps: sweeps, retry: withdraw, open: { opened = $0 }) { id in
+                CardWall(wall: wall, sweeps: sweeps, retry: { retry(.card) }, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
                 }
                 .disabled(sending)
@@ -42,9 +42,9 @@ struct WallView: View {
         }
         .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
-            if receipt == nil && !receiptFailed {
+            if receipt == nil && failure != .receipt && failure != .broken {
                 Group {
-                    if sending || receiptRequest > 0 || (wall.revision != nil && !sendFailed) {
+                    if sending || (wall.revision != nil && failure != .takeback) {
                         Text(Words.loader.loading)
                     } else {
                         HoldButton(confirm: withdraw)
@@ -75,9 +75,14 @@ struct WallView: View {
             .presentationDetents([.medium, .large])
         }
         .task(id: attempt) {
-            failed = false
+            let request = action
+            // Reappearing must never repeat a POST.
+            action = .follow
+            if request == .follow && (receipt != nil || failure != nil) { return }
+            defer { if request != .follow { sending = false } }
             do {
-                try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) {
+                let stream = EventStream(api: api, workshop: workshop)
+                let result = try await stream.load(request, after: wall.lastSeq) {
                     wall.apply($0)
                     announceVerdicts()
                     if case .rebuilt(let item) = $0.data,
@@ -89,28 +94,25 @@ struct WallView: View {
                         sweeps.remove(tile.id)
                     }
                 }
-                receiptRequest += 1
-            } catch {
-                if !Task.isCancelled { failed = true }
-            }
-        }
-        // An event may arrive while the POST response is still in flight.
-        // Only the latest read may replace the displayed receipt.
-        .task(id: receiptRequest) {
-            guard receiptRequest > 0 else { return }
-            receiptFailed = false
-            do {
-                let result = try await api.receipt(workshop)
                 try Task.checkCancellation()
-                guard result.takeback != nil else { throw URLError(.badServerResponse) }
+                failure = nil
                 receipt = ReceiptSummary(result)
                 wall.reconcile(result)
                 announceVerdicts()
-                sendFailed = false
+            } catch let issue as EventStream.Failure {
+                if !Task.isCancelled { failure = issue }
             } catch {
-                if !Task.isCancelled { receiptFailed = true }
+                if !Task.isCancelled { failure = .broken }
             }
         }
+    }
+
+    private func retry(_ source: EventStream.Action) {
+        guard !sending else { return }
+        failure = nil
+        sending = true
+        action = source
+        attempt += 1
     }
 
     private func announceVerdicts() {
@@ -123,18 +125,17 @@ struct WallView: View {
 
     private func withdraw() {
         guard !sending else { return }
-        let retry = receipt?.retry == true || wall.needsRetry
+        if failure == .takeback {
+            retry(.receipt)
+            return
+        }
         sending = true
-        sendFailed = false
         Task {
             defer { sending = false }
             do {
                 _ = try await api.takeback(workshop)
-                // A previous receipt ended the stream. Resume after that receipt.
-                if retry { attempt += 1 }
-                if retry || wall.receiptStatus == nil { receiptRequest += 1 }
             } catch {
-                if receipt == nil || retry { sendFailed = true }
+                if receipt == nil && failure == nil { failure = .takeback }
             }
         }
     }

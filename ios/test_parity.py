@@ -78,3 +78,10 @@ def test_comments_and_resources_do_not_hide_copy(line):
 
 def test_url_does_not_hide_timing():
     assert timing_errors("Screen.swift", 'let url = "https://example.org"; let delay = 1')
+
+
+def test_broken_wall_uses_shared_words_and_reads_the_receipt():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    assert "Text(Words.wall.broken)" in wall
+    assert "Button(Words.common.retry) { retry(.recover) }" in wall
+    assert "retry(.card)" in wall and "retry(.receipt)" in wall

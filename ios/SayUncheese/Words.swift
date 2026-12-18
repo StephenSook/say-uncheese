@@ -1,6 +1,7 @@
 enum Words {
     enum wall {
         static let cards = "Cards"
+        static let broken = "Card updates stopped"
         static let queued = "Queued"
         static let fetching = "Fetching"
         static let made = "Made"
@@ -77,7 +78,6 @@ enum Words {
         static let close = "Close"
         static let receiptFailed = "Could not load the receipt."
         static let sendFailed = "Could not withdraw. Try again."
-        static let wallFailed = "Could not load cards."
         static let approvalFailed = "Could not approve."
         static let allow = "Allow"
         static let decline = "Don't allow"

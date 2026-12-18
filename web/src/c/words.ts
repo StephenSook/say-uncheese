@@ -1,6 +1,7 @@
 export const words = {
   wall: {
     cards: "Cards",
+    broken: "Card updates stopped",
     queued: "Queued",
     fetching: "Fetching",
     made: "Made",

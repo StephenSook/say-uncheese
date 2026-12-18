@@ -51,6 +51,28 @@ private final class Stub: URLProtocol, @unchecked Sendable {
             let url = try XCTUnwrap(request.url)
             var code = 200
             let body: Data
+            if let state = url.host?.split(separator: ".").first, ["done", "failed", "ready"].contains(state) {
+                Self.requests.record(request)
+                switch url.lastPathComponent {
+                case "receipt":
+                    var result = try XCTUnwrap(JSONSerialization.jsonObject(
+                        with: fixture("receipt-done.json")) as? [String: Any])
+                    result["state"] = String(state)
+                    body = try JSONSerialization.data(withJSONObject: result)
+                case "takeback":
+                    body = try fixture("takeback.json")
+                case "events":
+                    XCTAssertEqual(url.query, "after=39&wait=20")
+                    body = try testEvent(40, "receipt.ready", ["status": "complete"])
+                default: throw URLError(.badURL)
+                }
+                let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
+                                                            httpVersion: nil, headerFields: nil))
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
             switch url.lastPathComponent {
             case "workshops":
                 XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
@@ -170,10 +192,10 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual(event.data, .unknown("future"))
     }
 
-    private func client() -> APIClient {
+    private func client(_ host: String = "say-uncheese") -> APIClient {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Stub.self]
-        return APIClient(baseURL: URL(string: "https://say-uncheese.invalid")!,
+        return APIClient(baseURL: URL(string: "https://\(host).invalid")!,
                          session: URLSession(configuration: config))
     }
 
@@ -189,6 +211,26 @@ final class APIClientTests: XCTestCase {
         } catch let error as APIError {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
+        }
+    }
+
+    @MainActor
+    func testCardAndReceiptRetriesReadFirstAndResumeOnlyAfterPost() async throws {
+        let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let path = "/v1/workshops/\(workshop.workshop_id)"
+        for source in [EventStream.Action.card, .receipt, .recover] {
+            for state in ["ready", "failed", "done"] {
+                let stream = EventStream(api: client(state), workshop: workshop)
+                var sequences = [Int]()
+                let result = try await stream.load(source, after: 39) { sequences.append($0.seq) }
+                let post = source != .recover && state != "done"
+                var expected = ["GET \(path)/receipt"]
+                if post { expected += ["POST \(path)/takeback", "GET \(path)/events", "GET \(path)/receipt"] }
+                XCTAssertEqual(Stub.requests.take(), expected)
+                XCTAssertEqual(sequences, post ? [40] : [])
+                XCTAssertEqual(result.state, state)
+                XCTAssertEqual(ReceiptSummary(result).headline, Words.common.takenBack)
+            }
         }
     }
 

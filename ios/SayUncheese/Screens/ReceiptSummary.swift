@@ -46,7 +46,9 @@ struct ReceiptSummary {
         let balanced = [n, k, f, pending, unverified].allSatisfy(valid)
             && k + f + pending + unverified == n
         guard balanced else {
-            (headline, guide, retry) = (Words.receipt.incomplete, nil, true)
+            headline = Words.receipt.incomplete
+            guide = receipt.takeback == nil ? receipt.state : nil
+            retry = true
             problem = Words.common.guide
             return
         }

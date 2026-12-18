@@ -1,7 +1,8 @@
 import { expect, test, vi } from "vitest";
 import { durations } from "../base/tokens.gen";
-import { createReceipt } from "./receipt";
-import { media } from "./test-support";
+import { Api } from "../api/client";
+import { createReceipt, createTakebackWall } from "./receipt";
+import { event, media } from "./test-support";
 
 const base = {
   N: 12, K: 6, F: 3, pending: 1, unverified: 2, failed: 3, rows: [],
@@ -164,3 +165,40 @@ test("a receipt without the extra totals shows only the card counts", () => {
   ]);
   view.destroy();
 });
+
+for (const selector of [".card-receipt", ".card-wall"]) {
+  test.each(["ready", "failed", "done"])("retry from " + selector + " with %s", async state => {
+    media(true);
+    const root = document.createElement("main");
+    const requests: string[] = [];
+    const path = "/v1/workshops/test/";
+    const latest = { ...base, state: "done", takeback: "complete", N: 9, pending: 0, unverified: 0,
+      rows: [{ old_version_id: 1, replacement_version_id: 14 }], cards: [{ card: "c14", state: "rebuilt" }] };
+    const api = new Api({ workshop_id: "test", token: crypto.randomUUID() }, "https://test.invalid", async request => {
+      const url = new URL(request.url);
+      requests.push(request.method + " " + url.pathname + url.search);
+      if (url.pathname.endsWith("/events")) {
+        const fact = { ...event("download.cut", { helper: "helper-1" }, 5), name: "download.not_cut" };
+        const log = [fact, event("receipt.ready", { status: "complete" }, 6)];
+        return new Response(log.map(item => JSON.stringify(item)).join("\n"));
+      }
+      if (request.method === "POST") return Response.json({ status: "complete" });
+      return Response.json(requests.length === 1 && state !== "done" ? { ...base, state } : latest);
+    });
+    const view = createTakebackWall(root, api);
+    view.apply(event("card.queued", { card: "c1", helper: "helper-1", picture: true, template: "foil" }));
+    view.apply(event("takeback.committed", { revision: 2 }, 2));
+    view.apply(event("card.not_rebuilt", { card: "c9", replaces: "c1", reason: "failed" }, 3));
+    view.apply(event("receipt.ready", { status: "incomplete" }, 4));
+    view.show(base);
+    root.querySelector<HTMLButtonElement>(selector + " button")!.click();
+    await vi.waitFor(() => expect(root.querySelector("h2")?.textContent).toBe("Taken back"));
+    const expected = ["GET " + path + "receipt"];
+    if (state !== "done") expected.push("POST " + path + "takeback",
+      "GET " + path + "events?after=4&wait=20", "GET " + path + "receipt");
+    expect(requests).toEqual(expected);
+    if (state !== "done") expect(root.querySelector("[data-stamp=not_cut]")).toBeTruthy();
+    expect(root.querySelector("[data-card=c14]")).toBeTruthy();
+    view.destroy();
+  });
+}
