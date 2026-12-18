@@ -1,0 +1,72 @@
+{
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "${MODEL_ID}"
+      },
+      "sandbox": {
+        "mode": "all",
+        "backend": "openshell",
+        "scope": "session",
+        "workspaceAccess": "rw"
+      }
+    }
+  },
+  "tools": {
+    "deny": [
+      "group:web",
+      "group:media",
+      "group:ui",
+      "group:nodes",
+      "group:automation",
+      "group:messaging",
+      "group:memory",
+      "group:agents",
+      "group:sessions",
+      "group:plugins",
+      "secrets",
+      "code_execution",
+      "edit",
+      "apply_patch",
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+      "view_image"
+    ],
+    "elevated": {
+      "enabled": false
+    },
+    "sandbox": {
+      "tools": {
+        "allow": [
+          "exec",
+          "process",
+          "read",
+          "write",
+          "ls"
+        ]
+      }
+    },
+    "toolSearch": false
+  },
+  "plugins": {
+    "entries": {
+      "github": {
+        "enabled": false
+      },
+      "openshell": {
+        "enabled": true,
+        "config": {
+          "command": "${OPENSHELL_WRAPPER}",
+          "gateway": "${GATEWAY_NAME}",
+          "from": "${SANDBOX_IMAGE}",
+          "policy": "${BASE_POLICY}",
+          "mode": "mirror",
+          "autoProviders": false,
+          "remoteWorkspaceDir": "/sandbox/workspace",
+          "remoteAgentWorkspaceDir": "/sandbox/agent"
+        }
+      }
+    }
+  }
+}
