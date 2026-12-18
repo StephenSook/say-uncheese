@@ -1,0 +1,23 @@
+[package]
+name = "card-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "The only process in a helper sandbox that touches picture bytes."
+
+[dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider"] }
+# ring instead of aws-lc-rs: it builds statically on musl with only a C compiler.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
