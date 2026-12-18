@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -159,3 +160,30 @@ def test_agents_md_keeps_the_picture_rules():
     text = op.AGENTS_MD.read_text()
     for phrase in ("Python 3", "never download", "openshell-request-access", "A person decides"):
         assert phrase in text
+
+
+def test_sandboxes_keeps_every_record_per_session(tmp_path, monkeypatch):
+    prof = make_profile(tmp_path)
+    listing = {
+        "containers": [
+            {
+                "backendId": "openshell",
+                "sessionKey": "agent:main:a:workspace:1",
+                "containerName": "x",
+            },
+            {
+                "backendId": "openshell",
+                "sessionKey": "agent:main:a:workspace:2",
+                "containerName": "y",
+            },
+            {
+                "backendId": "openshell",
+                "sessionKey": "agent:main:b:workspace:1",
+                "containerName": "z",
+            },
+            {"backendId": "docker", "sessionKey": "agent:main:b:workspace:1", "containerName": "d"},
+        ]
+    }
+    done = subprocess.CompletedProcess([], 0, stdout=json.dumps(listing), stderr="")
+    monkeypatch.setattr(prof, "run", lambda *a, **k: done)
+    assert prof.sandboxes() == {"agent:main:a": ["x", "y"], "agent:main:b": ["z"]}

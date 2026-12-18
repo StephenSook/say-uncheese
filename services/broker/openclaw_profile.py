@@ -234,19 +234,22 @@ class HelperProfile:
             raise ProfileError(f"sandbox explain failed (exit {out.returncode})")
         return json.loads(out.stdout)
 
-    def sandboxes(self) -> dict[str, str]:
-        """Map each session key to its OpenShell runtime name, from OpenClaw's registry.
+    def sandboxes(self) -> dict[str, list[str]]:
+        """Map each session key to every OpenShell runtime name OpenClaw's registry holds for it.
 
         `sandbox explain` does not name the runtime; the registry's sessionKey is the
-        session key plus a workspace suffix.
+        session key plus a workspace suffix. Every record is kept, so a caller can
+        check that a session has exactly one sandbox.
         """
         out = self.run("sandbox", "list", "--json", timeout=120)
         if out.returncode != 0:
             raise ProfileError(f"sandbox list failed (exit {out.returncode})")
-        found: dict[str, str] = {}
+        found: dict[str, list[str]] = {}
         for c in json.loads(out.stdout).get("containers", []):
             if c.get("backendId") != "openshell":
                 continue
             key = str(c.get("sessionKey", "")).split(":workspace:")[0]
-            found[key] = str(c["containerName"])
+            names = found.setdefault(key, [])
+            if str(c["containerName"]) not in names:
+                names.append(str(c["containerName"]))
         return found
