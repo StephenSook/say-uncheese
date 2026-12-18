@@ -110,3 +110,41 @@ def test_refuse_shared_database_before_writing(tmp_path):
     with pytest.raises(PermissionError), closing(Ledger(path)):
         pass
     assert not path.read_bytes()
+
+
+@pytest.mark.parametrize("bad", [True, "1", 1.0])
+@pytest.mark.parametrize(
+    "operation", ["authorize", "send", "collect", "render", "manifest", "record_release_check"]
+)
+def test_version_id_must_be_plain_int_before_write(ledger, operation, bad):
+    version = ledger.queue("family", [A], ledger.revision)
+    if operation != "render":
+        ledger.render(version, draw)
+    if operation in ("authorize", "send", "record_release_check"):
+        ledger.collect(version)
+    if operation in ("send", "record_release_check"):
+        fence = ledger.authorize(version, ledger.revision)
+        if operation == "record_release_check":
+            ledger.send(version, fence)
+    args = {"render": (draw,), "authorize": (ledger.revision,), "record_release_check": (True,)}
+    if operation == "send":
+        args["send"] = (fence,)
+    changes = ledger.db.total_changes
+    with pytest.raises(ValueError, match="version_id.*int"):
+        getattr(ledger, operation)(bad, *args.get(operation, ()))
+    assert ledger.db.total_changes == changes
+
+
+@pytest.mark.parametrize("card", [None, True, 7, b"card", "", "  ", "a\x00b"])
+def test_card_must_be_nonempty_text_before_write(ledger, card):
+    changes = ledger.db.total_changes
+    with pytest.raises(ValueError, match="card.*string"):
+        ledger.queue(card, [A], ledger.revision)
+    assert ledger.db.total_changes == changes
+
+
+def test_send_documents_at_most_once_delivery():
+    from services.ledger import ledger
+
+    assert "at-most-once" in ledger.__doc__
+    assert "crash" in ledger.__doc__

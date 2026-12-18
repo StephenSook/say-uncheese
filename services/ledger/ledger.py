@@ -1,4 +1,8 @@
-"""One trusted workshop per SQLite file. Each worker owns its connection."""
+"""One trusted workshop per SQLite file. Each worker owns its connection.
+
+send() provides at-most-once delivery. The release transaction clears the bytes.
+A crash between commit and return loses that delivery. A retry cannot send it twice.
+"""
 
 import re
 import sqlite3
@@ -7,7 +11,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from . import withdrawn_rules
+from . import receipt, withdrawn_rules
 
 
 class Denied(Exception):
@@ -42,6 +46,11 @@ def _asset(value):
     if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
         raise ValueError("Expected a lowercase SHA-256 digest")
     return value
+
+
+def _version_id(value):
+    if type(value) is not int:
+        raise ValueError("version_id must be a plain int")
 
 
 class Ledger:
@@ -124,6 +133,7 @@ class Ledger:
         )
 
     def manifest(self, version):
+        _version_id(version)
         rows = self.db.execute(
             """SELECT d.asset FROM versions v LEFT JOIN dependencies d ON d.version=v.id
                WHERE v.id=? ORDER BY d.asset""",
@@ -171,26 +181,39 @@ class Ledger:
 
     def queue(self, card, assets, expected_revision):
         """Register all inputs before giving a render job to a worker."""
+        if type(card) is not str or not card.strip() or "\x00" in card:
+            raise ValueError("card must be a nonempty string without nulls")
         inputs = sorted({_asset(a) for a in assets})
         with self._write():
             self._expect(expected_revision)
             return self._enqueue(card, inputs, expected_revision)
 
-    def take_back(self, asset_id, rules=(), *, rule=None) -> TakeBackResult:
+    def take_back(
+        self, asset_id, rules=withdrawn_rules.UNSET, *, rule=withdrawn_rules.UNSET
+    ) -> TakeBackResult:
         """Pair pending versions with their replacements in the same write."""
+        rules = withdrawn_rules.validate(rules, rule)
         with self._write():
             prior = self._consent(asset_id)
             if prior is None:
                 raise Denied("Unknown asset")
             if prior[0] == "withdraw":
+                withdrawn_rules.add(self.db, asset_id, prior[1], rules)
                 return TakeBackResult(prior[1], [], [])
             controls = self.db.execute(
-                """SELECT id,digest FROM versions WHERE digest IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM dependencies WHERE version=versions.id)"""
+                """SELECT v.id,v.digest FROM versions v
+                   WHERE v.card IN (
+                       SELECT used.card FROM versions used
+                       JOIN dependencies d ON d.version=used.id WHERE d.asset=?
+                   ) AND NOT EXISTS (SELECT 1 FROM dependencies WHERE version=v.id)""",
+                (asset_id,),
             ).fetchall()
             rev = self._change(asset_id, "withdraw")
-            if rule is not None:
-                withdrawn_rules.add(self.db, asset_id, rev, rule)
+            self.db.executemany(
+                """INSERT INTO withdrawal_snapshots(withdrawal_revision,version_id,digest)
+                   VALUES(?,?,?)""",
+                ((rev, version, digest) for version, digest in controls),
+            )
             withdrawn_rules.add(self.db, asset_id, rev, rules)
             affected = self.db.execute(
                 """SELECT v.id, v.card FROM versions v
@@ -209,11 +232,6 @@ class Ledger:
                 remaining = [a for a in self.manifest(old) if a != asset_id]
                 new = self._enqueue(card, remaining, rev, replaces=old)
                 replacements.append(new)
-            self.db.executemany(
-                """INSERT INTO unchanged_versions
-                   SELECT ?,id,digest FROM versions WHERE id=? AND digest=?""",
-                ((rev, version, digest) for version, digest in controls),
-            )
             return TakeBackResult(rev, [old for old, _ in affected], replacements)
 
     def _expect(self, rev):
@@ -238,13 +256,28 @@ class Ledger:
 
     def render(self, version, renderer):
         """Run trusted rendering outside the lock. Discard late completions."""
+        _version_id(version)
         self._check(version, "render")
-        data = renderer(self.manifest(version))
-        if not isinstance(data, bytes) or not data:
-            raise ValueError("Expected nonempty card bytes")
+        inputs = self.manifest(version)
+        try:
+            data = renderer(inputs)
+            if not isinstance(data, bytes) or not data:
+                raise ValueError("Expected nonempty card bytes")
+        except Exception:
+            # A late failure must not override a competing worker's success.
+            with self._write():
+                self.db.execute(
+                    """INSERT INTO failed_builds(version_id)
+                       SELECT id FROM versions
+                       WHERE id=? AND replaces IS NOT NULL AND state='render'
+                       ON CONFLICT DO NOTHING""",
+                    (version,),
+                )
+            raise
         digest = sha256(data).hexdigest()
         with self._write():
             self._check(version, "render")
+            self.db.execute("DELETE FROM failed_builds WHERE version_id=?", (version,))
             self.db.execute(
                 "UPDATE versions SET state='collect',candidate=?,digest=? WHERE id=?",
                 (data, digest, version),
@@ -259,6 +292,7 @@ class Ledger:
         return data
 
     def collect(self, version):
+        _version_id(version)
         with self._write():
             self._verified(self._check(version, "collect"))
             self.db.execute("UPDATE versions SET state='deliver' WHERE id=?", (version,))
@@ -266,6 +300,7 @@ class Ledger:
 
     def authorize(self, version_id, expected_revision) -> Fence:
         """Reserve delivery at this revision. A retry returns the same fence."""
+        _version_id(version_id)
         with self._write():
             self._expect(expected_revision)
             self._check(version_id, "deliver")
@@ -286,6 +321,8 @@ class Ledger:
 
     def send(self, version_id, fence: Fence) -> bytes:
         """Commit local release once. Return bytes only after the commit."""
+        _version_id(version_id)
+        _version_id(fence.version_id)
         if fence.version_id != version_id:
             raise Denied("Fence belongs to another version")
         with self._write():
@@ -327,6 +364,7 @@ class Ledger:
 
     def record_release_check(self, version_id, passed: bool):
         """Save the caller's verdict once. A matching retry is harmless."""
+        _version_id(version_id)
         if type(passed) is not bool:
             raise ValueError("Expected a boolean release check")
         with self._write():
@@ -339,49 +377,20 @@ class Ledger:
                 raise Denied("Expected a sent version without a conflicting check")
 
     def accounting(self, asset_id, withdrawal_revision) -> dict:
-        """Read a single snapshot. Only a checked, sent direct replacement counts."""
+        """Read one receipt. F aliases failed, excluding pending work.
+
+        S counts prior sends that cannot be recalled. Only replacements enter N.
+        K counts checked successes, so K + failed + pending must equal N.
+        """
         rev = withdrawal_revision
+        if type(rev) is not int:
+            raise Denied("Unknown withdrawal")
         with self.db:
             self.db.execute("BEGIN")
-            if (
-                type(rev) is not int
-                or not self.db.execute(
-                    "SELECT 1 FROM events WHERE asset=? AND revision=? AND kind='withdraw'",
-                    (_asset(asset_id), rev),
-                ).fetchone()
-            ):
+            event = self.db.execute(
+                "SELECT seq FROM events WHERE asset=? AND revision=? AND kind='withdraw'",
+                (_asset(asset_id), rev),
+            ).fetchone()
+            if event is None:
                 raise Denied("Unknown withdrawal")
-
-            rows = [
-                {
-                    "withdrawal_revision": rev,
-                    "old_version_id": old,
-                    "replacement_version_id": new,
-                    "sent_revision": sent,
-                    "release_check": None if check is None else bool(check),
-                }
-                for old, new, sent, check in self.db.execute(
-                    """SELECT w.old_version_id,w.replacement_version_id,e.revision,v.release_check
-                       FROM withdrawal_versions w JOIN versions v ON v.id=w.replacement_version_id
-                       LEFT JOIN events e ON e.version=v.id AND e.kind='send'
-                       WHERE w.withdrawal_revision=? ORDER BY w.old_version_id""",
-                    (rev,),
-                )
-            ]
-            # A new grant after restore does not belong to the old withdrawal.
-            late = self.db.execute(
-                """SELECT COUNT(*) FROM events e JOIN dependencies d ON d.version=e.version
-                   WHERE e.kind='send' AND e.revision>? AND d.asset=? AND d.grant_revision<?""",
-                (rev, asset_id, rev),
-            ).fetchone()[0]
-            unchanged = [
-                version
-                for (version,) in self.db.execute(
-                    """SELECT version_id FROM unchanged_versions
-                       WHERE withdrawal_revision=? ORDER BY version_id""",
-                    (rev,),
-                )
-            ]
-        total = len(rows)
-        passed = sum(r["sent_revision"] is not None and r["release_check"] is True for r in rows)
-        return dict(N=total, K=passed, F=total - passed, D=late, U_candidates=unchanged, rows=rows)
+            return receipt.read(self.db, asset_id, rev, event[0])
