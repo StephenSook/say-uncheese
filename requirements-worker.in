@@ -1,0 +1,8 @@
+# Runtime packages for the worker (Linux x86_64, Python 3.12). Same pins as requirements-dev.txt.
+# Regenerate requirements-worker.txt with scripts/lock_worker.sh after changing a pin.
+grpcio==1.86.1
+protobuf==7.37.0
+pyyaml==6.0.5
+pillow==13.0.0
+numpy==2.5.5
+opencv-python-headless==4.14.0.94
