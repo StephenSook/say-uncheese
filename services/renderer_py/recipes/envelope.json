@@ -1,0 +1,7 @@
+{
+  "template": "envelope-v1",
+  "greeting": "Christmas post",
+  "layout": {"offset": 0, "text_size": 60},
+  "fallback": "village",
+  "assets": {}
+}

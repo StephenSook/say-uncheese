@@ -1,0 +1,7 @@
+{
+  "template": "globe-v1",
+  "greeting": "Merry Christmas, with love",
+  "layout": {"offset": 0, "text_size": 68},
+  "fallback": "village",
+  "assets": {}
+}
