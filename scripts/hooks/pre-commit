@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Local gate before every commit: no private strings in staged files, clean prose in docs.
+set -euo pipefail
+root="$(git rev-parse --show-toplevel)"
+python3 -I "$root/scripts/check_private_leak.py" --staged
+docs="$(git diff --cached --name-only --diff-filter=ACMR -- '*.md' '*.txt' | grep -v '^LICENSE$' || true)"
+if [ -n "$docs" ]; then
+  # shellcheck disable=SC2086
+  (cd "$root" && python3 -I scripts/check_prose.py $docs)
+fi
