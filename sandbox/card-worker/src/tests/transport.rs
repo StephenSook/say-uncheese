@@ -1,6 +1,6 @@
 //! Use the worker's HTTP and TLS settings over connected streams without binding ports.
-use super::common::Settings;
-use crate::{Status, clients, load_config, make_card};
+use super::{common::Settings, test_clients};
+use crate::{Status, load_config, make_card};
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -89,7 +89,7 @@ pub fn run(
     routes: Vec<(u16, Sender<UnixStream>)>,
 ) -> Status {
     let cfg = load_config(&settings.path, settings.uid).unwrap();
-    let mut clients = clients(&cfg).unwrap();
+    let mut clients = test_clients(&cfg).unwrap();
     let routes = Routes(routes);
     for client in [&mut clients.intake, &mut clients.picture] {
         let connector = routes.clone().chain(RustlsConnector::default());

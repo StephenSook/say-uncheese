@@ -116,11 +116,16 @@ fn plan_fields_cannot_change_the_request() {
     }
 }
 
+// Simulate only the create denial so the offline tests still validate the CA.
+fn test_clients(config: &Config) -> Result<Clients, Status> {
+    clients(config, |_| Ok(ProbeOutcome::Failed(libc::EACCES)))
+}
+
 #[test]
 fn only_configured_roots_no_proxy_or_redirects() {
     let file = settings();
     let cfg = load_config(&file.path, file.uid).unwrap();
-    let pair = clients(&cfg).unwrap();
+    let pair = test_clients(&cfg).unwrap();
     for client in [&pair.intake, &pair.picture] {
         let settings = client.config();
         assert!(settings.proxy().is_none());
@@ -397,6 +402,8 @@ fn worker_guide_explains_the_sandbox() {
         "SP03",
         "picture_ca",
         "Landlock",
+        "SP08",
+        "parent-directory rename",
         "EROFS",
         "intake_ca",
         "http://host.openshell.internal:<port>",
@@ -427,7 +434,7 @@ fn reject_unusable_picture_certificate() {
         b"-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n",
     )
     .unwrap();
-    assert_eq!(clients(&cfg).err(), Some(ConfigUnsafe));
+    assert_eq!(test_clients(&cfg).err(), Some(ConfigUnsafe));
 }
 
 #[test]
