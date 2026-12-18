@@ -1,0 +1,36 @@
+name: e2e-openshell
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: openshell smoke (real gateway, one allow, two denies)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned OpenShell (SHA-256 checked)
+        run: PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+      - name: Boot a gateway and run the smoke test
+        env:
+          SMOKE_OUT: ${{ runner.temp }}/smoke
+        run: OPENSHELL_PREFIX="$HOME/.local/opt/openshell" bash scripts/e2e_smoke.sh
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openshell-smoke-evidence
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: error
