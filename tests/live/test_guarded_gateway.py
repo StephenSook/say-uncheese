@@ -29,7 +29,22 @@ IMAGE = "say-uncheese-sandbox:guard"
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 
 
-def assert_denial(evidence: Path, rule_id: str) -> None:
+def assert_decision(path: Path, before: bytes, expected: str | None) -> None:
+    """Only count decisions appended during this call, never settings writes."""
+    after = path.read_bytes()
+    if expected is None:
+        assert after == before, "the stopped guard recorded a decision"
+        return
+    assert after.startswith(before)
+    rows = after[len(before) :].splitlines()
+    assert len(rows) == 1
+    row = json.loads(rows[0])
+    assert row["binding_id"] == "validate-UpdateConfig"
+    assert row["decision"] == expected
+    assert row["decision_id"]
+
+
+def assert_denial(evidence: Path, rule_id: str) -> str:
     rows = [
         json.loads(line)
         for line in ocsf_records((evidence / "decisions.jsonl").read_text())
@@ -54,11 +69,37 @@ def assert_denial(evidence: Path, rule_id: str) -> None:
             if isinstance(annotations, str):
                 annotations = json.loads(annotations)
             if annotations.get("decision_id") == decision_id:
-                return
+                return line
     raise AssertionError("gateway.log has no denial annotated with the guard decision ID")
 
 
-def test_withdraw_blocks_regrant_until_restore(tmp_path):
+UPDATE_REQUEST = re.compile(
+    r'request\{method=POST path="/openshell\.v1\.OpenShell/UpdateConfig" request_id="([^"]+)"'
+)
+
+
+def assert_refusal(evidence: Path, offset: int, status: grpc.StatusCode, rule_id: str | None):
+    # The gateway assigns a request ID even when the client sends no replay ID.
+    log = (evidence / "gateway.log").read_bytes()[offset:].decode()
+    responses = [
+        match[1]
+        for line in ocsf_records(log)
+        if "}: openshell_server::multiplex: response " in line
+        and re.search(rf"\brpc\.grpc\.status_code={status.value[0]}\b", line)
+        and (match := UPDATE_REQUEST.search(line))
+    ]
+    assert len(responses) == 1, "expected one failed UpdateConfig response from the gateway"
+    if rule_id is not None:
+        denial = assert_denial(evidence, rule_id)
+        assert denial in ocsf_records(log)
+        assert "openshell_gateway_interceptors::runtime:" in denial
+        assert "interceptor=withdrawal-guard binding_id=validate-UpdateConfig " in denial
+        request = UPDATE_REQUEST.search(denial)
+        assert request and request[1] == responses[0]
+
+
+@pytest.mark.parametrize("stop_guard", [False, True], ids=["restore", "guard-down"])
+def test_withdraw_blocks_regrant_until_restore(tmp_path, stop_guard):
     host = os.environ.get("SAY_UNCHEESE_PICTURE_HOST")
     path = f"/p/{os.environ.get('SAY_UNCHEESE_PICTURE_ASSET', '')}"
     if not host or not PICTURE_PATH.fullmatch(path):
@@ -86,11 +127,16 @@ def test_withdraw_blocks_regrant_until_restore(tmp_path):
     grant.write_text(yaml.safe_dump(policy))
     evidence = tmp_path / "gateway"
     gw = Gateway(name="su-guard", evidence=evidence, guard_ledger=tmp_path / "private/ledger.db")
+    if stop_guard:
+        # Global settings deletes also use UpdateConfig. Leave none to delete after guard loss.
+        gw.settings.clear()
+    decisions = gw.guard_ledger.with_name("decisions.jsonl")
     name = f"su-picture-{os.getpid()}"
     scope = dm.WorkspaceSelector(workspace="default")
     query = sb.GetSandboxConfigRequest(name=name, workspace_scope=scope)
     gw.start()
     try:
+        assert gw.guarded
         gw.create_sandbox(name, IMAGE, grant)
         with gw.channel() as channel:
             stub = rpc.OpenShellStub(channel)
@@ -109,20 +155,42 @@ def test_withdraw_blocks_regrant_until_restore(tmp_path):
             # Remove the grant so the next write would change policy.
             remove = api.UpdateConfigRequest(sandbox=name, workspace_scope=scope)
             remove.merge_operations.add().remove_rule.rule_name = "picture"
+            before = decisions.read_bytes()
             removed = stub.UpdateConfig(remove, timeout=20)
+            assert_decision(decisions, before, "allow")
+            assert "picture" not in stub.GetSandboxConfig(query, timeout=20).policy.network_policies
+            assert gw.guarded
+            if stop_guard:
+                assert gw._guard is not None
+                gw._terminate(gw._guard)
+                assert gw._guard.poll() is not None and not gw.guard_alive()
+
+            before = decisions.read_bytes()
+            offset = (gw.state / "gateway.log").stat().st_size
             with pytest.raises(grpc.RpcError) as refused:
                 stub.UpdateConfig(push, timeout=20)
-            assert refused.value.code() == grpc.StatusCode.PERMISSION_DENIED
+            status = refused.value.code()
+            assert_decision(decisions, before, None if stop_guard else "deny")
             current = stub.GetSandboxConfig(query, timeout=20)
             assert "picture" not in current.policy.network_policies
-
-            assert gw.restore(rule_id, reason="allow picture again") == rule_id
-            assert stub.UpdateConfig(push, timeout=20).version > removed.version
-            restored = stub.GetSandboxConfig(query, timeout=20)
-            assert restored.policy.network_policies["picture"] == picture
+            if stop_guard:
+                assert status in {
+                    grpc.StatusCode.UNAVAILABLE,
+                    grpc.StatusCode.INTERNAL,
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    grpc.StatusCode.PERMISSION_DENIED,
+                }
+            else:
+                assert status == grpc.StatusCode.PERMISSION_DENIED
+                assert gw.restore(rule_id, reason="allow picture again") == rule_id
+                before = decisions.read_bytes()
+                assert stub.UpdateConfig(push, timeout=20).version > removed.version
+                assert_decision(decisions, before, "allow")
+                restored = stub.GetSandboxConfig(query, timeout=20)
+                assert restored.policy.network_policies["picture"] == picture
     finally:
         report = gw.stop()
         (tmp_path / "teardown.json").write_text(json.dumps(report, indent=2))
     assert not report["errors"], report["errors"]
     assert not gw.leftover_containers()
-    assert_denial(evidence, rule_id)
+    assert_refusal(evidence, offset, status, None if stop_guard else rule_id)
