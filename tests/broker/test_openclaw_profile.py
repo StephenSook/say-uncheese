@@ -1,0 +1,161 @@
+"""The helper profile holds the isolation the product depends on (no OpenClaw needed)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from services.broker import openclaw_profile as op
+
+VALUES = {
+    "MODEL_ID": "ollama/granite4:small-h",
+    "OPENSHELL_WRAPPER": "/tmp/su.x/home/openshell-wrap.sh",
+    "GATEWAY_NAME": "su-test",
+    "SANDBOX_IMAGE": "say-uncheese-sandbox:dev",
+    "BASE_POLICY": "/tmp/su.x/home/policies/helper.base.yaml",
+}
+
+
+def test_rendered_profile_passes_the_isolation_check():
+    cfg = op.render(VALUES)
+    op.check(cfg)
+    shell = cfg["plugins"]["entries"]["openshell"]["config"]
+    assert shell["gateway"] == "su-test" and shell["from"] == "say-uncheese-sandbox:dev"
+    assert "${" not in json.dumps(cfg)
+
+
+def test_value_cannot_inject_configuration():
+    hostile = dict(VALUES, GATEWAY_NAME='x", "autoProviders": true, "y": "')
+    cfg = op.render(hostile)
+    assert cfg["plugins"]["entries"]["openshell"]["config"]["autoProviders"] is False
+    assert cfg["plugins"]["entries"]["openshell"]["config"]["gateway"] == hostile["GATEWAY_NAME"]
+
+
+@pytest.mark.parametrize("drop", list(op.PLACEHOLDERS))
+def test_every_placeholder_is_required(drop):
+    with pytest.raises(op.ProfileError, match="missing template values"):
+        op.render({k: v for k, v in VALUES.items() if k != drop})
+
+
+def test_unknown_and_empty_values_refused():
+    with pytest.raises(op.ProfileError, match="unknown template values"):
+        op.render(dict(VALUES, EXTRA="x"))
+    with pytest.raises(op.ProfileError, match="nonempty string"):
+        op.render(dict(VALUES, SANDBOX_IMAGE=""))
+
+
+@pytest.mark.parametrize(
+    "mutate,message",
+    [
+        (lambda c: c["agents"]["defaults"]["sandbox"].update(mode="non-main"), "sandboxed"),
+        (lambda c: c["agents"]["defaults"]["sandbox"].update(backend="docker"), "sandboxed"),
+        (lambda c: c["agents"]["defaults"]["sandbox"].update(scope="shared"), "sandboxed"),
+        (lambda c: c["tools"]["sandbox"]["tools"]["allow"].append("edit"), "exactly"),
+        (lambda c: c["tools"]["deny"].remove("group:web"), "group:web"),
+        (lambda c: c["tools"]["deny"].remove("group:plugins"), "group:plugins"),
+        (lambda c: c["tools"]["deny"].remove("secrets"), "secrets"),
+        (lambda c: c["tools"]["elevated"].update(enabled=True), "elevated"),
+        (lambda c: c["tools"].pop("elevated"), "elevated"),
+        (lambda c: c["tools"].update(toolSearch=True), "toolSearch"),
+        (lambda c: c["tools"].pop("toolSearch"), "toolSearch"),
+        (lambda c: c["tools"].update(toolSearch={"mode": "directory"}), "toolSearch"),
+        (lambda c: c["plugins"]["entries"]["openshell"]["config"].update(autoProviders=True),
+         "autoProviders"),
+    ],
+)  # fmt: skip
+def test_check_refuses_each_weakening(mutate, message):
+    cfg = copy.deepcopy(op.render(VALUES))
+    mutate(cfg)
+    with pytest.raises(op.ProfileError, match=message):
+        op.check(cfg)
+
+
+class FakeGateway:
+    name = "su-test"
+
+    def __init__(self, home: Path, cli: Path):
+        self.home, self.cli = home, cli
+
+    def env(self):
+        return {
+            "HOME": str(self.home),
+            "OPENSHELL_LOCAL_TLS_DIR": str(self.home / ".local/state/openshell/tls"),
+        }
+
+
+def make_profile(tmp_path: Path, **kw) -> op.HelperProfile:
+    home = tmp_path / "home with space"
+    home.mkdir()
+    ext = tmp_path / "extensions"
+    (ext / "openshell").mkdir(parents=True)
+    (ext / "openshell" / "package.json").write_text("{}")
+    fake_bin = tmp_path / "openclaw"
+    fake_bin.write_text("#!/bin/sh\n")
+    policy = tmp_path / "helper.base.yaml"
+    policy.write_text("version: 1\n")
+    return op.HelperProfile(
+        gateway=FakeGateway(home, tmp_path / "bin" / "openshell"),
+        model=op.ollama_route(),
+        image="say-uncheese-sandbox:dev",
+        base_policy=policy,
+        extensions=ext,
+        openclaw=fake_bin,
+        **kw,
+    )
+
+
+def test_build_writes_a_private_profile(tmp_path):
+    prof = make_profile(tmp_path)
+    pdir = prof.build()
+    cfg = json.loads((pdir / "openclaw.json").read_text())
+    op.check(cfg)
+    assert cfg["models"]["providers"]["ollama"]["baseUrl"] == "http://127.0.0.1:11434"
+    assert cfg["agents"]["defaults"]["model"]["primary"] == "ollama/granite4:small-h"
+    policy = Path(cfg["plugins"]["entries"]["openshell"]["config"]["policy"])
+    assert policy.read_text() == "version: 1\n"
+    assert stat.S_IMODE(policy.stat().st_mode) == 0o644 and policy.stat().st_nlink == 1
+    assert stat.S_IMODE(pdir.stat().st_mode) == 0o700
+    assert (pdir / "workspace" / "AGENTS.md").read_text() == op.AGENTS_MD.read_text()
+    assert (pdir / "extensions" / "openshell" / "package.json").exists()
+    wrap = Path(cfg["plugins"]["entries"]["openshell"]["config"]["command"])
+    text = wrap.read_text()
+    assert stat.S_IMODE(wrap.stat().st_mode) == 0o700
+    assert "'" + str(prof.gateway.home) + "'" in text  # quoted, the path has a space
+    assert "unset OPENSHELL_GATEWAY OPENSHELL_GATEWAY_ENDPOINT" in text
+    keys: list[str] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            keys.extend(k.lower() for k in node)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(cfg)
+    assert keys, "the walk saw no keys"
+    for word in ("apikey", "api_key", "token", "secret", "password", "auth"):
+        assert not [k for k in keys if word in k], word
+
+
+def test_build_twice_and_missing_plugin_refused(tmp_path):
+    prof = make_profile(tmp_path)
+    prof.build()
+    with pytest.raises(op.ProfileError, match="already built"):
+        prof.build()
+    other = make_profile(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path)
+    (other.extensions / "openshell" / "package.json").unlink()
+    (other.extensions / "openshell").rmdir()
+    with pytest.raises(op.ProfileError, match="OpenShell plugin"):
+        other.build()
+
+
+def test_agents_md_keeps_the_picture_rules():
+    text = op.AGENTS_MD.read_text()
+    for phrase in ("Python 3", "never download", "openshell-request-access", "A person decides"):
+        assert phrase in text
