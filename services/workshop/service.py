@@ -66,8 +66,8 @@ class _Workshop:
         self.result = {}
         self.worker = Thread(target=self.run, daemon=True)
 
-    def require(self, state):
-        if self.state != state or self.expired or self.remaining() <= 0:
+    def require(self, *states):
+        if self.state not in states or self.expired or self.remaining() <= 0:
             raise WrongState
 
     def decide(self, helper: str, request: AccessRequest) -> Decision:
@@ -202,10 +202,11 @@ class _Workshop:
             (r["replacement_version_id"], r["old_version_id"]): r["status"]
             for r in accounting["rows"]
         }
+        releases = {}
+        events = []
         for item in outcomes:
             status = pairs.pop((item.version, item.replaces))
             card = f"c{item.version}"
-            self.versions.append(item.version)
             data = item.card_bytes
             if (
                 status == "passed"
@@ -214,24 +215,30 @@ class _Workshop:
                 and not ledger.manifest(item.version)
                 and sha256(data).hexdigest() == ledger.version_digest(item.version)
             ):
-                self.released[card] = data
-                self.log.append("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}"))
+                releases[card] = data
+                events.append(("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}")))
             else:
                 reason = item.reason if item.reason in ("failed", "pending") else "unverified"
-                self.log.append("card.not_rebuilt", dict(card=card, reason=reason))
+                events.append(("card.not_rebuilt", dict(card=card, reason=reason)))
         if pairs:
             raise ValueError("Missing replacement outcomes.")
-        return accounting
+        return accounting, releases, events
 
     def take_back(self):
         with self.changed:
-            self.require("ready")
+            self.require("ready", "failed")
+            previous = self.state
             self.state = "taking_back"
         try:
             outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
             with closing(Ledger(self.path)) as ledger, self.changed:
                 # Require the withdrawal on this ledger before publishing broker facts.
-                ledger.accounting(self.digest, outcome.revision)
+                accounting, releases, events = self.rebuild(ledger, outcome.revision)
+                versions = self.versions + [r["replacement_version_id"] for r in accounting["rows"]]
+                cards = [
+                    dict(card=f"c{version}", state=ledger.card_state(version))
+                    for version in versions
+                ]
                 for row in outcome.events:
                     name = row.get("event")
                     if (
@@ -245,11 +252,9 @@ class _Workshop:
                         self.log.append(name, {"revision": outcome.revision})
                     elif name in _HELPER_EVENTS and row.get("helper") in self.helpers:
                         self.log.append(name, {"helper": row["helper"]})
-                accounting = self.rebuild(ledger, outcome.revision)
-                cards = [
-                    dict(card=f"c{version}", state=ledger.card_state(version))
-                    for version in self.versions
-                ]
+                self.released.update(releases)
+                for name, data in events:
+                    self.log.append(name, data)
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
                 self.completed = outcome.status in ("complete", "already_taken_back")
                 self.state = "done"
@@ -257,7 +262,7 @@ class _Workshop:
                 return {"status": outcome.status, "revision": outcome.revision}
         except Exception:
             with self.changed:
-                self.state = "failed"
+                self.state = previous
             raise
         finally:
             with self.changed:

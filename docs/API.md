@@ -22,7 +22,8 @@ A restart needs a persistent log and sequence numbers to support resume.
 
 Upload the PNG once and post to `/grant`. The service starts the helpers.
 `workshop.ready` means they started. Check `state` on the private receipt
-before posting to `/takeback`. Wait for `ready` after the helper jobs finish.
+before posting to `/takeback`. Wait for `ready` or `failed` after the helper jobs finish.
+If take-back returns 500, retry it in the same workshop.
 The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 `failed`. Each pending request expires after the configured approval timeout.
 

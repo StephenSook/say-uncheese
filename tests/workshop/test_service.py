@@ -328,3 +328,72 @@ def test_origin_id_works_in_card_job(service, monkeypatch):
     asset = service.put_picture("one", PNG)
     job = CardJob("job-1", HELPERS[0], "agent:main:test", asset, DIGEST, CARDS[0])
     assert PICTURE_PATH.fullmatch(job.picture_path)
+
+
+def ready(service, wid="one"):
+    start(service, wid)
+    requests = drafts(service.events(wid))
+    for request in requests:
+        service.approve(wid, request)
+    service.wait_for_jobs(wid, 3)
+    return requests
+
+
+@pytest.mark.parametrize("step", ["take_back", "rebuild"])
+def test_retry_withdrawal(service, env, step):
+    ready(service)
+    original = getattr(env, step)
+
+    def interrupt(*args):
+        setattr(env, step, original)
+        if step == "take_back":
+            original(*args)  # The withdrawal already landed.
+        raise OSError("interrupted")
+
+    setattr(env, step, interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        service.take_back("one")
+    assert service.receipt("one")["state"] == "ready"
+    assert service.take_back("one")["status"] == "complete"
+    assert sum(call[0] == "take_back" for call in env.calls) == 2
+    assert service.receipt("one")["state"] == "done"
+    lines = list(service.events("one").stream(0, 0))
+    assert sum(b"takeback.committed" in line for line in lines) == 1
+
+
+@pytest.mark.parametrize("step", ["boot", "make_card"])
+def test_withdraw_after_worker_failure(service, env, step):
+    def fail(*args):
+        raise OSError("interrupted")
+
+    setattr(env, step, fail)
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    take_back = env.take_back
+    env.take_back = fail
+    with pytest.raises(OSError, match="interrupted"):
+        service.take_back("one")
+    assert service.receipt("one")["state"] == "failed"
+    env.take_back = take_back
+    assert service.take_back("one")["status"] == "complete"
+    [call] = [call for call in env.calls if call[0] == "take_back"]
+    assert call[3] == ([] if step == "boot" else HELPERS)
+
+
+def test_invalid_rebuild_does_not_publish_partial_results(service, env):
+    ready(service)
+    rebuild = env.rebuild
+
+    def missing(asset, revision):
+        results = rebuild(asset, revision)
+        env.rebuild = lambda *_: results
+        return results[:-1]
+
+    env.rebuild = missing
+    with pytest.raises(ValueError, match="Missing replacement"):
+        service.take_back("one")
+    assert not any(b"card.rebuilt" in line for line in service.events("one").stream(0, 0))
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert len({c["card"] for c in receipt["cards"]}) == len(receipt["cards"])
