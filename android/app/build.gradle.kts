@@ -9,6 +9,10 @@ plugins {
 val apiBaseUrl: String =
     providers.gradleProperty("uncheese.apiBaseUrl").orNull ?: "https://say-uncheese.invalid"
 
+// The launcher needs the title before Kotlin runs.
+val words = file("src/main/java/app/sayuncheese/android/ui/Words.kt").readText()
+val appTitle = Regex("""const val title = "([^"]+)"""").findAll(words).single().groupValues[1]
+
 android {
     namespace = "app.sayuncheese.android"
     compileSdk = 37
@@ -19,6 +23,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        manifestPlaceholders["appTitle"] = appTitle
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
