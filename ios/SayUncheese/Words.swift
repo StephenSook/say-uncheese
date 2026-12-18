@@ -82,6 +82,7 @@ enum Words {
         static let allow = "Allow"
         static let decline = "Don't allow"
 
+        static func count(_ label: String, _ value: Int) -> String { "\(label): \(value)" }
         static func verdict(_ card: String, _ word: String) -> String { "\(card), \(word)" }
         static func approval(_ helper: String) -> String { "Allow \(helper) to use your drawing for this draft?" }
         static func position(_ x: Int, _ y: Int) -> String { draw.position + " \(x), \(y). " + draw.guide }

@@ -19,6 +19,13 @@ def test_extra_copy(sample):
     assert screen_errors("Screen.swift", sample)
 
 
+def test_receipt_share_format_lives_in_words():
+    source = (APP / "Screens/ReceiptSummary.swift").read_text()
+    assert screen_errors("ReceiptSummary.swift", r'"\($0.label): \($0.value)"')
+    assert not screen_errors("ReceiptSummary.swift", source)
+    assert "Words.native.count(" in source
+
+
 @pytest.mark.parametrize(
     ("component", "timing"),
     [

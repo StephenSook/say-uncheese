@@ -25,7 +25,8 @@ struct ReceiptSummary {
 
     var share: String? {
         guard !counts.isEmpty else { return nil }
-        return ([headline] + counts.map { "\($0.label): \($0.value)" }).joined(separator: "\n")
+        let lines = counts.map { Words.native.count($0.label, $0.value) }
+        return ([headline] + lines).joined(separator: "\n")
     }
 
     init(_ receipt: Receipt) {

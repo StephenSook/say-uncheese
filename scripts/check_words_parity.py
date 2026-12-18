@@ -88,7 +88,7 @@ def screen_errors(name, text):
             continue
         for match in LITERAL.finditer(line):
             literal = match[0][1:-1]
-            if literal in ("", " ", ".", "_", r"\n", r"\($0.label): \($0.value)"):
+            if literal in ("", " ", ".", "_", r"\n"):
                 continue
             issues.append(f"{name}:{n}: move display copy to Words.swift")
     return issues
