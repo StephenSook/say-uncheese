@@ -1,0 +1,97 @@
+import { expect, test, vi } from "vitest";
+import { Api } from "../api/client";
+import { mount } from "./app";
+import { advance, initial } from "./flow";
+
+test("restore the wall and cursor together and link only released cards with local URLs", async () => {
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const state = advance(advance(initial, "upload"), "grant");
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  const root = document.createElement("main");
+  const cursor: number[] = [];
+  const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) => {
+    cursor.push(after);
+    return new ReadableStream({ start(c) {
+      const rows = after ? [
+        ["regrant.refused", { helper: "helper-2" }], ["card.rebuilt", { card: "c3", replaces: "c2" }],
+        ["receipt.ready", { status: "incomplete" }],
+      ] : [
+        ["card.made", { card: "c1", helper: "helper-1" }],
+        ["card.released", { card: "c1", recipient: "mock-recipient" }],
+        ["card.made", { card: "c2", helper: "helper-2" }],
+        ["download.cut", { helper: "helper-2" }],
+        ["takeback.committed", { revision: 1 }],
+      ];
+      rows.forEach(([name, data], i) => {
+        const event = { seq: after + i + 1, name, time: new Date().toISOString(), data };
+        c.enqueue(new TextEncoder().encode(JSON.stringify(event) + "\n"));
+      });
+    } });
+  });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ N: 1, K: 1, F: 0, pending: 0, unverified: 0, D: 0 });
+  vi.spyOn(Api.prototype, "card").mockResolvedValue(new Blob());
+  const url = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:card");
+  const stop = mount(root);
+  await vi.waitFor(() => expect(root.textContent).toContain("Has your photo"));
+  stop();
+  const close = mount(root);
+  await vi.waitFor(() => expect(root.textContent).toContain("Open receipt"));
+  expect(root.querySelectorAll("li")).toHaveLength(2);
+  expect(root.textContent).toContain("Rebuilt");
+  expect(events).toHaveBeenCalledTimes(2);
+  expect(cursor).toEqual([0, 5]);
+  expect(root.textContent).toContain("Refused");
+  expect(root.textContent).not.toContain("Stopped by OpenShell");
+  root.querySelector("button")!.click();
+  await vi.waitFor(() => expect(root.querySelector("a")?.href).toBe("blob:card"));
+  expect(root.textContent).toMatch(/rebuilt.*1/i);
+  expect(root.textContent).toContain("Take-back incomplete");
+  expect(url).toHaveBeenCalledOnce();
+  close();
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+});
+
+test("recover offline take-back without allowing a late POST to close the receipt", async () => {
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const state = advance(advance(initial, "upload"), "grant");
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  const root = document.createElement("main");
+  let finish!: () => void;
+  const pending = new Promise<{}>(resolve => { finish = () => resolve({}); });
+  vi.spyOn(Api.prototype, "takeBack").mockReturnValue(pending);
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "ready" })
+    .mockResolvedValue({ state: "done", N: 1, K: 1, F: 0, pending: 0, unverified: 0, D: 0 });
+  const events = vi.spyOn(Api.prototype, "events").mockImplementation(async (after) =>
+    new ReadableStream({ start(c) {
+      const rows = after ? [
+        ["card.rebuilt", { card: "c2", replaces: "c1" }], ["receipt.ready", { status: "complete" }],
+      ] : [
+        ["card.made", { card: "c1", helper: "helper-1" }], ["takeback.committed", { revision: 1 }],
+      ];
+      rows.forEach(([name, data], i) => {
+        const row = { seq: after + i + 1, name, time: new Date().toISOString(), data };
+        c.enqueue(new TextEncoder().encode(JSON.stringify(row) + "\n"));
+      });
+    } }));
+  vi.useFakeTimers();
+  const close = mount(root);
+  root.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  vi.advanceTimersByTime(600);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(Api.prototype.takeBack).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("offline"));
+  expect(root.textContent).not.toContain("Rebuilt");
+  window.dispatchEvent(new Event("online"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(events.mock.calls.map(([seq]) => seq)).toEqual([0, 2]);
+  expect(root.querySelectorAll('[data-stamp="Rebuilt"]')).toHaveLength(1);
+  root.querySelector("button")!.click();
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(root.textContent).toContain("Receipt");
+  close();
+  sessionStorage.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});

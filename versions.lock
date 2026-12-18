@@ -1,0 +1,6 @@
+python=3.12.13
+node=24.24.0
+rust=1.100.1
+openshell=0.1.12
+gitleaks=8.30.1
+zizmor=1.33.1

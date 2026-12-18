@@ -1,0 +1,82 @@
+# Run a live workshop on a Mac
+
+Export the settings before starting Python. The API reads the process environment.
+Replace the sample paths and hosts. Keep real secrets in the local keychain or the
+host secret store. Give the API a separate session key with at least 32 random
+bytes encoded as base64url. Give the picture server a random admin token of at
+least 32 characters. The API reads that same secret by variable name.
+
+```dotenv
+# Live workshop worker. Export settings before starting Python.
+SAY_UNCHEESE_ENVIRONMENT=live
+SAY_UNCHEESE_PAGE_ORIGIN=https://page.example.org
+SAY_UNCHEESE_SESSION_KEY=replace-me
+SAY_UNCHEESE_ORIGIN_ROOT=/path/to/private/origin
+SAY_UNCHEESE_EVIDENCE_ROOT=/path/to/private/evidence
+SAY_UNCHEESE_PICTURE_HOST=pictures.example.org
+SAY_UNCHEESE_PICTURE_ADMIN=http://127.0.0.1:8090
+SAY_UNCHEESE_PICTURE_TOKEN_ENV=PICTURE_ADMIN_TOKEN
+PICTURE_ADMIN_TOKEN=replace-me
+SAY_UNCHEESE_BACKGROUND_HOST=backgrounds.example.org
+SAY_UNCHEESE_GATEWAY_CLI=/path/to/openshell/bin/openshell
+SAY_UNCHEESE_GATEWAY_ENDPOINT=https://127.0.0.1:17691
+SAY_UNCHEESE_INTAKE_BIND=127.0.0.1:8091
+SAY_UNCHEESE_SANDBOX_IMAGE=say-uncheese-sandbox:live
+SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
+OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
+SAY_UNCHEESE_OPENCLAW_EXTENSIONS=/path/to/extensions
+SAY_UNCHEESE_HELPER_COUNT=3
+SAY_UNCHEESE_WORKSHOPS_MAX=1
+SAY_UNCHEESE_APPROVAL_TIMEOUT=120
+SAY_UNCHEESE_LIVE=0
+```
+
+## Before the first workshop
+
+1. Start Docker Desktop and Ollama. Load the selected local model on port 11434.
+2. Install OpenClaw with the OpenShell plugin under the extensions directory.
+   The gateway CLI, gateway server and prover must share the same bin directory.
+   If you omit the CLI path, the gateway uses `OPENSHELL_PREFIX` or its local default.
+3. Use separate private directories for the pictures and evidence. The API writes
+   each upload into the picture server's root. Both processes need the same files.
+   An admin connection alone cannot transfer an upload. Neither directory may
+   overlap HOME or the repository in either direction. Each worker locks its own
+   evidence directory until cleanup ends. Leave `.worker.lock` in place.
+4. Route only public picture GET requests under `/p/` to the picture server over
+   HTTPS on port 443. Forward the helper ID header. Keep the admin interface private.
+   The background host sets the limit for the policy check. Use a separate DNS name.
+5. Build the sandbox again whenever the picture host or intake port changes.
+
+```sh
+docker build -t "$SAY_UNCHEESE_SANDBOX_IMAGE" \
+  --build-arg "PICTURE_HOST=$SAY_UNCHEESE_PICTURE_HOST" \
+  --build-arg "INTAKE_BASE=http://host.openshell.internal:${SAY_UNCHEESE_INTAKE_BIND##*:}" sandbox
+```
+
+Start the picture server in its own terminal.
+
+```sh
+.venv/bin/python -B -m services.picture serve --root "$SAY_UNCHEESE_ORIGIN_ROOT" --host 127.0.0.1 --port 8090
+```
+
+Start the API in a second terminal. It listens on `127.0.0.1:8080`.
+Use the exact page origin without a trailing slash.
+
+```sh
+.venv/bin/python -B -m services.api
+```
+
+## Limits
+
+The API requires live mode. The live test switch is separate. Set it to 1 only
+for an intentional live test. Run one workshop per worker with one to three helpers.
+The approval timeout is in seconds. Each workshop starts its own local guarded
+gateway and intake on the configured loopback ports. Keep both ports free.
+
+The API process in this local setup needs Docker access. The deployed VM keeps
+Docker access with the gateway user. Preserve that separation. The VM needs a
+separate worker interface before it can use this setup.
+
+Stop the API before stopping the picture server. If a previous gateway still
+holds the ledger lock after a crash, stop that workshop's gateway and guard
+before trying another workshop. Check for leftover sandbox containers.

@@ -1,82 +1,80 @@
-# Run a live workshop on a Mac
+# Environment variables
 
-Export the settings before starting Python. The API reads the process environment.
-Replace the sample paths and hosts. Keep real secrets in the local keychain or the
-host secret store. Give the API a separate session key with at least 32 random
-bytes encoded as base64url. Give the picture server a random admin token of at
-least 32 characters. The API reads that same secret by variable name.
+Use `scripts/env.example.sh` as a reference. Run scripts from the repo root.
+An empty entry has no fixed default. Supply required values before starting the service.
+Keep local secrets in the OS keychain and server secrets in the host's secret store.
+The proxy URLs can carry credentials. The lowercase versions must match the uppercase versions.
+The login shell supplies HOME and PATH. The example keeps both values.
+The gateway also checks the versioned OpenShell directory when the default is missing.
+The deployment scripts set their own installation prefix.
 
-```dotenv
-# Live workshop worker. Export settings before starting Python.
-SAY_UNCHEESE_ENVIRONMENT=live
-SAY_UNCHEESE_PAGE_ORIGIN=https://page.example.org
-SAY_UNCHEESE_SESSION_KEY=replace-me
-SAY_UNCHEESE_ORIGIN_ROOT=/path/to/private/origin
-SAY_UNCHEESE_EVIDENCE_ROOT=/path/to/private/evidence
-SAY_UNCHEESE_PICTURE_HOST=pictures.example.org
-SAY_UNCHEESE_PICTURE_ADMIN=http://127.0.0.1:8090
-SAY_UNCHEESE_PICTURE_TOKEN_ENV=PICTURE_ADMIN_TOKEN
-PICTURE_ADMIN_TOKEN=replace-me
-SAY_UNCHEESE_BACKGROUND_HOST=backgrounds.example.org
-SAY_UNCHEESE_GATEWAY_CLI=/path/to/openshell/bin/openshell
-SAY_UNCHEESE_GATEWAY_ENDPOINT=https://127.0.0.1:17691
-SAY_UNCHEESE_INTAKE_BIND=127.0.0.1:8091
-SAY_UNCHEESE_SANDBOX_IMAGE=say-uncheese-sandbox:live
-SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
-OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
-SAY_UNCHEESE_OPENCLAW_EXTENSIONS=/path/to/extensions
-SAY_UNCHEESE_HELPER_COUNT=3
-SAY_UNCHEESE_WORKSHOPS_MAX=1
-SAY_UNCHEESE_APPROVAL_TIMEOUT=120
-SAY_UNCHEESE_LIVE=0
-```
-
-## Before the first workshop
-
-1. Start Docker Desktop and Ollama. Load the selected local model on port 11434.
-2. Install OpenClaw with the OpenShell plugin under the extensions directory.
-   The gateway CLI, gateway server and prover must share the same bin directory.
-   If you omit the CLI path, the gateway uses `OPENSHELL_PREFIX` or its local default.
-3. Use separate private directories for the pictures and evidence. The API writes
-   each upload into the picture server's root. Both processes need the same files.
-   An admin connection alone cannot transfer an upload. Neither directory may
-   overlap HOME or the repository in either direction. Each worker locks its own
-   evidence directory until cleanup ends. Leave `.worker.lock` in place.
-4. Route only public picture GET requests under `/p/` to the picture server over
-   HTTPS on port 443. Forward the helper ID header. Keep the admin interface private.
-   The background host sets the limit for the policy check. Use a separate DNS name.
-5. Build the sandbox again whenever the picture host or intake port changes.
-
-```sh
-docker build -t "$SAY_UNCHEESE_SANDBOX_IMAGE" \
-  --build-arg "PICTURE_HOST=$SAY_UNCHEESE_PICTURE_HOST" \
-  --build-arg "INTAKE_BASE=http://host.openshell.internal:${SAY_UNCHEESE_INTAKE_BIND##*:}" sandbox
-```
-
-Start the picture server in its own terminal.
-
-```sh
-.venv/bin/python -B -m services.picture serve --root "$SAY_UNCHEESE_ORIGIN_ROOT" --host 127.0.0.1 --port 8090
-```
-
-Start the API in a second terminal. It listens on `127.0.0.1:8080`.
-Use the exact page origin without a trailing slash.
-
-```sh
-.venv/bin/python -B -m services.api
-```
-
-## Limits
-
-The API requires live mode. The live test switch is separate. Set it to 1 only
-for an intentional live test. Run one workshop per worker with one to three helpers.
-The approval timeout is in seconds. Each workshop starts its own local guarded
-gateway and intake on the configured loopback ports. Keep both ports free.
-
-The API process in this local setup needs Docker access. The deployed VM keeps
-Docker access with the gateway user. Preserve that separation. The VM needs a
-separate worker interface before it can use this setup.
-
-Stop the API before stopping the picture server. If a previous gateway still
-holds the ledger lock after a crash, stop that workshop's gateway and guard
-before trying another workshop. Check for leftover sandbox containers.
+| Name | Set by | Secret | Default |
+| --- | --- | --- | --- |
+| `BACKGROUND_ADMIN_TOKEN` | Origin operator | yes | empty |
+| `BACKGROUND_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
+| `BACKGROUND_DELAY` | Origin unit (seconds) | no | 0.5 |
+| `BACKGROUND_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `BASE_REF` | Core gate job (pull request base branch) | no | empty |
+| `BODY` | Pull request job | no | empty |
+| `CARGO_HOME` | Developer | no | $HOME/.cargo |
+| `CI` | Actions runner (true on CI) | no | empty |
+| `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
+| `CONTENDER` | Deployment tests | no | empty |
+| `CORRUPT` | Deployment tests | no | empty |
+| `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
+| `FAIL_TRANSFER` | Deployment tests | no | empty |
+| `FAKE_VM` | Deployment tests | no | empty |
+| `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_WORKSPACE` | Actions runner | no | empty |
+| `GITLEAKS` | Secrets scan (path of the gitleaks binary) | no | gitleaks |
+| `HOME` | Login shell | no | $HOME |
+| `HTTPS_PROXY` | Sandbox proxy | yes | empty |
+| `HTTP_PROXY` | Sandbox proxy | yes | empty |
+| `INSTANCE` | Deployment operator | no | su-worker |
+| `NO_PROXY` | Sandbox operator | no | empty |
+| `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
+| `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
+| `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
+| `PATH` | Login shell | no | $PATH |
+| `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
+| `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
+| `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
+| `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
+| `PROJECT` | Deployment operator | no | say-uncheese-2026 |
+| `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
+| `RUNNER_TEMP` | Actions runner | no | empty |
+| `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
+| `SAY_UNCHEESE_BACKGROUND_ADMIN` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_ASSET` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_FILE` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BACKGROUND_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_DENY` | Developer | no | $HOME/.config/say-uncheese/deny-strings.txt |
+| `SAY_UNCHEESE_ENVIRONMENT` | Service operator (the API starts only when this is live) | no | empty |
+| `SAY_UNCHEESE_EVIDENCE_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
+| `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
+| `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
+| `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origin, no trailing slash) | no | empty |
+| `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_ASSET_WITHHOLD` | Live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_FILE` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_PICTURE_TOKEN_ENV` | Workshop operator (name of the variable that holds the picture admin token) | no | PICTURE_ADMIN_TOKEN |
+| `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
+| `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
+| `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
+| `SMOKE_PORT` | Smoke test caller | no | 17690 |
+| `SU_RELEASE_DIR` | Deployment script | no | empty |
+| `TEST_MODEL_AUTH` | Unit tests | yes | empty |
+| `TEST_SESSION_KEY` | Unit tests | yes | empty |
+| `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
+| `VM_HOST` | Deployment operator | no | empty |
+| `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |
+| `ZONE` | Deployment operator | no | us-east1-b |
+| `http_proxy` | Sandbox proxy | yes | empty |
+| `https_proxy` | Sandbox proxy | yes | empty |
+| `no_proxy` | Sandbox operator | no | empty |

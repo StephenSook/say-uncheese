@@ -21,9 +21,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+      # The gitleaks action scans only the pushed or PR range (a merge push scanned 0 commits),
+      # so run the pinned binary over every commit on every ref and floor the count.
+      - name: Install gitleaks 8.30.1 (release checksum pinned)
+        run: bash scripts/install_gitleaks.sh "$RUNNER_TEMP"
+      - name: Scan every commit on every ref, and require the scanned count to match
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+        run: bash scripts/scan_secrets.sh
 
   history:
     name: history (no AI trailers, no private files)
@@ -37,6 +42,44 @@ jobs:
         run: bash scripts/check_trailers.sh HEAD
       - name: No private photo copies in the tree
         run: bash scripts/check_forbidden_files.sh
+      - name: The API schema matches its pinned version, and no version tag moved
+        run: python3 -I scripts/check_api_version.py
+      - name: Every public claim is wired to code, and every public file claims only what is wired
+        run: python3 -I scripts/check_claims.py --all-surfaces
+
+  zizmor:
+    name: zizmor (workflow audit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned zizmor
+        run: |
+          pin="$(grep '^zizmor==' requirements-dev.txt)"
+          python -m pip install --disable-pip-version-check "$pin"
+      - name: Audit workflows (online audits read GitHub with the job's read-only token)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity medium .github/workflows/
+
+  public-checklist:
+    name: public checklist (files, links, sizes, licence)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check the public tree
+        run: |
+          python -B -I scripts/public_checklist.py --selftest
+          python -B -I scripts/public_checklist.py
 
   meta:
     name: meta tests (guards prove red, then green)
@@ -48,20 +91,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install the policy lint's one dependency (pinned in requirements-dev.txt)
-        run: |
-          set -euo pipefail
-          pin="$(grep -i '^pyyaml==' requirements-dev.txt)"
-          [ -n "$pin" ] || { echo "no pyyaml pin in requirements-dev.txt"; exit 1; }
-          python -m pip install --disable-pip-version-check -q "$pin"
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Every action is pinned to a commit and every runner label is fixed
+        run: python -B -m pytest -q tests/meta/test_actions_pinned.py
+      - name: Every environment variable read is documented with a safe example
+        run: bash scripts/check_env.sh
+      - name: make ci-local runs every CI command in order
+        run: python -B scripts/check_ci_mirror.py
       - name: Run every meta test
-        run: |
-          set -euo pipefail
-          n=0
-          for t in tests/meta/test_*.sh; do
-            echo "== $t"; bash "$t"; n=$((n + 1))
-          done
-          [ "$n" -ge 4 ] || { echo "only $n meta tests ran (want at least 4)"; exit 1; }
+        run: bash scripts/run_meta_tests.sh
 
   python:
     name: python (ruff, tests without live)
@@ -81,8 +120,14 @@ jobs:
           ruff format --check .
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
+      - name: Fetch locked crate metadata
+        run: cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
+      - name: Third-party credits match the installed packages and crates
+        run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
         run: python -I scripts/check_live.py --selftest
+      - name: Check the evidence verifier on temporary runs
+        run: python3 -I verify_evidence.py --selftest
 
   caddy:
     name: caddy (public origin routes, real Caddy against a recording upstream)
@@ -103,9 +148,7 @@ jobs:
           python3 -I deploy/tests/caddy_behaviour.py --install-to "$RUNNER_TEMP/caddy-bin"
           echo "$RUNNER_TEMP/caddy-bin" >> "$GITHUB_PATH"
       - name: Adapted routes match the exact allowlist (fails, never skips, without Caddy)
-        env:
-          SAY_UNCHEESE_REQUIRE_CADDY: "1"
-        run: python -m pytest -q deploy/tests/test_caddyfile.py
+        run: SAY_UNCHEESE_REQUIRE_CADDY=1 python -m pytest -q deploy/tests/test_caddyfile.py
 
   rust:
     name: rust (card worker fmt, clippy, tests on Linux)
@@ -131,6 +174,57 @@ jobs:
       - name: Tests with production features
         run: cargo test --locked
 
+  web:
+    name: web (typed client drift, types, unit, build, browser)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Python for the scripted test API
+        working-directory: .
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Typed client matches schema/openapi.json
+        run: npm run check:api
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+      - name: Browser
+        run: npx playwright install --with-deps chromium
+      - name: Browser tests (scripted test API, never the product path)
+        run: npm run e2e
+
+  core-gate:
+    name: core gate (no design, art, mobile or Rust port before the core scene passes)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Refuse gated paths until evidence/core-scene/GATE.json verifies
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: bash scripts/core_gate.sh
+
   pr-body:
     name: pr body (no "Generated with" lines)
     if: github.event_name == 'pull_request'
@@ -141,7 +235,7 @@ jobs:
           BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          if printf '%s' "$BODY" | grep -i -q -E 'generated with|co-authored-by|🤖'; then
+          if grep -i -q -E 'generated with|co-authored-by|🤖' <<< "$BODY"; then
             echo "Remove the 'Generated with' or co-author line from the PR body."; exit 1
           fi
           echo "PR body OK"

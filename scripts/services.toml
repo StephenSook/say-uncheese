@@ -1,0 +1,40 @@
+# Service credits describe intended use. They do not establish billing or deployment.
+[[service]]
+name = "Google Cloud Compute Engine"
+source = "cloud.google.com/compute"
+licence = "Google Cloud terms"
+credit = "Host the worker and asset origins."
+
+[[service]]
+name = "Higgsfield"
+source = "higgsfield.ai"
+licence = "Higgsfield terms"
+credit = "Create media for the demo."
+
+[[service]]
+name = "Requesty"
+source = "requesty.ai"
+licence = "Requesty terms"
+credit = "Route hosted model requests."
+
+[[service]]
+name = "OpenShell"
+source = "github.com/NVIDIA/OpenShell"
+licence = "Apache-2.0"
+credit = "Run helpers in sandboxes and enforce network policy."
+
+[[service]]
+name = "OpenClaw"
+source = "github.com/openclaw/openclaw"
+licence = "MIT"
+credit = "Run the helper with the OpenShell plugin."
+
+[[service]]
+name = "GitHub Actions"
+source = "github.com/features/actions"
+licence = "GitHub terms"
+credit = "Run checks on pushes and pull requests."
+
+# For mobile dependencies without licence metadata, add "name@version" entries here.
+# For art without a licence file, use the repo path as the key.
+[licences]
