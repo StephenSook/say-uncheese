@@ -18,11 +18,16 @@ class AnnouncementTest {
             Event.Helper("helper-1", "download.cut"),
             Event.NotRebuilt("c9", "c2", "pending"),
         ).fold(WallState()) { state, event -> state.reduce(Entry(state.last + 1, "", "", event)) }
-        assertEquals(listOf("c1 ${Words.stamp.cut}", "c2 ${Words.stamp.cut}",
-            "c2 ${Words.stamp.not_rebuilt}"), reader.take(wall))
-        assertTrue(reader.take(wall.copy()).isEmpty())
+        val first = reader.prepare(wall)
+        assertEquals(listOf("c1" to Words.stamp.cut, "c2" to Words.stamp.cut,
+            "c2" to Words.stamp.not_rebuilt), first)
+        assertEquals(first, reader.prepare(wall.copy()))
         val retry = wall.reduce(Entry(wall.last + 1, "", "", Event.Rebuilt("c9", "c2")))
-        assertEquals(listOf("c2 ${Words.stamp.rebuilt}"), reader.take(retry))
-        assertTrue(reader.take(retry).isEmpty())
+        val rebuilt = listOf("c2" to Words.stamp.rebuilt)
+        assertEquals(first + rebuilt, reader.prepare(retry))
+        reader.published(first)
+        assertEquals(rebuilt, reader.prepare(retry))
+        reader.published(rebuilt)
+        assertTrue(reader.prepare(retry).isEmpty())
     }
 }

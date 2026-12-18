@@ -38,15 +38,16 @@ fun WallScreen(
     load: (suspend (String) -> ByteArray)? = null,
     retry: () -> Unit = {},
     streamBroken: Boolean = false,
-    takeAnnouncements: (WallState) -> List<String> = { emptyList() },
+    prepareAnnouncements: (WallState) -> List<Pair<String, String>> = { emptyList() },
+    onPublished: (List<Pair<String, String>>) -> Unit = {},
     controls: @Composable () -> Unit = {},
 ) {
-    var message by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     LaunchedEffect(state.announcements) {
         // Publish a change to an existing live region, including on the first visit.
         withFrameNanos { }
-        val fresh = takeAnnouncements(state)
-        if (fresh.isNotEmpty()) message = fresh.joinToString(". ")
+        val fresh = prepareAnnouncements(state)
+        if (fresh.isNotEmpty()) message = fresh
     }
     val still = reducedMotion()
     val queue = remember(still) { SweepQueue() }
@@ -82,10 +83,14 @@ fun WallScreen(
                     if (Words.wall.none_unsent in facts.values) Label("$helper ${Words.wall.none_unsent}")
                 }
             }
+            val batch = message
+            val description = batch.joinToString(". ") { (card, word) -> "$card $word" }
             Box(Modifier.size(1.dp).semantics {
                 liveRegion = LiveRegionMode.Polite
-                contentDescription = message
+                contentDescription = description
             })
+            // This effect runs after Compose applies the description to the live region.
+            LaunchedEffect(batch) { if (batch.isNotEmpty()) onPublished(batch) }
         }
     }
     if (!busy && !streamBroken) state.requests.values.firstOrNull()?.let { access ->

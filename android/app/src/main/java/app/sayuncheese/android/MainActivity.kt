@@ -47,7 +47,8 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt)
         }
         else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall,
-            streamBroken = model.streamBroken, takeAnnouncements = model.verdicts::take) {
+            streamBroken = model.streamBroken, prepareAnnouncements = model.verdicts::prepare,
+            onPublished = model.verdicts::published) {
             if (!model.busy) {
                 when {
                     model.streamBroken -> Action(Words.common.retry, onClick = model::showReceipt)
