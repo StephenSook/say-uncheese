@@ -13,7 +13,7 @@
     "severity": "Medium",
     "status_id": 2,
     "status": "Failure",
-    "message": "Transparent TCP denied before relay: endpoint pictures.34-139-149-224.sslip.io:443 is not allowed by any policy",
+    "message": "Transparent TCP denied before relay: endpoint pictures.example.test:443 is not allowed by any policy",
     "status_detail": "transparent_tcp_policy_denied",
     "metadata": {
       "version": "1.8.0",
@@ -49,7 +49,7 @@
       }
     },
     "dst_endpoint": {
-      "domain": "pictures.34-139-149-224.sslip.io",
+      "domain": "pictures.example.test",
       "ip": "198.18.0.3",
       "port": 443
     },
@@ -98,7 +98,7 @@
     "severity": "Informational",
     "status_id": 1,
     "status": "Success",
-    "message": "agent_authored proposal chunk:bc305f93-c509-4876-8cec-178ed5051ebf on pictures.34-139-149-224.sslip.io:443 [GET /p/avjJY6ONS6DMfQebbc8SASTr5fV_eR3L] by /usr/local/libexec/say-uncheese/card-worker",
+    "message": "agent_authored proposal chunk:bc305f93-c509-4876-8cec-178ed5051ebf on pictures.example.test:443 [GET /p/fixture_000000000000000000000000] by /usr/local/libexec/say-uncheese/card-worker",
     "metadata": {
       "version": "1.8.0",
       "product": {
@@ -151,7 +151,7 @@
     "severity": "Informational",
     "status_id": 1,
     "status": "Success",
-    "message": "CONNECT_L7 allowed pictures.34-139-149-224.sslip.io:443",
+    "message": "CONNECT_L7 allowed pictures.example.test:443",
     "metadata": {
       "version": "1.8.0",
       "product": {
@@ -190,7 +190,7 @@
       "port": 0
     },
     "dst_endpoint": {
-      "domain": "pictures.34-139-149-224.sslip.io",
+      "domain": "pictures.example.test",
       "port": 443
     },
     "proxy_endpoint": {
@@ -214,7 +214,7 @@
       }
     },
     "firewall_rule": {
-      "name": "allow_pictures_34_139_149_224_sslip__get_4fa84ff74a78a683",
+      "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
       "type": "opa",
       "version": "2"
     },
@@ -236,7 +236,7 @@
     "time": 1797604653339,
     "severity_id": 1,
     "severity": "Informational",
-    "message": "L7_REQUEST allow GET pictures.34-139-149-224.sslip.io:443/p/avjJY6ONS6DMfQebbc8SASTr5fV_eR3L reason=",
+    "message": "L7_REQUEST allow GET pictures.example.test:443/p/fixture_000000000000000000000000 reason=",
     "metadata": {
       "version": "1.8.0",
       "product": {
@@ -273,7 +273,7 @@
     },
     "unmapped": {
       "matched_policies": [
-        "allow_pictures_34_139_149_224_sslip__get_4fa84ff74a78a683"
+        "allow_pictures_example_test__get_4fa84ff74a78a683"
       ],
       "http_event_kind": "decision",
       "request_sequence": 1
@@ -282,13 +282,13 @@
       "http_method": "GET",
       "url": {
         "scheme": "https",
-        "hostname": "pictures.34-139-149-224.sslip.io",
-        "path": "/p/avjJY6ONS6DMfQebbc8SASTr5fV_eR3L",
+        "hostname": "pictures.example.test",
+        "path": "/p/fixture_000000000000000000000000",
         "port": 443
       }
     },
     "dst_endpoint": {
-      "domain": "pictures.34-139-149-224.sslip.io",
+      "domain": "pictures.example.test",
       "port": 443
     },
     "proxy_endpoint": {
@@ -296,7 +296,7 @@
       "port": 3128
     },
     "firewall_rule": {
-      "name": "allow_pictures_34_139_149_224_sslip__get_4fa84ff74a78a683",
+      "name": "allow_pictures_example_test__get_4fa84ff74a78a683",
       "type": "l7",
       "version": "2"
     },
