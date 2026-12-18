@@ -109,7 +109,11 @@ def test_retry_skips_a_committed_checked_send(ledger, tmp_path, monkeypatch):
     with closing(Ledger(tmp_path / "work.sqlite")) as restarted:
         assert restarted.accounting(A, rev)["rows"][0]["status"] == "passed"
         changes = restarted.db.total_changes
+        restarted.authorize = Mock(wraps=restarted.authorize)
+        restarted.send = Mock(wraps=restarted.send)
         receipt(restarted, rev, rebuild_after(restarted, A, rev), 1, 0)
+        restarted.authorize.assert_not_called()
+        restarted.send.assert_not_called()
         assert restarted.db.total_changes == changes
         assert rows(restarted, "SELECT version FROM events WHERE kind='send'") == [(new,)]
 
@@ -216,6 +220,24 @@ def test_recheck_staged_bytes_on_restart(ledger, collected):
     receipt(ledger, rev, result, 0, 1)
     assert result.reasons[old].startswith("container:")
     assert not rows(ledger, "SELECT version FROM events WHERE kind='send'")
+
+
+@pytest.mark.parametrize("stage", ["collect", "deliver"])
+def test_fresh_render_required_before_authorization(ledger, stage, monkeypatch):
+    old, new, rev = withdraw(ledger)
+    recipe = cards.approved_recipe("globe-v1")
+    png = cards.render(recipe)
+    assert gate.verify(png, cards.manifest(recipe, png), [A]).ok
+    ledger.render(new, lambda _: png)
+    if stage == "deliver":
+        ledger.collect(new)
+    monkeypatch.setattr(cards, "render", lambda _: b"changed")
+
+    result = rebuild_after(ledger, A, rev)
+    receipt(ledger, rev, result, 0, 1)
+    assert result.reasons == {old: "Clean reference changed"}
+    assert not rows(ledger, "SELECT version FROM events WHERE kind IN ('authorize','send')")
+    assert ledger.releases() == []
 
 
 def test_only_host_encoding_is_released(ledger):
