@@ -1,0 +1,33 @@
+# Ceiling for any helper policy while a picture is taken back. Checked with
+#   openshell-prover check <candidate.yaml> --boundary policy/boundary/no-photo.yaml
+# A candidate passes only if it grants nothing beyond this: the same filesystem,
+# process and Landlock settings as the helper base, and GET on the background
+# origin for the card worker's binary. The picture origin is absent on purpose,
+# so any rule that reaches it is outside the boundary.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc, /var/log]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+network_policies:
+  backgrounds:
+    name: backgrounds
+    endpoints:
+      - host: backgrounds.34-139-149-224.sslip.io
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: /b/*
+          - allow:
+              method: GET
+              path: /health
+    binaries:
+      - path: /usr/bin/python3.12
