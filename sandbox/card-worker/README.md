@@ -59,13 +59,12 @@ own the picture file. It must contain exactly one PEM certificate, must
 fit in 64 KiB and must contain no `PRIVATE KEY` marker. The sandbox must
 protect the file contents and parent directory from changes by the helper.
 
-OpenShell creates a new CA for each sandbox. The worker and helper share
-the user ID that owns the CA, so they rely on Landlock to block writes.
-Unless root owns the CA, the worker tries to create a file in its folder.
-Only `EACCES`, `EPERM` or `EROFS` lets the worker continue. Otherwise it
-removes any file it created and returns `CONFIG_UNSAFE`. The probe checks
-whether the worker can create a file there at that moment. It cannot
-rule out edits to the existing CA.
+Unless root owns the CA, its folder must have the same owner and the owner
+write bit set. The probe checks only file creation in that folder. It must
+fail with `EACCES`, `EPERM` or `EROFS`. The worker relies on OpenShell's
+read-only Landlock rule for the whole CA hierarchy. SP08 measured denials
+for create, append, rename and unlink. The worker does not probe a
+parent-directory rename.
 
 ## Local checks
 

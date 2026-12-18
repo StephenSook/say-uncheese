@@ -1,8 +1,12 @@
 use serde::Deserialize;
 use std::{
+    ffi::CString,
     fs::File,
     io::{self, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -165,7 +169,9 @@ struct Clients {
     picture: Agent,
 }
 
-fn clients(config: &Config) -> Result<Clients, Status> {
+type FolderProbe = fn(&File) -> Result<ProbeOutcome, Status>;
+
+fn clients(config: &Config, probe: FolderProbe) -> Result<Clients, Status> {
     let agent = || {
         Agent::config_builder()
             .proxy(None)
@@ -176,45 +182,110 @@ fn clients(config: &Config) -> Result<Clients, Status> {
     Ok(Clients {
         intake: agent().build().into(),
         picture: agent()
-            .tls_config(picture_tls(&config.picture_ca)?)
+            .tls_config(picture_tls(&config.picture_ca, probe)?)
             .build()
             .into(),
     })
 }
 
-fn folder_write_protected(dir: &Path) -> Result<(), Status> {
-    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
-    match File::options()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .mode(0o600)
-        .open(&probe)
-    {
-        Ok(_) => {
-            std::fs::remove_file(probe).map_err(|_| ConfigUnsafe)?;
-            Err(ConfigUnsafe)
-        }
-        Err(err) => match err.raw_os_error() {
-            Some(libc::EACCES | libc::EPERM | libc::EROFS) => Ok(()),
-            _ => Err(ConfigUnsafe),
-        },
+#[derive(Debug, PartialEq, Eq)]
+enum FolderDecision {
+    Allow,
+    Probe,
+    Refuse,
+}
+
+enum ProbeOutcome {
+    Pending,
+    Created,
+    Failed(i32),
+}
+
+fn ca_folder_decision(
+    owner: u32,
+    folder_owner: u32,
+    mode: u32,
+    outcome: ProbeOutcome,
+) -> FolderDecision {
+    use FolderDecision::*;
+    if owner == 0 {
+        return Allow;
+    }
+    // The helper shares the owner's uid and can change permission bits.
+    if folder_owner != owner || mode & 0o200 == 0 {
+        return Refuse;
+    }
+    match outcome {
+        ProbeOutcome::Pending => Probe,
+        ProbeOutcome::Failed(libc::EACCES | libc::EPERM | libc::EROFS) => Allow,
+        _ => Refuse,
     }
 }
 
-fn check_picture_ca_folder(dir: &Path, owner: u32) -> Result<(), Status> {
+fn probe_name() -> Result<CString, Status> {
+    let mut bytes = [0u8; 8];
+    // SAFETY: both calls write at most the size of the live buffer.
+    #[cfg(target_os = "linux")]
+    let filled = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) }
+        == bytes.len() as isize;
+    #[cfg(not(target_os = "linux"))]
+    let filled = unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } == 0;
+    if !filled {
+        return Err(ConfigUnsafe);
+    }
+    CString::new(format!(
+        ".card-worker-probe-{:016x}",
+        u64::from_be_bytes(bytes)
+    ))
+    .map_err(|_| ConfigUnsafe)
+}
+
+fn probe_folder(dir: &File) -> Result<ProbeOutcome, Status> {
+    let name = probe_name()?;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the directory and NUL-terminated name live through both calls.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600 as libc::c_uint) };
+    if fd < 0 {
+        let errno = io::Error::last_os_error()
+            .raw_os_error()
+            .ok_or(ConfigUnsafe)?;
+        return Ok(ProbeOutcome::Failed(errno));
+    }
+    // SAFETY: openat returned a new descriptor that we close exactly once.
+    unsafe {
+        libc::close(fd);
+        if libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) != 0 {
+            return Err(ConfigUnsafe);
+        }
+    }
+    Ok(ProbeOutcome::Created)
+}
+
+fn check_picture_ca_folder(dir: &Path, owner: u32, probe: FolderProbe) -> Result<(), Status> {
     if owner == 0 {
         return Ok(());
     }
-    folder_write_protected(dir)
+    let dir = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|_| ConfigUnsafe)?;
+    let meta = dir.metadata().map_err(|_| ConfigUnsafe)?;
+    let decide = |outcome| ca_folder_decision(owner, meta.uid(), meta.mode(), outcome);
+    if decide(ProbeOutcome::Pending) != FolderDecision::Probe
+        || decide(probe(&dir)?) != FolderDecision::Allow
+    {
+        return Err(ConfigUnsafe);
+    }
+    Ok(())
 }
 
-fn picture_tls(path: &Path) -> Result<TlsConfig, Status> {
+fn picture_tls(path: &Path, probe: FolderProbe) -> Result<TlsConfig, Status> {
     // OpenShell mounts the picture CA under the worker's uid.
     // SAFETY: geteuid takes no arguments and has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let (pem, owner) = trusted_file(path, &[0, uid], 64 * 1024)?;
-    check_picture_ca_folder(path.parent().ok_or(ConfigUnsafe)?, owner)?;
+    check_picture_ca_folder(path.parent().ok_or(ConfigUnsafe)?, owner, probe)?;
     // The PEM parser skips unrecognized sections and text outside PEM blocks.
     const MARKER: &[u8] = b"PRIVATE KEY";
     if pem.windows(MARKER.len()).any(|bytes| bytes == MARKER) {
@@ -496,7 +567,7 @@ fn run_with_filters(args: &[&str], path: &Path, owner: u32, filters: u32) -> Sta
     if filters != config.expected_seccomp_filters {
         return SealFailed;
     }
-    let Ok(clients) = clients(&config) else {
+    let Ok(clients) = clients(&config, probe_folder) else {
         return ConfigUnsafe;
     };
     make_card(&clients, &config, job, recipe)

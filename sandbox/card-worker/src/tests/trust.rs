@@ -1,14 +1,20 @@
-use super::{common::Settings, settings};
-use crate::{Status, Status::ConfigUnsafe, clients, load_config};
+use super::{common::Settings, settings, test_clients};
+use crate::{
+    FolderDecision::{Allow, Probe, Refuse},
+    ProbeOutcome::{Created, Failed, Pending},
+    Status,
+    Status::ConfigUnsafe,
+    ca_folder_decision, clients, load_config, probe_folder,
+};
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
 };
 
 fn validate(file: &Settings) -> Result<(), Status> {
     let cfg = load_config(&file.path, file.uid)?;
-    clients(&cfg).map(|_| ())
+    test_clients(&cfg).map(|_| ())
 }
 
 fn config_json(file: &Settings) -> serde_json::Value {
@@ -48,55 +54,82 @@ fn picture_ca_is_required() {
 }
 
 #[test]
-fn worker_owned_picture_ca_passes_in_protected_folder() {
+fn ca_folder_decision_skips_probe_for_root_owned_picture_ca() {
+    assert_eq!(ca_folder_decision(0, 1000, 0o555, Pending), Allow);
+}
+
+#[test]
+fn ca_folder_decision_refuses_mismatched_owner() {
+    for outcome in [Pending, Failed(libc::EACCES)] {
+        assert_eq!(ca_folder_decision(1000, 0, 0o755, outcome), Refuse);
+    }
+}
+
+#[test]
+fn ca_folder_decision_refuses_permission_bits_alone() {
+    for outcome in [Pending, Failed(libc::EACCES)] {
+        assert_eq!(ca_folder_decision(1000, 1000, 0o555, outcome), Refuse);
+    }
+}
+
+#[test]
+fn ca_folder_decision_requires_probe_and_refuses_creation() {
+    assert_eq!(ca_folder_decision(1000, 1000, 0o755, Pending), Probe);
+    assert_eq!(ca_folder_decision(1000, 1000, 0o755, Created), Refuse);
+}
+
+#[test]
+fn ca_folder_decision_accepts_only_expected_denials() {
+    for errno in [libc::EACCES, libc::EPERM, libc::EROFS] {
+        assert_eq!(ca_folder_decision(1000, 1000, 0o755, Failed(errno)), Allow);
+    }
+    for errno in [libc::EEXIST, libc::EIO] {
+        assert_eq!(ca_folder_decision(1000, 1000, 0o755, Failed(errno)), Refuse);
+    }
+}
+
+#[test]
+fn worker_owned_picture_ca_rejects_permission_bits_alone() {
     let file = settings();
-    let dir = file.picture_ca.parent().unwrap();
-    assert_ne!(Some(dir), file.path.parent());
-    assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o555);
+    file.set_ca_dir_mode(0o555);
     fs::set_permissions(&file.picture_ca, fs::Permissions::from_mode(0o444)).unwrap();
-    // SAFETY: geteuid takes no arguments and has no preconditions.
-    assert_eq!(fs::metadata(&file.picture_ca).unwrap().uid(), unsafe {
-        libc::geteuid()
-    });
-    assert_eq!(validate(&file), Ok(()));
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    assert_eq!(clients(&cfg, probe_folder).err(), Some(ConfigUnsafe));
+    assert_eq!(
+        clients(&cfg, |_| panic!("unexpected probe")).err(),
+        Some(ConfigUnsafe)
+    );
 }
 
 #[test]
 fn worker_owned_picture_ca_rejects_writable_folder_and_cleans_up() {
     let file = settings();
-    assert_eq!(validate(&file), Ok(()));
-    file.set_ca_dir_mode(0o755);
-    let result = validate(&file);
     let dir = file.picture_ca.parent().unwrap();
-    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
-    assert!(!probe.try_exists().unwrap());
-    assert_eq!(result, Err(ConfigUnsafe));
+    let cfg = load_config(&file.path, file.uid).unwrap();
+    assert!(matches!(
+        probe_folder(&fs::File::open(dir).unwrap()),
+        Ok(Created)
+    ));
+    assert_eq!(clients(&cfg, probe_folder).err(), Some(ConfigUnsafe));
+    let entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0], file.picture_ca);
 }
 
 #[test]
-fn root_owned_picture_ca_skips_folder_probe() {
-    let file = settings();
-    file.set_ca_dir_mode(0o755);
-    let dir = file.picture_ca.parent().unwrap();
-    assert_eq!(crate::check_picture_ca_folder(dir, 0), Ok(()));
-    assert_eq!(
-        crate::check_picture_ca_folder(dir, file.uid),
-        Err(ConfigUnsafe)
-    );
-}
-
-#[test]
-fn picture_ca_rejects_existing_probe_without_changing_it() {
-    let file = settings();
-    file.set_ca_dir_mode(0o755);
-    let dir = file.picture_ca.parent().unwrap();
-    let probe = dir.join(format!(".card-worker-probe-{}", std::process::id()));
-    fs::write(&probe, b"existing").unwrap();
-    let result = validate(&file);
-    let contents = fs::read(&probe).unwrap();
-    fs::remove_file(probe).unwrap();
-    assert_eq!(contents, b"existing");
-    assert_eq!(result, Err(ConfigUnsafe));
+fn probe_name_uses_fresh_hex_suffix() {
+    let name = crate::probe_name().unwrap();
+    let suffix = name
+        .to_str()
+        .unwrap()
+        .strip_prefix(".card-worker-probe-")
+        .unwrap();
+    assert_eq!(suffix.len(), 16);
+    assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(name, crate::probe_name().unwrap());
 }
 
 fn rejects_picture_ca(change: impl FnOnce(&Path)) {
@@ -148,10 +181,8 @@ fn picture_ca_rejects_symlink() {
     let file = settings();
     assert_eq!(validate(&file), Ok(()));
     let target = file.path.with_extension("original");
-    file.set_ca_dir_mode(0o755);
     fs::rename(&file.picture_ca, &target).unwrap();
     symlink(&target, &file.picture_ca).unwrap();
-    file.set_ca_dir_mode(0o555);
     let result = validate(&file);
     fs::remove_file(target).unwrap();
     assert_eq!(result, Err(ConfigUnsafe));

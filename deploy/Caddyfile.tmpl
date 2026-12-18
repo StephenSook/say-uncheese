@@ -1,0 +1,64 @@
+{
+	auto_https disable_redirects
+}
+
+${VM_HOST}:443 {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
+
+pictures.${VM_HOST}:443 {
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+	@asset {
+		method GET HEAD
+		path /p/*
+		expression `{http.request.orig_uri}.startsWith('/p/')`
+	}
+	@health {
+		method GET
+		path /health
+		expression `{http.request.orig_uri.path} == '/health'`
+	}
+	route {
+		reverse_proxy @asset 127.0.0.1:8090 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @health 127.0.0.1:8090 {
+			header_up -X-Forwarded-*
+		}
+		respond 404
+	}
+}
+
+backgrounds.${VM_HOST}:443 {
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+	@asset {
+		method GET HEAD
+		path /b/*
+		expression `{http.request.orig_uri}.startsWith('/b/')`
+	}
+	@health {
+		method GET
+		path /health
+		expression `{http.request.orig_uri.path} == '/health'`
+	}
+	route {
+		reverse_proxy @asset 127.0.0.1:8092 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @health 127.0.0.1:8092 {
+			header_up -X-Forwarded-*
+		}
+		respond 404
+	}
+}

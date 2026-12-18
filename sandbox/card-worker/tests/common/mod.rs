@@ -39,7 +39,7 @@ impl Settings {
             picture_ca,
             uid,
         };
-        settings.set_ca_dir_mode(0o555);
+        settings.set_ca_dir_mode(0o755);
         let cfg = serde_json::json!({
             "intake_base":intake, "picture_base":picture,
             "expected_seccomp_filters":filters(),
