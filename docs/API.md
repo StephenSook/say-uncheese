@@ -79,12 +79,13 @@ Read one JSON object per line from `GET /v1/workshops/{id}/events`. Use
 | `fetch.denied` | `{helper: ID}` |
 | `regrant.refused` | `{helper: ID}` |
 | `card.rebuilt` | `{card: ID, replaces: ID}` |
-| `card.not_rebuilt` | `{card: ID, reason: string}` |
+| `card.not_rebuilt` | `{card: ID, replaces: ID, reason: string}` |
 | `card.none_unsent` | `{helper: ID}` |
 | `receipt.ready` | `{status: string}` |
 
 Card IDs are `c` followed by the ledger version number. Helpers are
 `helper-1`, `helper-2` and `helper-3`. The request names one draft.
 `grant.loaded` records the visitor's decision. A later `card.fetching`
-reports a fetch the helper completed. A rebuilt card gets a new ID.
+reports a fetch the helper completed. A rebuilt card gets a new ID. `card.rebuilt`
+and `card.not_rebuilt` both name the original card in `replaces`.
 Events exclude picture bytes, picture hashes, tokens and sender names.
