@@ -23,14 +23,19 @@ PR_ONLY_JOBS = {'pr body (no "Generated with" lines)'}
 
 
 def expected_job_names():
+    """Job names from every workflow that runs on push to main (scheduled ones excluded)."""
     import re
 
-    text = (ROOT / ".github/workflows/ci.yml").read_text()
-    jobs = text.split("\njobs:\n", 1)[1]
-    names = re.findall(r"^    name: (.+)$", jobs, flags=re.M)
+    names = []
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        text = wf.read_text()
+        if "\n  push:" not in text.split("\njobs:\n", 1)[0]:
+            continue
+        jobs = text.split("\njobs:\n", 1)[1]
+        names += [n.strip() for n in re.findall(r"^    name: (.+)$", jobs, flags=re.M)]
     if not names:
-        raise SystemExit("ci_verdict: found no job names in ci.yml")
-    return [n.strip() for n in names]
+        raise SystemExit("ci_verdict: found no job names in the push workflows")
+    return names
 
 
 def gh_json(args):
