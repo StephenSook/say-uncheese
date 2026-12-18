@@ -17,3 +17,10 @@ def ready(ledger, inputs=(A,), card="family"):
 
 def rows(ledger, sql, *args):
     return ledger.db.execute(sql, args).fetchall()
+
+
+def legacy_send(ledger, version):
+    """Recreate a replacement sent before the ledger recorded checks atomically."""
+    fence = ledger.authorize(version, ledger.revision)
+    ledger.send(version, fence, checked_digest=sha256(draw(ledger.manifest(version))).hexdigest())
+    ledger.db.execute("UPDATE versions SET release_check=NULL WHERE id=?", (version,))

@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS failed_builds (
     version_id INTEGER PRIMARY KEY REFERENCES versions(id)
 );
 
+CREATE TABLE IF NOT EXISTS clean_recipes (
+    card TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    recipe TEXT NOT NULL,
+    PRIMARY KEY(card, asset)
+);
+
 -- A live version is its own durable job. Advancing the stage replaces the
 -- pending task atomically. A terminal version cannot have a pending task.
 CREATE VIEW IF NOT EXISTS jobs AS
@@ -48,6 +55,11 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE UNIQUE INDEX IF NOT EXISTS consent_revision
     ON events(revision) WHERE asset IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS single_send ON events(version) WHERE kind='send';
+CREATE TABLE IF NOT EXISTS releases (
+    seq INTEGER PRIMARY KEY REFERENCES events(seq),
+    released_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS asset_history ON events(asset, revision DESC);
 CREATE VIEW IF NOT EXISTS current_consent AS
     SELECT asset, revision, kind FROM events AS e

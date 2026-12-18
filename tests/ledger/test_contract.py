@@ -79,7 +79,8 @@ def test_card_states_follow_rebuild_and_keep_prior_releases(ledger):
     ledger.render(new, draw)
     assert ledger.card_state(old) == ledger.card_state(new) == "rebuilt"
     ledger.collect(new)
-    ledger.send(new, ledger.authorize(new, ledger.revision))
+    fence = ledger.authorize(new, ledger.revision)
+    ledger.send(new, fence, checked_digest=ledger.version_digest(new))
     assert ledger.card_state(old) == "rebuilt"
     assert ledger.card_state(new) == "already_sent"
 

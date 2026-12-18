@@ -63,7 +63,8 @@ def recover(ledger, old):
     assert ledger.manifest(new) == (B,)
     ledger.render(new, draw)
     ledger.collect(new)
-    assert ledger.send(new, ledger.authorize(new, ledger.revision)) == draw((B,))
+    fence = ledger.authorize(new, ledger.revision)
+    assert ledger.send(new, fence, checked_digest=ledger.version_digest(new)) == draw((B,))
     assert ledger.sent_versions(A) == []
     assert ledger.sent_versions(B) == [new]
     print("recovered")

@@ -119,7 +119,8 @@ class Model:
                 with pytest.raises(Denied):
                     self.db.send(v, fence or Fence(v, self.rev))
                 return
-            assert self.db.send(v, fence) == draw(sorted(inputs))
+            digest = self.db.version_digest(v) if v in self.replaced.values() else None
+            assert self.db.send(v, fence, checked_digest=digest) == draw(sorted(inputs))
             self.stage[v] = "sent"
             self.releases.append((v, "send", self.rev))
 
@@ -226,11 +227,11 @@ def test_interleavings(schedule):
             assert report["D"] == 0
             assert report["N"] == len(affected)
             failed = sum(model.stage[model.replaced[v]] == "superseded" for v in affected)
-            pending = sum(model.stage[model.replaced[v]] == "sent" for v in affected)
-            assert report["K"] == 0
+            passed = sum(model.stage[model.replaced[v]] == "sent" for v in affected)
+            assert report["K"] == passed
             assert report["F"] == report["failed"] == failed
-            assert report["pending"] == pending
-            assert report["F"] + report["pending"] == len(affected)
+            assert report["pending"] == 0
+            assert report["F"] + report["K"] == len(affected)
             assert {r["old_version_id"]: r["replacement_version_id"] for r in report["rows"]} == {
                 old: model.replaced[old] for old in affected
             }

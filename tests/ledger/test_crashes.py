@@ -88,7 +88,7 @@ def test_worker_killed_then_restarted(tmp_path, point, state, authorized):
                            ON e.version=v.id WHERE e.kind='send'""",
         ) == [(old,)]
         report = db.accounting(A, withdrawal)
-        assert report["N"] == report["pending"] == 1
-        assert report["K"] == report["failed"] == report["F"] == 0
+        assert report["N"] == report["K"] == 1
+        assert report["pending"] == report["failed"] == report["F"] == 0
         assert report["rows"][0]["old_version_id"] == old
         assert report["D"] == 0

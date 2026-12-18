@@ -4,7 +4,7 @@ from hashlib import sha256
 import pytest
 
 from services.ledger.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, draw, ready, rows
+from tests.ledger.helpers import A, B, draw, legacy_send, ready, rows
 
 
 @pytest.fixture
@@ -17,7 +17,7 @@ def ledger(tmp_path):
 def release(ledger, version):
     ledger.render(version, draw)
     ledger.collect(version)
-    ledger.send(version, ledger.authorize(version, ledger.revision))
+    legacy_send(ledger, version)
 
 
 def test_persisted_pairs_and_checked_releases(ledger, tmp_path):
