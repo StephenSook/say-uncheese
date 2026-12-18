@@ -44,7 +44,7 @@ def env():
         {"event": "card.rebuilt", "helper": HELPERS[0]},
         {"event": "receipt.ready"},
     ]
-    return RecordingEnvironment(HELPERS, b"picture-card", PLAIN, b"clean", events)
+    return RecordingEnvironment(HELPERS, b"picture-card", PLAIN, events)
 
 
 @pytest.fixture
@@ -119,7 +119,11 @@ def test_full_workshop(service, env, tmp_path):
     assert service.numbers()["takebacks_completed"] == 1
     assert service.card(wid, f"c{sent}") == env.picture
     for row in receipt["rows"]:
-        assert service.card(wid, f"c{row['replacement_version_id']}") == env.replacement
+        version = row["replacement_version_id"]
+        with closing(Ledger(env.path)) as ledger:
+            assert sha256(service.card(wid, f"c{version}")).hexdigest() == ledger.version_digest(
+                version
+            )
         call(app, "GET", base + f"/cards/c{row['old_version_id']}", 404, auth=auth)
     _, stream = call(app, "GET", base + "/events?wait=0", auth=auth)
     events = []
@@ -849,3 +853,26 @@ def test_api_retry_after_broker_error(service, env):
     assert error["error"] == "internal" and "gateway detail" not in str(error)
     _, result = call(app, "POST", base + "/takeback", auth=auth)
     assert result["status"] == "complete"
+
+
+def test_pin_every_template_before_grant(service, env, monkeypatch):
+    from services.renderer_py.render import approved_recipe
+
+    grant = Ledger.grant
+
+    def check(ledger, asset):
+        assert ledger.revision == 0
+        for template in TEMPLATES:
+            saved = ledger.pinned_recipe(template, asset)
+            assert saved and json.loads(saved) == approved_recipe(template)
+        return grant(ledger, asset)
+
+    monkeypatch.setattr(Ledger, "grant", check)
+    ready(service)
+    service.take_back("one")
+    with closing(Ledger(env.path)) as ledger:
+        report = ledger.accounting(DIGEST, ledger.revision)
+        assert report["K"] == report["N"] > 0
+        for row in report["rows"]:
+            assert row["release_check"] is True
+            assert row["status"] == "passed"

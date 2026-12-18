@@ -1,12 +1,15 @@
 """Test double only. The product never uses this environment."""
 
+import json
 from contextlib import closing
 from dataclasses import dataclass, field
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, current_thread
 
 from services.ledger import Ledger
+from services.renderer_py.render import render
 from services.workshop.environment import (
     AccessRequest,
     CardOutcome,
@@ -15,12 +18,16 @@ from services.workshop.environment import (
 )
 
 
+@cache
+def clean_png(saved):
+    return render(json.loads(saved))
+
+
 @dataclass
 class RecordingEnvironment:
     helpers: list[str]
     picture: bytes
     plain: dict[str, bytes]
-    replacement: bytes
     events: list[dict]
     status: str = "complete"
     boot_error: Exception | None = None
@@ -76,11 +83,13 @@ class RecordingEnvironment:
         outcomes = []
         with closing(Ledger(self.path)) as ledger:
             for job in ledger.pending():
-                ledger.render(job.version, lambda _: self.replacement)
+                if job.replaces is None:
+                    continue
+                saved = ledger.pinned_recipe(job.card, asset_id)
+                ledger.render(job.version, lambda _, saved=saved: clean_png(saved))
                 ledger.collect(job.version)
                 fence = ledger.authorize(job.version, withdrawal_revision)
                 data = ledger.send(job.version, fence)
-                ledger.record_release_check(job.version, data == self.replacement)
                 outcomes.append(RebuildOutcome(job.version, job.replaces, data))
         return outcomes
 

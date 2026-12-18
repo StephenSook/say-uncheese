@@ -1,5 +1,6 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import json
 import logging
 import re
 import secrets
@@ -22,7 +23,7 @@ from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
-from services.renderer_py.render import CARDS, TEMPLATES
+from services.renderer_py.render import CARDS, TEMPLATES, approved_recipe
 
 from .config import Config
 from .environment import AccessRequest, CardRequest, Environment
@@ -466,6 +467,9 @@ class Workshops:
         with room.changed:
             room.require("picture")
             with closing(Ledger(room.path)) as ledger:
+                for template in TEMPLATES:
+                    recipe = json.dumps(approved_recipe(template), sort_keys=True)
+                    ledger.pin_recipe(template, room.digest, recipe)
                 ledger.grant(room.digest)
             room.state = "granting"
             room.worker.start()

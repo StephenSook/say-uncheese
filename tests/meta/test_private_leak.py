@@ -48,3 +48,15 @@ def test_red_on_planted_untracked_file(tmp_path):
 def test_refuses_without_deny_list(tmp_path):
     r, _ = repo(tmp_path)
     assert run(r, tmp_path / "missing.txt").returncode != 0
+
+
+def test_escaped_hash_entry_is_a_string_not_a_comment(tmp_path):
+    # A list line "\#a1b2c3" means the literal "#a1b2c3"; a plain "#..." line stays a comment.
+    r, deny = repo(tmp_path)
+    deny.write_text(deny.read_text() + "\\#a1b2c3\n# ignored comment #abcdef\n")
+    (r / "style.css").write_text("a { color: #A1B2C3; }\nb { color: #abcdef; }\n")
+    result = run(r, deny)
+    assert result.returncode == 1
+    assert "style.css:1" in result.stderr
+    assert "style.css:2" not in result.stderr
+    assert "a1b2c3" not in result.stderr.lower()
