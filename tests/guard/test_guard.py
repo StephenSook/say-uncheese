@@ -694,7 +694,7 @@ def test_decision_id_joins_gateway_log(client, state):
     # The gateway logs its own request_id beside our annotations; the decision_id
     # is the join key between that gateway line and our decisions.jsonl row.
     op = update(network())
-    replies = [evaluate(client, op)]
+    replies = [evaluate(client, op), evaluate(client, op)]
     ledger.change(state, "withdraw", "test", rule=BLOCK)
     replies.append(evaluate(client, op))
     observe = pb.InterceptorEvaluation(
@@ -705,16 +705,14 @@ def test_decision_id_joins_gateway_log(client, state):
     )
     replies.append(client.Evaluate(observe))
     ids = [reply.log_annotations["decision_id"] for reply in replies]
-    assert all(DECISION_ID.fullmatch(i) for i in ids) and len(set(ids)) == 3
+    # Two allows in a row must still get two different ids.
+    assert all(DECISION_ID.fullmatch(i) for i in ids) and len(set(ids)) == 4
     rows = [
         json.loads(line) for line in (state.parent / "decisions.jsonl").read_text().splitlines()
     ]
     assert [row["decision_id"] for row in rows] == ids
-    assert [row["binding_id"] for row in rows] == [
-        "validate-UpdateConfig",
-        "validate-UpdateConfig",
-        None,
-    ]
+    assert [row["decision"] for row in rows] == ["allow", "allow", "deny", "observe"]
+    assert [row["binding_id"] for row in rows] == ["validate-UpdateConfig"] * 3 + [None]
 
 
 def test_unknown_binding_id_is_not_logged(client, state):
