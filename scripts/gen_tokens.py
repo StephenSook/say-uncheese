@@ -107,6 +107,34 @@ def kotlin(data):
     return "\n".join([*lines, "    }", "}", ""])
 
 
+def luminance(color):
+    def linear(byte):
+        value = byte / 255
+        if value <= 0.04045:
+            return value / 12.92
+        return ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = map(linear, bytes.fromhex(color["hex"][1:]))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def check_contrast(data):
+    rules = data["rules"]
+    levels = {name: luminance(color) for name, color in data["palette"].items()}
+    pairs = [(rules["fillText"], fill) for fill in rules["fills"]]
+    pairs.extend((text, "night-spruce") for text in rules["lightText"])
+    pairs.extend((text, "paper-eggnog") for text in rules["paperText"])
+    print("Foreground Background Ratio Result")
+    passed = True
+    for text, background in pairs:
+        low, high = sorted((levels[text], levels[background]))
+        ratio = (high + 0.05) / (low + 0.05)
+        ok = ratio >= 4.5
+        print(text, background, f"{ratio:.2f}", "PASS" if ok else "FAIL")
+        passed = passed and ok
+    return passed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -114,6 +142,7 @@ def main():
     try:
         data = json.loads((DESIGN / "tokens.json").read_text(encoding="utf-8"))
         validate(data)
+        contrast_ok = not args.check or check_contrast(data)
         outputs = {"tokens.css": css(data), "Tokens.swift": swift(data), "Tokens.kt": kotlin(data)}
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"design/tokens.json: {error}", file=sys.stderr)
@@ -129,7 +158,7 @@ def main():
         else:
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(content)
-    return int(stale)
+    return int(stale or not contrast_ok)
 
 
 if __name__ == "__main__":

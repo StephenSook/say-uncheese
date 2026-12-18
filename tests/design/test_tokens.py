@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "design/tokens.json"
 
@@ -120,3 +122,43 @@ def test_missing_outputs_are_stale(tmp_path):
     assert result.returncode == 1
     for name in ("tokens.css", "Tokens.swift", "Tokens.kt"):
         assert name in result.stderr
+
+
+def test_contrast_table():
+    result = check(ROOT)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Foreground Background Ratio Result",
+        "ink-chimney paper-eggnog 16.38 PASS",
+        "ink-chimney card-snow 18.02 PASS",
+        "ink-chimney red-holly 5.23 PASS",
+        "ink-chimney green-pine 6.01 PASS",
+        "ink-chimney gold-tinsel 10.23 PASS",
+        "ink-chimney blue-frost 12.99 PASS",
+        "ink-chimney pink-candy 9.25 PASS",
+        "paper-eggnog night-spruce 10.72 PASS",
+        "gold-tinsel night-spruce 6.70 PASS",
+        "text-berry paper-eggnog 5.97 PASS",
+        "text-pine paper-eggnog 5.99 PASS",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text,fill,ratio",
+    [
+        ("paper-eggnog", "red-holly", "3.13"),
+        ("paper-eggnog", "green-pine", "2.73"),
+        ("ink-chimney", "night-spruce", "1.53"),
+    ],
+)
+def test_low_contrast_fails_even_with_fresh_outputs(tmp_path, text, fill, ratio):
+    source = copy_project(tmp_path)
+    data = json.loads(source.read_text())
+    data["rules"]["fillText"] = text
+    data["rules"]["fills"] = [fill]
+    source.write_text(json.dumps(data))
+    subprocess.run([sys.executable, "-B", "-I", "scripts/gen_tokens.py"], cwd=tmp_path, check=True)
+    result = check(tmp_path)
+    assert result.returncode == 1
+    assert "stale" not in result.stderr
+    assert f"{text} {fill} {ratio} FAIL" in result.stdout
