@@ -7,10 +7,23 @@ struct WallView: View {
     @ViewState private var decided = Set<String>()
     @ViewState private var failed = false
     @ViewState private var attempt = 0
+    @ViewState private var receipt: ReceiptSummary?
+    @ViewState private var sending = false
+    @ViewState private var sendFailed = false
+    @ViewState private var receiptFailed = false
+    @ViewState private var receiptRequest = 0
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                if let receipt {
+                    ReceiptView(summary: receipt, retry: withdraw).disabled(sending)
+                }
+                if receiptFailed {
+                    Text("Could not load the receipt.")
+                    Button(Words.common.retry) { receiptRequest += 1 }
+                }
+                if sendFailed { Text("Could not withdraw. Try again.") }
                 Text(Words.wall.cards).font(.display).accessibilityAddTraits(.isHeader)
                 if failed {
                     Text("Could not load cards.")
@@ -35,6 +48,19 @@ struct WallView: View {
             }
             .padding(18)
         }
+        .id(receipt != nil)
+        .safeAreaInset(edge: .bottom) {
+            if receipt == nil && !receiptFailed {
+                Group {
+                    if sending || receiptRequest > 0 || (wall.revision != nil && !sendFailed) {
+                        Text(Words.loader.loading)
+                    } else {
+                        HoldButton(confirm: withdraw)
+                    }
+                }
+                .padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
+            }
+        }
         .sheet(item: Binding(
             get: { wall.requests.first { !decided.contains($0.id) } },
             set: { _ in }
@@ -56,8 +82,42 @@ struct WallView: View {
                 try await EventStream(api: api, workshop: workshop).follow(after: wall.lastSeq) {
                     wall.apply($0)
                 }
+                receiptRequest += 1
             } catch {
                 if !Task.isCancelled { failed = true }
+            }
+        }
+        // An event may arrive while the POST response is still in flight.
+        // Only the latest read may replace the displayed receipt.
+        .task(id: receiptRequest) {
+            guard receiptRequest > 0 else { return }
+            receiptFailed = false
+            do {
+                let result = try await api.receipt(workshop)
+                try Task.checkCancellation()
+                guard result.takeback != nil else { throw URLError(.badServerResponse) }
+                receipt = ReceiptSummary(result)
+                sendFailed = false
+            } catch {
+                if !Task.isCancelled { receiptFailed = true }
+            }
+        }
+    }
+
+    private func withdraw() {
+        guard !sending else { return }
+        let retry = receipt?.retry == true
+        sending = true
+        sendFailed = false
+        Task {
+            defer { sending = false }
+            do {
+                _ = try await api.takeback(workshop)
+                // A previous receipt ended the stream. Resume after that receipt.
+                if retry { attempt += 1 }
+                if retry || wall.receiptStatus == nil { receiptRequest += 1 }
+            } catch {
+                if receipt == nil || retry { sendFailed = true }
             }
         }
     }

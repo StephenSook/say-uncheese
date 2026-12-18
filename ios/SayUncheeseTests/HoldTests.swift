@@ -1,0 +1,76 @@
+import XCTest
+@testable import SayUncheese
+
+final class HoldTests: XCTestCase {
+    func testEarlyReleaseCancels() {
+        var hold = HoldState()
+        hold.begin()
+        hold.advance(elapsed: 0.59, haptic: { XCTFail() }, confirm: { XCTFail() })
+        hold.cancel()
+        hold.advance(elapsed: 0.6, haptic: { XCTFail() }, confirm: { XCTFail() })
+    }
+
+    func testThresholdAndSingleHaptic() {
+        var hold = HoldState()
+        var taps = 0
+        var confirmations = 0
+        hold.begin()
+        for elapsed in [0.6, 0.7] {
+            hold.advance(elapsed: elapsed, haptic: { taps += 1 }, confirm: { confirmations += 1 })
+            XCTAssertEqual(taps, 1)
+            XCTAssertEqual(confirmations, 1)
+        }
+    }
+
+    func testVoiceOver() {
+        var hold = HoldState()
+        var taps = 0
+        var confirmations = 0
+        hold.ask()
+        hold.cancel()
+        hold.accept(haptic: { XCTFail() }, confirm: { XCTFail() })
+        hold.ask()
+        hold.accept(haptic: { taps += 1 }, confirm: { confirmations += 1 })
+        XCTAssertEqual(taps, 1)
+        XCTAssertEqual(confirmations, 1)
+    }
+
+    func testHeadlines() throws {
+        var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        for (status, word) in [
+            ("complete", "Taken back"), ("already_taken_back", "Taken back"),
+            ("no_helpers", "Taken back"), ("incomplete", "Not finished"),
+            ("superseded", "Replaced"), ("future", "Unknown")
+        ] {
+            receipt.takeback = status
+            let summary = ReceiptSummary(receipt)
+            XCTAssertEqual(summary.headline, word)
+            XCTAssertEqual(summary.retry, status == "incomplete")
+            XCTAssertEqual(summary.guide, status == "no_helpers" ? "No helper started" : nil)
+        }
+    }
+
+    func testNumbersAndShare() throws {
+        var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        let complete = ReceiptSummary(receipt)
+        XCTAssertEqual(complete.counts.map(\.value), [5, 5, 0, 1, 0, 0])
+        XCTAssertFalse(try XCTUnwrap(complete.share).contains("Pending"))
+        receipt.pending = 2
+        receipt.unverified = 1
+        let summary = ReceiptSummary(receipt)
+        XCTAssertEqual(summary.counts.map(\.value), [5, 5, 0, 1, 0, 0, 2, 1])
+        XCTAssertTrue(try XCTUnwrap(summary.share).contains("Unverified: 1"))
+    }
+
+    func testMismatch() throws {
+        var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        receipt.K = 0
+        let summary = ReceiptSummary(receipt)
+        XCTAssertEqual(summary.problem, "Counts do not add up")
+        XCTAssertTrue(summary.counts.isEmpty)
+        XCTAssertNil(summary.share)
+        let ready = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-ready.json"))
+        XCTAssertEqual(ReceiptSummary(ready).headline, "Unknown")
+        XCTAssertNil(ReceiptSummary(ready).share)
+    }
+}
