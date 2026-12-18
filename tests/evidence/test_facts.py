@@ -139,6 +139,25 @@ def test_none_open_requires_consistent_evidence(tmp_path):
     assert facts.cut(attempt(tmp_path, STALE), **params).status == "not_cut"
 
 
+@pytest.mark.parametrize("lines", [["bad line", LOAD], [LOAD, "bad line"]])
+def test_none_open_requires_complete_sandbox_log(tmp_path, lines):
+    params = CUT | {"before": DONE, "after": DONE}
+    result = facts.cut(attempt(tmp_path, *lines), **params)
+    assert result.status == "not_cut" and "gap" in result.evidence["reason"]
+    assert result.evidence["gap"]["gap"] == "unparsed_log"
+
+
+def test_none_open_checks_past_next_load(tmp_path):
+    params = CUT | {"before": SHORT, "after": SHORT}
+    later = at(OTHER_LOAD, LOAD_MS + 1)
+    records = attempt(tmp_path, LOAD, later, STALE)
+    result = facts.cut(records, **params)
+    assert result.status == "not_cut" and result.evidence["reason"]
+    assert result.evidence["deny"]["host"] == HOST
+    for line in (at(STALE, LOAD_MS - 1), STALE.replace(HOST, "other.example.test")):
+        assert facts.cut(attempt(tmp_path, LOAD, later, line), **params).status == "none_open"
+
+
 @pytest.mark.parametrize("side", ["before", "after"])
 @pytest.mark.parametrize(
     "bad",

@@ -130,7 +130,15 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
         (_first(r) for r in _loads(records) if r is not load and _last(r) >= _first(load)),
         default=float("inf"),
     )
-    deny = next((r for r in events if _last(r) < end and r["event"] == "deny" and _stale(r)), None)
+    # A later load ends proof of a cut, but a later closure still contradicts idle counters.
+    deny = next(
+        (
+            r
+            for r in events
+            if r["event"] == "deny" and _stale(r) and (not open_before or _last(r) < end)
+        ),
+        None,
+    )
     if deny:
         evidence["deny"] = deny
     if (
@@ -144,9 +152,15 @@ def cut(records, *, helper_id, host, size, loaded_hash, before, after) -> Fact:
     ):
         reason = "inconsistent size or counters"
     elif open_before == 0:
-        if not deny and before == after:
+        for row in records:
+            if row["event"] == "gap" and row["source"].partition(":")[0] == "sandbox-logs.txt":
+                return Fact("not_cut", evidence | {"gap": row, "reason": "sandbox log gap"})
+        if deny:
+            reason = "closure conflicts with idle counters"
+        elif before != after:
+            reason = "idle counters changed"
+        else:
             return Fact("none_open", evidence)
-        reason = "closure conflicts with idle counters"
     elif not deny or "unjoined_reason" in deny:
         reason = "no clear stale generation denial under this policy"
     elif before["closed_first"] != "none":
