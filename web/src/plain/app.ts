@@ -6,13 +6,14 @@ import { drawing } from "./draw";
 import { advance, initial, receive, type State } from "./flow";
 import { receipt } from "./receipt";
 import { hold } from "./takeback";
-import { upload, uploading } from "./upload";
+import { uploader, uploading } from "./upload";
 
 type Saved = { workshop: Workshop; state: State };
 
 function restore(): Saved | undefined {
   try {
     const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
+    if (saved?.picturePending) return;
     if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) {
       return saved;
     }
@@ -32,9 +33,9 @@ export function mount(root: HTMLElement) {
   alert.role = "alert";
   root.replaceChildren(title, panel, alert);
 
-  function save() {
+  function save(picturePending = false) {
     if (page.signal.aborted) return;
-    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state })); }
+    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state, picturePending })); }
     catch { /* Continue in memory. */ }
   }
 
@@ -177,6 +178,7 @@ export function mount(root: HTMLElement) {
   }
 
   function draw() {
+    const upload = uploader(api, () => save(true));
     const { canvas, clear, hint, exportPng } = drawing();
     const make = document.createElement("button");
     make.textContent = "Make cards";
@@ -187,7 +189,8 @@ export function mount(root: HTMLElement) {
       state = advance(state, "upload");
       panel.replaceChildren(uploading());
       try {
-        await upload(api, await exportPng(), save);
+        await upload(await exportPng());
+        save();
         if (!page.signal.aborted) await grant();
       } catch (error) {
         state = initial;
