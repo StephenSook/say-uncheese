@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import subprocess
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
 
+from services.broker import settle as st
 from services.broker import takeback as tb
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.ledger import Denied, Ledger
@@ -45,7 +46,8 @@ class FakePolicies:
         self.stale = set()
         self.problem = {}
 
-    def push(self, sandbox, policy_path):
+    def push(self, sandbox, policy_path, *, timeout=120):
+        assert timeout > 0
         if self.fail_push:
             raise self.fail_push
         self.pushes.append((sandbox, Path(policy_path).name))
@@ -55,7 +57,8 @@ class FakePolicies:
         self.policy[sandbox] = new
         return new.version
 
-    def effective(self, sandbox):
+    def effective(self, sandbox, *, timeout=20):
+        assert timeout > 0
         version = self.policy[sandbox].version - (1 if sandbox in self.stale else 0)
         return tb.Readback(version, self.policy[sandbox], self.problem.get(sandbox))
 
@@ -71,7 +74,8 @@ class FakePicture:
             raise ConnectionError("origin unreachable")
         self.log.append(("origin.takeback", asset_id))
 
-    def purge(self, asset_id):
+    def purge(self, asset_id, *, timeout):
+        assert timeout > 0
         self.log.append(("origin.purge", asset_id))
 
 
@@ -79,6 +83,9 @@ class FakeFacts:
     def __init__(self, log, cut=True, fetch="denied", regrant="refused", rebuilt=True):
         self.log = log
         self.cut_ok, self.fetch, self.regrant, self.rebuilt = cut, fetch, regrant, rebuilt
+
+    def before_push(self, helper):
+        self.log.append(("fact.before_push", helper.helper_id))
 
     def cut(self, helper):
         self.log.append(("fact.cut", helper.helper_id))
@@ -98,6 +105,31 @@ class FakeFacts:
         if self.rebuilt:
             return tb.Observation("rebuilt", {"pixel_equal": True})
         return tb.Observation("not_rebuilt", {"reason": "renderer failed"})
+
+
+class FakeQuarantine:
+    """Settles every helper at once, unless told which sandboxes cannot settle."""
+
+    def __init__(self, stuck=(), late=None, version=0):
+        self.version = version
+        self.stuck = set(stuck)
+        self.late = dict(late or {})  # sandbox -> reason the final check returns
+        self.calls = []
+        self.floors = []
+        self.final = []
+
+    def final_check(self, sandbox, rules, floor=0, *, timeout):
+        self.final.append((sandbox, floor))
+        return self.late.get(sandbox)
+
+    def settle(self, sandbox, policy_path, rules, record, floor=0):
+        self.calls.append(sandbox)
+        self.floors.append((sandbox, floor))
+        if sandbox in self.stuck:
+            record("quarantine.could_not_settle", reason="out of time")
+            return "could_not_settle"
+        record("quarantine.settled", version=max(self.version, floor), repushes=0)
+        return "settled"
 
 
 @pytest.fixture
@@ -124,6 +156,7 @@ def make(tmp_path, ledger, hs, **kw):
         facts=kw.pop("facts", None) or FakeFacts(log),
         guard_alive=kw.pop("guard_alive", lambda: True),
         evidence=kw.pop("evidence", tmp_path / "takeback"),
+        quarantine=kw.pop("quarantine", None) or FakeQuarantine(),
     )
     return run, log, policies
 
@@ -164,6 +197,7 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
         {"event": "takeback.committed"},
         {"event": "policy.loaded", "helper": "a"},
         {"event": "policy.clean", "helper": "a"},
+        {"event": "quarantine.settled", "helper": "a"},
         {"event": "download.cut", "helper": "a"},
         {"event": step},
         {"event": "fetch.denied", "helper": "a"},
@@ -171,6 +205,8 @@ def test_a_deletion_before_the_three_facts_fails_the_order(step):
         {"event": "card.rebuilt", "helper": "a"},
         {"event": "receipt.ready"},
     ]
+    if step == "picture.purged":
+        events.insert(5, {"event": "picture.purging"})
     # The readback was clean, so only the facts rule can flag this deletion.
     assert tb.check_order(events, ["a"]) == [f"{step} came before every helper's three facts"]
 
@@ -263,13 +299,14 @@ def test_guard_down_gives_could_not_check(tmp_path, ledger, guard_alive):
 def test_failed_facts_are_recorded_as_observed(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     facts = FakeFacts([], cut=False, fetch="not_denied", regrant="allowed", rebuilt=False)
-    run, _, _ = make(tmp_path, ledger, hs, facts=facts)
+    run, log, _ = make(tmp_path, ledger, hs, facts=facts)
     report = run.run(ASSET, ORIGIN, RULE, hs)
     ev = names(report)
     for name in ("download.not_cut", "fetch.not_denied", "regrant.allowed", "card.not_rebuilt"):
         assert name in ev
     assert report.status == "incomplete"
     assert tb.check_order(report.events, ["helper-0"]) == []
+    assert ("origin.purge", ORIGIN) not in log
 
 
 def test_an_unknown_observation_status_is_refused(tmp_path, ledger):
@@ -1032,7 +1069,7 @@ def test_a_gateway_older_than_the_last_push_is_not_taken_on_trust(tmp_path, ledg
     again = run.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed
     (start,) = [e for e in again.events if e["event"] == "takeback.resumed"]
-    assert start["reason"] == "helper-0: live policy older than the one pushed"
+    assert start["reason"] == "helper-0: live policy older than the newest verified version"
 
 
 def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
@@ -1063,16 +1100,17 @@ def test_the_pushed_bytes_are_the_ones_fixed_at_the_start(tmp_path, ledger):
 def test_a_restore_right_after_the_purge_is_reported_superseded(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, log, _ = make(tmp_path, ledger, hs)
-    real = run._event
+    hold = ledger.holding_writes
 
-    def restore_after_purge(name, **fields):
-        row = real(name, **fields)
-        if name == "picture.purged":  # the fence is released by now
-            (kept,) = ledger.list_withdrawn()
-            ledger.restore(ASSET, kept["withdrawal_revision"])
-        return row
+    @contextmanager
+    def restore_after_purge():
+        with hold():
+            yield
+        assert ("origin.purge", ORIGIN) in log
+        (kept,) = ledger.list_withdrawn()
+        ledger.restore(ASSET, kept["withdrawal_revision"])
 
-    run._event = restore_after_purge
+    ledger.holding_writes = restore_after_purge
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "superseded"
 
@@ -1098,6 +1136,8 @@ def test_a_deletion_before_every_clean_readback_fails_the_order():
         {"event": "policy.loaded", "helper": "a"},
         {"event": "policy.still_grants", "helper": "a"},
         *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purging"},
         {"event": "picture.purged"},
     ]
     problems = tb.order_problems(attempt, ["a"], finished=False)
@@ -1220,14 +1260,14 @@ def test_a_restore_cannot_land_while_the_bytes_are_deleted(tmp_path, ledger):
     seen = []
     real = run.picture.purge
 
-    def purge(origin_id):
+    def purge(origin_id, *, timeout):
         with closing(Ledger(tmp_path / "work.sqlite")) as other:
             other.db.execute("PRAGMA busy_timeout=100")
             (kept,) = other.list_withdrawn()
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 other.restore(ASSET, kept["withdrawal_revision"])
             seen.append("refused")
-        real(origin_id)
+        real(origin_id, timeout=timeout)
 
     run.picture.purge = purge
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
@@ -1297,3 +1337,767 @@ def test_a_fresh_looking_revision_keeps_the_earlier_attempts_in_the_report(tmp_p
     late, _, _ = make(tmp_path, Racing(), hs, policies=policies)
     again = late.run(ASSET, ORIGIN, RULE, hs)
     assert again.events[: len(first.events)] == first.events
+
+
+# --- LP14b: the quarantine between the facts and the deletion ------------------------
+
+
+def test_the_quarantine_runs_after_the_facts_and_before_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, _ = make(tmp_path, ledger, hs)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    ev = names(report)
+    settled = [i for i, e in enumerate(ev) if e == "quarantine.settled"]
+    assert len(settled) == 2
+    assert min(settled) > max(i for i, e in enumerate(ev) if e == "card.rebuilt")
+    assert max(settled) < ev.index("picture.purged")
+    assert tb.check_order(report.events, ["helper-0", "helper-1"]) == []
+
+
+def test_a_helper_that_cannot_settle_holds_the_deletion(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=FakeQuarantine(stuck=["sb-1"]))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert "quarantine.could_not_settle" in names(report)
+
+
+def test_no_quarantine_runs_for_an_unclean_helper(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    policies = FakePolicies([h.sandbox for h in hs], keep_rule_after_push=[hs[0].sandbox])
+    quarantine = FakeQuarantine()
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, quarantine=quarantine)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    assert quarantine.calls == []
+
+
+def test_a_deletion_before_the_quarantine_settles_fails_the_order():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "quarantine.late_grant_found", "helper": "a"},
+        {"event": "picture.purging"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert problems == ["picture.purged came before every helper's quarantine settled"]
+
+
+def test_the_quarantine_can_only_write_quarantine_events(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+
+    class Forging(FakeQuarantine):
+        def settle(self, sandbox, policy_path, rules, record, floor=0):
+            record("picture.purged")
+            return "settled"
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Forging())
+    with pytest.raises(ValueError, match="unknown quarantine event"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_the_quarantine_gets_this_withdrawal_and_every_rule(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    seen = []
+
+    class Watching(FakeQuarantine):
+        def settle(self, sandbox, policy_path, rules, record, floor=0):
+            seen.append((sandbox, Path(policy_path).read_text(), rules))
+            return super().settle(sandbox, policy_path, rules, record, floor)
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    ((sandbox, text, rules),) = seen
+    assert report.status == "complete"
+    assert (sandbox, text) == ("sb-0", "version: 1\n")
+    assert [(r["host"], r["path"]) for r in rules] == [(HOST, PATH)]
+
+
+def test_a_new_load_after_settling_needs_a_new_settle():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "picture.purging"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert problems == ["picture.purged came before every helper's quarantine settled"]
+
+
+def test_a_settle_before_any_load_does_not_count():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's quarantine settled" in problems
+
+
+def test_a_helper_that_changes_after_settling_holds_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    quarantine = FakeQuarantine(late={"sb-1": "the grant came back"})
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=quarantine)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert "picture.purged" not in names(report)
+    (row,) = [e for e in report.events if e["event"] == "quarantine.could_not_settle"]
+    assert (row["helper"], row["reason"]) == ("helper-1", "before the purge: the grant came back")
+
+
+def test_the_final_check_runs_for_every_helper_inside_the_writer_slot(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    seen = []
+
+    class Watching(FakeQuarantine):
+        def final_check(self, sandbox, rules, floor=0, *, timeout):
+            import sqlite3
+
+            # A second connection cannot write while the slot is held.
+            with closing(Ledger(tmp_path / "work.sqlite")) as other:
+                other.db.execute("PRAGMA busy_timeout=100")
+                try:
+                    other.db.execute("BEGIN IMMEDIATE")
+                    seen.append((sandbox, "free"))
+                    other.db.rollback()
+                except sqlite3.OperationalError:
+                    seen.append((sandbox, "held"))
+            return super().final_check(sandbox, rules, floor, timeout=timeout)
+
+    run, log, _ = make(tmp_path, ledger, hs, quarantine=Watching())
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    assert seen == [("sb-0", "held"), ("sb-1", "held")]
+    assert ("origin.purge", ORIGIN) in log
+
+
+def test_the_quarantine_starts_from_the_verified_version(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    quarantine = FakeQuarantine(version=99)
+    run, log, policies = make(tmp_path, ledger, hs, quarantine=quarantine)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    clean = {e["helper"]: e["version"] for e in report.events if e["event"] == "policy.clean"}
+    assert [f for _, f in quarantine.floors] == [clean["helper-0"], clean["helper-1"]]
+    assert all(f > 0 for _, f in quarantine.floors)
+    # The final check starts from the version each helper settled at.
+    assert [f for _, f in quarantine.final] == [99, 99]
+
+
+def test_a_complete_receipt_without_a_purge_fails_the_order():
+    facts = ["download.cut", "fetch.denied", "regrant.refused", "card.rebuilt"]
+    events = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": f, "helper": "a"} for f in facts),
+        {"event": "receipt.ready", "status": "complete"},
+    ]
+    assert tb.check_order(events, ["a"]) == ["a complete receipt needs picture.purged before it"]
+    events[-1]["status"] = "incomplete"
+    assert tb.check_order(events, ["a"]) == []
+
+
+def test_a_saved_complete_receipt_with_no_purge_runs_again(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    record = tmp_path / "takeback" / "events.jsonl"
+    kept = [line for line in record.read_text().splitlines() if '"picture.purged"' not in line]
+    record.write_text("".join(line + "\n" for line in kept))
+    log.clear()
+    again = run.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed and again.status == "complete"
+    assert "takeback.repeat" not in names(again)
+    assert ("origin.purge", ORIGIN) in log
+
+
+def with_quarantine(run, in_flight):
+    now = [0.0]
+    drafts = []
+
+    class Drafts:
+        def pending(self, sandbox, *, timeout):
+            assert timeout > 0
+            return list(drafts)
+
+        def reject(self, sandbox, chunk_id, reason, *, timeout):
+            assert timeout > 0
+            drafts.remove(chunk_id)
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    run.quarantine = st.Settle(
+        run.policies, Drafts(), in_flight, tb._grants, clock=lambda: now[0], sleep=sleep, deadline=6
+    )
+    return drafts
+
+
+def test_later_revision_write_can_predate_an_added_rule(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    decisions = tmp_path / "decisions.jsonl"
+    close = run.picture.takeback
+
+    def add_rule(origin):
+        close(origin)
+        ledger.grant("cd" * 32)
+        revision = ledger.revision
+        decisions.write_text(
+            json.dumps(
+                dict(phase="validate", decision="allow", decision_id="ab", ledger_revision=revision)
+            )
+            + "\n"
+        )
+        ledger.take_back(ASSET, rule=dict(RULE, path="/p/drawing-2"))
+        assert ledger.revision == revision and len(ledger.list_withdrawn()) == 2
+
+    run.picture.takeback = add_rule
+    with_quarantine(
+        run,
+        lambda timeout: st.writes_in_flight(decisions, tmp_path / "gateway.log", timeout=timeout),
+    )
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "quarantine.write_in_flight" in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_draft_arriving_as_the_last_write_answers_blocks_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+
+    def last_response(timeout):
+        if ledger.db.in_transaction:
+            drafts.append("late")
+        return []
+
+    drafts = with_quarantine(run, last_response)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert drafts == ["late"]
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_later_startup_line_cannot_allow_a_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    decisions = tmp_path / "decisions.jsonl"
+    gateway_log = tmp_path / "gateway.log"
+    decisions.write_text(
+        json.dumps(
+            dict(phase="validate", decision="allow", decision_id="ab", time="2026-12-18T16:29:49Z")
+        )
+        + "\n"
+    )
+    gateway_log.write_text(
+        "2026-12-18T16:30:00Z  INFO openshell_server::cli: Starting OpenShell server\n"
+    )
+    with_quarantine(
+        run, lambda timeout: st.writes_in_flight(decisions, gateway_log, timeout=timeout)
+    )
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+
+
+@pytest.mark.parametrize("budget", [5, 8])
+def test_one_final_budget_for_every_read_and_purge(tmp_path, ledger, monkeypatch, budget):
+    from types import SimpleNamespace
+
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    run.final_deadline = budget
+    now = [0.0]
+    seen = []
+    monkeypatch.setattr(tb, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def spend(timeout):
+        if ledger.db.in_transaction:
+            seen.append(timeout)
+            now[0] += 1
+
+    def in_flight(timeout=None):
+        spend(timeout)
+        return []
+
+    with_quarantine(run, in_flight)
+
+    def advance(seconds):
+        now[0] += seconds
+
+    run.quarantine.clock = lambda: now[0]
+    run.quarantine.sleep = advance
+    effective = policies.effective
+
+    def read(sandbox, timeout=None):
+        spend(timeout)
+        return effective(sandbox)
+
+    def pending(sandbox, timeout=None):
+        spend(timeout)
+        return []
+
+    def purge(origin, timeout=None):
+        spend(timeout)
+        log.append(("origin.purge", origin))
+
+    policies.effective, run.quarantine.drafts.pending, run.picture.purge = read, pending, purge
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    if budget == 5:
+        assert report.status == "incomplete"
+        assert ("origin.purge", ORIGIN) not in log
+        assert any(e.get("reason") == "out of time" for e in report.events)
+        assert seen == [5, 4, 3, 2, 1]
+    else:
+        assert report.status == "complete"
+        assert seen == [8, 7, 6, 5, 4, 3, 2]
+
+
+def test_origin_timeout_holds_the_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+
+    def slow(origin, timeout=None):
+        if timeout is not None:
+            raise TimeoutError
+        log.append(("origin.purge", origin))
+
+    run.picture.purge = slow
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert any(e.get("reason") == "out of time" for e in report.events)
+
+
+def test_gateway_adapters_pass_timeouts(tmp_path):
+    from unittest.mock import MagicMock
+
+    gw = MagicMock()
+    gw.run.return_value.stdout = SET_OUTPUT
+    policies = tb.GatewayPolicies(gw)
+    policies.push("sb-0", tmp_path / "p.yaml", timeout=4)
+    assert gw.run.call_args.kwargs["timeout"] == 4
+    call = gw.channel.return_value.__enter__.return_value.unary_unary.return_value
+    call.return_value = sb.GetSandboxConfigResponse()
+    policies.effective("sb-0", timeout=3)
+    assert call.call_args.kwargs["timeout"] == 3
+    drafts = st.GatewayDrafts(gw)
+    call.return_value = MagicMock(chunks=[])
+    drafts.pending("sb-0", timeout=2)
+    assert call.call_args.kwargs["timeout"] == 2
+    drafts.reject("sb-0", "a", st.REJECT_REASON, timeout=1)
+    assert call.call_args.kwargs["timeout"] == 1
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_late_grant_requires_fresh_facts_only_for_repushed_helper(tmp_path, ledger, fresh):
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def late(helper):
+        if helper.sandbox == "sb-0":
+            if ("fact.rebuild", helper.helper_id) not in log:
+                policy = policies.policy[helper.sandbox]
+                policy.version += 1
+                policy.network_policies["picture"].CopyFrom(picture_rule())
+            elif not fresh:
+                return tb.Observation("not_rebuilt", {"reason": "failed after repush"})
+        return rebuild(helper)
+
+    run.facts.rebuild = late
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == ("complete" if fresh else "incomplete")
+    events = report.events
+    after = names(report).index("quarantine.repushed") + 1
+    if not fresh:
+        assert ("origin.purge", ORIGIN) not in log
+    purge = names(report).index("picture.purged") if fresh else len(events)
+    observed = [
+        (e["helper"], e["event"]) for e in events[after:purge] if e["event"] in tb.FACT_NAMES
+    ]
+    expected = [
+        "download.cut",
+        "fetch.denied",
+        "regrant.refused",
+        "card.rebuilt" if fresh else "card.not_rebuilt",
+    ]
+    assert observed == [("helper-0", name) for name in expected]
+    assert events[-1]["facts"][:4] == expected
+    assert len(events[-1]["facts"]) == 8
+    assert tb.check_order(events, ["helper-0", "helper-1"]) == []
+
+
+def test_repush_invalidates_prior_readback_and_facts():
+    attempt = [
+        {"event": "takeback.committed"},
+        {"event": "policy.loaded", "helper": "a"},
+        {"event": "policy.clean", "helper": "a"},
+        *({"event": name, "helper": "a"} for name in tb.CONFIRMED),
+        {"event": "quarantine.repushed", "helper": "a"},
+        {"event": "quarantine.settled", "helper": "a"},
+        {"event": "picture.purged"},
+    ]
+    problems = tb.order_problems(attempt, ["a"], finished=False)
+    assert "picture.purged came before every helper's three facts" in problems
+    assert "picture.purged came before every helper's clean readback" in problems
+
+
+def test_rejection_record_failure_interrupts_before_purge(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    drafts = with_quarantine(run, lambda timeout: [])
+    drafts.extend(["first", "second"])
+    record = run._event
+
+    def fail(name, **fields):
+        if name == "quarantine.draft_rejected":
+            raise OSError("cannot record rejection")
+        return record(name, **fields)
+
+    run._event = fail
+    with pytest.raises(OSError, match="cannot record rejection"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert drafts == ["second"]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_repeat_rejects_clean_version_two_after_settling_at_five(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, log, policies = make(tmp_path, ledger, hs)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def newer(helper):
+        if helper.sandbox == "sb-1":
+            policies.policy[helper.sandbox].version = 5
+        return rebuild(helper)
+
+    run.facts.rebuild = newer
+    first = run.run(ASSET, ORIGIN, RULE, hs)
+    assert first.status == "complete"
+    assert [e["version"] for e in first.events if e["event"] == "quarantine.settled"] == [2, 5]
+    retry, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    assert retry.run(ASSET, ORIGIN, RULE, hs).status == "already_taken_back"
+    policies.policy["sb-1"].version = 2
+    again = retry.run(ASSET, ORIGIN, RULE, hs)
+    assert again.changed
+    start = next(e for e in again.events if e["event"] == "takeback.resumed")
+    assert start["reason"] == "helper-1: live policy older than the newest verified version"
+
+
+def test_repeat_keeps_the_highest_clean_version_in_this_attempt(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, policies = make(tmp_path, ledger, hs)
+    policies.push("sb-0", hs[0].replacement_policy)
+    bound = run._snapshot(hs)
+    run.events = [
+        {"event": "takeback.committed"},
+        {"event": "policy.clean", "helper": "helper-0", "version": 9},
+        {"event": "takeback.resumed"},
+        {"event": "policy.loaded", "helper": "helper-0", "version": 2},
+        {"event": "policy.clean", "helper": "helper-0", "version": 5},
+        {"event": "quarantine.settled", "helper": "helper-0", "version": 4},
+    ]
+    policies.policy["sb-0"].version = 4
+    assert run._live_clean(bound, [RULE]) is not None
+    policies.policy["sb-0"].version = 5
+    assert run._live_clean(bound, [RULE]) is None
+
+
+def test_repeat_requires_readable_verified_versions(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+    rows = saved(tmp_path)
+    for row in rows:
+        if row["event"] == "quarantine.settled":
+            del row["version"]
+    (run.evidence / "events.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    assert run.run(ASSET, ORIGIN, RULE, hs).changed
+
+
+def test_crash_after_deletion_replays_purge_from_saved_intent(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, policies = make(tmp_path, ledger, hs)
+    path = tmp_path / "origin"
+    path.write_bytes(b"fixture")
+    before = []
+    record = run._event
+
+    def crash(name, **fields):
+        if name == "picture.purged":
+            raise OSError("completion write failed")
+        return record(name, **fields)
+
+    def purge(origin, *, timeout):
+        before.append((path.exists(), saved(tmp_path)[-1]["event"]))
+        path.unlink(missing_ok=True)
+
+    run._event = crash
+    run.picture.purge = purge
+    with pytest.raises(OSError, match="completion write failed"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert not path.exists()
+    assert before == [(True, "picture.purging")]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    retry, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    retry.picture.purge = purge
+    report = retry.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert before[-1] == (False, "picture.purging")
+    assert names(report).count("picture.purging") == 2
+    assert names(report).count("picture.purged") == 1
+    assert tb.check_order(saved(tmp_path), ["helper-0"]) == []
+    assert retry.run(ASSET, ORIGIN, RULE, hs).status == "already_taken_back"
+    assert len(before) == 2
+
+
+def test_purge_intent_and_completion_share_the_writer_slot(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    record = run._event
+    seen = []
+
+    def watch(name, **fields):
+        if name in ("picture.purging", "picture.purged"):
+            seen.append((name, fields["origin_id"], ledger.db.in_transaction))
+        return record(name, **fields)
+
+    run._event = watch
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert seen == [("picture.purging", ORIGIN, True), ("picture.purged", ORIGIN, True)]
+    assert report.status == "complete"
+
+
+def test_purge_without_prior_intent_fails_order(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs)
+    events = run.run(ASSET, ORIGIN, RULE, hs).events
+    missing = [e for e in events if e["event"] != "picture.purging"]
+    assert tb.check_order(missing, ["helper-0"]) == ["picture.purged needs picture.purging first"]
+    missing.insert(-1, {"event": "picture.purging", "origin_id": ORIGIN})
+    assert "picture.purged needs picture.purging first" in tb.check_order(missing, ["helper-0"])
+
+
+def test_purge_intent_failure_stops_deletion(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    record = run._event
+
+    def fail(name, **fields):
+        if name == "picture.purging":
+            raise OSError("intent failed")
+        return record(name, **fields)
+
+    run._event = fail
+    with pytest.raises(OSError, match="intent failed"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_purge_intent_consuming_deadline_stops_deletion(tmp_path, ledger, monkeypatch):
+    from types import SimpleNamespace
+
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs)
+    record = run._event
+    now = [0.0]
+    monkeypatch.setattr(tb, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def slow(name, **fields):
+        if name == "picture.purging":
+            now[0] += run.final_deadline
+        return record(name, **fields)
+
+    run._event = slow
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert ("origin.purge", ORIGIN) not in log
+    assert any(e.get("reason") == "out of time" for e in report.events)
+
+
+def saved_evidence(tmp_path, event):
+    """The evidence the run wrote to disk for each event of this name."""
+    rows = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+    found = [json.loads(r) for r in rows]
+    return [r.get("evidence") for r in found if r["event"] == event]
+
+
+class IdleFacts(FakeFacts):
+    """Nothing was downloading when the picture was taken back."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def cut(self, helper):
+        self.log.append(("fact.cut", helper.helper_id))
+        return tb.Observation("none_open", self.evidence)
+
+
+def test_nothing_open_to_cut_counts_when_its_evidence_is_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    idle = {"before": {"requests": 1, "completed": 1}, "after": {"requests": 1, "completed": 1}}
+    run, _, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], idle))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "download.none_open" in names(report)
+    assert "download.cut" not in names(report)
+    assert tb.check_order(report.events, [h.helper_id for h in hs]) == []
+    assert saved_evidence(tmp_path, "download.none_open") == [idle]
+
+
+def test_nothing_open_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs, facts=IdleFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    final = report.events[-1]
+    assert "download.none_open (no evidence)" in final["facts"]
+    assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def test_counters_are_read_after_the_origin_closes_and_before_the_push(tmp_path, ledger):
+    hs = helpers(tmp_path, 2)
+    log = []
+    policies = FakePolicies([h.sandbox for h in hs])
+
+    class Ordered(FakeFacts):
+        def before_push(self, helper):
+            self.log.append(("fact.before_push", helper.helper_id, len(policies.pushes)))
+
+    run, _, _ = make(tmp_path, ledger, hs, facts=Ordered(log), policies=policies)
+    run.picture.log = log  # one shared log for the origin and the facts
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    closed = log.index(("origin.takeback", ORIGIN))
+    reads = [i for i, row in enumerate(log) if row[0] == "fact.before_push"]
+    assert [log[i][1] for i in reads] == [h.helper_id for h in hs]
+    assert all(i > closed for i in reads)
+    assert all(log[i][2] == 0 for i in reads)  # no helper had been pushed yet
+
+
+class AllSentFacts(FakeFacts):
+    """Every card had already gone out: nothing was left to rebuild."""
+
+    def __init__(self, log, evidence):
+        super().__init__(log)
+        self.evidence = evidence
+
+    def rebuild(self, helper):
+        self.log.append(("fact.rebuild", helper.helper_id))
+        return tb.Observation("none_unsent", self.evidence)
+
+
+def test_no_unsent_card_counts_when_the_sent_cards_are_saved(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, _, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {"already_sent": [7]}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "card.none_unsent" in names(report)
+    assert "card.rebuilt" not in names(report)
+    assert saved_evidence(tmp_path, "card.none_unsent") == [{"already_sent": [7]}]
+
+
+def test_no_unsent_card_without_evidence_does_not_count(tmp_path, ledger):
+    hs = helpers(tmp_path, 1)
+    run, log, _ = make(tmp_path, ledger, hs, facts=AllSentFacts([], {}))
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "incomplete"
+    assert "card.none_unsent (no evidence)" in report.events[-1]["facts"]
+    assert "picture.purged" not in names(report)
+    assert ("origin.purge", ORIGIN) not in log
+
+
+def recording_pushes(policies):
+    """Record the bytes each push sends, as the gateway would receive them."""
+    pushed = []
+    real = policies.push
+
+    def push(sandbox, policy_path, **kw):
+        pushed.append((sandbox, Path(policy_path).read_bytes()))
+        return real(sandbox, policy_path, **kw)
+
+    policies.push = push
+    return pushed
+
+
+@pytest.mark.parametrize("target", [0, 1])
+def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
+    tmp_path, ledger, target
+):
+    hs = helpers(tmp_path, 2)
+    other = tmp_path / "helper-1.yaml"
+    other.write_text("version: 1\n# helper-1\n")  # its own saved copy, not a shared one
+    hs[1] = rebind(hs[1], replacement_policy=other)
+    originals = [h.replacement_policy.read_bytes() for h in hs]
+    policies = FakePolicies([h.sandbox for h in hs])
+    pushed = recording_pushes(policies)
+    seen = []
+
+    class Meddling(FakeFacts):
+        def before_push(self, helper):
+            seen.append(helper)
+            if helper.helper_id == "helper-1":  # the last hook edits a saved copy
+                Path(seen[target].replacement_policy).write_text("version: 2\n")
+
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies, facts=Meddling([]))
+    with pytest.raises(tb.PolicyChanged, match=f"helper-{target}"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert pushed == []
+    assert ("origin.purge", ORIGIN) not in log
+    events = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
+    assert events[-1]["event"] == "takeback.interrupted"
+    assert not {"policy.loaded", "receipt.ready"} & {e["event"] for e in events}
+
+    run.facts = FakeFacts(log)  # the retry copies the caller's file again
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "takeback.resumed" in names(report)
+    assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
+
+
+def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    original = hs[0].replacement_policy.read_bytes()
+    run, log, policies = make(tmp_path, ledger, hs)
+    pushed = recording_pushes(policies)
+    with_quarantine(run, lambda timeout: [])
+    rebuild = run.facts.rebuild
+
+    def meddle(helper):
+        if helper.sandbox == "sb-0" and ("fact.rebuild", helper.helper_id) not in log:
+            Path(helper.replacement_policy).write_text("version: 9\n")  # our saved copy
+            policy = policies.policy[helper.sandbox]
+            policy.version += 1
+            policy.network_policies["picture"].CopyFrom(picture_rule())  # and a late grant
+        return rebuild(helper)
+
+    run.facts.rebuild = meddle
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert "quarantine.repushed" in names(report)
+    restored = [e for e in report.events if e["event"] == "policy.copy_restored"]
+    assert [e["helper"] for e in restored] == ["helper-0"]
+    assert [sandbox for sandbox, _ in pushed] == ["sb-0", "sb-1", "sb-0"]
+    assert all(data == original for _, data in pushed)
+    (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
+    assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)
