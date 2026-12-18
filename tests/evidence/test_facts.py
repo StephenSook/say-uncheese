@@ -26,7 +26,7 @@ SIZE = DONE["bytes_sent"] // DONE["requests"]
 OPEN = DONE | {"completed": DONE["completed"] - 1, "bytes_sent": DONE["bytes_sent"] - 2}
 SHORT = OPEN | {"closed_first": "client", "closed_client": 1, "bytes_sent": OPEN["bytes_sent"] + 1}
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
-TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH, since_ms=0)
+TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH, prior_load_ms=0)
 CUT = dict(**TARGET, size=SIZE, before=OPEN, after=SHORT)
 FETCH = dict(**TARGET, path=PATH, before=DONE, after=DONE)
 
@@ -976,35 +976,59 @@ INITIAL = (
     f"policy revision as loaded [version:1] [hash:{HASH}]"
 )
 INITIAL_MS = 1797582910261
-PUSH_MS = INITIAL_MS + 10_000
 
 
-def test_the_same_hash_on_the_starting_load_is_ambiguous_without_the_push_time(tmp_path):
+def test_the_same_hash_on_the_starting_load_is_ambiguous_without_a_bound(tmp_path):
     result = facts.cut(attempt(tmp_path, INITIAL, LOAD, STALE), **CUT)
     assert result.status == "not_cut"
     assert result.evidence["reason"] == "missing or ambiguous policy hash"
 
 
-def test_the_withdrawal_load_is_the_one_after_the_push(tmp_path):
+def test_the_withdrawal_load_is_the_first_after_the_newest_load_seen_before_the_push(tmp_path):
+    (tmp_path / "before").mkdir()
+    prior = facts.latest_load_ms(attempt(tmp_path / "before", INITIAL), HELPER)
+    assert prior == INITIAL_MS
     records = attempt(tmp_path, INITIAL, LOAD, STALE)
-    result = facts.cut(records, **(CUT | {"since_ms": PUSH_MS}))
+    result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
     assert result.status == "cut"
     assert result.evidence["load"]["time_ms"] == LOAD_MS
-    fetched = facts.fetch(records, **(FETCH | {"since_ms": PUSH_MS}))
-    assert fetched.evidence.get("reason") != "missing or ambiguous policy hash"
+    fresh = attempt(tmp_path, INITIAL, LOAD, STALE, DENY)
+    assert facts.fetch(fresh, **(FETCH | {"prior_load_ms": prior})).status == "denied"
 
 
-def test_a_load_before_the_push_is_never_the_withdrawal(tmp_path):
-    records = attempt(tmp_path, LOAD, STALE)
-    result = facts.cut(records, **(CUT | {"since_ms": LOAD_MS + 1}))
-    assert result.status == "not_cut"
-    assert result.evidence["reason"] == "missing or ambiguous policy hash"
-    assert facts.fetch(records, **(FETCH | {"since_ms": LOAD_MS + 1})).status == "could_not_check"
+def test_a_load_at_or_before_the_bound_is_never_the_withdrawal(tmp_path):
+    records = attempt(tmp_path, LOAD, STALE, DENY)
+    for prior in (LOAD_MS, LOAD_MS + 1):
+        result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
+        assert result.evidence["reason"] == "missing or ambiguous policy hash"
+        assert facts.fetch(records, **(FETCH | {"prior_load_ms": prior})).status == (
+            "could_not_check"
+        )
 
 
-@pytest.mark.parametrize("since", [None, True, float("nan"), float("inf"), -1, "0"])
-def test_an_invalid_push_time_proves_nothing(tmp_path, since):
-    records = attempt(tmp_path, LOAD, STALE)
-    result = facts.cut(records, **(CUT | {"since_ms": since}))
-    assert result.status == "not_cut" and result.evidence["reason"] == "invalid push time"
-    assert facts.fetch(records, **(FETCH | {"since_ms": since})).status == "could_not_check"
+def test_two_identical_loads_after_the_bound_prove_nothing(tmp_path):
+    again = at(LOAD, LOAD_MS + 5)
+    records = attempt(tmp_path, INITIAL, LOAD, again, at(STALE, LOAD_MS + 7), DENY)
+    params = {"prior_load_ms": INITIAL_MS}
+    assert facts.cut(records, **(CUT | params)).status == "not_cut"
+    assert facts.fetch(records, **(FETCH | params)).status == "could_not_check"
+
+
+def test_the_newest_load_is_read_on_the_sandbox_clock(tmp_path):
+    assert facts.latest_load_ms(attempt(tmp_path, INITIAL, LOAD), HELPER) == LOAD_MS
+    assert facts.latest_load_ms(attempt(tmp_path, STALE), HELPER) is None
+    assert facts.latest_load_ms([None], HELPER) is None
+
+
+@pytest.mark.parametrize(
+    "prior",
+    [None, True, 1.5, float("nan"), float("inf"), -1, "0", 2**63, 10**5000],
+    ids=["none", "bool", "float", "nan", "inf", "negative", "text", "int64-overflow", "huge"],
+)
+def test_an_invalid_bound_proves_nothing_before_any_record_is_read(prior):
+    for records in ([None], "not records"):
+        result = facts.cut(records, **(CUT | {"prior_load_ms": prior}))
+        assert result.evidence["reason"] == "invalid prior load time"
+        fetched = facts.fetch(records, **(FETCH | {"prior_load_ms": prior}))
+        assert fetched.status == "could_not_check"
+        assert fetched.evidence["reason"] == "invalid prior load time"
