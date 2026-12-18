@@ -1,12 +1,14 @@
 """Check the design source and its platform outputs."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "design/tokens.json"
@@ -162,3 +164,33 @@ def test_low_contrast_fails_even_with_fresh_outputs(tmp_path, text, fill, ratio)
     assert result.returncode == 1
     assert "stale" not in result.stderr
     assert f"{text} {fill} {ratio} FAIL" in result.stdout
+
+
+def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
+    source = copy_project(tmp_path)
+    generated = source.parent / "generated"
+    shutil.copytree(ROOT / "design/generated", generated)
+    before = {file.name: file.read_bytes() for file in generated.iterdir() if file.is_file()}
+    assert check(tmp_path).returncode == 0
+    data = json.loads(source.read_text())
+    data["durations"]["press"]["ms"] += 1
+    source.write_text(json.dumps(data))
+    result = check(tmp_path)
+    assert result.returncode == 1
+    for name in ("tokens.css", "Tokens.swift", "Tokens.kt"):
+        assert f"design/generated/{name}" in result.stderr
+        assert (generated / name).read_bytes() == before[name]
+
+
+def test_css_covers_every_duration_in_both_modes():
+    times = json.loads(SOURCE.read_text())["durations"]
+    css = (ROOT / "design/generated/tokens.css").read_text()
+    regular, reduced = css.split("@media (prefers-reduced-motion: reduce)")
+    for block, field in [(regular, "ms"), (reduced, "reduced")]:
+        actual = re.findall(r"--t-([a-z-]+): (\d+)ms;", block)
+        assert actual == sorted((key, str(time[field])) for key, time in times.items())
+
+
+def test_ci_snippet_runs_the_check():
+    snippet = (ROOT / "ci-snippets/FE01.yml").read_text()
+    assert yaml.safe_load(snippet)[0]["run"] == "python -I scripts/gen_tokens.py --check"

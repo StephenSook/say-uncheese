@@ -1,0 +1,2 @@
+- name: Check design tokens and contrast
+  run: python -I scripts/gen_tokens.py --check
