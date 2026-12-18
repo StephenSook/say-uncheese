@@ -224,7 +224,13 @@ def test_interleavings(schedule):
         for (photo, rev), affected in model.withdrawals.items():
             report = ledger.accounting(photo, rev)
             assert report["D"] == 0
-            assert report["N"] == report["F"] == len(affected)
+            assert report["N"] == len(affected)
+            failed = sum(model.stage[model.replaced[v]] == "superseded" for v in affected)
+            pending = sum(model.stage[model.replaced[v]] == "sent" for v in affected)
+            assert report["K"] == 0
+            assert report["F"] == report["failed"] == failed
+            assert report["pending"] == pending
+            assert report["F"] + report["pending"] == len(affected)
             assert {r["old_version_id"]: r["replacement_version_id"] for r in report["rows"]} == {
                 old: model.replaced[old] for old in affected
             }

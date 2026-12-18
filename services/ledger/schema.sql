@@ -17,11 +17,15 @@ CREATE VIEW IF NOT EXISTS withdrawal_versions AS
     SELECT withdrawal_revision, replaces AS old_version_id, id AS replacement_version_id
     FROM versions WHERE replaces IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS unchanged_versions (
+CREATE TABLE IF NOT EXISTS withdrawal_snapshots (
     withdrawal_revision INTEGER NOT NULL,
     version_id INTEGER NOT NULL REFERENCES versions(id),
-    digest TEXT NOT NULL,
+    digest TEXT,
     PRIMARY KEY (withdrawal_revision, version_id)
+);
+
+CREATE TABLE IF NOT EXISTS failed_builds (
+    version_id INTEGER PRIMARY KEY REFERENCES versions(id)
 );
 
 -- A live version is its own durable job. Advancing the stage replaces the

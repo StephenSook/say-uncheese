@@ -1,6 +1,56 @@
 """Keep each asset's network rules in the ledger's consent transaction."""
 
-from collections.abc import Mapping
+import re
+from collections.abc import Iterable, Mapping
+
+UNSET = object()
+_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+_PATH = re.compile(r"/(?:[A-Za-z0-9._~!$&'()+,;=:@/-]|%[0-9a-fA-F]{2})*")
+
+
+def validate(rules=UNSET, rule=UNSET):
+    """Copy and check the whole batch before taking the writer lock."""
+    if rule is not UNSET:
+        if rules is not UNSET:
+            raise ValueError("Use either rule or rules, never both")
+        if not isinstance(rule, Mapping):
+            raise ValueError("rule must be a mapping")
+        rules = (rule,)
+    elif rules is UNSET:
+        return []
+    elif isinstance(rules, Mapping):
+        rules = (rules,)
+    elif isinstance(rules, str | bytes) or not isinstance(rules, Iterable):
+        raise ValueError("rules must be an iterable of rule mappings")
+    return [_validated(item) for item in rules]
+
+
+def _validated(item):
+    if not isinstance(item, Mapping):
+        raise ValueError("Each entry in rules must be a mapping")
+    values = dict(item)
+    for field in ("host", "method", "path", "binary"):
+        value = values.get(field)
+        if type(value) is not str or not value.strip() or "\x00" in value:
+            raise ValueError(f"rule.{field} must be a nonempty string without nulls")
+    host = values["host"]
+    if len(host) > 253 or not all(_LABEL.fullmatch(label) for label in host.split(".")):
+        raise ValueError("rule.host must be a literal host name without wildcards or a scheme")
+    port = values.get("port")
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("rule.port must be an integer from 1 to 65535")
+    if values["method"] != "GET":
+        raise ValueError("rule.method must be GET")
+    path = values["path"]
+    if (
+        not _PATH.fullmatch(path)
+        or path.startswith("//")
+        or {".", ".."}.intersection(path.split("/"))
+    ):
+        raise ValueError(
+            "rule.path must start with / and contain no query, wildcard or dot segment"
+        )
+    return values
 
 
 def add(db, asset_id, revision, rules):

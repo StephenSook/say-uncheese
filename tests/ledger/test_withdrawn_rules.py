@@ -76,3 +76,62 @@ def test_restore_failure_keeps_withdrawal(ledger):
     assert ledger.revision == rev
     with pytest.raises(Denied):
         ready(ledger)
+
+
+def test_retry_adds_new_path_under_original_revision(ledger):
+    rev = ledger.take_back(A, rule=RULE).revision
+    ledger.grant(B)
+    other = dict(RULE, path="/thumbnail")
+    for rule in (other, RULE):
+        result = ledger.take_back(A, rule=rule)
+        assert result.revision == rev
+        assert result.superseded == result.replacements == []
+        assert ledger.list_withdrawn() == [
+            dict(item, asset_id=A, withdrawal_revision=rev) for item in (RULE, other)
+        ]
+
+
+def test_retry_rolls_back_all_new_paths_together(ledger):
+    rev = ledger.take_back(A, rule=RULE).revision
+    ledger.db.execute("""
+        CREATE TEMP TRIGGER refuse_last AFTER INSERT ON withdrawn_rules
+        WHEN NEW.path='/last' BEGIN SELECT RAISE(ABORT,'rule refused'); END
+    """)
+    with pytest.raises(sqlite3.IntegrityError, match="rule refused"):
+        ledger.take_back(A, rules=[dict(RULE, path=p) for p in ("/next", "/last")])
+    assert ledger.list_withdrawn() == [dict(RULE, asset_id=A, withdrawal_revision=rev)]
+
+
+@pytest.mark.parametrize(
+    "args,field",
+    [
+        (dict(rule=RULE, rules=[RULE]), "rules"),
+        (dict(rule=RULE, rules=[]), "rules"),
+        (dict(rules="photo"), "rules"),
+        (dict(rules=42), "rules"),
+        (dict(rules=[RULE, "photo"]), "rules"),
+        (dict(rule=[RULE]), "rule"),
+        *[(dict(rule={k: v for k, v in RULE.items() if k != key}), key) for key in RULE],
+        (dict(rule=dict(RULE, host=1)), "host"),
+        (dict(rule=dict(RULE, host="*.invalid")), "host"),
+        (dict(rule=dict(RULE, host="https://photos.invalid")), "host"),
+        (dict(rule=dict(RULE, host="photos..invalid")), "host"),
+        (dict(rule=dict(RULE, port=True)), "port"),
+        (dict(rule=dict(RULE, port="443")), "port"),
+        (dict(rule=dict(RULE, port=0)), "port"),
+        (dict(rule=dict(RULE, port=65536)), "port"),
+        (dict(rule=dict(RULE, method="POST")), "method"),
+        (dict(rule=dict(RULE, path=1)), "path"),
+        (dict(rule=dict(RULE, path="photo")), "path"),
+        (dict(rule=dict(RULE, path="/photos/*")), "path"),
+        (dict(rule=dict(RULE, path="/photo?id=4")), "path"),
+        (dict(rule=dict(RULE, path="/photo/{id}")), "path"),
+        (dict(rule=dict(RULE, binary=False)), "binary"),
+        (dict(rules=[RULE, dict(RULE, binary=" ")]), "binary"),
+    ],
+)
+def test_invalid_rule_refused_before_write(ledger, args, field):
+    changes = ledger.db.total_changes
+    with pytest.raises(ValueError, match=field):
+        ledger.take_back(A, **args)
+    assert ledger.db.total_changes == changes
