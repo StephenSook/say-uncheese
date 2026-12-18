@@ -15,6 +15,7 @@ EXCEPTIONS = {
     "cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml": INSTALL,
     "rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy": INSTALL,
     "rustup override set 1.100.1": INSTALL,
+    'bash scripts/install_gitleaks.sh "$RUNNER_TEMP"': INSTALL,
     "python3 -I deploy/tests/caddy_behaviour.py": CADDY,
     'python3 -I deploy/tests/caddy_behaviour.py --install-to "$RUNNER_TEMP/caddy-bin"': CADDY,
     'echo "$RUNNER_TEMP/caddy-bin" >> "$GITHUB_PATH"': CADDY,
