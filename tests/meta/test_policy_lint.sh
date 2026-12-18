@@ -61,6 +61,12 @@ plant_in reference.yaml "rule not a mapping" "          - allow:${nl}           
 plant_in reference.yaml "binary not a mapping" "      - path: /usr/bin/python3.12" "      - /usr/bin/python3.12" \
   "each binary must be"
 
+plant_in reference.yaml "endpoint not a mapping" "      - host: " "      - just-a-string${nl}      - host: " \
+  "unexpected policy shape"
+plant_in reference.yaml "landlock not a mapping" "" "landlock: [1]${nl}" "unexpected policy shape"
+plant_in reference.yaml "rules not a list" "        rules:${nl}" "        rules: 7${nl}        old_rules:${nl}" \
+  "unexpected policy shape"
+
 # The card intake is the one leg allowed a POST and a wildcard path, and only exactly as written.
 worker="/usr/local/libexec/say-uncheese/card-worker"
 extra="          - allow:${nl}              method: DELETE${nl}              path: /intake/*${nl}"

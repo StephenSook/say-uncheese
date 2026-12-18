@@ -86,7 +86,9 @@ def lint(path: Path, root: Path) -> list[str]:
     rel = path.relative_to(root)
     is_boundary = rel.parts[0] == "boundary"
     try:
-        doc = yaml.safe_load(path.read_text())
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError:
+        return [f"{rel}: not UTF-8 text"]
     except yaml.YAMLError as exc:
         return [f"{rel}: not valid YAML ({exc.__class__.__name__})"]
     if not isinstance(doc, dict):
@@ -166,10 +168,18 @@ def lint(path: Path, root: Path) -> list[str]:
     return errors
 
 
+def lint_or_report(path: Path, root: Path) -> list[str]:
+    """Any shape the checks did not expect is a problem with a message, never a crash."""
+    try:
+        return lint(path, root)
+    except (AttributeError, TypeError, KeyError) as exc:
+        return [f"{path.relative_to(root)}: unexpected policy shape ({exc.__class__.__name__})"]
+
+
 def main(argv: list[str]) -> int:
     root = Path(argv[1] if len(argv) > 1 else "policy")
     files = sorted(p for p in root.rglob("*") if p.suffix in (".yaml", ".yml"))
-    errors = [e for f in files for e in lint(f, root)]
+    errors = [e for f in files for e in lint_or_report(f, root)]
     for e in errors:
         print(f"policy_lint: {e}")
     if len(files) < MIN_FILES:
