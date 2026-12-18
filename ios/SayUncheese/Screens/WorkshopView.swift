@@ -3,12 +3,15 @@ import SwiftUI
 struct WorkshopView: View {
     let api: APIClient
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var loading = true
     @ViewState private var intro = true
     @ViewState private var workshop: Workshop?
 
     var body: some View {
         Group {
-            if intro && !reduced {
+            if loading {
+                PostmarkLoader(ready: { loading = false }, skip: { intro = false; loading = false })
+            } else if intro && !reduced {
                 IntroView { intro = false }
             } else if let workshop {
                 WallView(api: api, workshop: workshop)
