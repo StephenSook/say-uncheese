@@ -1,0 +1,76 @@
+# Claims
+
+Every sentence we say in public about what Say Uncheese does is a row here.
+A **WIRED** row names the files that do it, a short string that must appear in
+those files, and the test or command that proves it. A **PLANNED** row is not
+said anywhere in public until it is WIRED. `python3 -I scripts/check_claims.py`
+checks every WIRED row against the code, and `--all-surfaces` checks every
+public file against this list.
+
+Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
+
+## Claims
+
+| id | status | claim | files | evidence | proof |
+|---|---|---|---|---|---|
+| C01 | WIRED | OpenClaw runs the helpers and the card job | `openclaw/skills/make-card/SKILL.md`, `services/broker/helpers.py` | `services/broker/helpers.py::class HelperRunner` | `tests/live/test_one_card.py` |
+| C02 | WIRED | NVIDIA OpenShell is OpenClaw's sandbox backend, one sandbox per helper | `openclaw/profile/config.json5.tmpl` | `openclaw/profile/config.json5.tmpl::"backend": "openshell"` | `tests/broker/test_openclaw_profile.py` |
+| C03 | WIRED | Deny by default, with one L7 REST rule in enforce mode | `policy/helper.base.yaml`, `services/broker/grants.py` | `policy/helper.base.yaml::enforcement: enforce` | `tests/broker/test_grants.py` |
+| C04 | WIRED | The helper asks OpenShell for one narrow rule itself | `openclaw/skills/openshell-request-access/SKILL.md`, `openclaw/skills/openshell-request-access/ask_access.py` | `openclaw/skills/openshell-request-access/ask_access.py::v1/proposals` | `tests/skills/test_ask_access.py` |
+| C05 | WIRED | A person approves each rule, and a prover check of the effective policy gates it | `services/broker/grants.py` | `services/broker/grants.py::class Approver` | `tests/broker/test_grants.py` |
+| C06 | WIRED | OpenShell closed the open download when the rule was removed, while the sandbox kept running | `services/broker/takeback.py`, `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `eval/run_cut_pair.py::withhold`; `evidence/os04/20261218T195350Z/pair.json::"status": "cut"` | `tests/live/test_inflight_cut.py` |
+| C07 | WIRED | With the policy push withheld, the same download finished | `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `evidence/os04/20261218T195350Z/pair.json::"status": "not_cut"` | `tests/live/test_inflight_cut.py` |
+| C08 | WIRED | Each refusal is read from OpenShell's own OCSF log line | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf` | `tests/evidence/test_collector.py` |
+| C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def _verified` | `tests/broker/test_rebuild.py` |
+| C10 | WIRED | The card worker inside each sandbox is a small static Rust binary | `sandbox/card-worker/Cargo.toml`, `sandbox/Dockerfile` | `sandbox/Dockerfile::COPY card-worker/src ./src` | `cargo test --manifest-path sandbox/card-worker/Cargo.toml` |
+| C11 | PLANNED | The same helper's next fetch was denied | `tests/live/test_returning_helper.py` | | |
+| C12 | PLANNED | The guard refused every re-grant path we tested live | `services/guard/`, `tests/live/test_guard_matrix.py` | | |
+| C13 | PLANNED | The guard fails closed | `services/guard/guard.py`, `deploy/systemd/` | | |
+| C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
+| C15 | PLANNED | The model never receives the picture (checked on the outgoing request) | `services/model_proxy/`, `tests/live/test_model_payload.py` | | |
+| C16 | PLANNED | Each visitor is isolated | `services/api/session.py`, `services/broker/sessions.py` | | |
+| C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
+| C18 | PLANNED | The model provider and model names (Requesty) | `services/broker/model_route.py` | | |
+| C19 | PLANNED | Third-party code and services are credited | `THIRD-PARTY.md` | | |
+| C20 | PLANNED | Tool versions are pinned | `versions.lock` | | |
+| C21 | PLANNED | Landlock blocks writes outside the work folder | `tests/live/test_landlock_control.py` | | |
+| C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
+| C23 | PLANNED | iOS app | `ios/` | | |
+| C24 | PLANNED | Android app | `android/` | | |
+| C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
+| C26 | PLANNED | "Check this card" in the browser | `web/src/check/` | | |
+
+## Terms
+
+A public file that names a term must have at least one WIRED claim behind it.
+
+| term | claims |
+|---|---|
+| OpenClaw | C01, C02 |
+| OpenShell | C02, C03, C06 |
+| NVIDIA | C02 |
+| OCSF | C08 |
+| Rust | C10 |
+| Requesty | C18 |
+| Landlock | C21 |
+| iOS | C23 |
+| iPhone | C23 |
+| TestFlight | C23 |
+| Android | C24 |
+| APK | C24 |
+| ClawHub | C25 |
+
+## Never claimed
+
+Patterns are case-insensitive regular expressions.
+
+| pattern | why |
+|---|---|
+| `can(?:not\|'t) come back` | the guard refused the paths we tested; we do not claim every path |
+| `\bdelivered\b` | we know a card was released by our app, not that a person received it |
+| `\bfirst (?:ever\|to)\b\|\bworld'?s first\b` | we cannot check every other project |
+| `\bthe only (?:tool\|project\|entry\|agent\|app)\b` | we cannot check every other project |
+| `\bevery tool call\b` | only the calls we record are covered |
+| `after I clicked` | timings come from logs, not from a click |
+| `supervisor middleware` | not used as a control |
+| `\brecall(?:ed\|s\|ing)?\b` | cards that already went out are counted, never recalled |

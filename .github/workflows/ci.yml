@@ -21,9 +21,30 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The gitleaks action scans only the pushed or PR range (a merge push scanned 0 commits),
+      # so run the pinned binary over every commit on every ref and floor the count.
+      - name: Install gitleaks 8.30.1 (release checksum pinned)
+        run: |
+          set -euo pipefail
+          v=8.30.1
+          sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
+          echo "$sum  $RUNNER_TEMP/gitleaks.tgz" > "$RUNNER_TEMP/gitleaks.sha256"
+          sha256sum -c "$RUNNER_TEMP/gitleaks.sha256"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+      - name: Scan every commit on every ref, and require the scanned count to match
+        run: |
+          set -euo pipefail
+          want="$(git rev-list --all --no-merges --count)"
+          if ! "$RUNNER_TEMP/gitleaks" git --log-opts="--all" --redact --no-banner --no-color . > "$RUNNER_TEMP/gitleaks.out" 2>&1; then
+            cat "$RUNNER_TEMP/gitleaks.out"; exit 1
+          fi
+          cat "$RUNNER_TEMP/gitleaks.out"
+          got="$(sed -n -E 's/.* ([0-9]+) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.out")"
+          echo "gitleaks scanned ${got:-none} of $want commits"
+          [ "${got:-0}" -ge 1 ] || { echo "gitleaks scanned no commits"; exit 1; }
+          [ "$got" -eq "$want" ] || { echo "gitleaks scanned $got commits, the history has $want"; exit 1; }
 
   history:
     name: history (no AI trailers, no private files)
@@ -39,6 +60,8 @@ jobs:
         run: bash scripts/check_forbidden_files.sh
       - name: The API schema matches its pinned version, and no version tag moved
         run: python3 -I scripts/check_api_version.py
+      - name: Every public claim is wired to code, and every public file claims only what is wired
+        run: python3 -I scripts/check_claims.py --all-surfaces
 
   meta:
     name: meta tests (guards prove red, then green)
@@ -132,6 +155,31 @@ jobs:
         run: cargo test --locked --all-features
       - name: Tests with production features
         run: cargo test --locked
+
+  core-gate:
+    name: core gate (no design, art, mobile or Rust port before the core scene passes)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Refuse gated paths until evidence/core-scene/GATE.json verifies
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            if [ "$BASE_REF" != "main" ]; then echo "base is $BASE_REF, not main: gate not applied"; exit 0; fi
+            base="origin/main"
+          else
+            base="HEAD^1"
+          fi
+          python3 -I scripts/check_core_gate.py --base "$base"
 
   pr-body:
     name: pr body (no "Generated with" lines)
