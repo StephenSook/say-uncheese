@@ -143,6 +143,30 @@ def kotlin(data):
         _, damping = spring(**params)
         values = f"{damping:.3f}f, {float(params['k'])}f"
         lines.append(f"        val {name} = Spring({values})")
+    return kotlin_durations(lines, data)
+
+
+def compose(data):
+    lines = [
+        f"// {HEADER}",
+        "package app.sayuncheese.android.design",
+        "",
+        "import androidx.compose.animation.core.CubicBezierEasing",
+        "import androidx.compose.ui.graphics.Color",
+        "",
+        "object Tokens {",
+        "    object Palette {",
+    ]
+    for name, color in members(data, "palette"):
+        lines.append(f"        val {name} = Color(0xFF{color['hex'][1:].upper()})")
+    lines.extend(["    }", "    object TimingCurve {"])
+    for name, points in members(data, "curves"):
+        values = ", ".join(f"{float(n)}f" for n in points)
+        lines.append(f"        val {name} = CubicBezierEasing({values})")
+    return kotlin_durations(lines, data)
+
+
+def kotlin_durations(lines, data):
     for group, field in [("Duration", "ms"), ("ReducedDuration", "reduced")]:
         lines.extend(["    }", f"    object {group} {{"])
         for name, time in members(data, "durations"):
@@ -187,12 +211,14 @@ def main():
         validate(data)
         contrast_ok = not args.check or check_contrast(data)
         generated = DESIGN / "generated"
+        android = ROOT / "android/app/src/main/java/app/sayuncheese/android/design"
         outputs = {
             generated / "tokens.css": css(data),
             generated / "Tokens.swift": swift(data),
             generated / "Tokens.kt": kotlin(data),
             ROOT / "web/src/base/tokens.gen.ts": typescript(data),
             ROOT / "ios/SayUncheese/Design/Tokens.swift": swiftui(data),
+            android / "Tokens.kt": compose(data),
         }
     except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
         print(f"design/tokens.json: {error}", file=sys.stderr)

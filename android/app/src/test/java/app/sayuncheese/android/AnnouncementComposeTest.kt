@@ -1,0 +1,62 @@
+package app.sayuncheese.android
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.sayuncheese.android.api.Entry
+import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.ui.*
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class AnnouncementComposeTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+    private val first = listOf(
+        Event.Queued("c1", "helper-1", "foil", true),
+        Event.Committed(2),
+        Event.Helper("helper-1", "download.not_cut"),
+    ).fold(WallState()) { state, event -> state.reduce(Entry(state.last + 1, "", "", event)) }
+
+    @Test fun leavingBeforePublicationKeepsTheVerdictForTheNextVisit() {
+        val reader = VerdictAnnouncements()
+        var state by mutableStateOf(first)
+        var onWall by mutableStateOf(true)
+        var leaveDuringDelivery = false
+        var deliveries = 0
+        compose.setContent {
+            if (onWall) WallScreen(state, prepareAnnouncements = { wall ->
+                val fresh = reader.prepare(wall)
+                if (leaveDuringDelivery) onWall = false
+                fresh
+            }, onPublished = { batch ->
+                reader.published(batch)
+                deliveries++
+            })
+        }
+        val initial = "c1 ${Words.stamp.not_cut}"
+        compose.onNode(polite and hasContentDescription(initial)).assertExists()
+        compose.runOnIdle { state = state.copy(last = state.last + 1) }
+        compose.onNode(polite and hasContentDescription(initial)).assertExists()
+        compose.runOnIdle {
+            assertEquals(1, deliveries)
+            leaveDuringDelivery = true
+            state = state.reduce(Entry(state.last + 1, "", "", Event.Helper("helper-1", "download.cut")))
+        }
+        compose.onNode(polite).assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, deliveries)
+            leaveDuringDelivery = false
+            onWall = true
+        }
+        compose.onNode(polite and hasContentDescription("c1 ${Words.stamp.cut}")).assertExists()
+        compose.runOnIdle { assertEquals(2, deliveries) }
+    }
+}

@@ -1,0 +1,115 @@
+package app.sayuncheese.android.ui
+
+import android.content.Intent
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.*
+import app.sayuncheese.android.api.Receipt
+import app.sayuncheese.android.design.Tokens.Duration as D
+import app.sayuncheese.android.design.Tokens.Palette as P
+
+internal fun rollingValue(value: Long, index: Int, ms: Int, still: Boolean): Long {
+    val elapsed = (ms - index * D.counterStagger).coerceAtLeast(0)
+    return if (still || elapsed >= D.counterRoll) value
+        else (value * (elapsed.toDouble() / D.counterRoll)).toLong()
+}
+
+@Composable
+private fun Counters(summary: Summary) {
+    val values = summary.visible
+    if (values == null) {
+        Box(Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) {
+            Label(Words.common.guide, P.textBerry)
+        }
+        return
+    }
+    val still = reducedMotion()
+    val time = elapsedMillis(values, D.counterRoll + (values.size - 1) * D.counterStagger, still)
+    val shape = RoundedCornerShape(6.dp, 10.dp, 5.dp, 8.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        val columns = ((maxWidth.value + 10) / 130).toInt().coerceAtLeast(1)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            values.entries.chunked(columns).forEachIndexed { row, items ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items.forEachIndexed { col, (label, value) ->
+                        val index = row * columns + col
+                        val color = when (index) {
+                            0 -> P.blueFrost
+                            1 -> P.greenPine
+                            2 -> P.goldTinsel
+                            else -> P.cardSnow
+                        }
+                        Column(Modifier.weight(1f).background(color, shape).border(3.dp, P.inkChimney, shape)
+                            .semantics(mergeDescendants = true) {}.padding(6.dp, 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(rollingValue(value, index, time.intValue, still).toString(),
+                                Modifier.clearAndSetSemantics { contentDescription = value.toString() },
+                                color = P.inkChimney, fontFamily = Fonts.display, fontSize = 48.sp)
+                            Text(label, color = P.inkChimney, fontFamily = Fonts.body,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    summary.equation?.let { Label(it) }
+}
+
+@Composable
+fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Unit, back: () -> Unit) {
+    val summary = remember(data) { Summary(data) }
+    val context = LocalContext.current
+    Page {
+        val shape = RoundedCornerShape(16.dp, 13.dp, 4.dp, 6.dp)
+        Column(Modifier.widthIn(max = 544.dp).fillMaxWidth().drawBehind {
+            drawRoundRect(P.inkChimney, Offset(5.dp.toPx(), 6.dp.toPx()), size, CornerRadius(9.dp.toPx()))
+        }.background(P.paperEggnog, shape).border(3.dp, P.inkChimney, shape).padding(3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.fillMaxWidth().background(P.nightSpruce, RoundedCornerShape(13.dp, 10.dp, 0.dp, 0.dp))
+                .padding(10.dp, 19.dp), Alignment.Center) { Heading(summary.headline, P.paperEggnog) }
+            if (!busy && summary.retry) Action(Words.common.retry, P.goldTinsel, retry)
+            if (data.takeback == "no_helpers") Label(Words.receipt.guide)
+            if (summary.headline == Words.receipt.unknown) data.takeback?.let { Label(it) }
+            if (data.takeback == null) summary.guide?.let { Label(it) } else Counters(summary)
+            for (card in data.cards) {
+                if (card.card.isBlank()) continue
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).drawBehind {
+                    val dash = 6.dp.toPx()
+                    drawLine(P.inkChimney, Offset.Zero, Offset(size.width, 0f), 2.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
+                }.padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Label(card.card)
+                    Stamp(cardVerdict(card.state))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (error != null) Label(error, P.textBerry)
+        if (busy) Label(Words.loader.loading)
+        else {
+            summary.share?.let { text ->
+                Action(Words.app.share) {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(send, Words.app.share))
+                }
+            }
+            Action(Words.wall.cards, P.blueFrost, back)
+        }
+    }
+}

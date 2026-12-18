@@ -12,6 +12,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "design/tokens.json"
+ANDROID = Path("android/app/src/main/java/app/sayuncheese/android/design/Tokens.kt")
 IOS = Path("ios/SayUncheese/Design/Tokens.swift")
 
 
@@ -103,6 +104,14 @@ def test_generate_all_platforms(tmp_path):
     assert "paperEggnog: Long = 0xFFFDF3E1L" in kotlin
     assert "easeSnap = CubicBezier(0.18f, 0.9f, 0.22f, 1.0f)" in kotlin
     assert "press: Int = 90" in kotlin
+    compose = (tmp_path / ANDROID).read_text()
+    assert compose == (ROOT / ANDROID).read_text()
+    assert "package app.sayuncheese.android.design" in compose
+    assert "paperEggnog = Color(0xFFFDF3E1)" in compose
+    assert "easeSnap = CubicBezierEasing(0.18f, 0.9f, 0.22f, 1.0f)" in compose
+    regular, reduced = compose.split("object ReducedDuration")
+    assert "press: Int = 90" in regular
+    assert "press: Int = 0" in reduced
 
 
 def test_ios_tokens(tmp_path):
@@ -191,10 +200,9 @@ def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
     generated = source.parent / "generated"
     shutil.copytree(ROOT / "design/generated", generated)
     ts = Path("web/src/base/tokens.gen.ts")
-    (tmp_path / ts).parent.mkdir(parents=True)
-    shutil.copy(ROOT / ts, tmp_path / ts)
-    (tmp_path / IOS).parent.mkdir(parents=True)
-    shutil.copy(ROOT / IOS, tmp_path / IOS)
+    for path in (ANDROID, ts, IOS):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / path, tmp_path / path)
     before = {file.name: file.read_bytes() for file in generated.iterdir() if file.is_file()}
     assert check(tmp_path).returncode == 0
     data = json.loads(source.read_text())
@@ -204,6 +212,8 @@ def test_source_edit_lists_every_stale_file_without_writing(tmp_path):
     assert str(ts) in result.stderr
     assert str(IOS) in result.stderr
     assert result.returncode == 1
+    assert f"stale: {ANDROID}" in result.stderr
+    assert (tmp_path / ANDROID).read_bytes() == (ROOT / ANDROID).read_bytes()
     for name in ("tokens.css", "Tokens.swift", "Tokens.kt"):
         assert f"design/generated/{name}" in result.stderr
         assert (generated / name).read_bytes() == before[name]
