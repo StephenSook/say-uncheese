@@ -39,7 +39,9 @@ SAY_UNCHEESE_LIVE=0
    If you omit the CLI path, the gateway uses `OPENSHELL_PREFIX` or its local default.
 3. Use separate private directories for the pictures and evidence. The API writes
    each upload into the picture server's root. Both processes need the same files.
-   An admin connection alone cannot transfer an upload.
+   An admin connection alone cannot transfer an upload. Neither directory may
+   overlap HOME or the repository in either direction. Each worker locks its own
+   evidence directory until cleanup ends. Leave `.worker.lock` in place.
 4. Route only public picture GET requests under `/p/` to the picture server over
    HTTPS on port 443. Forward the helper ID header. Keep the admin interface private.
    The background host sets the limit for the policy check. Use a separate DNS name.

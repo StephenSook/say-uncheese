@@ -1,5 +1,6 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import fcntl
 import json
 import logging
 import os
@@ -414,6 +415,26 @@ class Workshops:
         self._made = self._completed = 0
 
         self._closed = False
+        root = config.evidence_root
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Lock before recovery can remove another worker's pictures. Never unlink
+        # this file, since a new inode would let a second worker take another lock.
+        self._owner = os.open(root / ".worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("SAY_UNCHEESE_EVIDENCE_ROOT already has a worker.") from None
+            self._recover()
+            self._requested = bool(self._rooms)
+            self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
+            self._cleaner.start()
+        except BaseException:
+            os.close(self._owner)
+            raise
+
+    def _recover(self):
+        config = self.config
         # Reopen only for teardown. The record never supplies a filesystem path.
         for marker in config.evidence_root.glob("tmp*/teardown.json"):
             if marker.parent.is_symlink() or marker.is_symlink():
@@ -438,9 +459,6 @@ class Workshops:
             room.expired = room.retired = True
             room.keep_ledger = saved["keep_ledger"]
             self._rooms[wid] = room
-        self._requested = bool(self._rooms)
-        self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
-        self._cleaner.start()
 
     def _wake(self):
         self._requested = True
@@ -521,6 +539,8 @@ class Workshops:
         while True:
             with self._lock:
                 if self._closed and not self._creating and not self._rooms:
+                    # close() can return before a slow teardown finishes.
+                    os.close(self._owner)
                     return
                 retry = any(room.expired for room in self._rooms.values())
                 self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
@@ -569,7 +589,6 @@ class Workshops:
         path = None
         try:
             root = self.config.evidence_root
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
             path = Path(mkdtemp(dir=root)) / "ledger.db"
             Ledger(path).close()
             if remaining is None:

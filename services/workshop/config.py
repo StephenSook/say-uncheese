@@ -28,6 +28,15 @@ class Config:
     approval_timeout: float = 120.0
 
     def __post_init__(self):
+        protected = (Path(__file__).resolve().parents[2], Path.home().resolve())
+        for field in ("origin_root", "evidence_root"):
+            root = getattr(self, field).resolve()
+            if any(root.is_relative_to(p) or p.is_relative_to(root) for p in protected):
+                raise ValueError(
+                    f"Set SAY_UNCHEESE_{field.upper()} to a tree separate from HOME and the repo."
+                )
+            object.__setattr__(self, field, root)
+
         # Match the public DNS names accepted by the broker's Approver.
         host = self.picture_host
         label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"

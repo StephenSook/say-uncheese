@@ -522,7 +522,7 @@ def test_factory_failure_releases_directory_and_reservation(service, env):
     service.factory = fail
     with pytest.raises(OSError, match="factory failed"):
         service.create("one", None)
-    assert not list(service.config.evidence_root.iterdir())
+    assert [p.name for p in service.config.evidence_root.iterdir()] == [".worker.lock"]
     service.factory = env.factory
     service.create("one", None)
     assert service.status()["workshops_open"] == 1
@@ -1509,3 +1509,30 @@ def test_origin_retirement_failure_still_stops_environment(service, env, monkeyp
     wait_for_eviction(service, "one")
     assert not service.origin._path(asset).exists()
     assert env.calls.count(("teardown",)) == 1
+
+
+def test_evidence_root_is_exclusive_until_cleanup_ends(service, env, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(service.config.evidence_root, target_is_directory=True)
+    config = replace(service.config, evidence_root=alias)
+
+    def check_busy():
+        with (
+            pytest.raises(ValueError, match="EVIDENCE_ROOT"),
+            closing(Workshops(config, env.factory)),
+        ):
+            pytest.fail("Second worker claimed the evidence root")
+
+    check_busy()
+    finish = Event()
+    env.teardown = lambda: finish.wait(5)
+    service.create("one", None)
+    try:
+        service.close()
+        check_busy()
+    finally:
+        finish.set()
+    service._cleaner.join(3)
+    assert not service._cleaner.is_alive()
+    with closing(Workshops(config, env.factory)) as owner:
+        assert owner.status()["workshops_open"] == 0

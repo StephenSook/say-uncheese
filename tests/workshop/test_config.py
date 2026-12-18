@@ -58,3 +58,21 @@ def test_file_is_not_a_root(settings, monkeypatch):
     monkeypatch.setenv("SAY_UNCHEESE_EVIDENCE_ROOT", str(file))
     with pytest.raises(ValueError, match="Set SAY_UNCHEESE_EVIDENCE_ROOT to .*directory"):
         Config.from_env()
+
+
+@pytest.mark.parametrize("field", ["ORIGIN_ROOT", "EVIDENCE_ROOT"])
+@pytest.mark.parametrize("protected", ["home", "repo"])
+@pytest.mark.parametrize("layout", ["same", "above", "inside", "alias"])
+def test_protected_trees_are_off_limits(settings, monkeypatch, field, protected, layout):
+    from pathlib import Path
+
+    home = settings / "private" / "home"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    root = home if protected == "home" else Path(__file__).resolve().parents[2]
+    alias = settings / "link"
+    alias.symlink_to(root, target_is_directory=True)
+    value = {"same": root, "above": root.parent, "inside": root / "files", "alias": alias / "files"}
+    monkeypatch.setenv("SAY_UNCHEESE_" + field, str(value[layout]))
+    with pytest.raises(ValueError, match=field):
+        Config.from_env()
