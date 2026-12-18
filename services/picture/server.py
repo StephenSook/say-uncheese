@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import socket
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -170,14 +171,15 @@ class Origin:
         match = re.fullmatch(rf"{self.prefix}({_ASSET})", path)
         if not match:
             return _response(start_response, "404 Not Found")
-        if method != "GET":
+        if method not in {"GET", "HEAD"}:
             return _response(start_response, "405 Method Not Allowed")
         helper = environ.get("HTTP_X_HELPER_ID", "")
         token = os.environ.get(self.token_env, "")
         if not re.fullmatch(_HELPER, helper) or hmac.compare_digest(
             helper.encode(), token.encode()
         ):
-            return _response(start_response, "400 Bad Request", _HELP)
+            start_response("400 Bad Request", _headers(len(_HELP), "text/plain"))
+            return [] if method == "HEAD" else [_HELP]
 
         asset_id = match[1]
         source = self._path(asset_id)
@@ -185,6 +187,10 @@ class Origin:
             if source.with_suffix(".gone").exists():
                 return _response(start_response, "410 Gone")
             try:
+                if method == "HEAD":
+                    size = source.stat().st_size
+                    start_response("200 OK", _headers(size, "application/octet-stream"))
+                    return []
                 data = source.read_bytes()
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
@@ -195,12 +201,18 @@ class Origin:
         return []
 
     def serve(self, host, port):
-        with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:
+        cls = _IPv6Server if ":" in host else _ThreadedServer
+        with make_server(host, port, self, cls, _QuietHandler) as server:
+            print(f"listening on {host}:{server.server_port}", flush=True)
             server.serve_forever()
 
 
 class _ThreadedServer(ThreadingMixIn, WSGIServer):
     pass
+
+
+class _IPv6Server(_ThreadedServer):
+    address_family = socket.AF_INET6
 
 
 class _QuietHandler(WSGIRequestHandler):
