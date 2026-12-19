@@ -812,3 +812,11 @@ def test_real_gateway_keeps_the_lock(tmp_path):
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with lock.open("rb") as probe:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_create_sandbox_refuses_a_name_openshell_would_reject(gateway):
+    # openshell 0.1.12 on su-worker: "name exceeds maximum length (21 > 19)".
+    with pytest.raises(GatewayError, match="19"):
+        gateway.create_sandbox("su-infra-978ff5e0cde7", "image", Path("policy.yaml"))
+    assert not subprocess.run.called
+    assert gateway.sandboxes == []
