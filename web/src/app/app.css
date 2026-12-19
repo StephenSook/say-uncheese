@@ -234,10 +234,10 @@ button.skip-dive { position: fixed; bottom: 5%; right: 5%; z-index: 6; }
   }
   .workshop[data-screen="draw"] header { margin-bottom: 0; }
   .workshop[data-screen="draw"] h1 { font-size: clamp(2rem, 8.5vw, 3rem); align-self: center; rotate: -2deg; }
-  .studio { align-self: center; }
+  [data-screen="draw"] .studio { align-self: center; }
   .studio > svg { visibility: hidden; }
-  .studio [data-art="helper"] { width: 100%; left: 0; height: 130%; }
-  .studio [data-art="table"] { width: 100%; left: 0; }
+  [data-screen="draw"] .studio [data-art="helper"] { width: 100%; left: 0; height: 130%; }
+  [data-screen="draw"] .studio [data-art="table"] { width: 100%; left: 0; }
   .pad { padding: 1rem; }
   .workshop :is(button, a) { padding-inline: .85rem; }
   .workshop button:is(.snow-button, .hold-button):enabled { font-size: 1.35rem; }

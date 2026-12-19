@@ -95,6 +95,9 @@ export function mount(root: HTMLElement) {
   const loading = document.createElement("p");
   loading.role = "status";
   const estimate = document.createElement("p");
+  const waiting = document.createElement("div");
+  waiting.className = "studio";
+  waiting.append(art("helper"), art("table"));
   const api = new WorkshopApi(saved?.workshop, signal, {
     busy(fix, first) {
       // The estimate can change on each check. Only the notice is live.
@@ -294,7 +297,7 @@ export function mount(root: HTMLElement) {
     main.dataset.screen = "upload";
     alert.textContent = "";
     loading.textContent = words.draw.making;
-    panel.replaceChildren(loading);
+    panel.replaceChildren(loading, waiting);
   }
 
   function retryGrant() {

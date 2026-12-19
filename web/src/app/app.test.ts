@@ -541,6 +541,7 @@ test("busy workshop stops checking on pagehide", async () => {
   button("Make cards").click();
   await tick();
   expect(root.textContent).toContain("Wait here.");
+  expect(root.querySelector('.panel [data-art="helper"]')).not.toBeNull();
   window.dispatchEvent(new Event("pagehide"));
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(30_000);
