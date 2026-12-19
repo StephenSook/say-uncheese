@@ -373,3 +373,141 @@ def test_idle_wait(monkeypatch):
     monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
     runner.wait_idle()
     assert not states
+
+
+@pytest.mark.parametrize("fault", ["resume", "copy", "credit", "masked", "stale", "busy", "gap"])
+def test_wrapper(tmp_path, fault):
+    """Run both sides of the shell wrapper with local stand-ins for IAP and systemd."""
+    import os
+
+    paths = [
+        "deploy/run_takeback.sh",
+        "deploy/systemd/say-uncheese-worker.service",
+        "eval/PREREG.md",
+        "eval/PREREG.sha256",
+        "eval/takeback_cases.json",
+        "eval/run_takeback.py",
+        "verify_evidence.py",
+    ]
+    for name in paths:
+        target = tmp_path / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(base.ROOT / name, target)
+    git = tmp_path / "git"
+    git.write_text("""#!/usr/bin/env bash
+case "$1" in
+ status) exit 0 ;;
+ rev-parse) printf '%040d\\n' 0 ;;
+ ls-files) printf 'eval/PREREG.md\\0' ;;
+ *) exit 31 ;;
+esac
+""")
+    git.chmod(0o700)
+    gcloud = tmp_path / "gcloud"
+    gcloud.write_text(r"""#!/usr/bin/env bash
+set -eu
+[[ $* == *--tunnel-through-iap* ]] || exit 77
+if [[ $2 == scp ]]; then
+  echo copy >> calls
+  [[ $fault != copy ]] || exit 42
+  stage=${@: -2:1}
+  cp -R "$PWD/${stage##*/}" "${@: -1}"
+elif [[ $* == *flock* ]]; then
+  command=${!#}
+  read -r stage stamp expected number <<<"${command##*-- }"
+  # Pass the shell program through a fresh bash, like the remote login.
+  stage=$PWD/${stage##*/}
+  export scratch=$PWD SUDO_USER=caller
+  cat > remote
+  sed -e "s|/opt/say-uncheese/app|$PWD|g" \
+      -e 's/fingerprint remote/cd "$scratch\/app" \&\& fingerprint remote/g' remote > job
+  bash -s -- "$stage" "$stamp" "$expected" "$number" <<BODY
+$(cat stubs)
+$(cat job)
+BODY
+fi
+""")
+    gcloud.chmod(0o700)
+    (tmp_path / "stubs").write_text(r"""
+readlink() { pwd -P; }
+systemctl() {
+  case "$1" in
+    show) echo 42 ;;
+    is-active) return 0 ;;
+    *) exit 71 ;;
+  esac
+}
+sudo() {
+  [[ $1 == -u ]] || exit 72
+  shift 2
+  case "$1" in
+    mktemp) mktemp -d "$scratch/work.XXXXXX" ;;
+    rm) return 0 ;;
+    *) "$@" ;;
+  esac
+}
+systemd-run() {
+  [[ $* == *--property=User=uncheese-gw* && $* != *requesty-api-key* ]] || exit 73
+  if [[ $* == *wait_idle* ]]; then
+    echo idle >> calls
+    [[ $fault != busy ]]
+    return
+  fi
+  while [[ $1 != -- ]]; do shift; done
+  shift
+  [[ $4 == eval.run_takeback && $5 == run && -f $6/background ]] || exit 74
+  echo "run $8" >> calls
+  mkdir -p "$6/public/$7"
+  python3 -I -B - "$6/public/$7/attempts.jsonl" "$7" "$8" "$fault" <<'VISIT'
+import json,sys
+from datetime import datetime,timezone
+path,stamp,num,fault=sys.argv[1:]
+case=json.load(open('eval/takeback_cases.json'))[int(num)-1]
+row=dict(number=int(num),run_id=stamp,case=case,build="0"*40,scenario="takeback-"+case,
+         started_at=datetime.now(timezone.utc).isoformat(),outcome="fail",
+         reason="model-credit" if fault in ("credit","masked") else "case-not-reached")
+with open(path,"x") as f: print(json.dumps(row),file=f)
+VISIT
+  if [[ $fault == credit ]]; then return 2; fi
+  return 1
+}
+""")
+    (tmp_path / "RELEASE").write_text("0" * 40)
+    # The remote release has just the single file listed by the fake git.
+    app = tmp_path / "app"
+    (app / "eval").mkdir(parents=True)
+    shutil.copyfile(tmp_path / "RELEASE", app / "RELEASE")
+    shutil.copyfile(base.ROOT / "eval/PREREG.md", app / "eval/PREREG.md")
+    if fault == "stale":
+        (app / "eval/PREREG.md").write_text("other release")
+    (tmp_path / "calls").touch()
+
+    def launch(first, last):
+        return subprocess.run(
+            ["bash", "deploy/run_takeback.sh", "fixture", str(first), str(last)],
+            cwd=tmp_path,
+            env=dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], fault=fault),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    first = launch(2 if fault == "gap" else 1, 1 if fault == "resume" else 3)
+    calls = tmp_path / "calls"
+    if fault == "resume":
+        assert first.returncode == 0, first.stderr
+        again = launch(1, 3)
+        assert again.returncode == 0, again.stderr
+        assert calls.read_text().splitlines() == [
+            s for n in (1, 2, 3) for s in ("idle", f"run {n}", "copy")
+        ]
+        assert check(tmp_path / "evidence/takeback").returncode == 0
+    else:
+        assert first.returncode != 0
+        if fault in ("credit", "copy", "masked"):
+            assert launch(1, 3).returncode != 0
+            assert calls.read_text().splitlines() == ["idle", "run 1", "copy"]
+        elif fault == "busy":
+            assert calls.read_text().splitlines() == ["idle", "copy"]
+        else:
+            assert "run" not in calls.read_text()

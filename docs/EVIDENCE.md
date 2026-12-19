@@ -184,3 +184,21 @@ and record the policy load while the picture job is still open. A missing
 observation fails the run. The scripted helper runs the withheld control
 on the same release. Check the copied folder with
 `python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
+
+## Take-back experiment
+
+Reserve the site and use a clean checkout of the installed release. Run
+`bash deploy/run_takeback.sh VM [first] [last]` from the repo root. The wrapper
+waits for zero open workshops and copies each visit before starting the next.
+It resumes at the next number in `eval/takeback_cases.json`. If a copy fails,
+recover the visit named in `.run/takeback-pending/visit` before resuming.
+
+Each folder under `evidence/takeback/` records one attempt. A failed visit
+may have only `attempts.jsonl`. It still counts as an attempt. The file totals
+use hashes from the public card route before and after take-back. A null
+entry after take-back means the route returned 404.
+
+Run `python3 -I -B eval/run_takeback.py --check [folder]` on the parent folder
+to verify the case order and compare the ledger, receipt and file counts.
+Use `python3 -I -B eval/run_takeback.py --summary` to rebuild
+`evidence/takeback/summary.json`. The checker compares it when present.
