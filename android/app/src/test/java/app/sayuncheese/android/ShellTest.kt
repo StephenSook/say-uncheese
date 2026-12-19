@@ -4,14 +4,15 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import app.sayuncheese.android.design.Tokens.Duration
 import app.sayuncheese.android.ui.LocalReducedMotion
+import app.sayuncheese.android.ui.Words
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
@@ -25,6 +26,40 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class ShellTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun holdPostsTakebackWhileTheFirstCardIsStillQueued() {
+        var posts = 0
+        val queued = fixture("events.ndjson").lines().take(2).joinToString("\n")
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant", "receipt" -> 200 to """{"state":"granting"}"""
+                "events" -> 200 to if (request.url.queryParameter("after") == "0") queued else ""
+                "takeback" -> {
+                    assertEquals("POST", request.method)
+                    posts++
+                    200 to fixture("takeback.json")
+                }
+                else -> error("Unexpected route")
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            compose.onNodeWithText(Words.wall.queued).assertExists()
+            assertFalse(model.canReadReceipt)
+            compose.onNodeWithContentDescription(Words.hold.label).performScrollTo().performTouchInput {
+                down(center)
+                advanceEventTime(Duration.holdConfirm.toLong())
+                up()
+            }
+            compose.onNodeWithText(Words.app.receipt).assertExists()
+            assertEquals(1, posts)
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
 
     @Test fun checkInOnlyWhileTheWorkshopIsVisible() {
         val owner = object : LifecycleOwner {
