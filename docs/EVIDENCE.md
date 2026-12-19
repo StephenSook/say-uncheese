@@ -190,13 +190,29 @@ on the same release. Check the copied folder with
 Reserve the site and use a clean checkout of the installed release. Run
 `bash deploy/run_takeback.sh VM [first] [last]` from the repo root. The wrapper
 waits for zero open workshops and copies each visit before starting the next.
-It resumes at the next number in `eval/takeback_cases.json`. If a copy fails,
-recover the visit named in `.run/takeback-pending/visit` before resuming.
+If a room is still closing, the recorder retries creation for up to ten minutes.
+An attempt starts when the site returns a workshop.
 
-Each folder under `evidence/takeback/` records one attempt. A failed visit
-may have only `attempts.jsonl`. It still counts as an attempt. The file totals
-use hashes from the public card route before and after take-back. A null
-entry after take-back means the route returned 404.
+The VM keeps the last attempt number and a work path for each visit under
+`/var/lib/say-uncheese-takeback/<plan hash>/`. Only root writes this index.
+Keep the worker folders under `/opt/say-uncheese/state/gw/su-takeback.*`
+for recovery. After a lost connection or copy, run
+`bash deploy/run_takeback.sh VM recover` from the same release. This copies
+the next missing visit, even into an empty checkout. Repeat for each missing
+visit. If the recorder stopped after saving its start but before publishing,
+recovery writes a failed attempt with reason `interrupted`. It never starts
+a workshop. Resume the batch with the original command.
+
+Each folder under `evidence/takeback/` records one attempt. A null file hash
+means the card route returned 404. The poll establishes the case. The event
+stream through withdrawal establishes which cards went out. A release after
+the poll appears in `missing_before`. Its later file must match the ledger.
+
+Incomplete and superseded visits fail with reason `not-complete` and keep
+their counts. The experiment adds pending and unverified replacements to
+the receipt's F. A log alone adds one to `uncounted`. The six totals are
+null if no visit has counts. Both commands show attempts, passes, uncounted
+visits, totals, build and the stop reason, which is null without a stop.
 
 Run `python3 -I -B eval/run_takeback.py --check [folder]` on the parent folder
 to verify the case order and compare the ledger, receipt and file counts.

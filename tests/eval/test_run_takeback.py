@@ -547,7 +547,22 @@ def test_idle_wait(monkeypatch):
     assert not states
 
 
-@pytest.mark.parametrize("fault", ["resume", "copy", "credit", "masked", "stale", "busy", "gap"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "resume",
+        "copy",
+        "credit",
+        "masked",
+        "stale",
+        "busy",
+        "gap",
+        "empty",
+        "killed",
+        "drop",
+        "limit",
+    ],
+)
 def test_wrapper(tmp_path, fault):
     """Run both sides of the shell wrapper with local stand-ins for IAP and systemd."""
     import os
@@ -560,6 +575,8 @@ def test_wrapper(tmp_path, fault):
         "eval/takeback_cases.json",
         "eval/run_takeback.py",
         "verify_evidence.py",
+        "services/evidence/run_folder.py",
+        "services/evidence/receipts.py",
     ]
     for name in paths:
         target = tmp_path / name
@@ -581,7 +598,7 @@ set -eu
 [[ $* == *--tunnel-through-iap* ]] || exit 77
 if [[ $2 == scp ]]; then
   echo copy >> calls
-  [[ $fault != copy ]] || exit 42
+  [[ $fault != copy || -e retry ]] || exit 42
   stage=${@: -2:1}
   cp -R "$PWD/${stage##*/}" "${@: -1}"
 elif [[ $* == *flock* ]]; then
@@ -592,6 +609,7 @@ elif [[ $* == *flock* ]]; then
   export scratch=$PWD SUDO_USER=caller
   cat > remote
   sed -e "s|/opt/say-uncheese/app|$PWD|g" \
+      -e "s|/var/lib/say-uncheese-takeback|$PWD/state|g" \
       -e 's/fingerprint remote/cd "$scratch\/app" \&\& fingerprint remote/g' remote > job
   bash -s -- "$stage" "$stamp" "$expected" "$number" <<BODY
 $(cat stubs)
@@ -606,6 +624,7 @@ systemctl() {
   case "$1" in
     show) echo 42 ;;
     is-active) return 0 ;;
+    list-units) return 0 ;;
     *) exit 71 ;;
   esac
 }
@@ -627,19 +646,31 @@ systemd-run() {
   fi
   while [[ $1 != -- ]]; do shift; done
   shift
+  if [[ $5 == recover ]]; then
+    python3 -B -m eval.run_takeback recover "$6" "$7" "$8"
+    return
+  fi
   [[ $4 == eval.run_takeback && $5 == run && -f $6/background ]] || exit 74
+  if [[ $fault == limit && ! -e retry ]]; then return 3; fi
   echo "run $8" >> calls
-  mkdir -p "$6/public/$7"
+  mkdir -p "$6/public"
+  if [[ $fault != killed ]]; then mkdir "$6/public/$7"; fi
   python3 -I -B - "$6/public/$7/attempts.jsonl" "$7" "$8" "$fault" <<'VISIT'
 import json,sys
+from pathlib import Path
 from datetime import datetime,timezone
 path,stamp,num,fault=sys.argv[1:]
 case=json.load(open('eval/takeback_cases.json'))[int(num)-1]
 row=dict(number=int(num),run_id=stamp,case=case,build="0"*40,scenario="takeback-"+case,
          started_at=datetime.now(timezone.utc).isoformat(),outcome="fail",
          reason="model-credit" if fault in ("credit","masked") else "case-not-reached")
-with open(path,"x") as f: print(json.dumps(row),file=f)
+marker = Path(path).parents[2] / "attempt.json"
+marker.write_text(json.dumps({k:v for k,v in row.items() if k not in ("outcome","reason")}))
+if fault != "killed":
+    with open(path,"x") as f: print(json.dumps(row),file=f)
 VISIT
+  if [[ $fault == drop ]]; then exit 255; fi
+  if [[ $fault == killed ]]; then return 137; fi
   if [[ $fault == credit ]]; then return 2; fi
   return 1
 }
@@ -654,9 +685,9 @@ VISIT
         (app / "eval/PREREG.md").write_text("other release")
     (tmp_path / "calls").touch()
 
-    def launch(first, last):
+    def launch(*args):
         return subprocess.run(
-            ["bash", "deploy/run_takeback.sh", "fixture", str(first), str(last)],
+            ["bash", "deploy/run_takeback.sh", "fixture", *map(str, args)],
             cwd=tmp_path,
             env=dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], fault=fault),
             capture_output=True,
@@ -664,9 +695,36 @@ VISIT
             timeout=15,
         )
 
-    first = launch(2 if fault == "gap" else 1, 1 if fault == "resume" else 3)
+    first = launch(
+        2 if fault == "gap" else 1,
+        1 if fault in ("resume", "empty", "killed", "drop", "limit") else 3,
+    )
     calls = tmp_path / "calls"
-    if fault == "resume":
+    root = tmp_path / "evidence/takeback"
+    if fault == "limit":
+        assert first.returncode != 0 and not list(root.iterdir())
+        (tmp_path / "retry").touch()
+        assert launch(1, 1).returncode == 0
+    elif fault in ("empty", "drop", "killed", "copy"):
+        if fault == "empty":
+            assert first.returncode == 0
+            root.rename(tmp_path / "other-checkout")
+        else:
+            assert first.returncode != 0
+        again = launch(1, 1)
+        assert again.returncode != 0 and "recover" in again.stderr
+        (tmp_path / "retry").touch()
+        recovered = launch("recover")
+        assert recovered.returncode == 0, recovered.stderr
+        assert calls.read_text().splitlines().count("run 1") == 1
+        assert check(root).returncode == 0
+        (log,) = root.glob("*/attempts.jsonl")
+        expected = "interrupted" if fault == "killed" else "case-not-reached"
+        assert base.loads(log.read_bytes())["reason"] == expected
+        (last,) = (tmp_path / "state").glob("*/last")
+        assert last.read_text().strip() == "1"
+        assert last.parent.name == (tmp_path / "eval/PREREG.sha256").read_text().split()[0]
+    elif fault == "resume":
         assert first.returncode == 0, first.stderr
         again = launch(1, 3)
         assert again.returncode == 0, again.stderr
@@ -676,7 +734,7 @@ VISIT
         assert check(tmp_path / "evidence/takeback").returncode == 0
     else:
         assert first.returncode != 0
-        if fault in ("credit", "copy", "masked"):
+        if fault in ("credit", "masked"):
             assert launch(1, 3).returncode != 0
             assert calls.read_text().splitlines() == ["idle", "run 1", "copy"]
         elif fault == "busy":

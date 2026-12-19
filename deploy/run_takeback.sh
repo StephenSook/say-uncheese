@@ -3,12 +3,17 @@
 set -euo pipefail
 umask 077
 if [[ $# -lt 1 || $# -gt 3 || ! ${1:-} =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]]; then
-  echo "Usage: bash deploy/run_takeback.sh VM [first] [last]" >&2
+  echo "Usage: bash deploy/run_takeback.sh VM [first [last] | recover]" >&2
   exit 2
 fi
 vm=$1
 first=${2:-1}
 last=${3:-12}
+recover=false
+if [[ $first == recover && $# == 2 ]]; then
+  recover=true
+  first=1
+fi
 [[ $first =~ ^([1-9]|1[0-2])$ && $last =~ ^([1-9]|1[0-2])$ ]] || exit 2
 (( first <= last )) || exit 2
 iap=(--project "${PROJECT:-say-uncheese-2026}" --zone "${ZONE:-us-east1-b}" --tunnel-through-iap)
@@ -80,42 +85,74 @@ properties+=(--property=EnvironmentFile=/etc/say-uncheese/worker.env
   --property=LoadCredential=picture.env:/etc/say-uncheese/picture.env
   --property=LoadCredential=background.env:/etc/say-uncheese/background.env)
 
-worker=say-uncheese-worker.service
-api=say-uncheese-api.service
-for unit in "$worker" "$api" say-uncheese-picture.service say-uncheese-background.service; do
-  systemctl is-active --quiet "$unit"
-  pid=$(systemctl show -p MainPID --value "$unit")
-  [[ "$pid" =~ ^[1-9][0-9]*$ && $(readlink -f "/proc/$pid/cwd") == "$(pwd -P)" ]] || exit 1
-done
-sudo -u "$SUDO_USER" mkdir -m 700 "$stage"
 as_worker() {
   systemd-run --quiet --wait --pipe --collect "${properties[@]}" -- \
     "$python" -B "$@" </dev/null >/dev/null
 }
-as_worker -c 'from eval.run_takeback import wait_idle; wait_idle()'
-work=$(sudo -u "$user" mktemp -d /tmp/su-takeback.XXXXXXXXXX)
-# The shared asset reader expects this file. This visit uses only the picture.
-sudo -u "$user" touch "$work/background"
+
+# Only the root shell under flock writes these files. Keep the work path
+# before launch so losing SSH cannot make the number available again.
+read -r plan _ < eval/PREREG.sha256
+[[ $plan =~ ^[0-9a-f]{64}$ ]] || exit 4
+state=/var/lib/say-uncheese-takeback/$plan
+mkdir -p "$state"
+previous=0
+if [[ -f $state/last ]]; then read -r previous < "$state/last"; fi
+[[ $previous =~ ^([0-9]|1[0-2])$ ]] || exit 4
+entry=$state/$number
 status=0
-as_worker -m eval.run_takeback run "$work" "$stamp" "$number" || status=$?
-sudo -u "$user" tar -C "$work/public/$stamp" -cf - . |
+if [[ $stamp == recover ]]; then
+  read -r stamp work < "$entry"
+  active=$(systemctl list-units --no-legend --plain "su-takeback-$stamp.service")
+  [[ -z $active ]] || { echo "Visit is still running" >&2; exit 4; }
+  [[ -f $work/attempt.json ]] || { echo "No confirmed start for this visit" >&2; exit 4; }
+  if [[ ! -f $work/public/$stamp/attempts.jsonl ]]; then
+    as_worker -m eval.run_takeback recover "$work" "$stamp" "$number"
+  fi
+else
+  if (( number != previous + 1 )) || [[ -e $entry ]]; then
+    echo "VM refuses attempt $number. Use recover to copy the missing visit first." >&2
+    exit 4
+  fi
+  worker=say-uncheese-worker.service
+  api=say-uncheese-api.service
+  for unit in "$worker" "$api" say-uncheese-picture.service say-uncheese-background.service; do
+    systemctl is-active --quiet "$unit"
+    pid=$(systemctl show -p MainPID --value "$unit")
+    [[ "$pid" =~ ^[1-9][0-9]*$ && $(readlink -f "/proc/$pid/cwd") == "$(pwd -P)" ]] || exit 1
+  done
+  as_worker -c 'from eval.run_takeback import wait_idle; wait_idle()'
+  work=$(sudo -u "$user" mktemp -d /opt/say-uncheese/state/gw/su-takeback.XXXXXXXXXX)
+  sudo -u "$user" touch "$work/background"
+  printf '%s %s\n' "$stamp" "$work" > "$entry"
+  properties+=("--unit=su-takeback-$stamp.service")
+  as_worker -m eval.run_takeback run "$work" "$stamp" "$number" || status=$?
+  if (( status == 3 )) && [[ ! -e $work/attempt.json ]]; then
+    rm "$entry"
+    sudo -u "$user" rm -rf -- "${work:?}"
+    exit 3
+  fi
+  [[ -f $work/attempt.json ]] || exit 4
+fi
+if (( number == previous + 1 )); then
+  echo "$number" > "$state/last.new"
+  mv "$state/last.new" "$state/last"
+fi
+[[ -f $work/public/$stamp/attempts.jsonl ]] || exit 4
+sudo -u "$SUDO_USER" mkdir -m 700 "$stage"
+sudo -u "$user" tar -C "$work/public" -cf - "$stamp" |
   { sudo -u "$SUDO_USER" tar -C "$stage" -xf - && cat >/dev/null; }
-sudo -u "$user" rm -rf -- "${work:?}"
 exit "$status"
 JOB
 }
 
 root=evidence/takeback
 mkdir -p "$root" .run
-# Reserve before SSH. A lost connection must never repeat an uncertain visit.
-pending=.run/takeback-pending
-mkdir "$pending" || { echo "Recover the pending take-back copy first." >&2; exit 1; }
-trap 'rmdir "$pending" 2>/dev/null || true' EXIT
 next_attempt() {
   python3 -I -B - "$(git rev-parse HEAD)" <<'PY'
 import sys
 sys.path.insert(0, ".")
-from eval.run_takeback import DEFAULT, STOP, base, cases, totals
+from eval.run_takeback import DEFAULT, cases, totals
 cases()
 if not any(DEFAULT.iterdir()):
     print(1)
@@ -123,13 +160,16 @@ else:
     result = totals(DEFAULT)
     if result["build"] != sys.argv[1]:
         raise SystemExit("Release changed")
-    last = max(DEFAULT.glob("*/attempts.jsonl"))
-    if base.loads(last.read_bytes()).get("reason") in STOP:
+    if result["stopped"]:
         raise SystemExit("The experiment stopped")
     print(result["attempts"]+1)
 PY
 }
 next=$(next_attempt)
+if $recover; then
+  (( next <= last )) || exit 2
+  last=$next
+fi
 if (( next > 1 )); then python3 -I -B eval/run_takeback.py --check; fi
 (( first <= next )) || { echo "Cannot skip an attempt" >&2; exit 2; }
 for (( number=next; number<=last; number++ )); do
@@ -137,7 +177,7 @@ for (( number=next; number<=last; number++ )); do
   suffix=$(openssl rand -hex 16)
   [[ "$suffix" =~ ^[0-9a-f]{32}$ && "$expected" =~ ^[0-9a-f]{64}$ ]] || exit 1
   stage=/tmp/su-takeback-$suffix
-  printf '%s %s %s\n' "$number" "$stamp" "$stage" > "$pending/visit"
+  if $recover; then stamp=recover; fi
   status=0
   gcloud compute ssh "${iap[@]}" "$vm" \
     --command "sudo flock -n /run/say-uncheese.lock bash -s -- $stage $stamp $expected $number" \
@@ -145,20 +185,24 @@ for (( number=next; number<=last; number++ )); do
 {
 $(takeback_job)
 } </dev/null" || status=$?
-  copy="$pending/${stage##*/}"
-  if ! gcloud compute scp "${iap[@]}" --recurse "$vm:$stage" "$pending" ||
-      [[ ! -s "$copy/attempts.jsonl" ]]; then
-    echo "Attempt $number not copied. Check $pending/visit and the VM before resuming." >&2
+  if (( status == 3 )); then exit 3; fi
+  copy=".run/${stage##*/}"
+  if (( status > 2 )) || ! gcloud compute scp "${iap[@]}" --recurse "$vm:$stage" .run; then
+    echo "For a lost visit run bash deploy/run_takeback.sh $vm recover" >&2
     exit 1
   fi
-  mkdir "$root/$stamp"
-  mv "$copy/"* "$root/$stamp/"
+  folders=("$copy"/*)
+  stamp=${folders[0]##*/}
+  [[ ${#folders[@]} == 1 && $stamp =~ ^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z$ &&
+     -s $copy/$stamp/attempts.jsonl && ! -e $root/$stamp ]] ||
+    { echo "No copy. For a lost visit run bash deploy/run_takeback.sh $vm recover" >&2; exit 1; }
+  mv "$copy/$stamp" "$root/"
   rmdir "$copy"
   python3 -I -B eval/run_takeback.py --summary
   python3 -I -B eval/run_takeback.py --check
-  rm "$pending/visit"
   gcloud compute ssh "${iap[@]}" "$vm" --command "rm -rf -- $stage" </dev/null ||
     echo "Remote copy remains in $stage" >&2
+  if $recover; then exit 0; fi
   # An ordinary failed visit consumes its number. Fatal stops also have a log.
   if (( status > 1 )); then exit "$status"; fi
   next=$(next_attempt)
