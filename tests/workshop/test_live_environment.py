@@ -1134,12 +1134,15 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         assert upstream.call_args.args == expected
         (attempt,) = (worker.root / "attempts").glob("*-helper-1")
         data = (attempt / "model-requests.jsonl").read_text()
-        if marker in data or "fixture text" in data or "host-model-proxy" in data:
-            pytest.fail("Request content in verdict log")
-        rows = list(map(json.loads, data.splitlines()))
+        workshop = worker.proxy.record.read_text()
+        for log in (workshop, data):
+            if marker in log or "fixture text" in log or "host-model-proxy" in log:
+                pytest.fail("Request content in verdict log")
+        rows = list(map(json.loads, workshop.splitlines()))
         assert [(r["method"], r["path"]) for r in rows] == paths
         assert all(r["verdict"] == "pass" for r in rows)
-        assert data == worker.proxy.record.read_text()
+        tagged = [r for r in rows if r["method"] == "POST"]
+        assert list(map(json.loads, data.splitlines())) == tagged
         path = paths[-1][1]
         body = json.dumps({"content": DIGEST}).encode()
         status, _, reply = send(worker.proxy, body, PATH_INFO=path)

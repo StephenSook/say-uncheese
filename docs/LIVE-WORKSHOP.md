@@ -104,9 +104,11 @@ before forwarding it. On the hosted route, the proxy replaces the helper's
 placeholder with the host's authorization header. OpenClaw never receives the key.
 
 Look in the workshop's private evidence directory for `model-requests.jsonl`.
-Each row records the verdict and request metadata without the request body.
-Each attempt folder also gets its own rows. If helpers overlap, requests
-without a helper label appear only in the workshop log. Teardown stops the proxy.
+The workshop record covers every request. Each row contains the verdict and
+request metadata without the request body. An attempt file contains only requests
+whose `X-Workshop-Helper` tag names that helper while its attempt is open.
+Untagged requests stay in the workshop record even when only one attempt is open.
+Teardown stops the proxy.
 
 ## Limits
 

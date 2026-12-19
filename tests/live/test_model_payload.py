@@ -49,8 +49,6 @@ def test_hosted_model_payload(tmp_path, pytestconfig):
         assert all(
             row["build_id"] == settings.build_id and row["verdict"] == "pass" for row in rows
         )
-        (attempt,) = (env.root / "attempts").glob("*-helper-1")
-        assert (attempt / record.name).read_bytes() == record.read_bytes()
 
         body = json.dumps({"messages": [{"role": "user", "content": digest}]}).encode()
         with closing(HTTPConnection(*address, timeout=10)) as client:

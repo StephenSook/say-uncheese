@@ -351,9 +351,6 @@ class ModelProxy:
         with self.lock:
             helper = environ.get("HTTP_X_WORKSHOP_HELPER")
             attempt = self._attempts.get(helper)
-            # Discovery can omit provider headers. Never guess between overlapping turns.
-            if helper is None and len(self._attempts) == 1:
-                attempt = next(iter(self._attempts.values()))
         method = environ.get("REQUEST_METHOD")
         path = _checked_path(environ)
         if method not in {"GET", "POST", "HEAD"}:
