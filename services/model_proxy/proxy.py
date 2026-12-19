@@ -14,7 +14,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
@@ -310,6 +310,46 @@ class _Attempt:
     record: Path
 
 
+@dataclass(frozen=True)
+class _Chat:
+    model: str
+    text: str
+    start: int
+    end: int
+    encoding: str
+
+    def with_model(self, model):
+        updated = self.text[: self.start] + json.dumps(model) + self.text[self.end :]
+        return updated.encode(self.encoding, "surrogatepass")
+
+
+def _chat(body):
+    """Locate the last top-level model in already inspected JSON. Keep other bytes intact."""
+    encoding = json.detect_encoding(body)
+    # Keep the byte order marker even on machines with a different native byte order.
+    if encoding in {"utf-16", "utf-32"}:
+        encoding += "-le" if body.startswith(b"\xff") else "-be"
+    text = body.decode(encoding, "surrogatepass")
+    space = re.compile(r"\s*")
+    pos = space.match(text, int(text.startswith("\ufeff"))).end()
+    if text[pos] != "{":
+        return None
+    decoder = json.JSONDecoder()
+    chat = None
+    while text[pos] != "}":
+        pos = space.match(text, pos + 1).end()
+        if text[pos] == "}":
+            break
+        key, end = decoder.raw_decode(text, pos)
+        colon = space.match(text, end).end()
+        start = space.match(text, colon + 1).end()
+        value, end = decoder.raw_decode(text, start)
+        if key == "model":
+            chat = _Chat(value, text, start, end, encoding) if isinstance(value, str) else None
+        pos = space.match(text, end).end()
+    return chat
+
+
 class ModelProxy:
     def __init__(
         self,
@@ -323,6 +363,10 @@ class ModelProxy:
         connection_factory=None,
         connect_timeout=10,
         read_timeout=600,
+        fallbacks: Sequence[str] = (),
+        primary_model: str | None = None,
+        header_timeout=90,
+        clock: Callable[[], float] = time.monotonic,
     ):
         url = urlsplit(upstream)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
@@ -334,6 +378,11 @@ class ModelProxy:
         self.connect = connection_factory or default
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
+        self.header_timeout = header_timeout
+        self.fallbacks = tuple(fallbacks)
+        self.primary_model = primary_model
+        self.clock = clock
+        self._failed_until: dict[str, float] = {}
         self.record = record
         self.lock = Lock()
         self.build_id = build_id
@@ -413,20 +462,16 @@ class ModelProxy:
             # A body refused before a complete read has no known digest.
             "body_sha256": sha256(body).hexdigest() if body is not None else None,
         }
+        if method == "POST" and path == "/chat/completions":
+            row["tries"] = []
         rule = self._record(row, attempt, rule)
         if rule:
             return _refuse(start_response, rule)
         target = self.prefix + path
         assert target.startswith(self.prefix + "/")
         with ExitStack() as resources:
-            try:
-                response = self._forward(method, target, headers, body, resources)
-                status = f"{response.status} {response.reason}"
-                reply_headers = _end_to_end(response.getheaders())
-            except (OSError, HTTPException):
-                verdict = "upstream_error"
-            else:
-                verdict = "pass"
+            reply = self._send(method, target, headers, body, row, resources)
+            verdict = "pass" if reply else "upstream_error"
             verdict = self._record(row, attempt, verdict)
             if verdict == "record_unavailable":
                 return _refuse(start_response, verdict)
@@ -438,16 +483,77 @@ class ModelProxy:
                     None,
                     "Retry in a few seconds.",
                 )
-            start_response(status, reply_headers)
+            response, reply_headers = reply
+            start_response(f"{response.status} {response.reason}", reply_headers)
             return _Stream(response, resources.pop_all())
 
-    def _forward(self, method, target, headers, body, resources):
+    def _order(self, requested):
+        models = dict.fromkeys((requested, *self.fallbacks))
+        with self.lock:
+            now = self.clock()
+            self._failed_until = {m: t for m, t in self._failed_until.items() if t > now}
+            return sorted(models, key=lambda model: model in self._failed_until)
+
+    def _send(self, method, target, headers, body, row, resources):
+        chat = (
+            _chat(body)
+            if body and method == "POST" and target == self.prefix + "/chat/completions"
+            else None
+        )
+        models = self._order(chat.model) if chat else [None]
+        reply = None
+        for round_number in range(2):
+            temporary = []
+            for index, model in enumerate(models):
+                payload = chat.with_model(model) if chat and model != chat.model else body
+                more = index + 1 < len(models)
+                with ExitStack() as current:
+                    try:
+                        response = self._forward(method, target, headers, payload, current, more)
+                        reply_headers = _end_to_end(response.getheaders())
+                    except (OSError, HTTPException):
+                        status = None
+                    else:
+                        # Keep the last real answer until another one replaces it.
+                        resources.close()
+                        resources.enter_context(current.pop_all())
+                        reply = response, reply_headers
+                        status = response.status
+                if not chat:
+                    return reply
+                known = model == self.primary_model or model in self.fallbacks
+                row["tries"].append({"model": model if known else "other", "status": status})
+                if not self.fallbacks:
+                    return reply
+                retry = status in (None, 408, 425, 429) or 500 <= status < 600
+                failed = retry or status in (400, 402, 404, 409)
+                with self.lock:
+                    if failed:
+                        self._failed_until[model] = self.clock() + 120
+                    elif 200 <= status < 300:
+                        self._failed_until.pop(model, None)
+                if not failed:
+                    return reply
+                if retry:
+                    temporary.append(model)
+            if round_number or not temporary:
+                break
+            time.sleep(2)
+            models = temporary
+        return reply
+
+    def _forward(self, method, target, headers, body, resources, more):
         conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
         resources.enter_context(closing(conn))
         conn.connect()
-        conn.sock.settimeout(self.read_timeout)
+        sock = conn.sock
+        sock.settimeout(min(self.header_timeout, self.read_timeout) if more else self.read_timeout)
         conn.request(method, target, body=body, headers=headers)
-        return resources.enter_context(closing(conn.getresponse()))
+        response = resources.enter_context(closing(conn.getresponse()))
+        if more:
+            # HTTPConnection can detach the socket when the response says Connection: close.
+            sock.settimeout(self.read_timeout)
+        return response
 
     def serve(self, host, port):
         with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:
