@@ -66,12 +66,12 @@ test("show final counts without motion and stamp only explicit card outcomes", (
   const text = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.textContent);
   expect(text("dt")).toEqual([
     "Cards affected", "Rebuilt clean", "Not rebuilt", "Pending", "Unverified",
-    "Already sent", "Other items unchanged", "Released after take-back",
+    "Already sent (demo)", "Other items unchanged", "Released after take-back (demo)",
   ]);
   expect(text("dd")).toEqual(["12", "6", "3", "1", "2", "4", "77", "0"]);
   expect(root.textContent).toContain("6 + 3 + 1 + 2 = 12");
   expect(root.textContent).not.toContain("Other items changed");
-  expect(text("li [data-stamp]")).toEqual(["Sent", "Rebuilt", "Not rebuilt yet"]);
+  expect(text("li [data-stamp]")).toEqual(["Sent (demo)", "Rebuilt", "Not rebuilt yet"]);
   expect(root.textContent).toContain("c4");
   expect(root.querySelector(".landing, .peeling, .rebuild-cover")).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
@@ -86,7 +86,7 @@ test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }, { pending:
     expect(root.textContent).toContain("Counts do not add up");
     expect(root.querySelector("dl")).toBeNull();
     expect(root.textContent).not.toContain("12");
-    expect(root.textContent).toContain("Sent");
+    expect(root.textContent).toContain("Sent (demo)");
     view.destroy();
   },
 );
@@ -140,7 +140,7 @@ test("a zero release after the take-back is shown, never hidden", () => {
   const root = document.createElement("div");
   const view = createReceipt(root, { ...base, U: 0, D: 0 });
   const pairs = [...root.querySelectorAll("dl > div")].map(group => group.textContent);
-  expect(pairs).toContain("Released after take-back0");
+  expect(pairs).toContain("Released after take-back (demo)0");
   expect(pairs).toContain("Other items unchanged0");
   view.destroy();
 });
@@ -151,7 +151,7 @@ test("changed or unchecked other items are shown when present", () => {
   const view = createReceipt(root, { ...base, U: 5, U_changed: 1, U_unknown: 2, D: 1 });
   const pairs = [...root.querySelectorAll("dl > div")].map(group => group.textContent);
   expect(pairs).toEqual(expect.arrayContaining([
-    "Other items unchanged5", "Other items changed1", "Other items unchecked2", "Released after take-back1",
+    "Other items unchanged5", "Other items changed1", "Other items unchecked2", "Released after take-back (demo)1",
   ]));
   view.destroy();
 });

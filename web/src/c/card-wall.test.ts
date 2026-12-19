@@ -107,7 +107,7 @@ test("late releases never peel or sweep, even with legacy ids and a later rebuil
   expect(s.root.querySelector(".peeling")).toBeNull();
   s.apply({ ...sent, data: { card_id: "c1" } });
   s.apply({ ...rebuilt, seq: 14 });
-  expect(s.root.textContent).toContain("Sent");
+  expect(s.root.textContent).toContain("Sent (demo)");
   expect(s.root.querySelector(".sticker")).toBeTruthy();
   expect(s.root.querySelector(".peeling,.rebuild-cover")).toBeNull();
   s.destroy();
@@ -122,7 +122,7 @@ test("peel once on rebuild, swap under cover and cancel a running sweep on relea
   expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
   s.apply(sent);
   expect(s.root.querySelector(".peeling,.rebuild-cover,[data-stamp=rebuilt]")).toBeNull();
-  expect(s.root.querySelector("[data-card=c1]")?.textContent).toContain("Sent");
+  expect(s.root.querySelector("[data-card=c1]")?.textContent).toContain("Sent (demo)");
   s.destroy();
 });
 
@@ -163,7 +163,7 @@ test("a late release applied live after the rebuild still leaves the card Sent",
   s.apply(event("card.released", { card: "c1" }, 5));
   const tile = s.root.querySelector("li[data-state]") as HTMLElement;
   expect(tile.dataset.state).toBe("sent");
-  expect(tile.textContent).toContain("Sent");
+  expect(tile.textContent).toContain("Sent (demo)");
   expect(s.root.querySelector("[data-stamp=rebuilt]")).toBeNull();
   s.apply(event("card.released", { card: "c1" }, 5));
   expect(s.root.querySelectorAll("li[data-state]")).toHaveLength(1);

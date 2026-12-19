@@ -6,7 +6,7 @@ const labels = {
   cut: "Stopped by OpenShell", denied: "Blocked", refused: "Refused",
   not_cut: "Not stopped", not_denied: "Not blocked", allowed: "Let back in",
   unchecked: "Not checked", none_open: "Nothing open",
-  sent: "Sent", rebuilt: "Rebuilt", not_rebuilt: "Not rebuilt yet",
+  sent: "Sent (demo)", rebuilt: "Rebuilt", not_rebuilt: "Not rebuilt yet",
 } satisfies Record<Verdict, string>;
 
 test("each verdict has a seal, an icon and its own label", () => {

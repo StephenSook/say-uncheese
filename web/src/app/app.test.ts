@@ -305,7 +305,7 @@ test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo 
   for (const card of ["c1", "c2", "c3"]) await send("card.made", { card, helper: "helper-1" });
   expect(root.querySelectorAll(".sticker")).toHaveLength(2);
   await send("card.released", { card: "c1", recipient: "mock-recipient" });
-  expect(root.textContent).toContain("Already sent");
+  expect(root.textContent).toContain("Already sent (demo)");
   const hold = button("Hold to take it back");
   hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   await vi.advanceTimersByTimeAsync(durations.holdConfirm);
@@ -406,7 +406,7 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   button("Open receipt").click();
   await tick();
   expect(root.querySelector(".card-receipt")?.textContent).toContain("rebuilt 2");
-  expect(root.textContent).toContain("already sent 1");
+  expect(root.textContent).toContain("already sent (demo) 1");
   expect(card.mock.calls.map(([id]) => id)).toEqual(["c1"]);
   expect(root.querySelectorAll("a[href^='blob:card-']")).toHaveLength(1);
   expect(root.querySelector("a")?.textContent).toBe("Open card 1");

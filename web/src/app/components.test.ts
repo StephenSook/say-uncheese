@@ -64,7 +64,7 @@ test("show the compact ledger totals without guessing missing checks", () => {
   const root = document.createElement("div");
   const receipt = createReceipt(root, { totals: { rebuilt: 2, already_sent: 1 } });
   const rows = root.querySelectorAll(".card-receipt p");
-  expect(Array.from(rows, row => row.textContent)).toEqual(["rebuilt 2", "already sent 1"]);
+  expect(Array.from(rows, row => row.textContent)).toEqual(["rebuilt 2", "already sent (demo) 1"]);
   expect(root.querySelector("button, [role=alert]")).toBeNull();
   receipt.destroy();
   expect(root.children).toHaveLength(0);
