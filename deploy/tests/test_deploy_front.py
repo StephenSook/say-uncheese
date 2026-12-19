@@ -111,6 +111,16 @@ def test_budget_pages(release, case):
         assert result.returncode != 0 and " deploy " not in calls
 
 
+def test_host_environment(release, tmp_path):
+    result, calls = release("check")
+    assert result.returncode != 0 and V_BACK in calls and N_BACK in calls
+    hosts = [
+        line.split()[0] for line in calls.splitlines() if line.startswith(("vercel ", "netlify "))
+    ]
+    records = (tmp_path / "bin/hosts").read_text().splitlines()
+    assert [json.loads(row) for row in records] == [[host, str(tmp_path)] for host in hosts]
+
+
 def test_build_environment(release, tmp_path):
     result, calls = release()
     assert result.returncode == 0, result.stderr

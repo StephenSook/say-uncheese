@@ -89,6 +89,8 @@ def cli(tool, args):
             print("private detail", file=sys.stderr)
             sys.exit(2)
         return npm(args)
+    with (ROOT / "hosts").open("a") as log:
+        print(json.dumps([tool, os.environ.get("HOME")]), file=log)
     if args == ["--version"]:
         version = "Vercel CLI 68.9.0" if tool == "vercel" else "netlify-cli/27.30.2"
         if CASE == tool + "-beta":
