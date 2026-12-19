@@ -181,10 +181,13 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
             if (drawing.strokes > 0) drawImage(drawing.image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
             else drawRect(P.cardSnow)
         }
-        Text(drawing.hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        // Keep the changing server estimate outside the live region.
+        Text(if (busy && error != null) Words.draw.busy else drawing.hint,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             fontFamily = Fonts.body, color = P.inkChimney)
-        if (busy) Label(Words.loader.loading)
-        else {
+        if (busy) {
+            Label(error ?: Words.loader.loading)
+        } else {
             if (error != null) Label(error, P.textBerry)
             if (drawing.strokes > 0) {
                 Action(if (error == null) Words.app.make else Words.common.retry, P.goldTinsel) {

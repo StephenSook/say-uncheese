@@ -8,10 +8,14 @@ import app.sayuncheese.android.api.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
     private var reader: Job? = null
+    private var opening: Job? = null
     private var session: Workshop? = null
     internal var verdicts = VerdictAnnouncements()
         private set
@@ -57,8 +61,30 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         }
     }
 
+    internal fun cancelOpening() {
+        opening?.cancel()
+    }
+
+    private suspend fun openWorkshop(): Workshop {
+        opening = currentCoroutineContext().job
+        try {
+            while (true) {
+                try {
+                    return api.create()
+                } catch (e: ApiError) {
+                    if (e.status != 503 || e.error != "busy") throw e
+                    error = e.fix
+                    delay(10_000)
+                }
+            }
+        } finally {
+            opening = null
+            error = null
+        }
+    }
+
     fun start(png: ByteArray) = action {
-        val workshop = api.create()
+        val workshop = openWorkshop()
         api.picture(workshop, png)
         api.grant(workshop)
         session = workshop

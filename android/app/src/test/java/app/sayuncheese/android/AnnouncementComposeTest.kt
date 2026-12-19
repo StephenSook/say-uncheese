@@ -19,6 +19,36 @@ class AnnouncementComposeTest {
     @get:Rule val compose = createComposeRule()
 
     private val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    @Test fun onlyTheStableBusyNoticeIsLiveAndTheDoodleSurvives() {
+        var busy by mutableStateOf(false)
+        var fix by mutableStateOf<String?>(null)
+        val uploads = mutableListOf<ByteArray>()
+        compose.setContent { DrawScreen(busy, fix) { uploads.add(it) } }
+        compose.onNodeWithText(Words.app.doodle).performScrollTo().performClick()
+        compose.onNodeWithText(Words.app.make).performScrollTo().performClick()
+        compose.runOnIdle { busy = true; fix = "Wait" }
+        val notice = compose.onNode(polite and hasText("Workshop busy. Checking every 10 seconds."))
+        val id = notice.fetchSemanticsNode().id
+        compose.onNode(hasText("Wait") and !polite).assertExists()
+        compose.runOnIdle { fix = "Still waiting" }
+        compose.onNode(hasText("Still waiting") and !polite).assertExists()
+        assertEquals(id, notice.fetchSemanticsNode().id)
+        compose.runOnIdle { busy = false; fix = "Try later" }
+        notice.assertDoesNotExist()
+        compose.onNodeWithText(Words.common.retry).performScrollTo().performClick()
+        org.junit.Assert.assertArrayEquals(uploads.first(), uploads[1])
+    }
+
+    @Test fun leavingTheScreenCancelsCreation() {
+        var visible by mutableStateOf(true)
+        val model = testWorkshop { 503 to """{"error":"busy","fix":"Wait"}""" }
+        compose.setContent { if (visible) Shell(model) }
+        compose.runOnIdle { model.start(byteArrayOf()) }
+        compose.runOnIdle { assertEquals(true, model.busy); visible = false }
+        compose.runOnIdle { assertEquals(false, model.busy) }
+    }
+
     private val first = listOf(
         Event.Queued("c1", "helper-1", "foil", true),
         Event.Committed(2),

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.LifecycleStartEffect
 import app.sayuncheese.android.design.Tokens
 import app.sayuncheese.android.ui.*
 
@@ -33,6 +34,11 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
     var dive by remember { mutableStateOf(false) }
     val wall = model.wall
     val receipt = model.receipt
+    if (wall == null) {
+        LifecycleStartEffect(model) {
+            onStopOrDispose { model.cancelOpening() }
+        }
+    }
     when {
         intro && wall == null -> IntroScreen(onSkip = { intro = false }) {
             dive = true
