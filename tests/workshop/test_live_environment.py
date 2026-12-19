@@ -1408,3 +1408,82 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         assert (attempt / "model-requests.jsonl").read_text() == data
     finally:
         worker.teardown()
+
+
+@pytest.mark.parametrize(
+    "route,value,expected",
+    [
+        (
+            "requesty",
+            None,
+            ("fireworks/nemotron-3-ultra-nvfp4", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+        ),
+        ("requesty", "", ()),
+        ("requesty", "one,two", ("one", "two")),
+        ("requesty", "a,b,c,d," + "x" * 200, ("a", "b", "c", "d", "x" * 200)),
+        ("ollama", "invalid list", ()),
+    ],
+)
+def test_hosted_fallback_settings(stack, monkeypatch, route, value, expected):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    field = "SAY_UNCHEESE_HOSTED_FALLBACKS"
+    if value is None:
+        monkeypatch.delenv(field, raising=False)
+    else:
+        monkeypatch.setenv(field, value)
+    settings = LiveSettings.from_env()
+    monkeypatch.setenv(field, "changed")
+    proxy = LiveEnvironment("room", stack.path, settings).proxy
+    assert proxy.primary_model == settings.model_route.model
+    assert proxy.fallbacks == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["a, b", "a\tb", "a\nb", "a\x01", "a\x7f", "a\x85", "a,,b", "a,", "x" * 201, "a,b,c,d,e,f"],
+)
+def test_hosted_fallback_rejects_bad_id(stack, monkeypatch, value):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_FALLBACKS", value)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_HOSTED_FALLBACKS"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize("last", [402, 200, ConnectionRefusedError])
+def test_warm_journal_uses_last_request_only(stack, monkeypatch, last):
+    from services.workshop.service import _failure
+    from tests.model_proxy.test_proxy import chat, replies
+
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_MODEL", "first")
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_FALLBACKS", "second")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    env.proxy.connect = Mock()
+    env.proxy.connect.return_value.getresponse.return_value.getheaders.return_value = []
+    results = [200, 400, last]
+    if last is ConnectionRefusedError:
+        results.append(last)
+    replies(env.proxy.connect, *results)
+    pause = Mock()
+    monkeypatch.setattr("services.model_proxy.proxy.time.sleep", pause)
+
+    def turn(profile, *args):
+        for _ in range(2):
+            chat(env.proxy, HTTP_X_WORKSHOP_HELPER=profile.name)
+        raise ProfileError("private upstream detail")
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    with pytest.raises(ProfileError) as error:
+        env.boot()
+    expected = "ProfileError at warm helper-1"
+    if last != 200:
+        expected += " model host refused"
+    assert _failure(error.value) == expected
+    first, second = map(json.loads, env.proxy.record.read_text().splitlines())
+    assert first["tries"] == [{"model": "first", "status": 200}]
+    assert second["tries"][1]["model"] == "second"
+    if last is ConnectionRefusedError:
+        pause.assert_called_once_with(2)

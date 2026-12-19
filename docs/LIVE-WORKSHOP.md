@@ -97,6 +97,12 @@ export `SAY_UNCHEESE_HOSTED_MODEL` before running the hosted command. Use the
 model ID without a `requesty/` prefix. The workshop adds that prefix when it
 builds the OpenClaw profile.
 
+If the hosted model is unavailable, the proxy tries `fireworks/nemotron-3-ultra-nvfp4`
+and then `nvidia/nemotron-3.5-lightning-30b-a3b` so the workshop can keep making cards.
+For 120 seconds after a model fails, the proxy tries it last.
+Set `SAY_UNCHEESE_HOSTED_FALLBACKS` to a comma-separated list to change the order
+or to an empty string to turn off fallbacks.
+
 ## Check model requests
 
 The workshop starts a loopback proxy before it builds any helper. On both

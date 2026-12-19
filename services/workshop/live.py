@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import json
 import math
 import os
 import re
@@ -11,6 +12,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -137,6 +139,22 @@ def _model_route() -> ModelRoute:
     raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
 
 
+def _hosted_fallbacks() -> tuple[str, ...]:
+    default = "fireworks/nemotron-3-ultra-nvfp4,nvidia/nemotron-3.5-lightning-30b-a3b"
+    value = os.environ.get("SAY_UNCHEESE_HOSTED_FALLBACKS", default)
+    if not value:
+        return ()
+    models = value.split(",")
+    if len(models) > 5 or any(
+        not model or len(model) > 200 or not model.isprintable() or " " in model for model in models
+    ):
+        raise ValueError(
+            "Set SAY_UNCHEESE_HOSTED_FALLBACKS to at most 5 comma-separated model IDs. "
+            "Use 1 to 200 printable characters per ID without spaces."
+        )
+    return tuple(models)
+
+
 @dataclass(frozen=True)
 class LiveSettings:
     config: Config
@@ -150,6 +168,7 @@ class LiveSettings:
     model_route: ModelRoute
     image: str
     helper_count: int
+    fallbacks: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> Self:
@@ -206,6 +225,7 @@ class LiveSettings:
             route,
             os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
+            _hosted_fallbacks() if route.provider_id == "requesty" else (),
         )
 
 
@@ -247,6 +267,8 @@ class LiveEnvironment:
         self.proxy = ModelProxy(
             settings.model_route.provider["baseUrl"],
             auth_env=settings.model_route.auth_env or None,
+            primary_model=settings.model_route.model,
+            fallbacks=settings.fallbacks if settings.model_route.provider_id == "requesty" else (),
             record=self.root / "model-requests.jsonl",
             build_id=settings.build_id,
             picture_digests=self._picture_digests,
@@ -362,6 +384,21 @@ class LiveEnvironment:
         self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
         self.proxy_thread.start()
 
+    def _host_refused(self, offset):
+        """Only use the last request from this warm turn. Old rows have no tries."""
+        try:
+            with self.proxy.lock, self.proxy.record.open("rb") as log:
+                log.seek(offset)
+                last = deque(log, maxlen=1)
+            if not last:
+                return False
+            tries = json.loads(last[0]).get("tries", [])
+            return bool(tries) and all(
+                t["status"] is None or not 200 <= t["status"] < 300 for t in tries
+            )
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return False
+
     def boot(self) -> list[str]:
         step = "openshell cli"
         try:
@@ -395,6 +432,10 @@ class LiveEnvironment:
                     runner = self._runner(helper, ledger, None)
                     attempt = Attempt(runner.evidence_root, helper)
                     step = f"warm {helper}"
+                    try:
+                        offset = self.proxy.record.stat().st_size
+                    except OSError:
+                        offset = 0
                     box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
                         raise GatewayError("Warm sessions share a sandbox.")
@@ -403,6 +444,8 @@ class LiveEnvironment:
             return list(self.bindings)
         except BaseException as exc:
             if isinstance(exc, Exception):
+                if step.startswith("warm ") and self._host_refused(offset):
+                    step += " model host refused"
                 exc.boot_step = step
             if self.bindings:
                 # Keep the gateway and bound helpers available for withdrawal.
