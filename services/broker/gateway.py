@@ -149,17 +149,22 @@ def _remove_tree(root: Path) -> None:
 
     deploy.sh installs the release read-only and copytree keeps those modes, so a
     helper profile can hold r-x folders that rmtree cannot empty. Give the owner
-    write access on real directories first; never follow a link out of the tree.
+    full access on real directories first, the root before its children. Never
+    follow a link: a link as the root is left for rmtree, which refuses it.
     """
-    for top, dirs, _files in os.walk(root, followlinks=False):
-        for name in dirs:
-            path = os.path.join(top, name)
-            info = os.lstat(path)
-            if stat.S_ISDIR(info.st_mode) and not info.st_mode & stat.S_IWUSR:
-                os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
-        info = os.lstat(top)
-        if stat.S_ISDIR(info.st_mode) and not info.st_mode & stat.S_IWUSR:
-            os.chmod(top, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
+
+    def owner_access(path) -> bool:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        if info.st_mode & stat.S_IRWXU != stat.S_IRWXU:
+            os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
+        return True
+
+    if owner_access(root):
+        for top, dirs, _files in os.walk(root, followlinks=False):
+            for name in dirs:
+                owner_access(os.path.join(top, name))
     shutil.rmtree(root)
 
 

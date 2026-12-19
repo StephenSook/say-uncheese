@@ -201,6 +201,34 @@ def test_read_only_profile_copies_are_removed_with_the_state(gateway, tmp_path):
     assert stat.S_IMODE(outside.stat().st_mode) == 0o500
 
 
+def test_state_removal_never_walks_through_a_linked_root(tmp_path):
+    from services.broker.gateway import _remove_tree
+
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "sub").chmod(0o555)
+    root = tmp_path / "state"
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        _remove_tree(root)
+    assert stat.S_IMODE((outside / "sub").stat().st_mode) == 0o555
+    (outside / "sub").chmod(0o755)
+
+
+@pytest.mark.parametrize("root_mode,child_mode", [(0o444, 0o755), (0o755, 0o644), (0o555, 0o444)])
+def test_state_removal_restores_owner_access_root_first(tmp_path, root_mode, child_mode):
+    from services.broker.gateway import _remove_tree
+
+    root = tmp_path / "state"
+    child = root / "home" / "skills"
+    child.mkdir(parents=True)
+    (child / "SKILL.md").write_text("x")
+    child.chmod(child_mode)
+    root.chmod(root_mode)
+    _remove_tree(root)
+    assert not root.exists()
+
+
 def test_failed_settings_read_is_not_proof_of_removal(gateway):
     gateway.start()
     subprocess.run.side_effect = [DEFAULT] * len(GATEWAY_SETTINGS) + [result(1)]
