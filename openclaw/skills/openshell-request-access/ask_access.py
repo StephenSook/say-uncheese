@@ -18,7 +18,7 @@ from urllib.request import HTTPErrorProcessor, ProxyHandler, Request, build_open
 NETWORK_ERRORS = (OSError, HTTPException, ValueError, OverflowError, RecursionError)
 POLICY = "http://policy.local"
 # The gateway's own reason when a newer draft replaces a pending one (OpenShell 0.1.12).
-SUPERSEDED = re.compile(r"superseded by chunk [A-Za-z0-9_-]+")
+SUPERSEDED = re.compile(r"superseded by chunk ([A-Za-z0-9_-]+)")
 RESUBMITS = 3
 CONFIG_PATH = Path("/etc/say-uncheese/access.json")
 REQUIRED_OWNER_UID = 0
@@ -255,6 +255,18 @@ def check_rule(response, expected):
     return found
 
 
+def superseded_by_real_draft(policy, chunk, newer, expected):
+    """A reviewer can type any reason. Only a real newer draft for our binary counts."""
+    if newer == chunk:
+        return False
+    try:
+        state = policy.call(f"/v1/proposals/{newer}")
+    except (PolicyError, *NETWORK_ERRORS):
+        return False
+    binaries = [b.get("path") for b in expected["rule"].get("binaries", [])]
+    return state.get("chunk_id") == newer and state.get("binary") in binaries
+
+
 def wait(policy, chunk, seconds, expected):
     deadline = time.monotonic() + seconds
     reload_check = False
@@ -268,7 +280,8 @@ def wait(policy, chunk, seconds, expected):
         status = state.get("status")
         if status == "rejected":
             reason = state.get("rejection_reason")
-            if isinstance(reason, str) and SUPERSEDED.fullmatch(reason):
+            match = SUPERSEDED.fullmatch(reason) if isinstance(reason, str) else None
+            if match and superseded_by_real_draft(policy, chunk, match[1], expected):
                 return "SUPERSEDED"
             return "DENIED"
         if status == "approved":
@@ -451,6 +464,8 @@ def run(a):
         decision, chunk = submit_and_wait(policy, a, request, data, deadline)
         if decision != "SUPERSEDED":
             break
+        if time.monotonic() >= deadline:
+            return "TIMEOUT"
         # A newer draft for the same host, port and binary replaced ours, for example
         # OpenShell's own denial analysis. Ask again so a reviewer sees our request.
         print("Superseded by a newer draft. Proposing again.", flush=True)
