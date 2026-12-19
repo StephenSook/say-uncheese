@@ -1,5 +1,6 @@
 """Exercise the real runner, intake, broker and ledger without starting a listener."""
 
+import errno
 import fcntl
 import json
 import os
@@ -538,6 +539,74 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
 
 
+def test_busy_proxy_port_stops_boot(stack):
+    env = stack.env
+    port = env.settings.model_proxy_port
+    stack.listen.side_effect = [stack.server, OSError(errno.EADDRINUSE, "Address in use")]
+    try:
+        with pytest.raises(OSError) as error:
+            env.boot()
+        assert stack.listen.call_args.args[:3] == ("127.0.0.1", port, env.proxy)
+        stack.server.shutdown.assert_called_once()
+        stack.server.server_close.assert_called_once()
+        assert not env.thread.is_alive() and env.server is None
+        assert env.proxy_thread is None and env.proxy_server is None
+        assert env.gateway.proc is None and not env.profiles
+        assert error.value.errno == errno.EADDRINUSE
+        assert "SAY_UNCHEESE_MODEL_PROXY_PORT" in str(error.value)
+        assert str(port) in str(error.value)
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Ledger",
+        "HelperProfile",
+        "HelperProfile.build",
+        "HelperRunner",
+        "Attempt",
+        "HelperRunner.warm",
+        "second warm",
+        "shared sandbox",
+    ],
+)
+def test_boot_failure_closes_proxy(stack, monkeypatch, step):
+    from dataclasses import replace
+
+    from services.workshop import live
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    error = OSError("boot interrupted")
+    partial = step in ("second warm", "shared sandbox")
+    if partial:
+        first = ("box-1", NODE, {})
+        results = [first, error if step == "second warm" else first]
+        monkeypatch.setattr(live.HelperRunner, "warm", Mock(side_effect=results))
+    else:
+        monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=error))
+    try:
+        with pytest.raises(PartialBoot if partial else OSError) as failure:
+            env.boot()
+        if partial:
+            assert failure.value.helpers == [HELPER]
+            if step == "shared sandbox":
+                assert isinstance(failure.value.__cause__, GatewayError)
+            else:
+                assert failure.value.__cause__ is error
+        else:
+            assert failure.value is error
+        stack.proxy_server.serve_forever.assert_called_once()
+        stack.proxy_server.shutdown.assert_called_once()
+        stack.proxy_server.server_close.assert_called_once()
+        assert not env.proxy_thread.is_alive() and env.proxy_server is None
+        assert not env.thread.is_alive() and env.server is None
+    finally:
+        env.teardown()
+    stack.proxy_server.server_close.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["discovery", "delete", "stop", "combined", "intake"])
 def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_path, failure):
     env = stack.env
@@ -1033,6 +1102,19 @@ def test_proxy_rows_follow_warm_and_failed_card_attempts(stack, monkeypatch):
         assert rows == list(map(json.loads, env.proxy.record.read_text().splitlines()))
     finally:
         env.teardown()
+
+
+def test_untagged_request_during_overlap_stays_in_workshop(stack, tmp_path):
+    from tests.model_proxy.test_proxy import request as send
+
+    proxy = stack.env.proxy
+    first, second = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    with proxy.record_attempt("helper-1", first), proxy.record_attempt("helper-2", second):
+        status, _, reply = send(proxy, b'{"images":["blocked"]}')
+    assert status == 400
+    row = json.loads(proxy.record.read_text())
+    assert row["verdict"] == json.loads(reply)["rule"]
+    assert not first.exists() and not second.exists()
 
 
 def test_proxy_records_only_the_named_helper_during_overlap(stack, tmp_path):

@@ -1,5 +1,6 @@
 """Run one visitor's workshop against the guarded OpenShell gateway."""
 
+import errno
 import fcntl
 import math
 import os
@@ -284,26 +285,33 @@ class LiveEnvironment:
             model_proxy=self.proxy,
         )
 
-    def boot(self) -> list[str]:
-        _check_cli(self.gateway.cli)
-        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
-        self._policies()
-        self.gateway.start()
+    def _start_listeners(self):
         self.server = make_server(
             "127.0.0.1", self.settings.intake_port, self.intake, _ThreadedServer, _QuietHandler
         )
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.proxy_server = make_server(
-            "127.0.0.1",
-            self.settings.model_proxy_port,
-            self.proxy,
-            proxy._ThreadedServer,
-            proxy._QuietHandler,
-        )
+        port = self.settings.model_proxy_port
+        try:
+            self.proxy_server = make_server(
+                "127.0.0.1", port, self.proxy, proxy._ThreadedServer, proxy._QuietHandler
+            )
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise OSError(
+                    exc.errno, f"SAY_UNCHEESE_MODEL_PROXY_PORT {port} is already in use."
+                ) from exc
+            raise
         self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
         self.proxy_thread.start()
+
+    def boot(self) -> list[str]:
+        _check_cli(self.gateway.cli)
+        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
+        self._policies()
+        self.gateway.start()
         try:
+            self._start_listeners()
             with closing(Ledger(self.path)) as ledger:
                 for number in range(1, self.settings.helper_count + 1):
                     helper = f"helper-{number}"
@@ -325,7 +333,11 @@ class LiveEnvironment:
                     self.versions[helper] = []
         except Exception as exc:
             if self.bindings:
+                # Keep the gateway and bound helpers available for withdrawal.
+                for error in self._stop_listeners():
+                    exc.add_note(error)
                 raise PartialBoot(list(self.bindings)) from exc
+            self.teardown()
             raise
         return list(self.bindings)
 
@@ -464,8 +476,22 @@ class LiveEnvironment:
                 except BlockingIOError:
                     raise GatewayError("Previous gateway is still running.") from None
 
-    def teardown(self) -> dict:
+    def _stop_listeners(self) -> list[str]:
         errors = []
+        try:
+            self._stop_listener(self.server, self.thread)
+            self.server = None
+        except Exception as exc:
+            errors.append(f"intake shutdown ({type(exc).__name__})")
+        try:
+            self._stop_listener(self.proxy_server, self.proxy_thread)
+            self.proxy_server = None
+        except Exception as exc:
+            errors.append(f"model proxy shutdown ({type(exc).__name__})")
+        return errors
+
+    def teardown(self) -> dict:
+        errors = self._stop_listeners()
         removed = []
         settings = []
 
@@ -476,12 +502,6 @@ class LiveEnvironment:
             except Exception as exc:
                 errors.append(f"{step} ({type(exc).__name__})")
 
-        with attempt("intake shutdown"):
-            self._stop_listener(self.server, self.thread)
-            self.server = None
-        with attempt("model proxy shutdown"):
-            self._stop_listener(self.proxy_server, self.proxy_thread)
-            self.proxy_server = None
         gw = self.gateway
         if gw.state is not None:
             for profile in self.profiles.values():
