@@ -55,7 +55,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -466,6 +466,7 @@ class TakeBack:
     quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
     final_deadline: float = 30.0
+    on_event: Callable[[dict], None] | None = None  # hears each event once it is saved
 
     def __post_init__(self) -> None:
         if not self.workshop_id:
@@ -505,6 +506,10 @@ class TakeBack:
             f.flush()
             os.fsync(f.fileno())
         self.events.append(row)
+        if self.on_event:
+            # A listener only shows progress. It cannot change or stop a take-back.
+            with suppress(Exception):
+                self.on_event(dict(row))
         return row
 
     def _fact(self, kind: str, helper: _Bound, obs: Observation) -> tuple[str, bool]:
