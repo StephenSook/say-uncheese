@@ -29,6 +29,22 @@ main:has(.workshop) { max-width: 70rem; }
   text-wrap: balance;
   line-height: 1;
 }
+.workshop [role="group"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem .8rem;
+  box-sizing: border-box;
+  width: min(100%, 43rem);
+  margin: 0 auto 1rem;
+  padding: .7rem 1rem;
+  background: var(--c-card-snow);
+  border: var(--edge);
+  border-radius: 1rem .8rem 1.1rem .7rem;
+}
+.workshop [role="group"] span { flex: 1 1 18rem; font-weight: 650; }
+.workshop [role="group"] button:last-child { background: var(--c-card-snow); }
 .workshop .actions {
   display: flex;
   align-items: center;
