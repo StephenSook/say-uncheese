@@ -28,6 +28,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+# CONTROL_RULE stays importable from here for OS04 code and tests.
+from services.broker.control_policy import CONTROL_RULE as CONTROL_RULE
 from services.broker.control_policy import PolicyError, control_policy
 from services.broker.helpers import CardJob, HelperRunner
 from services.broker.origin import OriginAdmin
