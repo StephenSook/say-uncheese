@@ -788,8 +788,11 @@ def test_teardown_waits_for_an_asynchronous_sandbox_removal(stack, monkeypatch):
     answers = iter([False, False, True])
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(env, "_sandbox_gone", lambda name, timeout: next(answers))
-    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
-    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    # Replace the name in this module only. Other threads and subprocess waits sleep too.
+    fake = SimpleNamespace(
+        monotonic=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
+    )
+    monkeypatch.setattr(live_module, "time", fake)
     report = env.teardown()
     assert report["sandboxes_deleted"] == ["box-helper-1"]
     assert env.gateway.state is None
@@ -801,8 +804,11 @@ def test_teardown_gives_up_on_removal_at_the_deadline(stack, monkeypatch):
     env.boot()
     env.sandbox_removal_wait = 45.0
     clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
-    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    # Replace the name in this module only. Other threads and subprocess waits sleep too.
+    fake = SimpleNamespace(
+        monotonic=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
+    )
+    monkeypatch.setattr(live_module, "time", fake)
     with monkeypatch.context() as patch:
         checks = []
 
