@@ -1,6 +1,8 @@
 """Exercise MD02 without a gateway, model or listener."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from hashlib import sha256
@@ -248,7 +250,8 @@ def test_worker_setup_uses_systemd_and_fails_without_origin_access(tmp_path, mon
     monkeypatch.setattr(worker, "_credential", credential)
     monkeypatch.setattr(live, "_build_id", lambda _: "b" * 40)
     monkeypatch.delenv("PICTURE_ADMIN_TOKEN", raising=False)
-    monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
+    monkeypatch.setenv("REQUESTY_API_KEY", "")
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "8093")
     monkeypatch.delenv("SAY_UNCHEESE_HELPER_COUNT", raising=False)
     monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
     monkeypatch.setenv("SAY_UNCHEESE_ENVIRONMENT", "live")
@@ -280,3 +283,97 @@ def test_usage_partial_and_unavailable(tmp_path):
         json.dumps({"meta": {"agentMeta": {"usage": {"input": 12, "output": 3, "cacheRead": -1}}}})
     )
     assert usage(path) is None
+
+
+def test_setup_names_missing_counters_without_starting(tmp_path):
+    result = subprocess.run(
+        [*CLI, "--smoke"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"SAY_UNCHEESE_MODEL_ROUTE": "requesty", "SAY_UNCHEESE_ENVIRONMENT": "live"},
+    )
+    assert result.returncode == 1
+    assert "picture counters" in result.stdout
+    assert not (tmp_path / "evidence").exists()
+
+
+@pytest.mark.parametrize(
+    ("code", "transfer", "expected"),
+    [(0, "", 0), (7, "", 7), (0, "empty", 1), (0, "scp", 42), (0, "stale", 1)],
+)
+def test_iap_wrapper(tmp_path, code, transfer, expected):
+    script = tmp_path / "deploy/run_model.sh"
+    script.parent.mkdir()
+    source = ROOT / "deploy/run_model.sh"
+    assert source.is_file(), "missing MD02 wrapper"
+    shutil.copyfile(source, script)
+    (tmp_path / "eval").mkdir()
+    for path in ("eval/run_model.py", "verify_evidence.py"):
+        shutil.copyfile(ROOT / path, tmp_path / path)
+    fake = (ROOT / "deploy/tests/fake_infra_gcloud.py").read_text()
+    for name in ("gcloud", "sudo"):
+        tool = tmp_path / name
+        tool.write_text(f"#!{sys.executable} -B\n" + fake.replace("su-infra-", "su-md02-"))
+        tool.chmod(0o755)
+
+    prefix = tmp_path / "prefix"
+    unit = Path("deploy/systemd/say-uncheese-worker.service")
+    service = prefix / "app" / unit
+    service.parent.mkdir(parents=True)
+    service.write_text(
+        (ROOT / unit).read_text().replace("/opt/say-uncheese/app", str(prefix / "app"))
+    )
+    _, records, _, _ = batch(tmp_path / "fixture")
+    if transfer == "stale":
+        future = tmp_path / "evidence/md02/99991231T235959.999999Z"
+        future.mkdir(parents=True)
+        for path in records.iterdir():
+            (future / path.name).write_text(path.read_text().replace(records.name, future.name))
+        check(tmp_path)
+        (records / "summary.json").write_text("{}")
+    binary = prefix / "venv/bin/python"
+    binary.parent.mkdir(parents=True)
+    binary.write_text(f"""#!{sys.executable} -B
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[:4] == ["-I", "-B", "eval/run_model.py", "--smoke"]
+assert args[args.index("--runs")+1] == "5"
+assert not sys.stdin.read()
+stamp = args[args.index("--stamp")+1]
+folder = Path(args[args.index("--root")+1]) / stamp
+folder.mkdir()
+records = Path({str(records)!r})
+for source in records.iterdir():
+    (folder / source.name).write_text(source.read_text().replace(records.name, stamp))
+(folder / "private.txt").write_text("must stay on worker")
+sys.exit({code})
+""")
+    binary.chmod(0o755)
+    result = subprocess.run(
+        ["bash", script, "test-worker"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={
+            "FAKE_VM": str(tmp_path),
+            "FAIL_TRANSFER": transfer,
+            "PATH": f"{tmp_path}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+        },
+    )
+    assert result.returncode == expected, result.stderr + result.stdout
+    args = json.loads((tmp_path / "units").read_text())
+    assert [a for a in args if "Credential" in a] == [
+        "--property=LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key"
+    ]
+    assert "--property=EnvironmentFile=/etc/say-uncheese/worker.env" in args
+    assert "--property=User=uncheese-gw" in args
+    assert "--property=ProtectSystem=strict" in args
+    assert "--property=CapabilityBoundingSet=" in args
+    assert all("REQUESTY_API_KEY" not in arg and "picture.env" not in arg for arg in args)
+    calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
+    assert all("--tunnel-through-iap" in command for command in calls)
+    if not transfer:
+        check(tmp_path)
+        assert [c[1] for c in calls] == ["ssh", "scp", "ssh"]

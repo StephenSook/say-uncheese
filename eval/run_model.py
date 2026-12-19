@@ -305,6 +305,10 @@ def run(settings, base, count, *, factory, stamp=None):
     return folder
 
 
+class MissingCounters(ValueError):
+    """Live verification needs the origin's authenticated request counts."""
+
+
 def worker_settings():
     from services.worker.__main__ import _credential
     from services.workshop.live import LiveSettings
@@ -312,7 +316,7 @@ def worker_settings():
     require(os.environ.get("SAY_UNCHEESE_ENVIRONMENT") == "live")
     require(os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty")
     if not os.environ.get("PICTURE_ADMIN_TOKEN"):
-        raise ValueError("The worker needs authenticated picture counters.")
+        raise MissingCounters("The worker needs authenticated picture counters.")
     os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
     # The VM's background origin already owns the default proxy port.
     os.environ.setdefault("SAY_UNCHEESE_MODEL_PROXY_PORT", "8093")
@@ -331,6 +335,7 @@ def main():
     try:
         if args.check:
             folder = max(p for p in args.root.iterdir() if p.is_dir())
+            require(args.stamp is None or args.stamp == folder.name)
             report = check(folder, args.min_runs)
         else:
             from services.workshop.live import LiveEnvironment
@@ -339,6 +344,9 @@ def main():
                 worker_settings(), args.root, args.runs, factory=LiveEnvironment, stamp=args.stamp
             )
             report = check(folder, args.runs)
+    except MissingCounters:
+        print("FAIL MD02 needs authenticated picture counters before starting a workshop")
+        return 1
     except Exception:
         print("FAIL MD02 evidence or worker setup")
         return 1
