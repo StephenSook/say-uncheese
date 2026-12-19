@@ -350,11 +350,14 @@ def _access(events, calls, transcript, ask, path):
     retired = {
         r["chunk_id"]
         for r in events
+        # The gateway's own auto-reject, from its audit file or a [gateway] line in
+        # the sandbox log stream (whose source tag comes from the log record, not text).
         if r["event"] == "REJECTED"
         and r["origin"] == "gateway"
         and "unjoined_reason" not in r
         and r.get("actor") == "gateway:auto"
-        and re.fullmatch(r"superseded by chunk [A-Za-z0-9_-]+", r["rejection_reason"])
+        and isinstance(reason := r.get("rejection_reason"), str)
+        and re.fullmatch(r"superseded by chunk [A-Za-z0-9_-]+", reason)
     }
     # Count before checking mirrors, overlaps or output. Losing one possible
     # link to a conflict must never make a different proposal unique.

@@ -1404,7 +1404,32 @@ def test_proposal_candidates(attempt, claim):
     assert any(r.get("gap") == "ambiguous_proposal" for r in records)
 
 
-def resubmit(attempt, count=2, order=None):
+def gateway_rejected(chunk, reason, time, actor="gateway:auto"):
+    # The shape OpenShell 0.1.12's gateway writes to gateway-ocsf.jsonl (su-worker MD02 run).
+    return {
+        "activity_id": 1,
+        "activity_name": "Log",
+        "category_name": "Discovery",
+        "category_uid": 5,
+        "class_name": "Device Config State Change",
+        "class_uid": 5019,
+        "message": f"gateway rejected draft chunk {chunk}: add-rule rule",
+        "metadata": {"product": {"name": "OpenShell Gateway", "version": "0.1.12"}, "uid": chunk},
+        "severity": "Informational",
+        "severity_id": 1,
+        "state": "rejected",
+        "state_id": 99,
+        "status": "Success",
+        "status_id": 1,
+        "time": time,
+        "type_name": "Device Config State Change: Log",
+        "type_uid": 501901,
+        "unmapped": {"actor": actor, "chunk_id": chunk, "rejection_reason": reason},
+    }
+
+
+def resubmit(attempt, count=2, order=None, structured=False):
+    rejected = []
     path = attempt / "ocsf-events.json"
     events = json.loads(path.read_text())
     proposal = events[1]
@@ -1420,15 +1445,20 @@ def resubmit(attempt, count=2, order=None):
         events.insert(1, other)  # File order differs from submission order.
         time = other["time"]
         previous = chunks[-1]
-        lines.append(
-            f"[{(time - 1) / 1000:.3f}] [gateway] [OCSF ] [ocsf] CONFIG:REJECTED [INFO] "
-            f"gateway rejected draft chunk {previous}: rule [chunk_id:{previous} "
-            rf"rejection_reason:superseded\u{{20}}by\u{{20}}chunk\u{{20}}draft_{i} "
-            "actor:gateway:auto]"
-        )
+        rejected.append(gateway_rejected(previous, f"superseded by chunk draft_{i}", time - 1))
+        if not structured:
+            lines.append(
+                f"[{(time - 1) / 1000:.3f}] [gateway] [OCSF ] [ocsf] CONFIG:REJECTED [INFO] "
+                f"gateway rejected draft chunk {previous}: rule [chunk_id:{previous} "
+                rf"rejection_reason:superseded\u{{20}}by\u{{20}}chunk\u{{20}}draft_{i} "
+                "actor:gateway:auto]"
+            )
         lines.append(f"[{time / 1000:.3f}]" + lines[1].split("]", 1)[1].replace(first, chunk))
         chunks.append(chunk)
     path.write_text(json.dumps(events))
+    if structured:
+        audit = attempt / "gateway" / "gateway-ocsf.jsonl"
+        audit.write_text(audit.read_text() + "".join(json.dumps(r) + "\n" for r in rejected))
     lines[2] = lines[2].replace(first, chunks[-1])
     log.write_text("\n".join(lines) + "\n")
     path = attempt / "transcript.jsonl"
@@ -1735,3 +1765,12 @@ def test_summary_retains_private_errors(attempt):
     path = attempt / "summary.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": errors}))
     assert next(r for r in collect(attempt) if r["event"] == "ledger").get("errors") == errors
+
+
+def test_gateway_audit_row_retires_a_superseded_proposal(attempt):
+    # The same auto-reject read from the gateway's own audit file.
+    chunks = resubmit(attempt, 2, structured=True)
+    records = collect(attempt, attempt / "gateway")
+    assert not any(r.get("gap") in {"ambiguous_proposal", "conflicting_output"} for r in records)
+    joined = [r for r in layer(records, "openshell_policy") if r["joined"]]
+    assert [r["chunk_id"] for r in joined if r["event"] == "PROPOSED"] == [chunks[-1]]
