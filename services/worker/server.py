@@ -37,7 +37,7 @@ def _log_failure(op, exc):
 
 
 def _read_request(reader):
-    request = json.loads(read_line(reader), object_pairs_hook=_unique)
+    request = json.loads(read_line(reader).decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(request, dict) or request.keys() != {"op", "args"}:
         raise ValueError
     op, args = request["op"], request["args"]
@@ -119,9 +119,12 @@ class _Handler(socketserver.BaseRequestHandler):
         except Exception as exc:
             _log_failure(op, exc)
             # Even known exception messages may contain private input.
+            kind = type(exc)
+            if op == "request" and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
+                kind = ValueError
             error = {"type": "Internal"}
-            if type(exc) in ERRORS.values():
-                error = {"type": type(exc).__name__, "message": "Workshop request failed."}
+            if kind in ERRORS.values():
+                error = {"type": kind.__name__, "message": "Workshop request failed."}
             with suppress(OSError):
                 sock.sendall(encode({"error": error}))
 

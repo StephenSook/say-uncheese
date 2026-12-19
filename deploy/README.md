@@ -23,6 +23,7 @@ Caddy -> API (uncheese-api) -> /run/say-uncheese/worker.sock
 5. Run `sudo bash deploy/check_worker.sh` on the VM. Check the infra matrix
    before running a workshop through the API host.
 
+A release deploy requires the installed `requesty-api-key` credential so the worker can start.
 Standalone provisioning installs both units. If the hosted credential is missing,
 install it and start the API unit to bring up the worker too. Release deployment
 restarts the worker first and waits for its socket. It checks `/status.json`

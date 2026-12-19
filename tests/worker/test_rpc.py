@@ -5,6 +5,8 @@ import os
 import socket
 import struct
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -192,6 +194,34 @@ def test_refuse_invalid_input(rpc, request_bytes):
     _, service, server = rpc
     assert json.loads(raw(server, request_bytes))["error"]["type"] == "ValueError"
     assert not service.mock_calls
+
+
+@pytest.mark.parametrize("line", [b'{"op":\n', b'{"op":"\xff","args":{}}\n'], ids=["json", "utf8"])
+def test_request_decode_error(rpc, line):
+    _, service, server = rpc
+    assert json.loads(raw(server, line))["error"]["type"] == "ValueError"
+    assert not service.mock_calls
+
+
+def test_status_during_events_poll(rpc):
+    remote, service, _ = rpc
+    waiting, release = Event(), Event()
+
+    def stream(after, wait):
+        waiting.set()
+        assert release.wait(wait)
+        yield b'{"seq":1}\n'
+
+    service.events.return_value.stream.side_effect = stream
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        poll = pool.submit(remote.events("room").stream, 0, 5)
+        try:
+            assert waiting.wait(1)
+            assert remote.status() == {"open": 1}
+            assert not poll.done()
+        finally:
+            release.set()
+        assert list(poll.result(timeout=2)) == [b'{"seq":1}\n']
 
 
 def test_refuse_bad_peer(rpc):
