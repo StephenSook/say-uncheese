@@ -48,6 +48,9 @@ APP = Path("/opt/say-uncheese/app")
 ROOT = Path(__file__).resolve().parents[1]
 _OPENER = _build_opener()
 MIN_BYTES = 2 * 2048
+# The worker may wait 120 s for a cut helper to end its turn, then reads three settled logs,
+# for each of three helpers in turn: 405 s, plus the policy pushes. The web page has no limit.
+TAKEBACK_SECONDS = 480
 # At the installed pace this transfer spans the push but ends before cut collection.
 BACKGROUND = bytes(8 * 2048)
 PRIVATE = re.compile(
@@ -138,7 +141,8 @@ class Visitor:
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         req = Request(self.url + route, data=data, headers=headers, method="GET" if get else "POST")
-        with _OPENER.open(req, timeout=120) as response:
+        wait = TAKEBACK_SECONDS if route == "/takeback" else 120
+        with _OPENER.open(req, timeout=wait) as response:
             if route.startswith("/events"):
                 return [base.loads(line) for line in response]
             return base.loads(response.read())

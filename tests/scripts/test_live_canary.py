@@ -20,6 +20,7 @@ class Site:
         self.now = 0
         self.timeout = 10
         self.calls = []
+        self.waits = []
         self.wid = secrets.token_urlsafe(16)
         self.token = secrets.token_urlsafe()
         self.asset = secrets.token_urlsafe()
@@ -42,6 +43,7 @@ class Site:
 
     def open(self, req):
         assert 0 < req.timeout <= self.timeout - self.now
+        self.waits.append(req.timeout)
         self.now += 0.125
         path = req.selector
         route = path.removeprefix("/v1/workshops/" + self.wid)
@@ -235,6 +237,16 @@ def test_event_gap_or_duplicate_even_after_ready(site, run, seq):
     lines, _ = run("FAIL", 1)
     assert lines[-1] == "FAIL ready: event gap"
     assert not site.taking_back
+
+
+def test_only_the_takeback_may_use_the_whole_deadline(site, run):
+    # The worker can need more than two minutes to prove each helper's take-back.
+    site.timeout = 900
+    run("PASS", 0)
+    waits = {}
+    for route, wait in zip(site.routes, site.waits, strict=True):
+        waits[route] = max(wait, waits.get(route, 0))
+    assert waits.pop("/takeback") > 800 and set(waits.values()) == {120}
 
 
 def test_takeback_deadline_includes_receipt_polls(site, run):

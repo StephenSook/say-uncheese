@@ -93,7 +93,9 @@ class Canary:
         req = Request(self.url + route, data=data, headers={"Content-Type": media})
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
-        return _OPENER.open(req, timeout=min(120, self.remaining()))
+        # A correct take-back can pass two minutes. The visit's own deadline still ends it.
+        wait = self.remaining() if route == "/takeback" else min(120, self.remaining())
+        return _OPENER.open(req, timeout=wait)
 
     def call(self, route, data=None):
         with self.request(route, data) as response:

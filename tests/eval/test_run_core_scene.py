@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
@@ -21,6 +21,8 @@ from eval import run_cut_pair as cp
 from services.api.images import validate_png
 from services.evidence.collector import WORKER
 from services.ledger import Ledger
+from services.workshop.live_facts import LiveFacts
+from services.workshop.service import _HELPERS
 from tests.eval.core_scene_folders import PAIR, refusal
 from tests.evidence.test_facts import HASH, HOST
 from tests.renderer.fixtures import snowman
@@ -64,6 +66,7 @@ class Product:
         self.attempt.mkdir(parents=True)
         self.png = png
         self.calls = []
+        self.waits = {}
         self.helpers = [HELPER, "helper-2"]
         self.before = OPEN
         self.received = 6144
@@ -129,6 +132,7 @@ class Product:
 
     def open(self, request, timeout):
         assert timeout > 0
+        self.waits[request.full_url.rsplit("/", 1)[-1]] = timeout
         prefix = "https://api.example.test/v1/workshops"
         assert request.full_url.startswith(prefix)
         path = request.full_url[len(prefix) :]
@@ -373,6 +377,17 @@ def test_public_run(case):
     assert any(r.get("policy_version") == 77 for r in rows)
     for secret in (SESSION, ASSET, OTHER, BACKGROUND, WID, str(case.room)):
         assert secret.encode() not in b"".join(data.values())
+
+
+def test_takeback_waits_as_long_as_the_product_may_take(case):
+    # A cut helper has turn_wait_seconds to finish its turn, then the worker reads three
+    # settled logs, one helper after another. A shorter wait reported a take-back that was
+    # still running as a failure (rehearsal, 2026-12-19).
+    assert case.run("push") == 0
+    facts = {field.name: field.default for field in fields(LiveFacts)}
+    longest = len(_HELPERS) * (facts["turn_wait_seconds"] + 3 * facts["settle_seconds"])
+    assert case.waits["takeback"] > longest
+    assert case.waits["grant"] == case.waits["approve"] == 120
 
 
 @pytest.mark.parametrize("before", [OPEN | dict(bytes_sent=0), OPEN | dict(completed=1), "full"])
