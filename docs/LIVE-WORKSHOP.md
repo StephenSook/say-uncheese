@@ -117,9 +117,13 @@ for an intentional live test. Run one workshop per worker with one to three help
 The approval timeout is in seconds. Each workshop starts its own local guarded
 gateway and intake. Keep their loopback ports free too.
 
-The API process in this local setup needs Docker access. The deployed VM keeps
-Docker access with the gateway user. Preserve that separation. The VM needs a
-separate worker interface before it can use this setup.
+Leave `SAY_UNCHEESE_WORKER_SOCKET` unset for this local setup. The API runs
+the workshop in the same process and needs Docker access.
+
+On the [VM](../deploy/README.md#workshop-on-the-vm), the API calls a separate
+worker over a Unix socket. Only the gateway account runs the workshop.
+The worker reads its hosted credential from systemd before building helpers.
+The API loads its own session credential and listens on loopback.
 
 Stop the API before stopping the picture server. If a previous gateway still
 holds the ledger lock after a crash, stop that workshop's gateway and guard

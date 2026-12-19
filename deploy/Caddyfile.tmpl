@@ -78,3 +78,68 @@ backgrounds.${VM_HOST}:443 {
 		respond 404
 	}
 }
+
+api.${VM_HOST}:443 {
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+	}
+	@post {
+		method POST
+		path_regexp post ^(/v1/workshops|/v1/workshops/[A-Za-z0-9_-]{16,64}/picture|/v1/workshops/[A-Za-z0-9_-]{16,64}/grant|/v1/workshops/[A-Za-z0-9_-]{16,64}/approve|/v1/workshops/[A-Za-z0-9_-]{16,64}/takeback)$
+		expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`
+	}
+	@get {
+		method GET
+		path_regexp get ^(/v1/workshops/[A-Za-z0-9_-]{16,64}/cards/[A-Za-z0-9_-]{1,64}|/v1/workshops/[A-Za-z0-9_-]{16,64}/receipt|/health|/status[.]json|/numbers[.]json)$
+		expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`
+	}
+	@events {
+		method GET
+		path_regexp events ^(/v1/workshops/[A-Za-z0-9_-]{16,64}/events)$
+		expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`
+	}
+	@preflightPOST {
+		method OPTIONS
+		header Origin https://say-uncheese-web.vercel.app
+		header Origin https://say-uncheese.netlify.app
+		header Access-Control-Request-Method POST
+		path_regexp preflightPOST ^(/v1/workshops|/v1/workshops/[A-Za-z0-9_-]{16,64}/picture|/v1/workshops/[A-Za-z0-9_-]{16,64}/grant|/v1/workshops/[A-Za-z0-9_-]{16,64}/approve|/v1/workshops/[A-Za-z0-9_-]{16,64}/takeback)$
+		expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`
+	}
+	@preflightGET {
+		method OPTIONS
+		header Origin https://say-uncheese-web.vercel.app
+		header Origin https://say-uncheese.netlify.app
+		header Access-Control-Request-Method GET
+		path_regexp preflightGET ^(/v1/workshops/[A-Za-z0-9_-]{16,64}/cards/[A-Za-z0-9_-]{1,64}|/v1/workshops/[A-Za-z0-9_-]{16,64}/receipt|/health|/status[.]json|/numbers[.]json|/v1/workshops/[A-Za-z0-9_-]{16,64}/events)$
+		expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`
+	}
+	route {
+		handle @preflightPOST {
+			header Access-Control-Allow-Origin {http.request.header.Origin}
+			header Access-Control-Allow-Methods POST
+			header Access-Control-Allow-Headers "Authorization, Content-Type"
+			header Vary "Origin, Access-Control-Request-Method"
+			respond 204
+		}
+		handle @preflightGET {
+			header Access-Control-Allow-Origin {http.request.header.Origin}
+			header Access-Control-Allow-Methods GET
+			header Access-Control-Allow-Headers "Authorization, Content-Type"
+			header Vary "Origin, Access-Control-Request-Method"
+			respond 204
+		}
+		reverse_proxy @post 127.0.0.1:8080 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @get 127.0.0.1:8080 {
+			header_up -X-Forwarded-*
+		}
+		reverse_proxy @events 127.0.0.1:8080 {
+			header_up -X-Forwarded-*
+			flush_interval -1
+		}
+		respond 404
+	}
+}

@@ -1,37 +1,48 @@
-"""Start the worker API with its guarded live environment."""
+"""Serve the API with a private worker or a local live environment."""
 
 import os
-
-from services.workshop.live import LiveEnvironment, LiveSettings
-from services.workshop.service import Workshops
+from pathlib import Path
 
 from .app import ApiApp
+from .remote import RemoteWorkshops
 from .session import Sessions
 
 
 def build_app() -> ApiApp:
     if os.environ.get("SAY_UNCHEESE_ENVIRONMENT") != "live":
         raise ValueError("Set SAY_UNCHEESE_ENVIRONMENT=live to serve workshops.")
-    settings = LiveSettings.from_env()
+    origin = os.environ.get("SAY_UNCHEESE_PAGE_ORIGIN", "")
+    path = os.environ.get("SAY_UNCHEESE_WORKER_SOCKET")
+    if path is not None:
+        if not path.strip():
+            raise ValueError("Set SAY_UNCHEESE_WORKER_SOCKET to a socket path or unset it.")
+        directory = os.environ.get("CREDENTIALS_DIRECTORY")
+        if directory:
+            try:
+                sessions = Sessions((Path(directory) / "session-key").read_bytes())
+            except (OSError, ValueError):
+                raise ValueError("Missing or invalid credential session-key.") from None
+        else:
+            sessions = Sessions.from_env()
+        return ApiApp(RemoteWorkshops(path), sessions, origin)
+
+    from services.worker.runtime import live_workshops
+
     sessions = Sessions.from_env()
-    service = Workshops(
-        settings.config,
-        lambda wid, path: LiveEnvironment(wid, path, settings),
-        helper_count=settings.helper_count,
-    )
+    service = live_workshops()
     try:
-        return ApiApp(service, sessions, os.environ.get("SAY_UNCHEESE_PAGE_ORIGIN", ""))
+        return ApiApp(service, sessions, origin)
     except Exception:
         service.close()
         raise
 
 
 def shutdown(app: ApiApp) -> None:
-    app.service.close()
-    # close() bounds its own wait so the service can retry slow cleanup.
-    app.service._cleaner.join(timeout=1800)
-    if app.service._cleaner.is_alive():
-        raise RuntimeError("Workshop cleanup did not finish.")
+    if isinstance(app.service, RemoteWorkshops):
+        return
+    from services.worker.runtime import stop_workshops
+
+    stop_workshops(app.service)
 
 
 def main() -> None:

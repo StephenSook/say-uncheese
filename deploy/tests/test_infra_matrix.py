@@ -23,6 +23,7 @@ PIN = dict(line.split("=") for line in (ROOT / "versions.lock").read_text().spli
     "openshell"
 ]
 BASE = ["pins", "gateway", "policy", "control_dir", "write_outside", "write_inside"]
+UNIT = Path("deploy/systemd/say-uncheese-worker.service")
 
 
 def result(code=0, text=""):
@@ -308,12 +309,16 @@ def wrapper(tmp_path):
     script.parent.mkdir()
     if (ROOT / "deploy/run_infra_matrix.sh").exists():
         shutil.copyfile(ROOT / "deploy/run_infra_matrix.sh", script)
-    fake = tmp_path / "gcloud"
     source = (ROOT / "deploy/tests/fake_infra_gcloud.py").read_text()
-    fake.write_text(f"#!{sys.executable} -B\n" + source)
-    fake.chmod(0o755)
+    for fake in (tmp_path / "gcloud", tmp_path / "sudo"):
+        fake.write_text(f"#!{sys.executable} -B\n" + source)
+        fake.chmod(0o755)
     prefix = tmp_path / "prefix"
-    (prefix / "app").mkdir(parents=True)
+    for app in (tmp_path, prefix / "app"):
+        (app / UNIT).parent.mkdir(parents=True)
+        (app / UNIT).write_text(
+            (ROOT / UNIT).read_text().replace("/opt/say-uncheese/app", str(prefix / "app"))
+        )
     for binary in (prefix / "venv/bin/python", tmp_path / ".venv/bin/python"):
         binary.parent.mkdir(parents=True)
         binary.write_text(
@@ -395,7 +400,7 @@ def test_wrapper_remote(wrapper, tmp_path, code):
             "us-east1-b",
             "--tunnel-through-iap",
         ]
-    assert "/venv/bin/python -B -m eval.infra_matrix" in (tmp_path / "as-gateway").read_text()
+    assert "eval.infra_matrix" not in (tmp_path / "as-gateway").read_text()
     assert (tmp_path / "ran").read_text().strip().endswith("--with-guard")
     [summary] = (tmp_path / ".run/infra-matrix").glob("*/summary.json")
     assert summary.read_bytes() == (tmp_path / "report").read_bytes()
@@ -413,6 +418,58 @@ def test_wrapper_bad_copy(wrapper, tmp_path, fault):
     calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
     assert any(call[1] == "scp" for call in calls)
     assert all("alternate" in call and "different" in call for call in calls)
+
+
+@pytest.mark.parametrize("target", ["test-worker", "local"])
+def test_matrix_worker_properties(wrapper, tmp_path, target):
+    app = tmp_path if target == "local" else tmp_path / "prefix/app"
+    unit = app / UNIT
+    # Change one value and add a directive so a copied list cannot pass.
+    text = unit.read_text().replace("UMask=0077", "UMask=0027\nProtectClock=yes")
+    unit.write_text(text)
+    service = text.split("[Service]\n")[1].split("[Install]")[0]
+    lifecycle = {
+        "Type",
+        "ExecStart",
+        "ExecStartPost",
+        "Restart",
+        "KillMode",
+        "TimeoutStartSec",
+        "TimeoutStopSec",
+        "RuntimeDirectory",
+        "RuntimeDirectoryMode",
+        "Environment",
+        "EnvironmentFile",
+        "LoadCredential",
+        "WorkingDirectory",
+    }
+    expected = [
+        line
+        for line in service.splitlines()
+        if line and not line.startswith("#") and line.partition("=")[0] not in lifecycle
+    ]
+    assert "User=uncheese-gw" in expected and "ProtectClock=yes" in expected
+    result = wrapper(target, "--with-guard")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "units").is_file(), "matrix bypassed systemd-run"
+    [args] = [json.loads(line) for line in (tmp_path / "units").read_text().splitlines()]
+    assert args[:4] == ["systemd-run", "--wait", "--pipe", "--collect"]
+    end = args.index("--")
+    properties = [
+        arg.removeprefix("--property=") for arg in args[:end] if arg.startswith("--property=")
+    ]
+    assert sorted(properties) == sorted([*expected, f"WorkingDirectory={app}"])
+    assert args[end + 2 : end + 6] == ["-B", "-m", "eval.infra_matrix", "--out"]
+    assert args[-1] == "--with-guard"
+
+
+def test_matrix_missing_user(wrapper, tmp_path):
+    unit = tmp_path / "prefix/app" / UNIT
+    unit.write_text(unit.read_text().replace("User=uncheese-gw", ""))
+    result = wrapper("test-worker")
+    assert result.returncode != 0
+    assert not (tmp_path / "units").exists()
+    assert not (tmp_path / "ran").exists()
 
 
 def test_wrapper_local(wrapper, tmp_path):
