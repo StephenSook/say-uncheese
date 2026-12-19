@@ -322,8 +322,6 @@ def worker_settings():
         except ValueError as exc:
             raise MissingCounters("The worker needs authenticated picture counters.") from exc
     os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
-    # The VM's background origin already owns the default proxy port.
-    os.environ.setdefault("SAY_UNCHEESE_MODEL_PROXY_PORT", "8093")
     return replace(LiveSettings.from_env(), helper_count=1)
 
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.broker.openclaw_profile import requesty_route
+from services.broker.openclaw_profile import DEFAULT_PROXY_PORT, requesty_route
 from services.evidence.collector import WORKER
 from services.workshop.environment import AccessRequest, CardOutcome
 from tests.renderer.fixtures import snowman
@@ -251,7 +251,8 @@ def test_worker_setup_uses_systemd_and_fails_without_origin_access(tmp_path, mon
     monkeypatch.setattr(live, "_build_id", lambda _: "b" * 40)
     monkeypatch.delenv("PICTURE_ADMIN_TOKEN", raising=False)
     monkeypatch.setenv("REQUESTY_API_KEY", "")
-    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "8093")
+    # The eval must run on the product's own default, so a bad default fails here too.
+    monkeypatch.delenv("SAY_UNCHEESE_MODEL_PROXY_PORT", raising=False)
     monkeypatch.delenv("SAY_UNCHEESE_HELPER_COUNT", raising=False)
     monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
     monkeypatch.setenv("SAY_UNCHEESE_ENVIRONMENT", "live")
@@ -280,7 +281,8 @@ def test_worker_setup_uses_systemd_and_fails_without_origin_access(tmp_path, mon
     assert requested == ["requesty-api-key"]
     assert settings.helper_count == 1
     assert settings.model_route == requesty_route(MODEL)
-    assert settings.model_proxy_port != 8092
+    assert settings.model_proxy_port == DEFAULT_PROXY_PORT
+    assert "SAY_UNCHEESE_MODEL_PROXY_PORT" not in os.environ
 
 
 def test_usage_partial_and_unavailable(tmp_path):

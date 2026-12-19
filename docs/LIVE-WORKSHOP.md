@@ -22,7 +22,7 @@ SAY_UNCHEESE_GATEWAY_CLI=/path/to/openshell/bin/openshell
 SAY_UNCHEESE_GATEWAY_ENDPOINT=https://127.0.0.1:17691
 SAY_UNCHEESE_INTAKE_BIND=127.0.0.1:8091
 SAY_UNCHEESE_SANDBOX_IMAGE=say-uncheese-sandbox:live
-SAY_UNCHEESE_MODEL_PROXY_PORT=8092
+SAY_UNCHEESE_MODEL_PROXY_PORT=8093
 SAY_UNCHEESE_MODEL_ROUTE=ollama
 SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
 OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
@@ -49,7 +49,8 @@ SAY_UNCHEESE_LIVE=0
    HTTPS on port 443. Forward the helper ID header. Keep the admin interface private.
    The background host sets the limit for the policy check. Use a separate DNS name.
 5. Leave the model proxy port free on `127.0.0.1`. Set `SAY_UNCHEESE_MODEL_PROXY_PORT`
-   to change the default port of 8092. Keep it separate from the intake and gateway.
+   to change the default port of 8093. Keep it separate from the intake, the gateway and
+   the picture and background servers (8090 and 8092).
 6. Build the sandbox again whenever the picture host or intake port changes.
 
 ```sh

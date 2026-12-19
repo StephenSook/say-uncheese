@@ -41,7 +41,8 @@ def test_requesty_profile_passes_isolation_check(tmp_path, monkeypatch):
     op.check(cfg)
     assert cfg["agents"]["defaults"]["model"]["primary"] == f"requesty/{MODEL}"
     assert cfg["models"]["providers"] == {
-        "requesty": profile.model.provider | {"baseUrl": "http://127.0.0.1:8092"}
+        "requesty": profile.model.provider
+        | {"baseUrl": f"http://127.0.0.1:{op.DEFAULT_PROXY_PORT}"}
     }
 
 
