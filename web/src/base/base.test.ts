@@ -60,7 +60,7 @@ test("only local Latin and extended Latin font files can load", () => {
 
 test("every control gets visible focus on both surfaces and links and buttons have room", () => {
   const css = base();
-  const controls = "a, button, input, select, textarea, [tabindex]";
+  const controls = "a, button, input, select, textarea, [tabindex=\"0\"]";
   const focus = ":is(" + controls + "):focus-visible";
   const rule = (selector: string) => {
     const start = css.indexOf(selector + " {");
@@ -71,6 +71,8 @@ test("every control gets visible focus on both surfaces and links and buttons ha
   expect(rule(focus)).toContain("outline-offset: 3px");
   expect(rule(focus)).toContain("box-shadow: 0 0 0 3px var(--c-gold-tinsel)");
   expect(rule(".on-dark " + focus)).toContain("outline: 3px solid var(--c-gold-tinsel)");
+  // The app moves focus to a heading. Nobody can tab to it, so it gets no ring.
+  expect(rule('[tabindex="-1"]:focus')).toContain("outline: none");
   expect(rule("button, a")).toContain("min-width: 44px");
   expect(rule("button, a")).toContain("min-height: 44px");
 });

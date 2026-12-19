@@ -87,13 +87,16 @@ button:disabled {
 li { margin-block: .5rem; }
 li span { margin-inline-start: .6rem; }
 
-:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+/* The app moves focus to a heading after a change of screen. Nobody can tab to it. */
+[tabindex="-1"]:focus { outline: none; }
+
+:is(a, button, input, select, textarea, [tabindex="0"]):focus-visible {
   outline: 3px solid var(--c-ink-chimney);
   outline-offset: 3px;
   box-shadow: 0 0 0 3px var(--c-gold-tinsel);
 }
 
-.on-dark :is(a, button, input, select, textarea, [tabindex]):focus-visible {
+.on-dark :is(a, button, input, select, textarea, [tabindex="0"]):focus-visible {
   outline: 3px solid var(--c-gold-tinsel);
   outline-offset: 0;
   box-shadow: none;
