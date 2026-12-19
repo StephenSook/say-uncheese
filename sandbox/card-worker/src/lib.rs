@@ -379,14 +379,41 @@ impl Drop for Picture {
     }
 }
 
-fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Picture, Status> {
+fn record_picture(state: &Path, received: u64, declared: u64) -> io::Result<()> {
+    // A scripted sandbox starts with just the skills folder.
+    if let Some(workspace) = state.parent() {
+        std::fs::create_dir_all(workspace)?;
+    }
+    // Never follow or overwrite a file placed there by another process.
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(state)?;
+    let counts = serde_json::json!({
+        "picture_bytes_received": received,
+        "picture_bytes_declared": declared,
+    });
+    writeln!(file, "{counts}")
+}
+
+fn read_picture(
+    reader: impl Read,
+    length: Option<u64>,
+    limit: u64,
+    state: &Path,
+) -> Result<Picture, Status> {
     let length = length.ok_or(PictureFailed)?;
     if length == 0 || length > limit {
         return Err(PictureFailed);
     }
     // Reserve once so the allocation cannot move while it holds picture bytes.
     let mut picture = Picture(Vec::with_capacity((length + 1) as usize));
-    if let Err(err) = reader.take(length + 1).read_to_end(&mut picture.0) {
+    let result = reader.take(length + 1).read_to_end(&mut picture.0);
+    // read_to_end keeps the prefix even on error. Missing evidence must not change the status.
+    let count = picture.0.len() as u64;
+    let _ = record_picture(state, count, length);
+    if let Err(err) = result {
         use io::ErrorKind::*;
         match err.kind() {
             // Without TLS close_notify, rustls reports EOF as an error.
@@ -396,7 +423,6 @@ fn read_picture(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Pi
             _ => return Err(PictureFailed),
         }
     }
-    let count = picture.0.len() as u64;
     if count < length {
         return Err(Cut);
     }
@@ -412,6 +438,7 @@ fn get_picture(
     path: &str,
     helper: &str,
     limit: u64,
+    state: &Path,
 ) -> Result<Picture, Status> {
     let response = http::exchange(
         stream,
@@ -425,7 +452,7 @@ fn get_picture(
     )
     .map_err(|_| PictureFailed)?;
     picture_status(response.code)?;
-    read_picture(response.body, response.length, limit)
+    read_picture(response.body, response.length, limit, state)
 }
 
 fn fetch_picture(
@@ -433,6 +460,7 @@ fn fetch_picture(
     cfg: &Config,
     plan: &Plan,
     probe: FolderProbe,
+    state: &Path,
 ) -> Result<Picture, Status> {
     let Some(path) = &plan.picture_path else {
         return Ok(Picture(Vec::new()));
@@ -447,6 +475,7 @@ fn fetch_picture(
             path,
             &plan.helper_id,
             cfg.max_picture_bytes,
+            state,
         );
     }
     let name = ServerName::try_from(host(&origin).to_owned()).map_err(|_| PictureFailed)?;
@@ -458,6 +487,7 @@ fn fetch_picture(
         path,
         &plan.helper_id,
         cfg.max_picture_bytes,
+        state,
     )
 }
 
@@ -523,6 +553,7 @@ fn make_card(
     job: &str,
     recipe: &str,
     probe: FolderProbe,
+    state: &Path,
 ) -> Result<(), Status> {
     let sandbox = sandbox_id()?;
     let intake = config.intake();
@@ -536,7 +567,7 @@ fn make_card(
     if !matches!(recipe, "globe-v1" | "foil-v1" | "post-v1") {
         plan.picture_path = None;
     }
-    let picture = fetch_picture(streams.picture, config, &plan, probe)?;
+    let picture = fetch_picture(streams.picture, config, &plan, probe, state)?;
     let result = http::exchange(
         Deadline::new(streams.card, config.timeout()),
         authority,
@@ -646,7 +677,8 @@ impl Command<'_> {
     }
 
     pub fn render(&self, config: &Config, streams: Streams) -> Result<(), Status> {
-        make_card(streams, config, self.job, self.recipe, probe_folder)
+        let state = PathBuf::from(format!("/sandbox/workspace/say-uncheese-{}.json", self.job));
+        make_card(streams, config, self.job, self.recipe, probe_folder, &state)
     }
 }
 
