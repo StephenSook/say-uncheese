@@ -52,6 +52,8 @@ export function mount(root: HTMLElement) {
   class PlainApi extends Api {
     override async open(senderName?: string) {
       let waiting = false;
+      // A new drawing needs a new workshop. Let go of the old one, or this tab waits for itself.
+      this.workshop = undefined;
       while (!page.signal.aborted) {
         try {
           const workshop = await super.open(senderName);

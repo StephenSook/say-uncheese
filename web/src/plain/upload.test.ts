@@ -122,7 +122,7 @@ function busy() {
   const { open, grant } = start();
   vi.spyOn(webcrypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
   const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
-  const message = "Someone else is making cards. If they have left, their turn ends in about 65 seconds.";
+  const message = "The workshop is in use. If it stays idle, you can try again in about 65 seconds.";
   open.mockRejectedValueOnce(new ApiError(503, "busy", message))
     .mockRejectedValueOnce(new ApiError(503, "busy", message.replace("65", "55")));
   root.querySelectorAll("button")[1]!.click();
@@ -154,6 +154,27 @@ test("announce busy once and start with the same drawing when a slot opens", asy
   expect(grant).toHaveBeenCalledOnce();
   expect(root.textContent).toContain("Your cards");
   expect(root.textContent).not.toContain(message);
+});
+
+test("let go of the old workshop while a new drawing waits for a free one", async () => {
+  vi.useFakeTimers();
+  const { open } = start();
+  vi.spyOn(webcrypto.subtle, "digest").mockResolvedValueOnce(new Uint8Array(32).buffer)
+    .mockResolvedValue(new Uint8Array(32).fill(1).buffer);
+  vi.spyOn(Api.prototype, "putPicture").mockRejectedValue(new ApiError(0, "network", "Try again."));
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "new" });
+  const press = async () => {
+    [...root.querySelectorAll("button")].find(b => b.textContent === "Make cards")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await press();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(receipt).toHaveBeenCalledOnce();
+  open.mockRejectedValue(new ApiError(503, "busy", "The workshop is in use."));
+  await press();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(root.textContent).toContain("The workshop is in use.");
+  expect(receipt).toHaveBeenCalledOnce();
 });
 
 test("stop a busy retry when the page closes", async () => {
