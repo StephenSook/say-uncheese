@@ -86,6 +86,11 @@ test("skip new event names in order and replay gaps and malformed lines", async 
 test.each([
   ["missing time", { time: undefined }],
   ["bad time", { time: "today" }],
+  ["impossible date", { time: "2026-02-30T12:00:00Z" }],
+  ["hour 24", { time: "2026-12-18T24:00:00Z" }],
+  ["minute 60", { time: "2026-12-18T12:60:00Z" }],
+  ["month 13", { time: "2026-13-01T12:00:00Z" }],
+  ["bad offset", { time: "2026-12-18T12:00:00+24:00" }],
   ["null data", { data: null }],
   ["extra key", { extra: true }],
 ] as const)("replay an unknown event with %s from the same cursor", async (_, fields) => {

@@ -15,7 +15,22 @@ const names = {
   "regrant.allowed": true, "regrant.could_not_check": true,
 } satisfies Record<WireEvent["name"], true>;
 
-const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i;
+const timestamp = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|[+-](\d\d):(\d\d))$/i;
+
+// Date.parse rolls impossible dates over (Feb 30 becomes Mar 2), so check each field.
+function validTime(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const match = timestamp.exec(value);
+  if (!match) return false;
+  const [year = 0, month = 0, day = 0, hour = 99, minute = 99, second = 99] =
+    match.slice(1, 7).map(Number);
+  const offsetHour = Number(match[7] ?? 0);
+  const offsetMinute = Number(match[8] ?? 0);
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return false;
+  if (offsetHour > 23 || offsetMinute > 59) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
 
 function parseLine(line: string): { seq: number; event?: WorkshopEvent } | undefined {
   let row;
@@ -23,7 +38,7 @@ function parseLine(line: string): { seq: number; event?: WorkshopEvent } | undef
   if (!row || !Number.isSafeInteger(row.seq) || row.seq <= 0 ||
       typeof row.name !== "string" || !row.name) return;
   if (Object.keys(row).length === 4 &&
-      typeof row.time === "string" && timestamp.test(row.time) && Number.isFinite(Date.parse(row.time)) &&
+      validTime(row.time) &&
       row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
     if (!Object.hasOwn(names, row.name)) return { seq: row.seq };
     return { seq: row.seq, event: row };
