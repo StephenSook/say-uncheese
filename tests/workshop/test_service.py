@@ -1721,6 +1721,14 @@ def test_idle_time_starts_when_the_cards_are_finished(service, env, idle, final)
     assert not ask(service)
 
 
+def test_idle_slot_that_is_still_open_is_not_called_closing(service, idle):
+    service.create("one", None)
+    idle[0] = 120  # The idle time ran out after the check for idle workshops.
+    with service._lock:
+        error = service._busy()
+    assert (error.reason, error.retry_after) == ("idle", 1)
+
+
 @pytest.mark.parametrize("state", ["new", "picture", "ready", "failed", "done"])
 def test_idle_tab_that_only_polls_gives_up_its_slot(service, idle, state):
     service.create("one", None)

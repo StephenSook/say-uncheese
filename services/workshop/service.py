@@ -712,7 +712,9 @@ class Workshops:
                 waits.append((session, "session"))
             elif idle > 0:  # An overdue one is only still here because another slot is closing.
                 waits.append((idle, "idle"))
-        seconds, reason = min(waits, default=(10, "cleanup"))
+        # With no estimate left, a workshop ran out of idle time after the last check.
+        default = (0, "idle") if self._rooms else (10, "cleanup")
+        seconds, reason = min(waits, default=default)
         return SlotBusy(reason, max(1, math.ceil(seconds)))
 
     def create(self, workshop_id, sender_name, *, remaining=None):
