@@ -589,6 +589,52 @@ def test_rejected_and_secrets(run, server):
     assert len(server.calls) == 3
 
 
+def superseded(chunk, by="m1"):
+    # OpenShell's gateway auto-rejects a pending chunk when a newer draft for the same
+    # (host, port, binary) arrives, such as the supervisor's own denial analysis
+    # (crates/openshell-server/src/grpc/policy.rs, v0.1.12).
+    return {
+        "chunk_id": chunk,
+        "status": "rejected",
+        "rejection_reason": f"superseded by chunk {by}",
+    }
+
+
+def test_superseded_chunk_is_proposed_again(run, server):
+    server.replies = [
+        (202, ACCEPT),
+        (200, superseded("c1")),
+        (202, dict(ACCEPT, accepted_chunk_ids=["c2"])),
+        (200, dict(LOADED, chunk_id="c2")),
+    ]
+    assert run() == "APPROVED_AND_RELOADED"
+    posts = [call for call in server.calls if call[0] == "POST"]
+    assert len(posts) == 2 and posts[0][3] == posts[1][3]
+    waits = [call[1] for call in server.calls if "/wait?" in call[1]]
+    assert waits[0].startswith("/v1/proposals/c1/") and waits[1].startswith("/v1/proposals/c2/")
+
+
+def test_superseded_again_and_again_ends_denied(run, server):
+    server.replies = []
+    for n in range(3):
+        server.replies += [
+            (202, dict(ACCEPT, accepted_chunk_ids=[f"c{n}"])),
+            (200, superseded(f"c{n}")),
+        ]
+    assert run() == "DENIED"
+    assert sum(call[0] == "POST" for call in server.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["superseded by chunk m1 hidden", "Superseded by chunk m1", "not superseded by chunk m1", ""],
+)
+def test_other_rejections_are_never_proposed_again(run, server, reason):
+    server.replies[1] = (200, {"chunk_id": "c1", "status": "rejected", "rejection_reason": reason})
+    assert run() == "DENIED"
+    assert sum(call[0] == "POST" for call in server.calls) == 1
+
+
 def test_submit_rejected(run, server):
     server.replies = [
         (
