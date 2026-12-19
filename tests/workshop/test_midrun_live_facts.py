@@ -24,11 +24,12 @@ def pending(live, monkeypatch):
     live.row.update(OPEN)
     live.logs.append(at(LOAD, LOAD_MS - 10))
     live.facts.settle_seconds = 0.25
-    clock = SimpleNamespace(elapsed=0, finish=False)
+    clock = SimpleNamespace(elapsed=0, finish=False, finish_at=0.0)
 
     def sleep(seconds):
         clock.elapsed += seconds
-        if clock.finish and not (attempt / "summary.json").exists():
+        ready = clock.finish and clock.elapsed >= clock.finish_at
+        if ready and not (attempt / "summary.json").exists():
             assert BOX in live.policies.submitted
             for name, data in files.items():
                 (attempt / name).write_bytes(data)
@@ -51,11 +52,21 @@ def test_cut_waits_for_the_turn_after_the_push(live, pending):
     assert 0 < clock.elapsed <= live.facts.settle_seconds
 
 
+def test_cut_waits_for_a_turn_that_ends_after_the_settle_window(live, pending):
+    # A real helper is cut mid-turn and still has to reply before it saves its records.
+    clock, _ = pending
+    clock.finish, clock.finish_at = True, live.facts.settle_seconds + 3.0
+    result = live.facts.cut(HELP)
+    assert result.status == "cut"
+    assert clock.elapsed >= clock.finish_at
+
+
 def test_missing_turn_fails_at_deadline_without_another_gateway_read(live, pending):
     clock, _ = pending
+    live.facts.turn_wait_seconds = 1.0
     live.gateway.run.reset_mock()
     result = live.facts.cut(HELP)
-    assert clock.elapsed == live.facts.settle_seconds
+    assert clock.elapsed == live.facts.settle_seconds + live.facts.turn_wait_seconds
     assert result.status == "not_cut"
     assert result.evidence == {"reason": "could not check", "error": "ValueError"}
     live.gateway.run.assert_not_called()

@@ -39,6 +39,9 @@ def _missing(status, error):
     return Observation(status, {"reason": "could not check", "error": type(error).__name__})
 
 
+_TURN_POLL = 0.25
+
+
 @dataclass
 class LiveFacts:
     policies: GatewayPolicies
@@ -51,6 +54,8 @@ class LiveFacts:
     revision: Callable[[], int]
     withdrawal_revision: Callable[[], int]
     settle_seconds: float = 5
+    # Bound on waiting for a cut helper to finish its turn and save its records.
+    turn_wait_seconds: float = 120
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
     core_scene_background: bool = False
@@ -159,9 +164,15 @@ class LiveFacts:
             # Do not start another gateway read if the turn missed that deadline.
             time.sleep(self.settle_seconds)
             attempt = self.attempts[helper.helper_id]
-            for name in ("job.json", "summary.json", "log-settle.json"):
-                if not (attempt / name).is_file():
+            names = ("job.json", "summary.json", "log-settle.json")
+            # A mid-run take-back cuts the helper inside its turn; its records appear only
+            # once it has replied. Wait for them in short steps, never past turn_wait_seconds.
+            waited = 0.0
+            while not all((attempt / name).is_file() for name in names):
+                if waited >= self.turn_wait_seconds:
                     raise ValueError("Missing picture job")
+                time.sleep(_TURN_POLL)
+                waited += _TURN_POLL
             records = self._records(helper)
             picture = self._picture(helper, records)
             # Idle counters alone cannot establish a download after a failed turn.
