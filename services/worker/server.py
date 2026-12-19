@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from threading import BoundedSemaphore
 
+from services.api.session import SlotBusy
+
 from .protocol import ERRORS, MAX_CARD_BYTES, MAX_LINE, encode, frame, read_frame, read_line
 
 
@@ -45,6 +47,7 @@ def _read_request(reader):
     if op not in (
         "status",
         "numbers",
+        "activity",
         "create",
         "put_picture",
         "card",
@@ -68,6 +71,13 @@ def _dispatch(service, op, args, reader, send):
     wid = args.pop("workshop_id", None)
     if not isinstance(wid, str):
         raise ValueError
+    elif op == "activity" and args.keys() == {"poll"} and type(args["poll"]) is bool:
+        # Hold the room through body validation and response delivery. EOF also
+        # releases it if the API process exits without finishing the request.
+        with service.activity(wid, poll=args["poll"]):
+            send(encode({"ok": True}))
+            reader.read(1)
+        result = None
     elif op == "create" and args.keys() == {"sender_name", "expires_in"}:
         sender = args["sender_name"]
         if sender is not None and not isinstance(sender, str):
@@ -115,6 +125,9 @@ class _Handler(socketserver.BaseRequestHandler):
             sock.settimeout(self.server.read_timeout)
             with sock.makefile("rb") as reader:
                 op, args = _read_request(reader)
+                if op == "activity":
+                    # No request can extend the signed session.
+                    sock.settimeout(1800)
                 _dispatch(self.server.service, op, args, reader, sock.sendall)
         except Exception as exc:
             _log_failure(op, exc)
@@ -123,7 +136,9 @@ class _Handler(socketserver.BaseRequestHandler):
             if op == "request" and isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
                 kind = ValueError
             error = {"type": "Internal"}
-            if kind in ERRORS.values():
+            if kind is SlotBusy:
+                error = {"type": "Busy", "reason": exc.reason, "retry_after": exc.retry_after}
+            elif kind in ERRORS.values():
                 error = {"type": kind.__name__, "message": "Workshop request failed."}
             with suppress(OSError):
                 sock.sendall(encode({"error": error}))

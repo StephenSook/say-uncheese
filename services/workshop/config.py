@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Self
 
 _CAPACITY = "Set SAY_UNCHEESE_WORKSHOPS_MAX to a positive whole number."
+_IDLE = "Set SAY_UNCHEESE_IDLE_SECONDS to a whole number from 60 to 1800."
 _TIMEOUT = "Set SAY_UNCHEESE_APPROVAL_TIMEOUT to a positive, finite number of seconds."
 
 
@@ -26,6 +27,7 @@ class Config:
     evidence_root: Path
     workshops_max: int = 1
     approval_timeout: float = 120.0
+    idle_seconds: int = 120
 
     def __post_init__(self):
         protected = (Path(__file__).resolve().parents[2], Path.home().resolve())
@@ -51,6 +53,8 @@ class Config:
             raise ValueError("Set SAY_UNCHEESE_PICTURE_HOST to a lowercase public DNS name.")
         if type(self.workshops_max) is not int or self.workshops_max <= 0:
             raise ValueError(_CAPACITY)
+        if type(self.idle_seconds) is not int or not 60 <= self.idle_seconds <= 1800:
+            raise ValueError(_IDLE)
         if not math.isfinite(self.approval_timeout) or self.approval_timeout <= 0:
             raise ValueError(_TIMEOUT)
 
@@ -65,6 +69,9 @@ class Config:
             timeout = float(os.environ.get("SAY_UNCHEESE_APPROVAL_TIMEOUT", cls.approval_timeout))
         except ValueError:
             raise ValueError(_TIMEOUT) from None
+        idle = os.environ.get("SAY_UNCHEESE_IDLE_SECONDS", str(cls.idle_seconds))
+        if not re.fullmatch(r"[0-9]{1,4}", idle):
+            raise ValueError(_IDLE)
         origin = _root("SAY_UNCHEESE_ORIGIN_ROOT").resolve()
         evidence = _root("SAY_UNCHEESE_EVIDENCE_ROOT").resolve()
         if origin.is_relative_to(evidence) or evidence.is_relative_to(origin):
@@ -77,4 +84,5 @@ class Config:
             evidence,
             capacity,
             timeout,
+            int(idle),
         )

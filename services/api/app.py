@@ -5,6 +5,7 @@ import math
 import re
 import time
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from http import HTTPStatus
 from socketserver import ThreadingMixIn
@@ -15,7 +16,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from .images import MAX_BYTES, validate_png
 from .routes import ROUTES
 from .service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
-from .session import NO_STORE_HEADERS, Sessions
+from .session import NO_STORE_HEADERS, Sessions, SlotBusy
 
 _JSON_LIMIT = 16 * 1024
 _CREATE_BURST = 10
@@ -39,8 +40,20 @@ def _error(status, error, fix, headers=()):
     return _json({"error": error, "fix": fix}, status, headers)
 
 
-def _busy():
-    return _error(503, "busy", "Try again in a few seconds.", (("Retry-After", "2"),))
+def _busy(error=None):
+    seconds = 2
+    message = "The workshop is busy. Please try again."
+    if isinstance(error, SlotBusy):
+        seconds = error.retry_after
+        duration = f"{seconds} second" + ("" if seconds == 1 else "s")
+        message = {
+            "idle": "Someone else is making cards. If they have left, "
+            f"their turn ends in about {duration}.",
+            "session": f"Someone else is making cards. Their session ends in at most {duration}.",
+            "cleanup": f"The last workshop is closing. Check again in at most {duration}.",
+            "starting": f"Another workshop is starting. Check again in at most {duration}.",
+        }[error.reason]
+    return _error(503, "busy", message, (("Retry-After", str(seconds)),))
 
 
 class _BadRequest(Exception):
@@ -181,10 +194,22 @@ class ApiApp:
         self._refilled = clock()
 
     def __call__(self, environ, start_response):
+        response = self._serve(environ, start_response)
+        next(response)  # Send headers now, even if the first event is still pending.
+        return response
+
+    def _serve(self, environ, start_response):
+        # WSGI closes this iterator on disconnect, even before the first byte.
+        with ExitStack() as request:
+            body = self._respond(environ, start_response, request)
+            yield
+            yield from body
+
+    def _respond(self, environ, start_response, request):
         origin = environ.get("HTTP_ORIGIN")
         allowed = origin in self.page_origins
         try:
-            result = self._dispatch(environ, allowed)
+            result = self._dispatch(environ, allowed, request)
         except _BadRequest as exc:
             result = exc.response
         except UnknownCard:
@@ -193,13 +218,15 @@ class ApiApp:
             result = _error(404, "request", "Choose a pending request in this workshop.")
         except WrongState:
             result = _error(409, "wrong_state", "Complete the previous workshop step first.")
-        except Busy:
-            result = _busy()
+        except Busy as exc:
+            result = _busy(exc)
         except Exception:
             result = _error(500, "internal", "Try the request again.")
         headers = [*_HEADERS, ("Vary", "Origin"), *result.headers]
         if allowed:
             headers.append(("Access-Control-Allow-Origin", origin))
+            if result.status == 503:
+                headers.append(("Access-Control-Expose-Headers", "Retry-After"))
         if result.status != 204:
             headers.append(("Content-Type", result.media))
             if isinstance(result.body, bytes):
@@ -209,7 +236,7 @@ class ApiApp:
             return _reject_large_body(environ, result.body)
         return [result.body] if isinstance(result.body, bytes) else result.body
 
-    def _dispatch(self, env, allowed):
+    def _dispatch(self, env, allowed, request):
         method = env["REQUEST_METHOD"]
         for route in ROUTES:
             match = route.match(env["PATH_INFO"])
@@ -241,6 +268,18 @@ class ApiApp:
                         "Use this workshop's bearer token.",
                         challenge,
                     )
+                activity = getattr(self.service, "activity", None)
+                if activity is not None:
+                    try:
+                        poll = route.handler == "_events"
+                        request.enter_context(activity(match["id"], poll=poll))
+                    except WrongState:
+                        return _error(
+                            401,
+                            "Invalid session",
+                            "This workshop ended. Start over.",
+                            (("WWW-Authenticate", "Bearer"),),
+                        )
             return getattr(self, route.handler)(env, *match.groups())
         return _error(404, "path", "Use a listed API path.")
 

@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -11,7 +12,7 @@ import shutil
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
@@ -21,6 +22,7 @@ from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
@@ -100,6 +102,20 @@ def _withdraw_origin(root, origin_id):
     path.with_suffix(".part").unlink(missing_ok=True)
 
 
+class _RoomLog(EventLog):
+    def __init__(self, activity):
+        super().__init__()
+        self.activity = activity
+
+    def stream(self, after, wait, *, clock=time.monotonic):
+        try:
+            with self.activity(log=self, poll=True):
+                yield from super().stream(after, wait, clock=clock)
+        except WrongState:
+            # A caller may still hold a log after its workshop expired.
+            return
+
+
 class _Workshop:
     def __init__(self, wid, sender, config, path, env, remaining, helper_count=3):
         self.wid = wid
@@ -109,7 +125,8 @@ class _Workshop:
         self.env = env
         self.remaining = remaining
         self.expected = sorted(_HELPERS)[:helper_count]
-        self.log = EventLog()
+        self.active = 0
+        self.idle_until = 0.0
         self.state = "new"
         self.changed = Condition()
         self.expired = False
@@ -490,6 +507,7 @@ class Workshops:
         self.helper_count = helper_count
         self.config = config
         self.factory = factory
+        self.clock = time.monotonic
         self.origin = PictureApp(config.origin_root)
         self._lock = Condition()
         self._creating: set[str] = set()
@@ -545,6 +563,17 @@ class Workshops:
     def _wake(self):
         self._requested = True
         self._lock.notify_all()
+
+    def _release_idle(self):
+        # Someone is waiting. End the workshop that has been idle longest, through the
+        # same cleanup as a session that ran out. One slot in cleanup is enough.
+        if any(room.expired for room in self._rooms.values()):
+            return
+        now = self.clock()
+        idle = [r for r in self._rooms.values() if not r.active and r.idle_until <= now]
+        if idle:
+            min(idle, key=lambda room: room.idle_until).expired = True
+            self._wake()
 
     def _deadline(self, room):
         with self._lock:
@@ -657,16 +686,30 @@ class Workshops:
         if errors:
             raise ExceptionGroup("Workshop retirement failed", errors)
 
+    def _busy(self):
+        # Setup and teardown can take longer. These are retry estimates only.
+        waits = [(10, "starting")] if self._creating else []
+        for room in self._rooms.values():
+            if room.expired:
+                waits.append((10, "cleanup"))
+                continue
+            session = room.remaining()
+            idle = room.idle_until - self.clock()
+            if room.active or session <= idle:
+                waits.append((session, "session"))
+            elif idle > 0:  # An overdue one is only still here because another slot is closing.
+                waits.append((idle, "idle"))
+        seconds, reason = min(waits, default=(10, "cleanup"))
+        return SlotBusy(reason, max(1, math.ceil(seconds)))
+
     def create(self, workshop_id, sender_name, *, remaining=None):
         self._expire()
         with self._lock:
-            if (
-                self._closed
-                or workshop_id in self._rooms
-                or workshop_id in self._creating
-                or len(self._rooms) + len(self._creating) >= self.config.workshops_max
-            ):
-                raise Busy
+            full = len(self._rooms) + len(self._creating) >= self.config.workshops_max
+            if full:
+                self._release_idle()
+            if self._closed or workshop_id in self._rooms or workshop_id in self._creating or full:
+                raise self._busy()
             self._creating.add(workshop_id)
         path = None
         try:
@@ -674,10 +717,10 @@ class Workshops:
             path = Path(mkdtemp(dir=root)) / "ledger.db"
             Ledger(path).close()
             if remaining is None:
-                deadline = time.monotonic() + 1800
+                deadline = self.clock() + 1800
 
                 def remaining():
-                    return deadline - time.monotonic()
+                    return deadline - self.clock()
 
             env = self.factory(workshop_id, path)
             room = _Workshop(
@@ -692,10 +735,12 @@ class Workshops:
             raise
         with self._lock:
             self._creating.remove(workshop_id)
+            room.idle_until = self.clock() + self.config.idle_seconds
+            room.log = _RoomLog(partial(self.activity, workshop_id))
             self._rooms[workshop_id] = room
             self._deadline(room)
             if self._closed:
-                raise Busy
+                raise self._busy()
 
     def _room(self, wid):
         self._expire()
@@ -704,9 +749,27 @@ class Workshops:
                 raise WrongState
             return self._rooms[wid]
 
+    @contextmanager
+    def activity(self, workshop_id, *, log=None, poll=False):
+        # Admission and expiry use the same lock. Never hold it during a request.
+        with self._lock:
+            room = self._room(workshop_id)
+            if log is not None and room.log is not log:
+                raise WrongState
+            # A forgotten tab keeps polling. A poll is a sign of use only while the visitor
+            # is waiting for this workshop to finish something.
+            held = not poll or room.state in ("granting", "taking_back")
+            room.active += held
+        try:
+            yield room
+        finally:
+            if held:
+                with self._lock:
+                    room.active -= 1
+                    room.idle_until = self.clock() + self.config.idle_seconds
+
     def put_picture(self, workshop_id, png):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             room.require("new")
             # CardJob and the approver both require an alphanumeric first character.
             asset = secrets.token_urlsafe(24)
@@ -736,7 +799,10 @@ class Workshops:
             return asset
 
     def grant(self, workshop_id):
-        room = self._room(workshop_id)
+        with self.activity(workshop_id) as room:
+            return self._grant(room)
+
+    def _grant(self, room):
         with room.changed:
             room.require("picture")
             with closing(Ledger(room.path)) as ledger:
@@ -755,30 +821,30 @@ class Workshops:
         return {"granted": True}
 
     def wait_for_jobs(self, workshop_id, timeout):
-        worker = self._room(workshop_id).worker
-        worker.join(timeout)
-        if worker.is_alive():
-            raise TimeoutError("The helpers are still working.")
+        with self.activity(workshop_id) as room:
+            room.worker.join(timeout)
+            if room.worker.is_alive():
+                raise TimeoutError("The helpers are still working.")
 
     def approve(self, workshop_id, request_id):
-        return self._room(workshop_id).approve(request_id)
+        with self.activity(workshop_id) as room:
+            return room.approve(request_id)
 
     def take_back(self, workshop_id):
-        return self._room(workshop_id).take_back()
+        with self.activity(workshop_id) as room:
+            return room.take_back()
 
     def events(self, workshop_id):
         return self._room(workshop_id).log
 
     def card(self, workshop_id, card_id):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             if card_id not in room.released:
                 raise UnknownCard
             return room.released[card_id]
 
     def receipt(self, workshop_id):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             return dict(room.result, sender_name=room.sender, state=room.state)
 
     def status(self):
