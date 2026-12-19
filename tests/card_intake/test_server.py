@@ -427,28 +427,37 @@ def test_concurrent_versions(app, monkeypatch):
 def test_busy_before_body_read(tmp_path, monkeypatch):
     app = IntakeApp(tmp_path, acquire_timeout=0.05)
     app.register(JOB, HELPER, PICTURE, ["globe-v1"], sandbox_id=SANDBOX)
-    ready = Barrier(3)
+    ready = Barrier(2)
+    writing = Event()
     release = Event()
-    store = app._store
+    write = server._write
 
-    def wait_to_store(*args):
+    def render_both(*args):
         ready.wait(timeout=5)
-        assert release.wait(timeout=5)
-        return store(*args)
+        return b"png"
 
-    monkeypatch.setattr(app, "_store", wait_to_store)
-    monkeypatch.setattr(server, "render", lambda *args: b"png")
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    def wait_in_store(path, data):
+        assert app.lock.locked()
+        writing.set()
+        assert release.wait(timeout=5)
+        write(path, data)
+
+    monkeypatch.setattr(server, "_write", wait_in_store)
+    monkeypatch.setattr(server, "render", render_both)
+    with ThreadPoolExecutor(max_workers=3) as pool:
         pending = [pool.submit(post, app, picture()) for _ in range(2)]
         try:
-            ready.wait(timeout=5)
+            assert writing.wait(timeout=5)
+            plan = pool.submit(request, app, "GET", PATH + "/plan", 200)
+            assert plan.result(timeout=2)["job_id"] == JOB
+            assert pool.submit(app.requests, JOB).result(timeout=2)[0]["kind"] == "plan"
             stream = Mock(spec=["read"])
             stream.read.return_value = b""
             result = post(app, picture(), 503, **{"wsgi.input": stream})
             stream.read.assert_not_called()
             check_error(result, None)
             assert result["fix"] == "Retry in a few seconds."
-            request(app, "GET", PATH + "/plan", 200)
+            assert app.lock.locked()
         finally:
             release.set()
         assert sorted(task.result()["version"] for task in pending) == [1, 2]

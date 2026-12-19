@@ -80,11 +80,13 @@ class IntakeApp:
         self.acquire_timeout = acquire_timeout
         self.slots = BoundedSemaphore(2)
         self.lock = Lock()
+        self._jobs_lock = Lock()
         self.jobs: dict[str, _Job] = {}
+        self._requests_lock = Lock()
         self._requests = deque(maxlen=500)
 
     def requests(self, job_id: str | None) -> list[dict]:
-        with self.lock:
+        with self._requests_lock:
             return [row.copy() for row in self._requests if row["job_id"] == job_id]
 
     def register(
@@ -108,7 +110,7 @@ class IntakeApp:
         job = _Job(helper_id, picture_path, frozenset(recipes), sandbox_id)
         if not job.recipes.issubset(TEMPLATES):
             raise ValueError("Use only approved recipe ids.")
-        with self.lock:
+        with self._jobs_lock:
             if job_id in self.jobs:
                 raise ValueError("Use a new job_id.")
             self.jobs[job_id] = job
@@ -249,7 +251,7 @@ class IntakeApp:
             )
         finally:
             row["duration_ms"] = (time.monotonic() - started) * 1000
-            with self.lock:
+            with self._requests_lock:
                 self._requests.append(row)
 
     def _dispatch(self, environ, start_response, row):
@@ -261,7 +263,7 @@ class IntakeApp:
         valid_id = _JOB.fullmatch(job_id)
         if valid_id:
             row["job_id"] = job_id
-        with self.lock:
+        with self._jobs_lock:
             job = self.jobs.get(job_id)
         sandbox = environ.get("HTTP_X_SANDBOX_ID", "")
         matched = (
