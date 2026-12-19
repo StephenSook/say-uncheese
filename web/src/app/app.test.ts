@@ -309,6 +309,21 @@ test("announce the wait after grant and offer the hold only once a card arrives"
   expect(button("Hold to take it back")).toBeTruthy();
 });
 
+test("take back the first queued card while the room is still granting", async () => {
+  const { send, Api } = await stream();
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  await visit();
+  expect(root.querySelector(".hold-button")).toBeNull();
+  await send("card.queued", queue("c1"));
+  const hold = button("Hold to take it back");
+  expect(hold.disabled).toBe(false);
+  hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await vi.advanceTimersByTimeAsync(durations.holdConfirm);
+  expect(post).toHaveBeenCalledOnce();
+  expect(JSON.parse(sessionStorage.getItem("workshop")!).state.screen).toBe("takeback");
+});
+
 test("focus the cards heading when the keyboard hold completes", async () => {
   const { send, Api } = await stream();
   vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
