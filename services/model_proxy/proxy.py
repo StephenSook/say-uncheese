@@ -16,7 +16,7 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, closing, contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -47,6 +47,7 @@ _FIX = {
     "header": "Use at most 256 printable ASCII characters per header value.",
     "image": "Replace the image or file with text.",
     "path": "Use a short path without empty or dot segments.",
+    "keyed_path": "Use GET /models or POST /chat/completions.",
     "query": "Remove the query string.",
     "bytes": "Remove the list of bytes.",
     "percent": "Remove the percent-encoded bytes.",
@@ -61,6 +62,11 @@ _FIX = {
     "digests_unavailable": "Restore access to the picture digests.",
     "record_unavailable": "Check the record path and file permissions.",
 }
+
+# The only requests that carry the host's key. Any other path could spend its credit.
+_KEYED = {("GET", "/models"), ("POST", "/chat/completions")}
+# A top-level field that could choose a model besides one exact "model".
+_CHOOSERS = {"model", "models", "fallbacks", "route"}
 
 
 def _refuse(start_response, rule):
@@ -318,7 +324,7 @@ class _Chat:
     start: int
     end: int
     encoding: str
-    repeated: bool = False
+    unsure: bool = False  # Another field could also choose the model.
 
     def with_model(self, model):
         updated = self.text[: self.start] + json.dumps(model) + self.text[self.end :]
@@ -338,7 +344,7 @@ def _chat(body):
         return None
     decoder = json.JSONDecoder()
     chat = None
-    seen = False
+    choosers = 0
     while text[pos] != "}":
         pos = space.match(text, pos + 1).end()
         if text[pos] == "}":
@@ -347,13 +353,12 @@ def _chat(body):
         colon = space.match(text, end).end()
         start = space.match(text, colon + 1).end()
         value, end = decoder.raw_decode(text, start)
+        if key.casefold() in _CHOOSERS:
+            choosers += 1
         if key == "model":
-            chat = None
-            if isinstance(value, str):
-                chat = _Chat(value, text, start, end, encoding, repeated=seen)
-            seen = True
+            chat = _Chat(value, text, start, end, encoding) if isinstance(value, str) else None
         pos = space.match(text, end).end()
-    return chat
+    return replace(chat, unsure=choosers > 1) if chat else None
 
 
 class ModelProxy:
@@ -377,6 +382,8 @@ class ModelProxy:
         url = urlsplit(upstream)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
             raise ValueError("Use an HTTP or HTTPS upstream without credentials.")
+        if auth_env is not None and not primary_model:
+            raise ValueError("Name the model that a host key may pay for.")
         self.host = url.hostname
         self.port = url.port
         self.prefix = url.path.rstrip("/")
@@ -457,6 +464,8 @@ class ModelProxy:
             value = os.environ.get(self.auth_env, "").strip()
             if not value or not value.isascii() or not value.isprintable():
                 rule = "auth_missing"
+            elif self.primary_model is not None and (method, path) not in _KEYED:
+                rule = "keyed_path"
             else:
                 headers["Authorization"] = f"Bearer {value}"
         if not rule and any(not re.fullmatch(r"[ -~]{1,256}", v) for v in headers.values()):
@@ -500,7 +509,7 @@ class ModelProxy:
         if self.primary_model is None:
             return None
         chat = _chat(body) if body else None
-        if chat and not chat.repeated and chat.model in (self.primary_model, *self.fallbacks):
+        if chat and not chat.unsure and chat.model in (self.primary_model, *self.fallbacks):
             return None
         return "model"
 

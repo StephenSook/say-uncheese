@@ -1059,13 +1059,8 @@ def test_no_fallback_preserves_bytes_and_timeout(app, upstream):
 
 
 def test_switch_only_for_chat_object_with_string_model(hosted, upstream):
-    calls = [
-        ("GET", CHAT, BODY),
-        ("POST", "/chat", BODY),
-    ]
-    conns = replies(upstream, *([429] * len(calls)), 400, 200)
-    for method, path, body in calls:
-        assert request(hosted, body, PATH_INFO=path, REQUEST_METHOD=method)[0] == 429
+    conns = replies(upstream, 429, 400, 200)
+    assert request(hosted, PATH_INFO="/models", REQUEST_METHOD="GET")[0] == 429
     hosted.pause.assert_not_called()
     escaped = b'{"m\\u006fdel":"first","model2":"first"}'
     assert chat(hosted, escaped)[0] == 200
@@ -1080,6 +1075,11 @@ def test_switch_only_for_chat_object_with_string_model(hosted, upstream):
         b'{"model":"First"}',
         b'{"model":"first","model":"client-choice"}',
         b'{"model":"client-choice","model":"first"}',
+        b'{"model":"first","Model":"client-choice"}',
+        b'{"MODEL":"client-choice","model":"first"}',
+        b'{"model":"first","models":["client-choice"]}',
+        b'{"model":"first","fallbacks":["client-choice"]}',
+        b'{"model":"first","route":"fallback"}',
         b'[{"model":"first"}]',
         b'{"model":3}',
         b'{"nested":{"model":"first"}}',
@@ -1093,6 +1093,40 @@ def test_only_a_configured_model_reaches_the_host(hosted, upstream, body, fallba
     row = json.loads(hosted.record.read_text())
     assert row["verdict"] == "model" and row["tries"] == []
     assert "client-choice" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("model", [None, ""])
+def test_a_host_key_needs_a_named_model(tmp_path, model):
+    from services.model_proxy import ModelProxy
+
+    settings = dict(record=tmp_path / "requests", build_id="current", primary_model=model)
+    with pytest.raises(ValueError, match="Name the model"):
+        ModelProxy("https://model.invalid", auth_env="TEST_MODEL_AUTH", **settings)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", CHAT + "/"),
+        ("POST", "/Chat/Completions"),
+        ("POST", "/v1" + CHAT),
+        ("POST", "/completions"),
+        ("POST", "/responses"),
+        ("POST", "/messages"),
+        ("POST", "/embeddings"),
+        ("POST", "/models"),
+        ("GET", CHAT),
+        ("GET", "/models/first"),
+        ("GET", "/keys"),
+        ("HEAD", "/"),
+    ],
+)
+def test_the_host_key_travels_only_to_the_two_paths_a_helper_needs(hosted, upstream, method, path):
+    body = b"" if method == "HEAD" else BODY
+    assert_refused(hosted, upstream, body, "keyed_path", PATH_INFO=path, REQUEST_METHOD=method)
+    hosted.auth_env = None  # A route with no key, such as local Ollama, keeps its own paths.
+    replies(upstream, 200)
+    assert request(hosted, body, PATH_INFO=path, REQUEST_METHOD=method)[0] == 200
 
 
 def test_unwritable_record_stops_fallback(hosted, upstream, tmp_path):
