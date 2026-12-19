@@ -1,5 +1,5 @@
 //! Open the configured connections, then replace this process before any HTTP.
-use card_worker::{Status, Status::*, command, finish, host};
+use card_worker::{PLAN_TIMEOUT, Status, Status::*, command, finish, host};
 use http::Uri;
 use std::{
     ffi::CString,
@@ -8,7 +8,7 @@ use std::{
     os::fd::IntoRawFd,
     process::ExitCode,
     ptr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn port(origin: &Uri) -> u16 {
@@ -22,9 +22,15 @@ fn port(origin: &Uri) -> u16 {
 }
 
 fn connect(origin: &Uri, timeout: Duration) -> io::Result<TcpStream> {
+    let start = Instant::now();
     let mut last = io::ErrorKind::AddrNotAvailable.into();
     for address in (host(origin), port(origin)).to_socket_addrs()? {
-        match TcpStream::connect_timeout(&address, timeout) {
+        // A second address shares the same connect deadline.
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match TcpStream::connect_timeout(&address, remaining) {
             Ok(stream) => {
                 stream.set_read_timeout(Some(timeout))?;
                 stream.set_write_timeout(Some(timeout))?;
@@ -100,14 +106,21 @@ fn init() -> Result<(), Status> {
     Err(SealFailed)
 }
 
+fn intake_sockets<T>(
+    timeout: Duration,
+    mut dial: impl FnMut(Duration) -> io::Result<T>,
+) -> Result<Vec<T>, Status> {
+    let mut intake = || dial(timeout.min(PLAN_TIMEOUT)).map_err(|_| NoPlan);
+    Ok(vec![intake()?, intake()?])
+}
+
 fn start() -> Result<(), Status> {
     init()?;
     std::panic::set_hook(Box::new(|_| {}));
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let cmd = command(&args, false)?;
     let cfg = cmd.config(None)?;
-    let intake = || connect(&cfg.intake(), cfg.timeout()).map_err(|_| NoPlan);
-    let mut sockets = vec![intake()?, intake()?];
+    let mut sockets = intake_sockets(cfg.timeout(), |timeout| connect(&cfg.intake(), timeout))?;
     let state = match connect(&cfg.picture(), cfg.timeout()) {
         Ok(stream) => {
             sockets.push(stream);
@@ -141,6 +154,33 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_intake_connect_returns_no_plan() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        // No sender completes the dial. No listening port is needed.
+        let (_sender, pending) = channel::<()>();
+        for (configured, expected, stalled) in [(45, 10, 2), (1, 1, 1)] {
+            let mut calls = 0;
+            let start = Instant::now();
+            let result = intake_sockets(Duration::from_secs(configured), |timeout| {
+                calls += 1;
+                assert_eq!(timeout, Duration::from_secs(expected));
+                if calls < stalled {
+                    return Ok(());
+                }
+                assert_eq!(
+                    pending.recv_timeout(timeout),
+                    Err(RecvTimeoutError::Timeout)
+                );
+                Err(io::ErrorKind::TimedOut.into())
+            });
+            assert_eq!(result, Err(NoPlan));
+            assert_eq!(calls, stalled);
+            assert!(start.elapsed() < Duration::from_secs(expected + 2));
+        }
+    }
 
     #[test]
     fn denied_and_failed_picture_connections_are_distinct() {
