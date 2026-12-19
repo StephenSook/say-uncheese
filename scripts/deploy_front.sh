@@ -137,6 +137,8 @@ build_env=(env -i PATH="$PATH" HOME="$work/home" npm_config_cache="$work/home/np
   cli npm ci --no-audit --no-fund >/dev/null
   cli npm run build >/dev/null
 )
+links=$(find web/dist -type l -print)
+[ -z "$links" ] && [ ! -L web ] && [ ! -L netlify.toml ] || fail "symlink in publish inputs"
 python3 -B -I -c 'import json, re, sys; d = json.load(open("web/dist/front.json")); sys.exit(not (d["sha"] == sys.argv[1] and re.fullmatch(r"[A-Za-z0-9._-]+", d["build"])))' "$sha" \
   || fail "web/dist/front.json does not name $sha"
 
@@ -221,6 +223,10 @@ require_prior Netlify "$old_netlify"
 if [ "$target" != vercel ]; then
   python3 -B -I scripts/netlify_deploy_budget.py --site-id "$site_id" \
     --month "$(date -u +%Y-%m)" --cap "$cap" || fail "cannot confirm room under the Netlify cap"
+  mirror=$(mktemp -d "$work/netlify.XXXXXXXX")
+  mkdir "$mirror/web"
+  cp netlify.toml "$mirror/"
+  cp -R web/dist "$mirror/web/dist"
 fi
 
 check_project() {
@@ -330,14 +336,15 @@ if [ "$target" != netlify ]; then
   (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team") \
     >"$work/Vercel.receipt" || status=$?
   url=$(<"$work/Vercel.receipt")
-  [[ "$url" =~ ^https:\/\/[a-zA-Z0-9.-]+/?$ ]] && [ "${url%/}" != "$main_url" ] \
+  deployment_url='^https://[a-zA-Z0-9.-]+/?$'
+  [[ "$url" =~ $deployment_url ]] && [ "${url%/}" != "$main_url" ] \
     || fail "expected a unique Vercel deployment URL"
   new_vercel=$(inspect_vercel "$url")
   [ "$status" = 0 ] || exit "$status"
 fi
 if [ "$target" != vercel ]; then
   status=0
-  cli netlify deploy --prod --no-build --dir web/dist --site "$site_id" --json \
+  (cd "$mirror" && cli netlify deploy --prod --no-build --dir web/dist --site "$site_id" --json) \
     >"$work/Netlify.receipt" || status=$?
   [ -s "$work/Netlify.receipt" ] || fail "missing Netlify deployment receipt"
   new_netlify=$(python3 -B -I - "$work/Netlify.receipt" <<'PY'

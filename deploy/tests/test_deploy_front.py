@@ -133,6 +133,32 @@ def test_build_environment(release, tmp_path):
         }
 
 
+def test_netlify_stage(release, tmp_path):
+    result, calls = release()
+    assert result.returncode == 0, result.stderr
+    assert "netlify deploy --prod --no-build --dir web/dist" in calls
+    stage = json.loads((tmp_path / "bin/stage").read_bytes())
+    work = json.loads((tmp_path / "bin/ci").read_bytes())["work"]
+    assert stage["paths"] == [
+        "netlify.toml",
+        "web",
+        "web/dist",
+        "web/dist/app.js",
+        "web/dist/front-manifest.json",
+        "web/dist/front.json",
+        "web/dist/index.html",
+    ]
+    assert stage["config"] == Path("netlify.toml").read_text()
+    assert Path(stage["cwd"]).parent == Path(work)
+    assert stage["mode"] == 0o700
+
+
+def test_linked_output_stops_before_publish(release):
+    result, calls = release("linked-output")
+    assert result.returncode != 0 and " deploy " not in calls
+    assert "symlink" in result.stderr
+
+
 def test_private_workspace(release):
     result, calls = release()
     assert result.returncode == 0, result.stderr

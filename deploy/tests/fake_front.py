@@ -48,6 +48,8 @@ def npm(args):
     (ROOT / args[0]).write_text(json.dumps(info))
     record("private", str(os.umask(0o077) == 0o077))
     record("untracked", str(Path("untracked").exists()))
+    if args[0] == "ci":
+        Path("node_modules").mkdir()
     if args == ["run", "build"]:
         dist = Path("dist")
         dist.mkdir()
@@ -55,6 +57,8 @@ def npm(args):
         (dist / "front.json").write_text(json.dumps(stamp))
         (dist / "index.html").write_text('<meta name="say-uncheese-build" content="release">')
         (dist / "app.js").write_text("app")
+        if CASE == "linked-output":
+            (dist / "source").symlink_to("../example")
 
 
 def page(data):
@@ -149,7 +153,16 @@ def cli(tool, args):
             for i in range(40):
                 print("diagnostic", i, file=sys.stderr)
             sys.exit(2)
-        src = ".vercel/output/static" if tool == "vercel" else "web/dist"
+        src = ".vercel/output/static"
+        if tool == "netlify":
+            src = args[args.index("--dir") + 1]
+            stage = {
+                "cwd": str(Path.cwd()),
+                "mode": Path.cwd().stat().st_mode & 0o777,
+                "paths": sorted(str(p) for p in Path().rglob("*")),
+                "config": Path("netlify.toml").read_text(),
+            }
+            (ROOT / "stage").write_text(json.dumps(stage))
         shutil.copytree(src, ROOT / (tool + "-files"))
         pointer.write_text(tool[0] + "-new")
         if CASE == "unknown-" + tool:
