@@ -37,6 +37,7 @@ class FakeGateway:
         self.stopped = False
         self.name = None
         self.writes = {}
+        self.write_rows = set()
 
     def start(self):
         if self.fault == "start":
@@ -89,6 +90,7 @@ class FakeGateway:
             return result(0, "present\n" if path in self.writes else "absent\n")
         assert "write" in cmd[3]
         if path.startswith("/var/tmp/"):
+            self.write_rows.add("write_outside")
             if self.fault == "transport":
                 return result(1)
             if self.fault in {"outside", "left_file"}:
@@ -96,6 +98,7 @@ class FakeGateway:
             if self.fault == "eperm":
                 return result(1, "denied 1\n")
             return result() if self.fault == "outside" else result(1, "denied 13\n")
+        self.write_rows.add("write_inside")
         if self.fault == "inside":
             return result(1)
         self.writes[path] = cmd[5]
@@ -145,6 +148,9 @@ def run_matrix(tmp_path, monkeypatch, fault="", guarded=True):
     assert gw.stopped
     assert report["with_guard"] is guarded
     assert list(report["rows"]) == BASE + (["bindings"] if guarded else []) + ["cleanup"]
+    for row in gw.write_rows:
+        evidence = report["rows"][row]["evidence"]
+        assert evidence["sandbox"] == gw.name
     return code, report
 
 
@@ -195,7 +201,9 @@ def test_matrix_fails_closed(tmp_path, monkeypatch, fault, row):
     if fault == "readback":
         assert "CANNOT VERIFY" in str(failed)
         assert hashlib.sha256(POLICY.read_bytes()).hexdigest() in str(failed)
-    if fault in {"outside", "left_file", "transport", "no_stat"}:
+    if fault == "eperm":
+        assert failed["evidence"]["denied"] is False
+    if fault in {"outside", "left_file", "transport", "no_stat", "eperm"}:
         assert report["rows"]["write_inside"]["status"] == "PASS"
 
 
