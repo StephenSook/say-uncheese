@@ -239,18 +239,11 @@ export function mount(root: HTMLElement) {
   else if (state.screen === "receipt") void showReceipt();
   else { showCards(); connect(); }
 
-  // An unused workshop can go to the next visitor. Only a tab someone can see keeps it.
-  const beat = setInterval(() => {
-    if (document.visibilityState === "visible" && api.workshop && state.screen !== "receipt") {
-      void api.receipt().catch(() => {});
-    }
-  }, 45_000);
-
+  api.startCheckIns(() => state.screen);
   window.addEventListener("offline", () => stream?.abort(), { signal: page.signal });
   window.addEventListener("online", connect, { signal: page.signal });
   return () => {
     page.abort();
-    clearInterval(beat);
     stream?.abort();
     prompts.show([]);
     back.cancel();

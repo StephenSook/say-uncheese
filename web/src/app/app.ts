@@ -356,6 +356,7 @@ export function mount(root: HTMLElement) {
     } else if (state.screen === "upload") retryGrant();
     else if (state.screen === "receipt") void open();
     else { showCards(); connect(); }
+    api.startCheckIns(() => state.screen);
     window.addEventListener("offline", () => stream?.abort(), { signal });
     window.addEventListener("online", connect, { signal });
     return close;

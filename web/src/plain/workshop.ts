@@ -1,4 +1,5 @@
 import { Api, ApiError, type Workshop } from "../api/client";
+import type { State } from "./flow";
 
 function waitForRetry(signal: AbortSignal) {
   return new Promise<void>(resolve => {
@@ -17,6 +18,15 @@ export class WorkshopApi extends Api {
   constructor(workshop: Workshop | undefined, private readonly signal: AbortSignal,
     private readonly view: { busy(fix: string, first: boolean): void; available(): void }) {
     super(workshop);
+  }
+
+  startCheckIns(screen: () => State["screen"]) {
+    const beat = setInterval(() => {
+      if (document.visibilityState === "visible" && this.workshop && screen() !== "receipt") {
+        void this.receipt().catch(() => {});
+      }
+    }, 45_000);
+    this.signal.addEventListener("abort", () => clearInterval(beat), { once: true });
   }
 
   override async open(senderName?: string) {

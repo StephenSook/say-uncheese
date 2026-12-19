@@ -170,6 +170,48 @@ async function stream(state = cards) {
 
 const queue = (card: string, picture = true, helper = "helper-1") => ({ card, picture, helper, template: "foil-v1" });
 
+test("check in every 45 seconds only while visible and stop on pagehide", async () => {
+  const { Api } = await stream();
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  await visit();
+  await vi.advanceTimersByTimeAsync(44_998); // visit already advanced the clock by a millisecond.
+  expect(receipt).not.toHaveBeenCalled();
+  await tick();
+  expect(receipt).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(receipt).toHaveBeenCalledTimes(2);
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  visibility.mockReturnValue("hidden");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(receipt).toHaveBeenCalledTimes(2);
+  visibility.mockReturnValue("visible");
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(receipt).toHaveBeenCalledTimes(3);
+  window.dispatchEvent(new Event("pagehide"));
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(receipt).toHaveBeenCalledTimes(3);
+});
+
+test("check in only between opening a workshop and viewing the receipt", async () => {
+  const { Api, events } = await drawingSession();
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "done" });
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(receipt).not.toHaveBeenCalled();
+  const row = { seq: 1, name: "receipt.ready", time: new Date().toISOString(), data: { status: "complete" } };
+  events.mockResolvedValueOnce(new Response(JSON.stringify(row) + "\n").body!);
+  button("Make cards").click();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(receipt).toHaveBeenCalledOnce();
+  button("Open receipt").click();
+  await tick();
+  expect(receipt).toHaveBeenCalledTimes(2);
+  expect(root.querySelector("[data-screen=receipt]")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(receipt).toHaveBeenCalledTimes(2);
+});
+
 test("resume an upload, skip a future event and approve only a valid request", async () => {
   const { send, Api } = await stream(advance(initial, "upload"));
   const approve = vi.spyOn(Api.prototype, "approve").mockResolvedValue({ approved: true });
