@@ -12,6 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "THIRD-PARTY.md"
 NOTICE = "Keep the licence and notices."
+# Start with a digit. Each separator must introduce a nonempty segment.
+VERSION = r"[0-9](?:[A-Za-z0-9]|[.+!-][A-Za-z0-9])*"
+PIN = re.compile(rf"([\w.-]+)(?:\[[^\]]*\])?\s*==\s*({VERSION})(?:\s*;.*)?")
 
 
 def python_licence(name, version):
@@ -128,7 +131,7 @@ def inventory():
                 if not pin or (pin.startswith(("-r ", "-c ")) and "--hash=" not in pin):
                     continue
                 pin = re.sub(r"\s--hash=sha256:[0-9a-f]{64}(?=\s|$)", "", " " + pin).strip()
-                match = re.fullmatch(r"([\w.-]+)(?:\[.*?\])?\s*==\s*([^\s;]+)(?:\s*;.*)?", pin)
+                match = PIN.fullmatch(pin)
                 if not match:
                     raise SystemExit(f"Expected pinned dependencies in {path}")
                 name, version = match.groups()
