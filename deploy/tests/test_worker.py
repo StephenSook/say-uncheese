@@ -337,3 +337,31 @@ install() {
         assert build.startswith("-u uncheese-gw docker build -t say-uncheese-sandbox:live ")
         assert "--build-arg PICTURE_HOST=pictures.worker.invalid" in build
         assert build.endswith("/app/sandbox")
+
+
+def apt_packages():
+    source = (DEPLOY / "provision.sh").read_text()
+    block = source.split("apt-get install -y -q --no-install-recommends \\\n")[1]
+    lines = []
+    for line in block.splitlines():
+        lines.append(line.rstrip("\\").strip())
+        if not line.endswith("\\"):
+            break
+    return " ".join(lines).split()
+
+
+def test_buildkit_dockerfiles_get_buildx():
+    # The worker builds every image below with the Ubuntu docker.io engine. That package has
+    # no buildx plugin, so `docker build` falls back to the legacy builder, which rejects
+    # BuildKit-only flags such as `COPY --chmod` (deploy of f4c45c6 failed on this).
+    dockerfiles = sorted((DEPLOY.parent / "sandbox").rglob("Dockerfile*"))
+    assert dockerfiles
+    needs = [
+        path.name
+        for path in dockerfiles
+        if re.search(r"--chmod=|^# syntax=|RUN --mount=", path.read_text(), re.M)
+    ]
+    assert needs, "expected at least one BuildKit-only Dockerfile; update this test if none remain"
+    packages = apt_packages()
+    assert "docker.io" in packages
+    assert "docker-buildx" in packages
