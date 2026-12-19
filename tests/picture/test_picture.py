@@ -1,7 +1,7 @@
 import os
 import re
 import secrets
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 
 import pytest
 
@@ -80,6 +80,7 @@ def completed(requests, size):
         "closed_client": 0,
         "closed_server": 0,
         "closed_first": "none",
+        "closed_ms": 0,
     }
 
 
@@ -160,6 +161,21 @@ def test_a_count_that_fails_leaves_the_origin_open_for_a_retry(tmp_path, admin, 
     request(app, f"/p/{ASSET}", helper="helper-a")
     request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
     assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 1
+
+
+def test_the_origin_records_when_a_download_broke(tmp_path, admin, monkeypatch):
+    monkeypatch.setattr("services.picture.server.time.time_ns", lambda: 1_797_714_002_970_999_999)
+    app = PictureApp(tmp_path, chunk_size=1)
+    app.put(ASSET, b"ab")
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    assert counters(app, admin)["helpers"]["helper-a"]["closed_ms"] == 0
+
+    def write(chunk):
+        raise BrokenPipeError
+
+    with pytest.raises(BrokenPipeError):
+        request(app, f"/p/{ASSET}", helper="helper-a", write=write)
+    assert counters(app, admin)["helpers"]["helper-a"]["closed_ms"] == 1_797_714_002_970
 
 
 def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
@@ -248,6 +264,7 @@ def test_close_at_chunk_boundary(tmp_path, admin, chunks):
         "closed_client": int(chunks < 2),
         "closed_server": 0,
         "closed_first": "client" if chunks < 2 else "none",
+        "closed_ms": ANY if chunks < 2 else 0,
     }
 
 
@@ -298,6 +315,7 @@ def test_failed_final_write_does_not_count(tmp_path, admin):
         "closed_client": 1,
         "closed_server": 0,
         "closed_first": "client",
+        "closed_ms": ANY,
     }
 
 
@@ -413,6 +431,7 @@ def test_first_close_survives_retry(tmp_path, admin, first, later, reason):
         "closed_client": 1,
         "closed_server": int(later is not None),
         "closed_first": reason,
+        "closed_ms": ANY,
     }
 
 

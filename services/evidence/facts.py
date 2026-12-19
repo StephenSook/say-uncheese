@@ -329,6 +329,9 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
         reason = "the origin closed a download"
     elif client != 1:
         reason = "a download is still open"
+    elif type(after.get("closed_ms")) is not int or after["closed_ms"] <= _last(load):
+        # It ended by itself. The stale denial was about another connection of this helper.
+        reason = "the download did not end under the new policy"
     elif gap:
         return Fact("not_cut", evidence | gap)
     else:

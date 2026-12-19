@@ -38,6 +38,8 @@ CASES = {
     "full-helper": "cut",
     "full-origin": "cut",
     "origin-first": "cut",
+    "early-break": "cut",
+    "no-break-time": "cut",
     "no-closure": "cut",
     "wrong-generation": "cut",
     "wrong-submission": "cut",
@@ -159,6 +161,10 @@ def plant(folder, case="valid"):
     )
     load = cut["load"]
     start = load["time_ms"]
+    # The saved pairs are older than this counter.
+    for counts in (push["picture_before"], cut["before"], push["picture_after"], cut["after"]):
+        counts["closed_ms"] = 0
+    push["picture_after"]["closed_ms"] = cut["after"]["closed_ms"] = start + 2
     saved = int(push["background_fetch"]["ended"] * 1000) + 1
     deny = dict(
         layer="openshell_network",
@@ -280,6 +286,10 @@ def plant(folder, case="valid"):
         cut["after"]["bytes_sent"] = push["picture_after"]["bytes_sent"] = size
     elif case == "origin-first":
         cut["after"]["closed_first"] = push["picture_after"]["closed_first"] = "server"
+    elif case == "early-break":
+        cut["after"]["closed_ms"] = push["picture_after"]["closed_ms"] = start - 1
+    elif case == "no-break-time":
+        del cut["after"]["closed_ms"], push["picture_after"]["closed_ms"]
     elif case == "no-closure":
         del cut["deny"]
     elif case == "wrong-generation":

@@ -41,7 +41,13 @@ def _missing(status, error):
 
 _TURN_POLL = 0.25
 _NEVER_SERVED = dict(
-    requests=0, bytes_sent=0, completed=0, closed_client=0, closed_server=0, closed_first="none"
+    requests=0,
+    bytes_sent=0,
+    completed=0,
+    closed_client=0,
+    closed_server=0,
+    closed_first="none",
+    closed_ms=0,
 )
 
 

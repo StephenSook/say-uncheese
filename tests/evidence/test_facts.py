@@ -28,6 +28,7 @@ LOAD_MS = int(LOAD[1:].partition("]")[0].replace(".", ""))
 SHORT = OPEN | {
     "closed_first": "client",
     "closed_client": 1,
+    "closed_ms": LOAD_MS + 1,
     "bytes_sent": OPEN["bytes_sent"] + 1,
 }
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
@@ -250,6 +251,15 @@ def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
     result = facts.cut(attempt(tmp_path, LOAD, line), **(CUT | {"before": DONE, "after": DONE}))
     assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
     assert "routine" not in result.evidence["gap"]
+
+
+@pytest.mark.parametrize("closed_ms", [None, 0, LOAD_MS - 1, LOAD_MS, True, str(LOAD_MS + 1)])
+def test_a_download_that_ended_before_the_load_was_not_cut_by_it(tmp_path, closed_ms):
+    # Another connection of the same helper can still be open and get the stale denial.
+    after = SHORT | {"closed_ms": closed_ms}
+    result = facts.cut(attempt(tmp_path, LOAD, STALE), **(CUT | {"after": after}))
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "the download did not end under the new policy"
 
 
 def test_another_port_proves_nothing_about_the_picture(tmp_path):

@@ -88,7 +88,16 @@ class ArmRecord:
     helper_bytes: int | None = None
 
 
-ROW = ("requests", "bytes_sent", "completed", "closed_client", "closed_server", "closed_first")
+# Every field that the origin counts. The last one is the only text.
+ROW = (
+    "requests",
+    "bytes_sent",
+    "completed",
+    "closed_client",
+    "closed_server",
+    "closed_ms",
+    "closed_first",
+)
 
 
 EMPTY = dict.fromkeys(ROW[:-1], 0) | {"closed_first": "none"}

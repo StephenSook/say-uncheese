@@ -192,7 +192,7 @@ def test_idle_and_denied_are_independent_of_the_guard(live):
     assert live.admin.counters.call_count == 3
 
 
-NEVER = {name: 0 for name in DONE} | {"closed_first": "none"}
+NEVER = {name: 0 for name in DONE} | {"closed_first": "none", "closed_ms": 0}
 
 
 @pytest.mark.parametrize("allowed", [0, 1])

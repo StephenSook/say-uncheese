@@ -105,6 +105,7 @@ def test_counters_are_read(origin):
         "closed_client": 0,
         "closed_server": 0,
         "closed_first": "none",
+        "closed_ms": 0,
     }
 
 

@@ -48,6 +48,8 @@ class _Counts:
     closed_client: int = 0
     closed_server: int = 0
     closed_first: str = "none"
+    # When the last broken download ended, on this computer's clock. 0 means never.
+    closed_ms: int = 0
 
 
 class _Helpers:
@@ -139,6 +141,7 @@ class _Download:
                     self.counts.closed_server += 1
                 if self.counts.closed_first == "none":
                     self.counts.closed_first = reason
+                self.counts.closed_ms = time.time_ns() // 1_000_000
             self.data = b""
             self.offset = 0
 
