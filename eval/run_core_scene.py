@@ -193,7 +193,7 @@ class Visitor:
         )
 
 
-def product_gateway(room, previous):
+def product_gateway(room, previous, sandbox):
     # A live worker owns one gateway. Never reuse a directory from before the grant.
     states = [
         p
@@ -205,6 +205,8 @@ def product_gateway(room, previous):
     ]
     gw = Gateway(evidence=room / "gateway")
     (gw.state,) = states
+    # The worker made this sandbox. Evidence reads refuse one that is not on the list.
+    gw.sandboxes.append(sandbox)
     return gw
 
 
@@ -312,7 +314,7 @@ def product(work, picture, background, private):
         picture_path=job.picture_path,
     )
     sandbox = start["sandbox"]
-    gw = product_gateway(room, previous)
+    gw = product_gateway(room, previous, sandbox)
     runner = Probe(gw, attempt.parent)
     node = runner.nodename(sandbox)
     phase = cp._phase(gw, sandbox)

@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -317,6 +318,25 @@ def case(tmp_path, monkeypatch):
     product.out = tmp_path / "public" / STAMP
     product.scene = scene
     return product
+
+
+def test_product_gateway_can_read_the_evidence_of_the_sandbox_it_is_given(tmp_path, monkeypatch):
+    # The worker made the sandbox, so a new Gateway object knows nothing about it
+    # and refuses to read its supervisor. A live run on 5c84127 stopped here.
+    from eval import run_core_scene as scene
+    from services.broker import gateway
+
+    state = tmp_path / "su.new"
+    state.mkdir()
+    (state / "gateway.toml").touch()
+    monkeypatch.setattr(scene, "Path", lambda p: tmp_path if p == "/tmp" else Path(p))
+    reply = SimpleNamespace(returncode=0, stdout="c0de\n", stderr="")
+    monkeypatch.setattr(gateway.subprocess, "run", lambda *args, **kwargs: reply)
+    gw = scene.product_gateway(tmp_path, set(), "oc-helper-1")
+    assert gw.state == state
+    assert gw.supervisor_containers("oc-helper-1") == ["c0de"]
+    with pytest.raises(gateway.GatewayError, match="not created"):
+        gw.supervisor_containers("oc-helper-2")
 
 
 def test_public_run(case):
