@@ -131,6 +131,7 @@ class _Workshop:
         self.expected = sorted(_HELPERS)[:helper_count]
         self.active = 0
         self.idle_until = 0.0
+        self.touch = lambda: None  # The registry owns the idle clock.
         self.state = "new"
         self.changed = Condition()
         self.expired = False
@@ -332,6 +333,8 @@ class _Workshop:
             final = "ready"
         with self.changed:
             if self.state == "granting":
+                # The idle time starts now. A sleeping page may not have asked for minutes.
+                self.touch()
                 self.state = final
                 self.changed.notify_all()
 
@@ -568,6 +571,9 @@ class Workshops:
         self._requested = True
         self._lock.notify_all()
 
+    def _touch(self, room):
+        room.idle_until = self.clock() + self.config.idle_seconds
+
     def _release_idle(self):
         # Someone is waiting. End the workshop that has been idle longest, through the
         # same cleanup as a session that ran out. One slot in cleanup is enough.
@@ -576,8 +582,7 @@ class Workshops:
         now = self.clock()
         for room in self._rooms.values():
             if room.state in _WORKING:
-                # A sleeping phone still gets the full idle time once its cards are ready.
-                room.idle_until = now + self.config.idle_seconds
+                self._touch(room)
         idle = [r for r in self._rooms.values() if not r.active and r.idle_until <= now]
         if idle:
             min(idle, key=lambda room: room.idle_until).expired = True
@@ -743,7 +748,8 @@ class Workshops:
             raise
         with self._lock:
             self._creating.remove(workshop_id)
-            room.idle_until = self.clock() + self.config.idle_seconds
+            room.touch = partial(self._touch, room)
+            room.touch()
             room.log = _RoomLog(partial(self.activity, workshop_id))
             self._rooms[workshop_id] = room
             self._deadline(room)
@@ -774,7 +780,7 @@ class Workshops:
             if held:
                 with self._lock:
                     room.active -= 1
-                    room.idle_until = self.clock() + self.config.idle_seconds
+                    self._touch(room)
 
     def put_picture(self, workshop_id, png):
         with self.activity(workshop_id) as room, room.changed:

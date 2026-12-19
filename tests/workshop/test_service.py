@@ -1691,6 +1691,36 @@ def test_idle_never_ends_a_workshop_that_is_still_working(service, idle, state):
     assert not ask(service)
 
 
+@pytest.mark.parametrize("final", ["ready", "failed"])
+def test_idle_time_starts_when_the_cards_are_finished(service, env, idle, final):
+    finish, make = Event(), env.make_card
+
+    def slow(job, on_request):
+        outcome = make(job, on_request)
+        assert finish.wait(5)
+        if final == "failed":
+            raise OSError("stopped")
+        return outcome
+
+    env.make_card = slow
+    start(service, "one")
+    try:
+        for request in drafts(service.events("one")):
+            service.approve("one", request)
+        idle[0] = 1000
+        assert ask(service)
+        idle[0] = 1009  # The page is asleep when the cards finish.
+    finally:
+        finish.set()
+    room = service._rooms["one"]
+    room.worker.join(5)
+    assert room.state == final
+    idle[0] = 1128
+    assert ask(service)
+    idle[0] = 1129
+    assert not ask(service)
+
+
 @pytest.mark.parametrize("state", ["new", "picture", "ready", "failed", "done"])
 def test_idle_tab_that_only_polls_gives_up_its_slot(service, idle, state):
     service.create("one", None)
