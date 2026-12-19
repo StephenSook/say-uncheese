@@ -30,7 +30,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C15 | PLANNED | The model never receives the picture (checked on the outgoing request) | `services/model_proxy/`, `tests/live/test_model_payload.py` | | |
 | C16 | PLANNED | Each visitor is isolated | `services/api/session.py`, `services/broker/sessions.py` | | |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
-| C18 | PLANNED | The model provider and model names (Requesty) | `services/broker/model_route.py` | | |
+| C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/live.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/live.py::nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
 | C19 | PLANNED | Third-party code and services are credited | `THIRD-PARTY.md` | | |
 | C20 | PLANNED | Tool versions are pinned | `versions.lock` | | |
 | C21 | PLANNED | Landlock blocks writes outside the work folder | `tests/live/test_landlock_control.py` | | |
