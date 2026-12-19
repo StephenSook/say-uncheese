@@ -125,6 +125,55 @@ test("recover offline take-back without allowing a late POST to close the receip
   vi.restoreAllMocks();
 });
 
+test.each([
+  ["the request fails", undefined], ["the page reloads", "takeback"],
+] as const)("offer another try when a take-back stops early and %s", async (_, screen) => {
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const tiles = advance(advance(initial, "upload"), "grant");
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state: { ...tiles, screen: screen ?? "cards" } }));
+  const root = document.createElement("main");
+  let drop!: (error: Error) => void;
+  const late = new Promise<never>((_, reject) => { drop = reject; });
+  const takeBack = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  if (!screen) takeBack.mockReturnValueOnce(late);
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
+  let log!: ReadableStreamDefaultController<Uint8Array>;
+  vi.spyOn(Api.prototype, "events").mockImplementation(async () => new ReadableStream({ start(c) { log = c; } }));
+  let seq = 0;
+  const send = (name: string, data: object) => log.enqueue(new TextEncoder().encode(
+    JSON.stringify({ seq: ++seq, name, time: new Date().toISOString(), data }) + "\n"));
+  const again = () => [...root.querySelectorAll("button")].find(b => b.textContent === "Try again");
+  vi.useFakeTimers();
+  const close = mount(root);
+  try {
+    if (!screen) {
+      root.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      await vi.advanceTimersByTimeAsync(601);
+      send("takeback.committed", { revision: 1 });
+      await vi.advanceTimersByTimeAsync(1);
+      // The helpers may still be busy with the first try.
+      receipt.mockResolvedValueOnce({ state: "taking_back" });
+      drop(new TypeError("offline"));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(again()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(2000);
+    } else await vi.advanceTimersByTimeAsync(1);
+    again()!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(takeBack).toHaveBeenCalledTimes(screen ? 1 : 2);
+    expect(again()).toBeUndefined();
+    send("receipt.ready", { status: "complete" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Open receipt");
+    expect(root.querySelector('[role="alert"]')!.textContent).toBe("");
+  } finally {
+    close();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
 test("check in only while a visitor can see the cards", async () => {
   vi.useFakeTimers();
   const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };

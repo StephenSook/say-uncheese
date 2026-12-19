@@ -123,10 +123,41 @@ export function mount(root: HTMLElement) {
       state = advance(state, "takeback");
       showCards();
     } catch (error) {
+      if (state.screen === "takeback") return settle(error);
       back.button.disabled = false;
       if (state.screen === "cards") fail(error);
     }
   });
+
+  let stuck = false;
+  const again = document.createElement("button");
+  again.textContent = "Try again";
+  again.onclick = async () => {
+    stuck = false;
+    alert.textContent = "";
+    showCards();
+    try { await api.takeBack(); }
+    catch (error) { await settle(error); }
+  };
+
+  /** The request can end before the take-back does. Offer another try only after the room stops. */
+  async function settle(error?: unknown) {
+    const going = () => state.screen === "takeback" && !state.ready && !page.signal.aborted;
+    while (going()) {
+      let room;
+      try { room = await api.receipt(); }
+      catch (problem) {
+        if (problem instanceof ApiError && [401, 403].includes(problem.status)) return fail(problem);
+      }
+      if (!going()) return;
+      if (room?.state === "ready" || room?.state === "failed") {
+        stuck = true;
+        showCards();
+        return fail(error);
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 2000));
+    }
+  }
 
   async function showReceipt() {
     stream?.abort();
@@ -161,11 +192,13 @@ export function mount(root: HTMLElement) {
     prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     if (state.ready) {
       back.cancel();
+      if (stuck) alert.textContent = "";
+      stuck = false;
       actions.replaceChildren(open);
       stream?.abort();
     } else if (state.screen === "takeback") {
       back.cancel();
-      actions.replaceChildren();
+      actions.replaceChildren(...stuck ? [again] : []);
     } else if (!actions.contains(back.button)) {
       actions.replaceChildren(back.button, back.hint);
     }
@@ -264,7 +297,7 @@ export function mount(root: HTMLElement) {
   if (state.screen === "draw") draw();
   else if (state.screen === "upload") retryGrant();
   else if (state.screen === "receipt") void showReceipt();
-  else { showCards(); connect(); }
+  else { showCards(); connect(); void settle(); }
 
   // An unused workshop can go to the next visitor. Only a tab someone can see keeps it.
   const beat = setInterval(() => {
