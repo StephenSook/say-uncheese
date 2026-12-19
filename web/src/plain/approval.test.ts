@@ -24,6 +24,8 @@ function start() {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   vi.spyOn(Api.prototype, "events").mockImplementation(async () =>
     new ReadableStream({ start(c) { stream = c; } }));
+  // The page also checks in while it is visible. Keep fetch for decisions only.
+  vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));
   const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ approved: true }));
   stop = mount(root);
   async function send(name: string, data: object) {
