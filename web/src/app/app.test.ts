@@ -822,6 +822,20 @@ test("a result that arrives late replaces the offer of another try", async () =>
   expect(root.querySelector("[role=alert]")?.textContent).toBe("");
 });
 
+test("stop checking a take-back when the session is gone", async () => {
+  const { Api } = await stream({ ...cards, after: 1, screen: "takeback", committed: true,
+    tiles: [{ id: "c1", helper: "helper-1", picture: true, released: false, stamps: ["Has your photo"] }] });
+  const { ApiError } = await import("../api/client");
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new ApiError(401, "session", "Server detail"));
+  await visit();
+  await tick();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("Session expired");
+  expect(button("Start over")).toBeTruthy();
+  const checks = receipt.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(receipt).toHaveBeenCalledTimes(checks);
+});
+
 test("clear an expired session and offer a local restart message", async () => {
   const { events } = await stream();
   const { ApiError } = await import("../api/client");

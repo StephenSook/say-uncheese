@@ -188,9 +188,15 @@ export function mount(root: HTMLElement) {
   /** The request can end before the take-back does. Offer another try only after the room stops. */
   async function settle(error?: unknown, before?: State) {
     const going = () => !signal.aborted && state.screen === "takeback" && !state.ready;
+    let lost: ApiError | undefined;
     while (going()) {
-      const room = await api.receipt().catch(() => undefined);
+      const room = await api.receipt().catch((problem: unknown) => {
+        // No later check can succeed without a session.
+        if (problem instanceof ApiError && [401, 403].includes(problem.status)) lost = problem;
+        return undefined;
+      });
       if (!going()) return;
+      if (lost) return fail(lost);
       if (room?.state === "ready" || room?.state === "failed") {
         if (before?.ready && state.after === before.after) {
           // This try changed nothing, so the earlier result still holds.
