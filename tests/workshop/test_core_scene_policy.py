@@ -77,12 +77,17 @@ def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp
         "group",
         "world",
         "unset",
+        "port",
     ],
 )
 def test_invalid_policy_fails_grant_before_gateway_start(stack, monkeypatch, problem):
     settings = stack.settings
     if problem == "unset":
         settings = replace(settings, background_host="")
+    if problem == "port":
+        # The scene policy carries the template's intake port; a worker on another port
+        # must refuse it rather than boot helpers that cannot reach card intake.
+        settings = replace(settings, intake_port=settings.intake_port + 1)
     start = Mock(side_effect=AssertionError("Gateway must not start"))
     errors = []
 
@@ -140,3 +145,14 @@ def test_invalid_policy_fails_grant_before_gateway_start(stack, monkeypatch, pro
         start.assert_not_called()
         stack.listen.assert_not_called()
         assert errors == ["Invalid core scene policy."]
+
+
+def test_a_reused_environment_drops_the_rule_when_the_request_is_gone(stack):
+    env, settings = stack.env, stack.settings
+    request = eval_policy(BASE, settings.background_host, env.root / "core-scene.yaml")
+    env._policies()
+    assert env.core_scene_background
+    request.unlink()
+    env._policies()
+    assert not env.core_scene_background
+    assert env.base.read_bytes() == ordinary_policy("helper.base.yaml", settings)

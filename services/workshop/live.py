@@ -295,7 +295,7 @@ class LiveEnvironment:
             with TemporaryDirectory(dir=self.root) as folder:
                 out = Path(folder) / "expected.yaml"
                 expected = control_policy(_POLICY / "helper.base.yaml", host, out).read_bytes()
-            if os.read(fd, len(expected) + 1) != expected:
+            if info.st_size != len(expected) or os.read(fd, len(expected) + 1) != expected:
                 raise ValueError(_INVALID_SCENE)
             return expected
         except (OSError, PolicyError):
