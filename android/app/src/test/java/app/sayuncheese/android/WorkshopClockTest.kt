@@ -1,7 +1,7 @@
 package app.sayuncheese.android
 
 import androidx.lifecycle.viewModelScope
-import app.sayuncheese.android.api.ApiClient
+import app.sayuncheese.android.api.*
 import app.sayuncheese.android.ui.WorkshopModel
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import kotlinx.coroutines.*
@@ -73,6 +73,31 @@ class WorkshopClockTest {
             assertNotNull(model.wall)
             assertFalse(model.busy)
             assertNull(model.error)
+        }
+    }
+
+    @Test fun eachDrawingGoesToANewWorkshop() {
+        val created = fixture("create.json")
+        val id = json.decodeFromString<Workshop>(created).workshopId
+        var opens = 0
+        val uploads = mutableListOf<String>()
+        clock({ request ->
+            val path = request.url.pathSegments
+            when (path.last()) {
+                "workshops" -> 201 to created.replace(id, "room${++opens}")
+                "picture" -> {
+                    uploads.add(path[path.lastIndex - 1])
+                    200 to fixture("picture.json")
+                }
+                "grant" -> 200 to "{}"
+                else -> 200 to fixture("events.ndjson")
+            }
+        }) { model ->
+            model.start(byteArrayOf(1))
+            runCurrent()
+            model.start(byteArrayOf(2))
+            runCurrent()
+            assertEquals(listOf("room1", "room2"), uploads)
         }
     }
 
