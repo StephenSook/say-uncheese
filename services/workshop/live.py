@@ -25,6 +25,7 @@ from services.broker.gateway import Gateway, GatewayError, child_env, default_pr
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import (
+    DEFAULT_PROXY_PORT,
     HelperProfile,
     ModelRoute,
     ProfileError,
@@ -171,7 +172,7 @@ class LiveSettings:
         # Check explicit paths now. Boot also checks the local default before use.
         if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
             _check_cli(cli)
-        port = os.environ.get("SAY_UNCHEESE_MODEL_PROXY_PORT", "8092")
+        port = os.environ.get("SAY_UNCHEESE_MODEL_PROXY_PORT", str(DEFAULT_PROXY_PORT))
         if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
             raise ValueError("Set SAY_UNCHEESE_MODEL_PROXY_PORT to a port from 1 to 65535.")
         return cls(
@@ -311,6 +312,7 @@ class LiveEnvironment:
                         self.settings.image,
                         self.base,
                         name=helper,
+                        proxy_port=self.settings.model_proxy_port,
                     )
                     self.profiles[helper].build()
                     runner = self._runner(helper, ledger, None)

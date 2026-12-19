@@ -653,6 +653,7 @@ def test_model_route_reaches_helper(stack, monkeypatch, route, local, hosted, ex
         env.boot()
         assert env.profiles[HELPER].model.model_id == expected
         assert env.profiles[HELPER].model == settings.model_route
+        assert env.profiles[HELPER].proxy_port == settings.model_proxy_port
     finally:
         env.teardown()
 
@@ -680,6 +681,7 @@ def test_hosted_route_without_a_key_fails_before_any_start(stack, monkeypatch, k
     with pytest.raises(ProfileError, match="^Missing REQUESTY_API_KEY$"):
         env.boot()
     env.gateway.start.assert_not_called()
+    stack.listen.assert_not_called()
 
 
 def test_model_route_key_cannot_double_as_picture_token(stack, monkeypatch):
