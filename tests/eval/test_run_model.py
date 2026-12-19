@@ -262,6 +262,18 @@ def test_worker_setup_uses_systemd_and_fails_without_origin_access(tmp_path, mon
     monkeypatch.setenv("SAY_UNCHEESE_PICTURE_ADMIN", "http://127.0.0.1:8090")
     with pytest.raises(ValueError, match="picture|origin"):
         run_model.worker_settings()
+
+    # On the VM the token is not in the environment: read it from picture.env like the worker.
+    def from_files(name):
+        requested.append(name)
+        return "PICTURE_ADMIN_TOKEN=" + "f" * 32 + "\n" if name == "picture.env" else MARKER
+
+    monkeypatch.setattr(worker, "_credential", from_files)
+    requested.clear()
+    run_model.worker_settings()
+    assert requested == ["picture.env", "requesty-api-key"]
+    assert os.environ["PICTURE_ADMIN_TOKEN"] == "f" * 32
+    monkeypatch.setattr(worker, "_credential", credential)
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", "fixture" * 5)
     requested.clear()
     settings = run_model.worker_settings()
@@ -364,14 +376,17 @@ sys.exit({code})
     )
     assert result.returncode == expected, result.stderr + result.stdout
     args = json.loads((tmp_path / "units").read_text())
+    # Both credentials load exactly as the worker unit loads them: the picture admin
+    # token is needed for the origin counters, and no value ever reaches an argument.
     assert [a for a in args if "Credential" in a] == [
-        "--property=LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key"
+        "--property=LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key",
+        "--property=LoadCredential=picture.env:/etc/say-uncheese/picture.env",
     ]
     assert "--property=EnvironmentFile=/etc/say-uncheese/worker.env" in args
     assert "--property=User=uncheese-gw" in args
     assert "--property=ProtectSystem=strict" in args
     assert "--property=CapabilityBoundingSet=" in args
-    assert all("REQUESTY_API_KEY" not in arg and "picture.env" not in arg for arg in args)
+    assert all("REQUESTY_API_KEY" not in arg and "PICTURE_ADMIN_TOKEN" not in arg for arg in args)
     calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
     assert all("--tunnel-through-iap" in command for command in calls)
     if not transfer:

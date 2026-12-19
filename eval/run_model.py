@@ -310,13 +310,17 @@ class MissingCounters(ValueError):
 
 
 def worker_settings():
-    from services.worker.__main__ import _credential
+    from services.worker.__main__ import _credential, picture_admin_token
     from services.workshop.live import LiveSettings
 
     require(os.environ.get("SAY_UNCHEESE_ENVIRONMENT") == "live")
     require(os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty")
     if not os.environ.get("PICTURE_ADMIN_TOKEN"):
-        raise MissingCounters("The worker needs authenticated picture counters.")
+        # Load the origin's admin token exactly as the worker does (picture.env credential).
+        try:
+            os.environ["PICTURE_ADMIN_TOKEN"] = picture_admin_token()
+        except ValueError as exc:
+            raise MissingCounters("The worker needs authenticated picture counters.") from exc
     os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
     # The VM's background origin already owns the default proxy port.
     os.environ.setdefault("SAY_UNCHEESE_MODEL_PROXY_PORT", "8093")

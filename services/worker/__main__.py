@@ -44,11 +44,7 @@ def _credential(name):
     raise ValueError(f"Missing or invalid credential {name}.")
 
 
-def build_service():
-    if os.environ.get("SAY_UNCHEESE_ENVIRONMENT") != "live":
-        raise ValueError("Set SAY_UNCHEESE_ENVIRONMENT=live to serve workshops.")
-    if os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty":
-        os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
+def picture_admin_token():
     # Read only the generated admin field, never evaluate the origin's env file.
     tokens = [
         line.partition("=")[2]
@@ -57,7 +53,15 @@ def build_service():
     ]
     if len(tokens) != 1 or not tokens[0]:
         raise ValueError("Missing picture.env admin credential.")
-    os.environ["PICTURE_ADMIN_TOKEN"] = tokens[0]
+    return tokens[0]
+
+
+def build_service():
+    if os.environ.get("SAY_UNCHEESE_ENVIRONMENT") != "live":
+        raise ValueError("Set SAY_UNCHEESE_ENVIRONMENT=live to serve workshops.")
+    if os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty":
+        os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
+    os.environ["PICTURE_ADMIN_TOKEN"] = picture_admin_token()
 
     from .runtime import live_workshops
 

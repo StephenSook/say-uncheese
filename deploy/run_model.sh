@@ -31,6 +31,7 @@ main() {
   section=
   user=
   credential=
+  picture=
   environment=
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
@@ -45,6 +46,9 @@ main() {
       LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key)
         [[ -z "$credential" ]] || exit 1
         credential=yes ;;
+      LoadCredential=picture.env:/etc/say-uncheese/picture.env)
+        [[ -z "$picture" ]] || exit 1
+        picture=yes ;;
       EnvironmentFile=/etc/say-uncheese/worker.env) environment=yes ;;
       Environment=SAY_UNCHEESE_ENVIRONMENT=live) ;;
       Type=*|Exec*=*|Restart=*|KillMode=*|Timeout*Sec=*|RuntimeDirectory*=*) continue ;;
@@ -52,7 +56,7 @@ main() {
     esac
     properties+=("--property=$line")
   done < deploy/systemd/say-uncheese-worker.service
-  [[ -n "$user" && -n "$credential" && -n "$environment" ]] || exit 1
+  [[ -n "$user" && -n "$credential" && -n "$picture" && -n "$environment" ]] || exit 1
 
   out=$(sudo -u "$user" mktemp -d /tmp/su-md02.XXXXXXXXXX)
   status=0
