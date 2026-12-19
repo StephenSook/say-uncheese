@@ -365,7 +365,7 @@ class ModelProxy:
         read_timeout=600,
         fallbacks: Sequence[str] = (),
         primary_model: str | None = None,
-        header_timeout=90,
+        header_timeout=30,
         clock: Callable[[], float] = time.monotonic,
     ):
         url = urlsplit(upstream)
@@ -529,7 +529,9 @@ class ModelProxy:
                 failed = retry or status in (400, 402, 404, 409)
                 with self.lock:
                     if failed:
-                        self._failed_until[model] = self.clock() + 120
+                        # A refusal is quick. A silent host costs the whole header wait.
+                        wait = 600 if status is None else 120
+                        self._failed_until[model] = self.clock() + wait
                     elif 200 <= status < 300:
                         self._failed_until.pop(model, None)
                 if not failed:

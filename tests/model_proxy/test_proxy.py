@@ -952,7 +952,7 @@ def test_stream_failure_never_replays(hosted, upstream):
     response.read1.side_effect = [b"x", ConnectionResetError]
     with pytest.raises(ConnectionResetError):
         chat(hosted)
-    assert conn.sock.settimeout.call_args_list == [call(90), call(600)]
+    assert conn.sock.settimeout.call_args_list == [call(30), call(600)]
     assert upstream.call_count == 1
     response.close.assert_called_once()
     conn.close.assert_called_once()
@@ -987,7 +987,7 @@ def test_only_one_extra_pass(hosted, upstream, status):
     else:
         assert answer == 502 and row["verdict"] == "upstream_error"
     if status is TimeoutError:
-        assert [c.sock.settimeout.call_args.args[0] for c in conns] == [90, 600, 90, 600]
+        assert [c.sock.settimeout.call_args.args[0] for c in conns] == [30, 600, 30, 600]
 
 
 def test_failed_host_moves_last_until_expiry_or_success(hosted, upstream):
@@ -1014,6 +1014,18 @@ def test_failed_host_moves_last_until_expiry_or_success(hosted, upstream):
         "first",
         "first",
     ]
+
+
+def test_silent_host_stays_last_longer_than_one_that_answers(hosted, upstream):
+    # A refusal costs a fraction of a second. A silent host costs the whole wait,
+    # so going back to it every two minutes would stall the helpers again and again.
+    conns = replies(upstream, TimeoutError, 200, 200, 200)
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 599
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 600
+    assert chat(hosted)[0] == 200
+    assert models(conns) == ["first", "second", "second", "first"]
 
 
 def test_concurrent_tries_are_private(hosted, upstream):

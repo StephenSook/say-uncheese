@@ -99,7 +99,9 @@ builds the OpenClaw profile.
 
 If the hosted model is unavailable, the proxy tries `fireworks/nemotron-3-ultra-nvfp4`
 and then `nvidia/nemotron-3.5-lightning-30b-a3b` so the workshop can keep making cards.
-For 120 seconds after a model fails, the proxy tries it last.
+The proxy moves on when a host refuses the request or sends nothing for 30 seconds.
+It then tries that model last, for 120 seconds after a refusal and for 10 minutes
+after silence.
 Set `SAY_UNCHEESE_HOSTED_FALLBACKS` to a comma-separated list to change the order
 or to an empty string to turn off fallbacks.
 
