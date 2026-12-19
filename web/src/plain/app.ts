@@ -71,8 +71,9 @@ export function mount(root: HTMLElement) {
     try {
       const room = await api.receipt();
       if (page.signal.aborted || state.screen !== "cards") return;
-      if (room.state !== "ready" && room.state !== "failed") {
-        alert.textContent = "The helpers are still working. Try again shortly.";
+      // Take-back works while the helpers are still making cards (granting) and after.
+      if (room.state !== "granting" && room.state !== "ready" && room.state !== "failed") {
+        alert.textContent = "Try again in a moment.";
         back.button.disabled = false;
         return;
       }
