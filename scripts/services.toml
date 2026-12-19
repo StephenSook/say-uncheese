@@ -38,3 +38,23 @@ credit = "Run checks on pushes and pull requests."
 # For mobile dependencies without licence metadata, add "name@version" entries here.
 # For art without a licence file, use the repo path as the key.
 [licences]
+# Gradle licences read from each artifact's Maven POM in the local Gradle cache, 2026-12-18.
+"androidx.activity:activity-compose@1.13.0" = "Apache-2.0"
+"androidx.compose:compose-bom@2026.09.00" = "Apache-2.0"
+"androidx.compose.foundation:foundation@managed" = "Apache-2.0"
+"androidx.compose.material3:material3@managed" = "Apache-2.0"
+"androidx.compose.ui:ui@managed" = "Apache-2.0"
+"androidx.compose.ui:ui-test-junit4@managed" = "Apache-2.0"
+"androidx.compose.ui:ui-test-manifest@managed" = "Apache-2.0"
+"androidx.compose.ui:ui-tooling@managed" = "Apache-2.0"
+"androidx.compose.ui:ui-tooling-preview@managed" = "Apache-2.0"
+"androidx.test.espresso:espresso-core@3.7.0" = "Apache-2.0"
+"com.squareup.okhttp3:mockwebserver@4.12.0" = "Apache-2.0"
+"com.squareup.okhttp3:okhttp@4.12.0" = "Apache-2.0"
+"junit:junit@4.13.2" = "EPL-1.0"
+"org.jetbrains.kotlinx:kotlinx-coroutines-android@1.10.2" = "Apache-2.0"
+"org.jetbrains.kotlinx:kotlinx-coroutines-test@1.10.2" = "Apache-2.0"
+"org.jetbrains.kotlinx:kotlinx-serialization-json@1.9.0" = "Apache-2.0"
+"org.robolectric:robolectric@4.18.1" = "MIT"
+"android/app/src/main/res/font/protest_riot_regular.ttf" = "android/app/src/main/assets/licenses/OFL.txt"
+"android/app/src/main/res/font/shantell_sans_variable.ttf" = "android/app/src/main/assets/licenses/OFL.txt"
