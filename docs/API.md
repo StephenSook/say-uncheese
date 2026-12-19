@@ -21,8 +21,12 @@ A restart needs a persistent log and sequence numbers to support resume.
 ## Workshop steps
 
 Upload the PNG once and post to `/grant`. The service starts the helpers.
-`workshop.ready` means they started. Check `state` on the private receipt
-before posting to `/takeback`. Wait for `ready` or `failed` after the helper jobs finish.
+`workshop.ready` means they started. You can post to `/takeback` while the
+helpers are still making cards (`granting`) or after they finish (`ready` or
+`failed`). A take-back during `granting` stops them: each unfinished card is
+recorded as `card.failed`, and pending access requests are denied. If the
+helpers have not started yet, the call waits up to 2 seconds for them, then
+answers 503 `busy`; retry it.
 If take-back returns 500, retry it in the same workshop.
 The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 `failed`. Each pending request expires after the configured approval timeout.
