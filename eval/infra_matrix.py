@@ -192,7 +192,8 @@ def summarize(rows, versions, guarded):
 def run(gw, guarded):
     rows = {}
     versions = {}
-    name = f"su-infra-{uuid4().hex[:12]}"
+    # OpenShell caps sandbox names at 19 characters: "su-infra-" plus 10 hex digits.
+    name = f"su-infra-{uuid4().hex[:10]}"
 
     def check(key, probe, *args):
         evidence = {}

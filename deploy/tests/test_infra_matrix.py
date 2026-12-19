@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from services.broker.gateway import SANDBOX_NAME_MAX
 from services.broker.takeback import Readback
 from services.guard.gen import sandbox_pb2 as sb
 
@@ -62,6 +63,8 @@ class FakeGateway:
 
     def create_sandbox(self, name, image, policy):
         assert image and policy == POLICY
+        # The real gateway refuses longer names (8650573 and 74b1d52 failed CS01 this way).
+        assert len(name) <= SANDBOX_NAME_MAX
         if self.fault == "create":
             raise RuntimeError("not ready")
         self.name = name
