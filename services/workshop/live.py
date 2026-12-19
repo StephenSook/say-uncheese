@@ -15,6 +15,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Self
 from wsgiref.simple_server import make_server
@@ -22,6 +23,7 @@ from wsgiref.simple_server import make_server
 import yaml
 
 from services.broker import settle
+from services.broker.control_policy import PolicyError, control_policy
 from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
@@ -78,6 +80,7 @@ class OriginPicture:
 
 
 _POLICY = Path(__file__).resolve().parents[2] / "policy"
+_INVALID_SCENE = "Invalid core scene policy."
 
 
 def _port(value, prefix):
@@ -244,6 +247,7 @@ class LiveEnvironment:
             picture_digests=self._picture_digests,
         )
         self.base = self.root / "helper.base.yaml"
+        self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
         self.approver = Approver(
@@ -270,17 +274,54 @@ class LiveEnvironment:
             raise ValueError("Missing or invalid workshop picture digest.")
         return digests
 
+    def _core_scene_policy(self) -> bytes | None:
+        # Check the same descriptor we read. A pipe must never block room boot.
+        try:
+            fd = os.open(self.root / "core-scene.yaml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise ValueError(_INVALID_SCENE) from None
+        try:
+            info = os.fstat(fd)
+            host = self.settings.background_host
+            if (
+                not host
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                raise ValueError(_INVALID_SCENE)
+            with TemporaryDirectory(dir=self.root) as folder:
+                out = Path(folder) / "expected.yaml"
+                expected = control_policy(_POLICY / "helper.base.yaml", host, out).read_bytes()
+            if info.st_size != len(expected) or os.read(fd, len(expected) + 1) != expected:
+                raise ValueError(_INVALID_SCENE)
+            return expected
+        except (OSError, PolicyError):
+            raise ValueError(_INVALID_SCENE) from None
+        finally:
+            os.close(fd)
+
     def _policies(self):
+        scene = self._core_scene_policy()
         for source, destination in (
             ("helper.base.yaml", self.base),
             ("boundary/no-photo.yaml", self.boundary),
         ):
             policy = yaml.safe_load((_POLICY / source).read_text())
             rules = policy["network_policies"]
+            if destination == self.base and scene is not None:
+                if rules["card_intake"]["endpoints"][0]["port"] != self.settings.intake_port:
+                    raise ValueError(_INVALID_SCENE)
+                # Boot and withdrawal use our copy, never the room's request file.
+                destination.write_bytes(scene)
+                continue
             rules["card_intake"]["endpoints"][0]["port"] = self.settings.intake_port
             if destination == self.boundary:
                 rules["backgrounds"]["endpoints"][0]["host"] = self.settings.background_host
             destination.write_text(yaml.safe_dump(policy, sort_keys=False))
+        self.core_scene_background = scene is not None
 
     def _runner(self, helper, ledger, decide):
         return HelperRunner(
@@ -447,6 +488,7 @@ class LiveEnvironment:
                 lambda: ledger.revision,
                 withdrawal_revision=lambda: broker.revision,
                 failed=self.failed,
+                core_scene_background=self.core_scene_background,
             )
             broker = TakeBack(
                 self.workshop_id,

@@ -3,6 +3,7 @@
 import json
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -38,6 +39,9 @@ def _missing(status, error):
     return Observation(status, {"reason": "could not check", "error": type(error).__name__})
 
 
+_TURN_POLL = 0.25
+
+
 @dataclass
 class LiveFacts:
     policies: GatewayPolicies
@@ -50,15 +54,19 @@ class LiveFacts:
     revision: Callable[[], int]
     withdrawal_revision: Callable[[], int]
     settle_seconds: float = 5
+    # Bound on waiting for a cut helper to finish its turn and save its records.
+    turn_wait_seconds: float = 120
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
+    core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
 
     @property
     def gateway(self):
         return self.policies.gateway
 
-    def _records(self, helper, decisions=b""):
+    @contextmanager
+    def _sandbox_snapshot(self, helper):
         # The gateway copies these logs into its evidence folder only at stop().
         # Join live files to a fresh snapshot without changing the original attempt.
         gw = self.gateway
@@ -69,6 +77,17 @@ class LiveFacts:
             raise ValueError("Missing sandbox evidence")
         with TemporaryDirectory(dir=attempt) as folder:
             root = Path(folder)
+            (root / "ocsf-events.json").write_text(json.dumps(events))
+            # The CLI mixes unrelated diagnostics with its OCSF channel.
+            channel = [line for line in logs.split("\n") if "[OCSF" in line]
+            if not channel:
+                raise ValueError("Missing OCSF log")
+            (root / "sandbox-logs.txt").write_text("\n".join(channel))
+            yield root
+
+    def _records(self, helper, decisions=b""):
+        attempt = self.attempts[helper.helper_id]
+        with self._sandbox_snapshot(helper) as root:
             for name in (
                 "job.json",
                 "summary.json",
@@ -80,14 +99,8 @@ class LiveFacts:
             ):
                 (root / name).symlink_to((attempt / name).absolute())
             for name in ("gateway.log", "gateway-ocsf.jsonl", "guard.log"):
-                (root / name).symlink_to((gw.state / name).absolute())
+                (root / name).symlink_to((self.gateway.state / name).absolute())
             (root / "decisions.jsonl").write_bytes(decisions)
-            (root / "ocsf-events.json").write_text(json.dumps(events))
-            # The CLI mixes unrelated diagnostics with its OCSF channel.
-            channel = [line for line in logs.split("\n") if "[OCSF" in line]
-            if not channel:
-                raise ValueError("Missing OCSF log")
-            (root / "sandbox-logs.txt").write_text("\n".join(channel))
             records = collect(root, root)
         job = records[0]
         # collect() can return a gap for a missing or unreadable summary.
@@ -107,10 +120,13 @@ class LiveFacts:
         return dict(self.admin.counters(self.origin_id)["helpers"][helper.helper_id])
 
     def before_push(self, helper: HelperBinding) -> None:
+        if helper.sandbox in self.policies.submitted:
+            return
         self._before.pop(helper.sandbox, None)
         try:
             before = self._row(helper)
-            records = self._records(helper)
+            with self._sandbox_snapshot(helper) as root:
+                records = collect(root)
             prior = facts.latest_load_ms(records, helper.helper_id)
             if prior is not None and any(
                 row.get("sandbox_message", "").startswith("Acknowledged initial policy revision")
@@ -144,7 +160,19 @@ class LiveFacts:
 
     def cut(self, helper: HelperBinding) -> Observation:
         try:
+            # The turn and the gateway logs share the same settling window.
+            # Do not start another gateway read if the turn missed that deadline.
             time.sleep(self.settle_seconds)
+            attempt = self.attempts[helper.helper_id]
+            names = ("job.json", "summary.json", "log-settle.json")
+            # A mid-run take-back cuts the helper inside its turn; its records appear only
+            # once it has replied. Wait for them in short steps, never past turn_wait_seconds.
+            waited = 0.0
+            while not all((attempt / name).is_file() for name in names):
+                if waited >= self.turn_wait_seconds:
+                    raise ValueError("Missing picture job")
+                time.sleep(_TURN_POLL)
+                waited += _TURN_POLL
             records = self._records(helper)
             picture = self._picture(helper, records)
             # Idle counters alone cannot establish a download after a failed turn.
@@ -152,6 +180,8 @@ class LiveFacts:
             if not picture["before"]["requests"] or type(count) is not int or count <= 0:
                 return Observation("not_cut", {"reason": "no picture download recorded"})
             result = facts.cut(records, size=self.size, **picture)
+            if self.core_scene_background:
+                result.evidence["core_scene_background"] = True
             return _observed(result)
         except Exception as error:
             return _missing("not_cut", error)

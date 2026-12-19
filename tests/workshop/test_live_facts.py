@@ -109,6 +109,8 @@ def live(tmp_path, monkeypatch):
         revision=lambda: 2,
         withdrawal_revision=lambda: 2,
         settle_seconds=0,
+        # Missing records here fail at once; the bounded wait has its own tests.
+        turn_wait_seconds=0,
     )
 
     def update(request, timeout):
