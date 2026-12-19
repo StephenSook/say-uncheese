@@ -347,6 +347,18 @@ def _access(events, calls, transcript, ask, path):
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
     asks = [c for c in calls if c.get("command") == ask and c.get("tool") == "exec"]
+    retired = {
+        r["chunk_id"]
+        for r in events
+        # The gateway's own auto-reject, from its audit file or a [gateway] line in
+        # the sandbox log stream (whose source tag comes from the log record, not text).
+        if r["event"] == "REJECTED"
+        and r["origin"] == "gateway"
+        and "unjoined_reason" not in r
+        and r.get("actor") == "gateway:auto"
+        and isinstance(reason := r.get("rejection_reason"), str)
+        and re.fullmatch(r"superseded by chunk [A-Za-z0-9_-]+", reason)
+    }
     # Count before checking mirrors, overlaps or output. Losing one possible
     # link to a conflict must never make a different proposal unique.
     trusted = [
@@ -356,7 +368,11 @@ def _access(events, calls, transcript, ask, path):
         and p.get("process") == WORKER
         and p.get("path") == path
     ]
-    candidates = Counter(id(call) for call in asks for p in trusted if _active(call, p["time_ms"]))
+    trusted.sort(key=lambda p: p["time_ms"])
+    remaining = [p for p in trusted if p["chunk_id"] not in retired]
+    candidates = Counter(
+        id(call) for call in asks for p in remaining if _active(call, p["time_ms"])
+    )
 
     problems = []
     for call in asks:
@@ -373,7 +389,7 @@ def _access(events, calls, transcript, ask, path):
                 claims[line.removeprefix("chunk=")] += 1
 
     links = {}
-    for proposal in trusted:
+    for proposal in remaining:
         chunk = proposal["chunk_id"]
         if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1:
             continue
@@ -382,7 +398,14 @@ def _access(events, calls, transcript, ask, path):
             continue
         source = proposal.get("proposal_source")
         output = [s for s in call["result"].split("\n") if s.startswith("chunk=")]
-        if claims[chunk] > 1 or (output and output != [f"chunk={chunk}"]):
+        # The helper prints each submission, including those the gateway superseded.
+        chunks = [p["chunk_id"] for p in trusted if _active(call, p["time_ms"])]
+        expected = [f"chunk={c}" for c in chunks]
+        if (
+            chunks[-1] != chunk
+            or any(claims[c] > 1 for c in chunks)
+            or ((output or len(chunks) > 1) and output != expected)
+        ):
             problems.append(_problem(proposal, "conflicting_output"))
             continue
         if source:

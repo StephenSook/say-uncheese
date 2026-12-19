@@ -1404,6 +1404,145 @@ def test_proposal_candidates(attempt, claim):
     assert any(r.get("gap") == "ambiguous_proposal" for r in records)
 
 
+def gateway_rejected(chunk, reason, time, actor="gateway:auto"):
+    # The shape OpenShell 0.1.12's gateway writes to gateway-ocsf.jsonl (su-worker MD02 run).
+    return {
+        "activity_id": 1,
+        "activity_name": "Log",
+        "category_name": "Discovery",
+        "category_uid": 5,
+        "class_name": "Device Config State Change",
+        "class_uid": 5019,
+        "message": f"gateway rejected draft chunk {chunk}: add-rule rule",
+        "metadata": {"product": {"name": "OpenShell Gateway", "version": "0.1.12"}, "uid": chunk},
+        "severity": "Informational",
+        "severity_id": 1,
+        "state": "rejected",
+        "state_id": 99,
+        "status": "Success",
+        "status_id": 1,
+        "time": time,
+        "type_name": "Device Config State Change: Log",
+        "type_uid": 501901,
+        "unmapped": {"actor": actor, "chunk_id": chunk, "rejection_reason": reason},
+    }
+
+
+def resubmit(attempt, count=2, order=None, structured=False):
+    rejected = []
+    path = attempt / "ocsf-events.json"
+    events = json.loads(path.read_text())
+    proposal = events[1]
+    first = proposal["unmapped"]["chunk_id"]
+    log = attempt / "sandbox-logs.txt"
+    lines = log.read_text().splitlines()
+    chunks = [first]
+    for i in range(1, count):
+        chunk = f"retry-{i}"
+        other = json.loads(json.dumps(proposal).replace(first, chunk))
+        other["metadata"]["uid"] = chunk
+        other["time"] += 2 * i
+        events.insert(1, other)  # File order differs from submission order.
+        time = other["time"]
+        previous = chunks[-1]
+        rejected.append(gateway_rejected(previous, f"superseded by chunk draft_{i}", time - 1))
+        if not structured:
+            lines.append(
+                f"[{(time - 1) / 1000:.3f}] [gateway] [OCSF ] [ocsf] CONFIG:REJECTED [INFO] "
+                f"gateway rejected draft chunk {previous}: rule [chunk_id:{previous} "
+                rf"rejection_reason:superseded\u{{20}}by\u{{20}}chunk\u{{20}}draft_{i} "
+                "actor:gateway:auto]"
+            )
+        lines.append(f"[{time / 1000:.3f}]" + lines[1].split("]", 1)[1].replace(first, chunk))
+        chunks.append(chunk)
+    path.write_text(json.dumps(events))
+    if structured:
+        audit = attempt / "gateway" / "gateway-ocsf.jsonl"
+        audit.write_text(audit.read_text() + "".join(json.dumps(r) + "\n" for r in rejected))
+    lines[2] = lines[2].replace(first, chunks[-1])
+    log.write_text("\n".join(lines) + "\n")
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    printed = chunks if order is None else [chunks[i] for i in order]
+    output = "".join(f"chunk={chunk}\n" for chunk in printed)
+    data[5]["event"]["message"]["content"][0]["text"] = output + "APPROVED_AND_RELOADED"
+    write_rows(path, data)
+    return chunks
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_resubmission_links_only_last_proposal(attempt, count):
+    chunks = resubmit(attempt, count)
+    records = collect(attempt)
+    ask = layer(records, "agent")[2]
+    policy = layer(records, "openshell_policy")
+    assert [r["chunk_id"] for r in policy if r["event"] == "PROPOSED"] == chunks
+    assert not any(r.get("gap") in {"ambiguous_proposal", "conflicting_output"} for r in records)
+    joined = [r for r in policy if r["joined"]]
+    assert [r["event"] for r in joined] == ["PROPOSED", "APPROVED"]
+    assert ask["joined"]
+    for row in joined:
+        assert row["chunk_id"] == chunks[-1]
+        assert row["tool_call_id"] == ask["tool_call_id"]
+        assert row["join_rule"] == "openshell_proposal_window"
+
+
+@pytest.mark.parametrize(
+    ("valid", "invalid"),
+    [
+        ("actor:gateway:auto]", "actor:reviewer]"),
+        ("draft_1 ", r"draft_1\u{20}extra "),
+        ("[gateway]", "[sandbox]"),
+    ],
+    ids=["reviewer", "extra-text", "sandbox"],
+)
+def test_resubmission_requires_gateway_supersession(attempt, valid, invalid):
+    resubmit(attempt)
+    log = attempt / "sandbox-logs.txt"
+    original = log.read_text()
+    line = original.splitlines()[-2]
+    assert valid in line
+    replace(log, line, line.replace(valid, invalid))
+    records = collect(attempt)
+    assert any(r.get("gap") == "ambiguous_proposal" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+    log.write_text(original)
+    assert layer(collect(attempt), "agent")[2]["joined"]
+
+
+@pytest.mark.parametrize("order", [(1, 0), (1,), ()], ids=["reversed", "missing-first", "empty"])
+def test_resubmission_rejects_conflicting_output(attempt, order):
+    resubmit(attempt, order=order)
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
+def test_resubmission_cannot_end_with_retired_chunk(attempt):
+    first, second = resubmit(attempt)
+    log = attempt / "sandbox-logs.txt"
+    rejection = log.read_text().splitlines()[-2]
+    replace(log, rejection, rejection.replace(first, second))
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_resubmission_preserves_duplicate_claim_conflict(attempt, index):
+    chunks = resubmit(attempt)
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    extra = json.loads(json.dumps(data[4:6]).replace("call_yn0it6yc", "other"))
+    for row in extra:
+        row["created_at"] += 10000
+    extra[1]["event"]["message"]["content"][0]["text"] = f"chunk={chunks[index]}"
+    write_rows(path, data + extra)
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
 @pytest.mark.parametrize("case", ["depth", "arguments", "session", "name", "role", "id"])
 def test_malformed_parallel(attempt, case):
     path = attempt / "transcript.jsonl"
@@ -1626,3 +1765,12 @@ def test_summary_retains_private_errors(attempt):
     path = attempt / "summary.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": errors}))
     assert next(r for r in collect(attempt) if r["event"] == "ledger").get("errors") == errors
+
+
+def test_gateway_audit_row_retires_a_superseded_proposal(attempt):
+    # The same auto-reject read from the gateway's own audit file.
+    chunks = resubmit(attempt, 2, structured=True)
+    records = collect(attempt, attempt / "gateway")
+    assert not any(r.get("gap") in {"ambiguous_proposal", "conflicting_output"} for r in records)
+    joined = [r for r in layer(records, "openshell_policy") if r["joined"]]
+    assert [r["chunk_id"] for r in joined if r["event"] == "PROPOSED"] == [chunks[-1]]
