@@ -18,6 +18,8 @@ for arg in "$@"; do
 done
 target="${target:-both}"
 
+# Use only the pinned targets, including for the Netlify budget helper.
+unset VERCEL_ORG_ID VERCEL_PROJECT_ID NETLIFY_SITE_ID
 umask 077
 tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 lock="$HOME/.cache/say-uncheese/front.lock"

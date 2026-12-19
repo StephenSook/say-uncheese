@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -126,6 +127,22 @@ def test_host_environment(release, tmp_path):
     ]
     records = (tmp_path / "bin/hosts").read_text().splitlines()
     assert [json.loads(row) for row in records] == [[host, str(tmp_path)] for host in hosts]
+
+
+@pytest.mark.parametrize("case", ["normal", "check"])
+def test_pinned_targets(release, release_env, case):
+    release_env.update(VERCEL_ORG_ID="wrong", VERCEL_PROJECT_ID="wrong", NETLIFY_SITE_ID="wrong")
+    result, calls = release(case)
+    if case == "check":
+        assert result.returncode != 0 and V_BACK in calls and N_BACK in calls
+    else:
+        assert result.returncode == 0, result.stderr
+    config = tomllib.loads(Path("deploy/front.toml").read_text())
+    assert "inherited" not in calls
+    assert "netlify api listSiteDeploys" in calls
+    assert f"linked {config['vercel_org_id']} {config['vercel_project_id']}" in calls
+    site = config["netlify_site_id"]
+    assert f"netlify deploy --prod --no-build --dir web/dist --site {site}" in calls
 
 
 def test_build_environment(release, tmp_path):

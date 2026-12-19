@@ -91,6 +91,10 @@ def cli(tool, args):
         return npm(args)
     with (ROOT / "hosts").open("a") as log:
         print(json.dumps([tool, os.environ.get("HOME")]), file=log)
+    targets = ("VERCEL_ORG_ID", "VERCEL_PROJECT_ID") if tool == "vercel" else ("NETLIFY_SITE_ID",)
+    for name in targets:
+        if name in os.environ:
+            record("inherited", name)
     if args == ["--version"]:
         version = "Vercel CLI 68.9.0" if tool == "vercel" else "netlify-cli/27.30.2"
         if CASE == tool + "-beta":
@@ -165,6 +169,9 @@ def cli(tool, args):
                 "config": Path("netlify.toml").read_text(),
             }
             (ROOT / "stage").write_text(json.dumps(stage))
+        else:
+            linked = json.loads(Path(".vercel/project.json").read_bytes())
+            record("linked", linked["orgId"], linked["projectId"])
         shutil.copytree(src, ROOT / (tool + "-files"))
         pointer.write_text(tool[0] + "-new")
         if CASE == "unknown-" + tool:
