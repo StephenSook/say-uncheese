@@ -6,7 +6,9 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
+import subprocess
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -19,7 +21,7 @@ from wsgiref.simple_server import make_server
 import yaml
 
 from services.broker import settle
-from services.broker.gateway import Gateway, GatewayError, default_prefix
+from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import (
@@ -38,6 +40,7 @@ from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2 as api
 from services.guard.gen import openshell_pb2_grpc as rpc
 from services.ledger import Ledger
+from services.model_proxy import ModelProxy, proxy
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
 
@@ -102,6 +105,21 @@ def _check_cli(cli: Path) -> None:
         )
 
 
+def _build_id(config: Config) -> str:
+    # Pin the release at API startup. Local checkouts have no deployed RELEASE file.
+    version = PictureApp(config.origin_root).version.decode("ascii")
+    if version == "unknown":
+        version = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=_POLICY.parent,
+            env=child_env(),
+            text=True,
+        ).strip()
+    if not re.fullmatch("[0-9a-f]{40}", version):
+        raise ValueError("Expected a full release SHA.")
+    return version
+
+
 def _model_route() -> ModelRoute:
     route = os.environ.get("SAY_UNCHEESE_MODEL_ROUTE", "ollama")
     if route == "ollama":
@@ -121,6 +139,8 @@ class LiveSettings:
     admin: OriginAdmin
     background_host: str
     intake_port: int
+    model_proxy_port: int
+    build_id: str
     model_route: ModelRoute
     image: str
     helper_count: int
@@ -151,6 +171,9 @@ class LiveSettings:
         # Check explicit paths now. Boot also checks the local default before use.
         if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
             _check_cli(cli)
+        port = os.environ.get("SAY_UNCHEESE_MODEL_PROXY_PORT", "8092")
+        if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+            raise ValueError("Set SAY_UNCHEESE_MODEL_PROXY_PORT to a port from 1 to 65535.")
         return cls(
             config,
             cli,
@@ -161,6 +184,8 @@ class LiveSettings:
             OriginAdmin.from_env(token_env=token_env),
             background,
             _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
+            int(port),
+            _build_id(config),
             route,
             os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
@@ -197,6 +222,14 @@ class LiveEnvironment:
         self.gateway.cli = settings.gateway_cli
         self.intake = IntakeApp(self.root / "intake", socket_timeout=30)
         self.server = self.thread = None
+        self.proxy_server = self.proxy_thread = None
+        self.proxy = ModelProxy(
+            settings.model_route.provider["baseUrl"],
+            auth_env=settings.model_route.auth_env or None,
+            record=self.root / "model-requests.jsonl",
+            build_id=settings.build_id,
+            picture_digests=self._picture_digests,
+        )
         self.base = self.root / "helper.base.yaml"
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
@@ -214,6 +247,15 @@ class LiveEnvironment:
         self.versions: dict[str, list[int]] = {}
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
+
+    def _picture_digests(self) -> set[str]:
+        # Grant precedes boot. Keep withdrawn pictures covered until teardown.
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            digests = {row[0] for row in db.execute("SELECT asset FROM current_consent")}
+        if not digests or any(not re.fullmatch("[0-9a-f]{64}", d) for d in digests):
+            raise ValueError("Missing or invalid workshop picture digest.")
+        return digests
 
     def _policies(self):
         for source, destination in (
@@ -250,6 +292,15 @@ class LiveEnvironment:
         )
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        self.proxy_server = make_server(
+            "127.0.0.1",
+            self.settings.model_proxy_port,
+            self.proxy,
+            proxy._ThreadedServer,
+            proxy._QuietHandler,
+        )
+        self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
+        self.proxy_thread.start()
         try:
             with closing(Ledger(self.path)) as ledger:
                 for number in range(1, self.settings.helper_count + 1):
@@ -380,15 +431,15 @@ class LiveEnvironment:
         with closing(Ledger(self.path)) as ledger:
             return read_rebuilds(ledger, asset_id, withdrawal_revision, self.delivered)
 
-    def _stop_intake(self):
-        if self.server is not None:
-            if self.thread and self.thread.is_alive():
-                self.server.shutdown()
-                self.thread.join(timeout=10)
-                if self.thread.is_alive():
-                    raise GatewayError("Intake did not stop.")
-            self.server.server_close()
-            self.server = None
+    @staticmethod
+    def _stop_listener(server, thread):
+        if server is not None:
+            if thread and thread.is_alive():
+                server.shutdown()
+                thread.join(timeout=10)
+                if thread.is_alive():
+                    raise GatewayError("Listener did not stop.")
+            server.server_close()
 
     def _sandbox_gone(self, name):
         # A delete can succeed before its reply times out. Check the gateway,
@@ -423,7 +474,11 @@ class LiveEnvironment:
                 errors.append(f"{step} ({type(exc).__name__})")
 
         with attempt("intake shutdown"):
-            self._stop_intake()
+            self._stop_listener(self.server, self.thread)
+            self.server = None
+        with attempt("model proxy shutdown"):
+            self._stop_listener(self.proxy_server, self.proxy_thread)
+            self.proxy_server = None
         gw = self.gateway
         if gw.state is not None:
             for profile in self.profiles.values():

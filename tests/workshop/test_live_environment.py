@@ -32,6 +32,7 @@ from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2_grpc as rpc
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger import Ledger
+from services.model_proxy import ModelProxy
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
 from services.workshop.environment import CardRequest, PartialBoot
@@ -211,7 +212,15 @@ def stack(tmp_path, monkeypatch):
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", private)
     monkeypatch.setattr(OriginAdmin, "takeback", action("takeback"))
     monkeypatch.setattr(OriginAdmin, "purge", action("purge"))
-    monkeypatch.setattr("services.workshop.live.make_server", lambda *args: server)
+    proxy = Mock()
+    proxy_stopped = Event()
+    proxy.serve_forever.side_effect = lambda: proxy_stopped.wait(10)
+    proxy.shutdown.side_effect = proxy_stopped.set
+    case.proxy_server = proxy
+    case.listen = Mock(
+        side_effect=lambda host, port, app, *_: proxy if isinstance(app, ModelProxy) else server
+    )
+    monkeypatch.setattr("services.workshop.live.make_server", case.listen)
     monkeypatch.setattr(Gateway, "start", start)
     monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
     monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
@@ -945,3 +954,42 @@ else:
     finally:
         env.teardown()
     assert all(not d.exists() for d in dirs)
+
+
+@pytest.mark.parametrize("value", ["0", "65536", "localhost:8092"])
+def test_invalid_model_proxy_port(stack, monkeypatch, value):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", value)
+    with pytest.raises(ValueError, match="MODEL_PROXY_PORT"):
+        LiveSettings.from_env()
+
+
+def test_workshop_model_proxy(stack, monkeypatch, tmp_path):
+    release = tmp_path / "RELEASE"
+    release.write_text("a" * 40 + "\n")
+    monkeypatch.setattr("services.picture.server.RELEASE", release)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "18192")
+    settings = LiveSettings.from_env()
+    release.write_text("b" * 40)
+    env = LiveEnvironment("room", stack.path, settings)
+    try:
+        env.boot()
+        assert stack.listen.call_count == 2
+        host, port, proxy, _, handler = stack.listen.call_args.args
+        assert (host, port) == ("127.0.0.1", 18192)
+        assert handler.__module__ == "services.model_proxy.proxy"
+        assert isinstance(proxy, ModelProxy)
+        assert proxy.record == stack.path.parent / "model-requests.jsonl"
+        assert proxy.build_id == "a" * 40
+        assert proxy.auth_env is None
+        assert (proxy.host, proxy.port, proxy.prefix) == ("127.0.0.1", 11434, "")
+        assert proxy.picture_digests() == {DIGEST}
+        other = sha256(b"another picture").hexdigest()
+        with closing(Ledger(stack.path)) as ledger:
+            ledger.grant(other)
+        assert proxy.picture_digests() == {DIGEST, other}
+        assert env.proxy_thread.daemon and env.proxy_thread.is_alive()
+    finally:
+        env.teardown()
+    assert not env.proxy_thread.is_alive()
+    stack.proxy_server.shutdown.assert_called_once()
+    stack.proxy_server.server_close.assert_called_once()
