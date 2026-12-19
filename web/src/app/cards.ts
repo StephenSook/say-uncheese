@@ -56,6 +56,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): DesignedTile[] {
 }
 
 type Actions = { takeBack(): void; retry(): void; open(): void };
+/** The wall and its controls. `stuck` offers another try when a take-back ended without a receipt. */
 export function cards(panel: HTMLElement, actions: Actions) {
   const wall = createCardWall(panel, {
     art: (rebuilt, _, item) => art(item ?? (rebuilt ? "filler" : "face")), onRetry: actions.retry,
@@ -70,11 +71,15 @@ export function cards(panel: HTMLElement, actions: Actions) {
   open.type = "button";
   open.textContent = words.receipt.open;
   open.onclick = actions.open;
+  const again = document.createElement("button");
+  again.type = "button";
+  again.textContent = words.common.retry;
+  again.onclick = actions.retry;
   panel.append(count, row);
 
   return {
     hold,
-    show(state: State, events: WorkshopEvent[], event?: WorkshopEvent) {
+    show(state: State, events: WorkshopEvent[], event?: WorkshopEvent, stuck = false) {
       if (!state.ready && !state.tiles.length) {
         if (!count.textContent) count.textContent = words.draw.making;
         return;
@@ -107,13 +112,14 @@ export function cards(panel: HTMLElement, actions: Actions) {
       count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
       if (state.ready || state.screen === "takeback") {
         if (row.contains(hold)) handle.destroy();
-        if (state.ready) row.replaceChildren(open);
-        else row.replaceChildren();
+        const next = state.ready ? open : stuck ? again : undefined;
+        if (next?.parentNode !== row) row.replaceChildren(...next ? [next] : []);
+        if (!next) row.replaceChildren();
       } else if (!row.contains(hold)) row.replaceChildren(hold);
     },
     destroy() {
       handle.destroy();
-      open.onclick = null;
+      open.onclick = again.onclick = null;
       wall.destroy();
     },
   };
