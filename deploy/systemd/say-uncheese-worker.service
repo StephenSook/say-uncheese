@@ -33,8 +33,10 @@ PrivateTmp=no
 PrivateDevices=yes
 # OpenShell writes its short home and TLS files under /tmp in Gateway._start.
 ReadWritePaths=/opt/say-uncheese/state/picture/picture /opt/say-uncheese/state/gw /tmp
+# With all three limits and no AF_NETLINK, Node 24 os.networkInterfaces() threw ERR_SYSTEM_ERROR (control returned 2 interfaces). In OpenClaw 2026.12.14 it appears only in dist/extensions/device-pair/index.js.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+# On su-worker, os.availableParallelism() and os.totalmem() worked in both runs. openclaw --version, openshell --version, openshell-gateway --version and docker ps exited 0 in both. Real gateway startup remains unmeasured.
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 UMask=0077
@@ -45,6 +47,7 @@ RestrictNamespaces=yes
 LockPersonality=yes
 RestrictSUIDSGID=yes
 ProtectProc=invisible
+# With all three limits, Node 24 os.cpus() returned [] (control returned 4 CPUs). In OpenClaw it appears only in a darwin x64 check and a try block in dist/gateway-prewarm.js that accepts an empty list.
 ProcSubset=pid
 RestrictRealtime=yes
 # The worker shares memory with the OpenShell gateway and OpenClaw helpers.

@@ -27,6 +27,21 @@ def test_worker_restrictions(setting):
     assert [line for line in lines if line.startswith(prefix)] == [setting]
 
 
+@pytest.mark.parametrize(
+    ("directive", "details"),
+    [
+        ("RestrictAddressFamilies", ("AF_NETLINK", "networkInterfaces()", "ERR_SYSTEM_ERROR")),
+        ("SystemCallFilter", ("availableParallelism()", "totalmem()", "docker ps", "gateway")),
+        ("ProcSubset", ("cpus()", "gateway-prewarm")),
+    ],
+)
+def test_restriction_notes(directive, details):
+    lines = (DEPLOY / "systemd/say-uncheese-worker.service").read_text().splitlines()
+    index = next(i for i, line in enumerate(lines) if line.startswith(directive + "="))
+    note = lines[index - 1]
+    assert note.startswith("# ") and all(detail in note for detail in details)
+
+
 def test_gateway_temp_directory():
     lines = (DEPLOY / "systemd/say-uncheese-worker.service").read_text().splitlines()
     for setting in (
