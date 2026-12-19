@@ -364,6 +364,18 @@ def test_record_write_failure_blocks_forwarding(app, upstream):
     assert_refused(app, upstream, b"{}", "record_unavailable", 503)
 
 
+@pytest.mark.parametrize("body", [b"{}", b'{"images":["blocked"]}'])
+def test_attempt_write_failure_records_the_refusal(app, upstream, tmp_path, body):
+    # A directory cannot accept a log row, even when the test runs as root.
+    with app.record_attempt("helper-1", tmp_path):
+        assert_refused(
+            app, upstream, body, "record_unavailable", 503, HTTP_X_WORKSHOP_HELPER="helper-1"
+        )
+    row = json.loads(app.record.read_text())
+    assert row["verdict"] == "record_unavailable"
+    assert row["body_sha256"] == sha256(body).hexdigest()
+
+
 def test_in_memory_http_stream_uses_only_client_headers(app, upstream, monkeypatch):
     from http.client import HTTPResponse
     from wsgiref.simple_server import ServerHandler

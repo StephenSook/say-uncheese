@@ -240,6 +240,15 @@ def _request_headers(environ, auth_env):
     return {name: environ[key] for key, name in allowed.items() if environ.get(key)}
 
 
+@contextmanager
+def _open_record(path: Path):
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as log:
+        os.fchmod(fd, 0o600)
+        yield log
+
+
 def clean_record(record: Path, build_id: str) -> bool:
     """Require at least one pass for this build. Fail closed on unreadable lines."""
     seen = False
@@ -332,17 +341,19 @@ class ModelProxy:
             "body_sha256": sha256(body).hexdigest() if body is not None else None,
             "verdict": verdict,
         }
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
         line = json.dumps(row) + "\n"
         with self.lock:
             self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            for target in (self.record, attempt):
-                if target is None:
-                    continue
-                fd = os.open(target, flags, 0o600)
-                with os.fdopen(fd, "a", encoding="utf-8") as log:
-                    os.fchmod(fd, 0o600)
-                    log.write(line)
+            with _open_record(self.record) as workshop:
+                if attempt is not None:
+                    try:
+                        with _open_record(attempt) as log:
+                            log.write(line)
+                    except OSError:
+                        row["verdict"] = "record_unavailable"
+                        workshop.write(json.dumps(row) + "\n")
+                        raise
+                workshop.write(line)
 
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
