@@ -282,6 +282,7 @@ class LiveEnvironment:
         self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
+        self.origin_runs: dict[str, str | None] = {}
         self.approver = Approver(
             self.gateway.channel,
             sandbox_workspace="default",
@@ -355,6 +356,12 @@ class LiveEnvironment:
             destination.write_text(yaml.safe_dump(policy, sort_keys=False))
         self.core_scene_background = scene is not None
 
+    def _counters(self, origin_id):
+        """Read the origin. Remember its run from the first read, before any card asks."""
+        report = self.admin.counters(origin_id)
+        self.origin_runs.setdefault(origin_id, report.get("run"))
+        return report
+
     def _runner(self, helper, ledger, decide):
         return HelperRunner(
             self.profiles[helper],
@@ -362,7 +369,7 @@ class LiveEnvironment:
             self.intake,
             ledger,
             self.approver,
-            self.admin.counters,
+            self._counters,
             self.host,
             self.root / "attempts",
             decide,
@@ -554,6 +561,7 @@ class LiveEnvironment:
                 states,
                 lambda: ledger.revision,
                 withdrawal_revision=lambda: broker.revision,
+                origin_run=self.origin_runs.get(origin_id),
                 failed=self.failed,
                 core_scene_background=self.core_scene_background,
             )

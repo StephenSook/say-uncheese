@@ -1,3 +1,4 @@
+import re
 import secrets
 
 import pytest
@@ -110,6 +111,17 @@ def test_fold_helpers_per_asset(tmp_path, admin):
     second = counters(app, admin, SECOND)
     assert set(second["helpers"]) == {"extra"}
     assert second["folded_ids"] == 0
+
+
+def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"abc")
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    before = counters(app, admin)
+    assert re.fullmatch(r"[0-9a-f]{32}", before["run"])
+    assert counters(app, admin)["run"] == before["run"]
+    after = counters(PictureApp(tmp_path), admin)  # A restart forgets every count.
+    assert after["helpers"] == {} and after["run"] != before["run"]
 
 
 def test_large_overflow_stays_bounded(tmp_path, admin):

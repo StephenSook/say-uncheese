@@ -56,6 +56,8 @@ class LiveFacts:
     states: Callable[[str], dict[int, str]]
     revision: Callable[[], int]
     withdrawal_revision: Callable[[], int]
+    # The run of the picture origin that the first card saw. None confirms nothing.
+    origin_run: str | None = None
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
@@ -121,6 +123,8 @@ class LiveFacts:
 
     def _row(self, helper):
         report = self.admin.counters(self.origin_id)
+        if not self.origin_run or report.get("run") != self.origin_run:
+            raise ValueError("The picture origin restarted")
         row = report["helpers"].get(helper.helper_id)
         # The origin makes a row for the first picture request it serves. No row means no
         # request, unless it folded some names together and could have hidden this one.

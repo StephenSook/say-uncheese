@@ -142,6 +142,7 @@ def stack(tmp_path, monkeypatch):
             name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
         },
         reads=0,
+        origin_run="a" * 32,
         approved=Event(),
         calls=lambda: [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()],
     )
@@ -190,6 +191,7 @@ def stack(tmp_path, monkeypatch):
 
     def counters(admin, asset):
         return {
+            "run": case.origin_run,
             "helpers": {
                 HELPER: dict(
                     requests=case.reads,
@@ -199,7 +201,7 @@ def stack(tmp_path, monkeypatch):
                     closed_server=0,
                     closed_first="none",
                 )
-            }
+            },
         }
 
     monkeypatch.setattr(OriginAdmin, "counters", counters)
@@ -403,6 +405,18 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
         # no_download: the origin served nothing, so nothing was open. The photo is gone and
         # the card was rebuilt. "Not stopped" would accuse a download that never happened.
         assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
+
+
+def test_an_origin_restart_after_a_card_stops_a_complete_receipt(stack):
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    stack.origin_run = "b" * 32
+    out = env.take_back(DIGEST, ASSET, helpers)
+    names = [row["event"] for row in out.events]
+    assert out.status == "incomplete" and "download.none_open" not in names
+    assert "picture.purged" not in names
     env.teardown()
 
 

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import time
 from bisect import bisect_left
@@ -176,6 +177,8 @@ class Origin:
         self.max_transfer_seconds = max_transfer_seconds
         self.lock = Lock()
         self.counts = defaultdict(_Helpers)
+        # A restart forgets every count. A new name tells a reader not to trust a zero.
+        self.run = secrets.token_hex(16)
 
     def _path(self, asset_id):
         # Hex keeps IDs distinct even on case-insensitive disks.
@@ -226,6 +229,7 @@ class Origin:
                 return _response(start_response, "404 Not Found")
             if action == "counters":
                 report = {
+                    "run": self.run,
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
                     "max_transfer_seconds": self.max_transfer_seconds,

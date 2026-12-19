@@ -39,6 +39,8 @@ INITIAL = at(LOAD, LOAD_MS - 100).replace(
     "Policy reloaded successfully", "Acknowledged initial policy revision"
 )
 
+RUN = "a" * 32
+
 
 def test_push_keeps_only_the_latest_matching_submission():
     gateway = MagicMock()
@@ -94,7 +96,7 @@ def live(tmp_path, monkeypatch):
     gateway.run.side_effect = run
     gateway.exec.return_value = CompletedProcess([], 1, "NO_ACCESS", "")
     admin = MagicMock()
-    admin.counters.side_effect = lambda asset: {"helpers": {HELPER: case.row}}
+    admin.counters.side_effect = lambda asset: {"run": RUN, "helpers": {HELPER: case.row}}
     case.admin = admin
     policies = GatewayPolicies(gateway)
     case.policies = policies
@@ -108,6 +110,7 @@ def live(tmp_path, monkeypatch):
         lambda helper: case.states,
         revision=lambda: 2,
         withdrawal_revision=lambda: 2,
+        origin_run=RUN,
         settle_seconds=0,
         # Missing records here fail at once; the bounded wait has its own tests.
         turn_wait_seconds=0,
@@ -190,7 +193,7 @@ NEVER = {name: 0 for name in DONE} | {"closed_first": "none"}
 def test_a_helper_the_origin_never_served_had_nothing_open(live, allowed):
     # An approved helper can ask after the take-back. OpenShell still allows the request
     # until its policy loads, the origin answers "gone", and no counter row ever exists.
-    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+    live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {}, "folded_ids": 0}
     (live.facts.attempts[HELPER] / "log-settle.json").write_text(
         json.dumps({"allow_lines": allowed})
     )
@@ -204,23 +207,46 @@ def test_a_helper_the_origin_never_served_had_nothing_open(live, allowed):
 
 @pytest.mark.parametrize("report", [{"folded_ids": 2}, {"folded_ids": False}, {}])
 def test_a_missing_row_that_could_be_folded_proves_nothing(live, report):
-    live.admin.counters.side_effect = lambda _: {"helpers": {}} | report
+    live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {}} | report
     push(live)
     live.logs.append(DENY)
     assert live.facts.cut(HELP).status == "not_cut"
     assert live.facts.denial(HELP)[0].status == "could_not_check"
 
 
-def test_a_download_that_starts_during_the_push_is_not_called_idle(live):
-    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+@pytest.mark.parametrize("known", [RUN, None])
+@pytest.mark.parametrize("run", ["b" * 32, None])
+def test_a_restarted_origin_proves_nothing(live, known, run):
+    # The new process has no counts, which looks the same as a helper it never served.
+    live.facts.origin_run = known
+    live.admin.counters.side_effect = lambda _: {"run": run, "helpers": {}, "folded_ids": 0}
     push(live)
-    live.admin.counters.side_effect = lambda _: {"helpers": {HELPER: DONE}, "folded_ids": 0}
+    live.logs.append(DENY)
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
+
+
+def test_an_origin_that_restarts_during_the_push_proves_nothing(live):
+    live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {}, "folded_ids": 0}
+    push(live)
+    live.admin.counters.side_effect = lambda _: {"run": "b" * 32, "helpers": {}, "folded_ids": 0}
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
+def test_a_download_that_starts_during_the_push_is_not_called_idle(live):
+    live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {}, "folded_ids": 0}
+    push(live)
+    live.admin.counters.side_effect = lambda _: {
+        "run": RUN,
+        "helpers": {HELPER: DONE},
+        "folded_ids": 0,
+    }
     assert live.facts.cut(HELP).status == "not_cut"
 
 
 @pytest.mark.parametrize("bad", [-1, True, "0", None])
 def test_a_helper_never_served_still_needs_a_settled_count(live, bad):
-    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+    live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {}, "folded_ids": 0}
     (live.facts.attempts[HELPER] / "log-settle.json").write_text(json.dumps({"allow_lines": bad}))
     push(live)
     assert live.facts.cut(HELP).status == "not_cut"
@@ -236,7 +262,7 @@ def test_incomplete_evidence_cannot_pass(live, missing):
         live.admin.counters.side_effect = OSError
     push(live)
     if missing == "before":
-        live.admin.counters.side_effect = lambda _: {"helpers": {HELPER: DONE}}
+        live.admin.counters.side_effect = lambda _: {"run": RUN, "helpers": {HELPER: DONE}}
     if missing == "after":
         live.row = None
     if missing == "logs":
