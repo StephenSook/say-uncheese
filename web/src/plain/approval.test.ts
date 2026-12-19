@@ -160,11 +160,11 @@ test("let the server decide an approval sent just before expiry", async () => {
   expect(button("Allow")).toBeUndefined();
 });
 
-test("wait for the helper jobs before taking back", async () => {
+test("take back while the helpers are still making cards", async () => {
   const { send } = start();
   const take = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "granting" })
-    .mockResolvedValue({ state: "failed" });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "taking_back" })
+    .mockResolvedValue({ state: "granting" });
   await send("workshop.ready", { helpers: ["helper-1"] });
   const hold = async () => {
     const back = button("Hold to take it back")!;
