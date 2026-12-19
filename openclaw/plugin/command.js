@@ -1,0 +1,79 @@
+import { isIPv4 } from "node:net";
+import { readJson } from "./files.js";
+
+const denied = { text: "Only the workshop owner can take the picture back." };
+const closed = { text: "No workshop is open." };
+const unavailable = { text: "I could not reach the workshop." };
+
+function endpoint({ api, workshop_id, token }) {
+  if (typeof api !== "string" || typeof workshop_id !== "string" ||
+      !/^[A-Za-z0-9_-]{16,64}$/.test(workshop_id) ||
+      typeof token !== "string" || !/^[A-Za-z0-9_-]+$/.test(token)) return;
+  const url = new URL(api);
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return;
+  if (url.protocol === "http:") {
+    if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+    const ipv4 = isIPv4(url.hostname) && url.hostname.startsWith("127.");
+    if (!ipv4 && url.hostname !== "[::1]") return;
+  } else if (url.protocol !== "https:") {
+    return;
+  }
+  return new URL("/v1/workshops/" + workshop_id + "/takeback", url);
+}
+
+async function takeBack(ctx, path) {
+  const assertOwnerCurrent = ctx?.assertOwnerCurrent;
+  if (ctx?.senderIsOwner !== true || typeof assertOwnerCurrent !== "function") return denied;
+  if (ctx.args?.trim()) return { text: "Use /takeback without arguments." };
+  if (!path) return closed;
+
+  let session, url;
+  try {
+    session = readJson(path, true);
+    url = endpoint(session);
+    if (!url) return unavailable;
+  } catch (error) {
+    return error.code === "ENOENT" ? closed : unavailable;
+  }
+
+  try {
+    if (await assertOwnerCurrent() === false) return denied;
+  } catch {
+    return denied;
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + session.token, "Content-Type": "application/json" },
+      body: "{}",
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+    });
+    try {
+      await response.body?.cancel();
+    } catch {
+      // Discarding the response cannot undo a request the workshop accepted.
+    }
+    // Acceptance does not establish completion. Only the receipt can do that.
+    if (response.status === 200) return { text: "The workshop accepted your take-back request." };
+    if (response.status === 409) {
+      return { text: "Take-back is already running or unavailable at this step." };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { text: "Your workshop session has ended." };
+    }
+  } catch {
+    // Transport errors may contain the request URL.
+  }
+  return unavailable;
+}
+
+export function registerCommand(api, path) {
+  api.registerCommand({
+    name: "takeback",
+    description: "Ask the workshop to take your picture back.",
+    acceptsArgs: false,
+    requireAuth: true,
+    handler: ctx => takeBack(ctx, path),
+  });
+}

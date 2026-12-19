@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { registerCommand } from "./command.js";
 import { registerHooks } from "./hooks.js";
 
 export default definePluginEntry({
@@ -15,5 +16,6 @@ export default definePluginEntry({
       throw new Error("Use separate absolute host paths.");
     }
     registerHooks(api, config);
+    registerCommand(api, config.session_file);
   },
 });
