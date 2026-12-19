@@ -220,6 +220,11 @@ main:has(.workshop) { max-width: 70rem; }
 .workshop-intro .postmark-loader strong { background: var(--c-pink-candy); }
 button.skip-dive { position: fixed; bottom: 5%; right: 5%; z-index: 6; }
 
+/* A finger needs no keyboard help. Screen readers still get it from the canvas. */
+@media (hover: none) and (pointer: coarse) {
+  .workshop[data-screen="draw"] .panel p { display: none; }
+}
+
 @media (max-width: 48rem) {
   .workshop[data-screen="draw"] {
     grid-template-columns: minmax(0, 1fr) 22%;
