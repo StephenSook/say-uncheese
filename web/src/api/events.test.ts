@@ -144,10 +144,14 @@ test("signal a stall once after three failed requests and clear it only on an ev
   const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent(event) {
     if (event.seq === 2) stop.abort();
   } });
-  await vi.advanceTimersByTimeAsync(12499);
+  await vi.advanceTimersByTimeAsync(3499);
   expect(onStall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onStall.mock.calls).toEqual([[true]]);
+  await vi.advanceTimersByTimeAsync(2999);
+  expect(onStall.mock.calls).toEqual([[true]]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onStall.mock.calls).toEqual([[true], [false]]);
   await vi.advanceTimersByTimeAsync(20000);
   stop.abort();
   await result;
@@ -166,7 +170,7 @@ test.each([
   const api = new Api(session, "http://localhost", async () => replies.shift()!);
   const onStall = vi.fn();
   const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent: () => stop.abort() });
-  await vi.advanceTimersByTimeAsync(3499);
+  await vi.advanceTimersByTimeAsync(1999);
   expect(onStall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onStall.mock.calls).toEqual([[true]]);
@@ -174,6 +178,23 @@ test.each([
   stop.abort();
   await result;
   expect(onStall.mock.calls).toEqual([[true], [false]]);
+});
+
+test("reconnect half a second after a clean poll, however long the workshop was quiet", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const calls: number[] = [];
+  const api = new Api(session, "http://localhost", async () => {
+    calls.push(Date.now());
+    return new Response("");
+  });
+  const result = follow(api, { after: 0, signal: stop.signal, onEvent: vi.fn() });
+  await vi.advanceTimersByTimeAsync(10000);
+  stop.abort();
+  await result;
+  const gaps = calls.slice(1).map((time, i) => time - calls[i]!);
+  expect(gaps.length).toBeGreaterThanOrEqual(19);
+  expect(Math.max(...gaps)).toBe(500);
 });
 
 test("cap retry delays and cancel a pending backoff", async () => {

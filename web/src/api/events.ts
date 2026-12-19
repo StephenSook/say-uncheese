@@ -115,11 +115,16 @@ export async function follow(api: Api, { after, signal, onEvent, onSkip, onStall
       misses++;
       if (misses === 3) onStall?.(true);
       if (signal.aborted) return;
-    } else if (misses < 3) {
+      await pause(delay, signal);
+      delay = Math.min(5000, delay * 2);
+      continue;
+    }
+    if (misses < 3) {
       // A quiet poll breaks a failure streak. Only an event clears a stall.
       misses = 0;
     }
+    // The server long-polls, so a clean reply never needs a growing wait.
+    delay = 500;
     await pause(delay, signal);
-    delay = Math.min(5000, delay * 2);
   }
 }
