@@ -350,7 +350,19 @@ if [ "$target" != netlify ]; then
   status=0
   (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team") \
     >"$work/Vercel.receipt" || status=$?
-  url=$(<"$work/Vercel.receipt")
+  # The pinned CLI prints one JSON object on stdout when stdout is not a TTY.
+  url=$(python3 -B -I - "$work/Vercel.receipt" <<'PY' || true
+import json, sys
+from pathlib import Path
+
+try:
+    data = json.loads(Path(sys.argv[1]).read_bytes())
+    url = data["deployment"]["url"] if data.get("status") == "ok" else None
+except (ValueError, KeyError, TypeError, AttributeError):
+    url = None
+print(url if isinstance(url, str) else "")
+PY
+  )
   deployment_url='^https://[a-zA-Z0-9.-]+/?$'
   [[ "$url" =~ $deployment_url ]] && [ "${url%/}" != "$main_url" ] \
     || fail "expected a unique Vercel deployment URL"
