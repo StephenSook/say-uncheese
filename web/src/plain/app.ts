@@ -22,9 +22,20 @@ function restore(): Saved | undefined {
   } catch { /* Storage may be unavailable inside an iframe. */ }
 }
 
+function waitForRetry(signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(finish, 10_000);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 export function mount(root: HTMLElement) {
   const saved = restore();
-  const api = new Api(saved?.workshop);
   let state = saved?.state ?? initial;
   let stream: AbortController | undefined;
   const page = new AbortController();
@@ -36,6 +47,34 @@ export function mount(root: HTMLElement) {
   const updates = document.createElement("p");
   updates.role = "status";
   root.replaceChildren(title, panel, updates, alert);
+
+  // Retry only creation. The uploader keeps the prepared drawing in memory.
+  class PlainApi extends Api {
+    override async open(senderName?: string) {
+      let waiting = false;
+      while (!page.signal.aborted) {
+        try {
+          const workshop = await super.open(senderName);
+          page.signal.throwIfAborted();
+          if (waiting) {
+            updates.textContent = "";
+            panel.replaceChildren(uploading());
+          }
+          return workshop;
+        } catch (error) {
+          if (page.signal.aborted || !(error instanceof ApiError) ||
+              error.status !== 503 || error.error !== "busy") throw error;
+          // Only the stable notice is live. The estimate can change on each check.
+          panel.textContent = error.fix;
+          if (!waiting) updates.textContent = "Workshop busy. Checking every 10 seconds.";
+          waiting = true;
+          await waitForRetry(page.signal);
+        }
+      }
+      throw page.signal.reason;
+    }
+  }
+  const api = new PlainApi(saved?.workshop);
 
   function save(picturePending = false) {
     if (page.signal.aborted) return;
@@ -211,6 +250,8 @@ export function mount(root: HTMLElement) {
         save();
         if (!page.signal.aborted) await grant();
       } catch (error) {
+        if (page.signal.aborted) return;
+        updates.textContent = "";
         state = initial;
         panel.replaceChildren(canvas, clear, make, hint);
         fail(error);

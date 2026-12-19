@@ -12,6 +12,7 @@ let stop: () => void;
 
 afterEach(() => {
   stop();
+  vi.useRealTimers();
   sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -115,3 +116,53 @@ test.each([["new", "Draw your face"], ["failed", "Your cards"]])(
     expect(root.textContent).toContain(title);
   },
 );
+
+function busy() {
+  vi.useFakeTimers();
+  const { open, grant } = start();
+  vi.spyOn(webcrypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
+  const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
+  const message = "Someone else is making cards. If they have left, their turn ends in about 65 seconds.";
+  open.mockRejectedValueOnce(new ApiError(503, "busy", message))
+    .mockRejectedValueOnce(new ApiError(503, "busy", message.replace("65", "55")));
+  root.querySelectorAll("button")[1]!.click();
+  return { open, grant, put, message };
+}
+
+test("announce busy once and start with the same drawing when a slot opens", async () => {
+  const { open, grant, put, message } = busy();
+  await vi.advanceTimersByTimeAsync(0);
+  const notice = root.querySelector('[role="status"]')!;
+  expect(root.textContent).toContain(message);
+  expect(notice.textContent).toContain("10 seconds");
+  const changed = vi.fn();
+  const observer = new MutationObserver(changed);
+  observer.observe(notice, { childList: true, characterData: true, subtree: true });
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(open).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(put).not.toHaveBeenCalled();
+  expect(root.contains(notice)).toBe(true);
+  expect(changed).not.toHaveBeenCalled();
+  expect(root.textContent).toContain(message.replace("65", "55"));
+  observer.disconnect();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(png.canvasPng).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+  expect(grant).toHaveBeenCalledOnce();
+  expect(root.textContent).toContain("Your cards");
+  expect(root.textContent).not.toContain(message);
+});
+
+test("stop a busy retry when the page closes", async () => {
+  const { open, put } = busy();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(2); // the retry and the check-in
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(open).toHaveBeenCalledOnce();
+  expect(put).not.toHaveBeenCalled();
+});
