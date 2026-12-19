@@ -370,17 +370,18 @@ def test_a_failed_workshop_stops_the_wait_and_says_so(case, monkeypatch, capsys)
     assert case.run("push") != 0
     assert case.calls.count("events") == 1
     assert json.loads((case.out / "attempts.jsonl").read_bytes())["outcome"] == "fail"
-    assert "Core scene failed push ValueError: the workshop failed" in capsys.readouterr().err
+    assert "Core scene failed push Refused: the workshop failed" in capsys.readouterr().err
 
 
-def test_a_reason_with_an_id_is_not_printed(case, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["0123456789abcdef", "workshop-box"])
+def test_a_reason_from_other_code_is_not_printed(case, monkeypatch, capsys, name):
     def broken(*_):
-        raise cp.CutError(f"no counters for {HELPER} 0123456789abcdef")
+        raise cp.CutError(f"could not read the nodename of {name}")
 
     monkeypatch.setattr(case.scene, "record_arm", broken)
     assert case.run("push") != 0
     err = capsys.readouterr().err
-    assert "Core scene failed push CutError" in err and "0123456789abcdef" not in err
+    assert "Core scene failed push CutError" in err and name not in err
 
 
 def test_missing_worker_count(case):

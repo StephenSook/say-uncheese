@@ -56,9 +56,13 @@ PRIVATE = re.compile(
 )
 
 
+class Refused(ValueError):
+    """A check in this file failed. Its message is fixed text."""
+
+
 def require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise Refused(reason)
 
 
 def installed_release():
@@ -633,9 +637,8 @@ def step(work, stamp, phase):
             path = work / (name + ".json")
             if path.is_file():
                 (folder / path.name).write_bytes(path.read_bytes())
-        # Print our own fixed reasons only. Anything with an id, path or number stays out.
-        reason = str(error)
-        shown = f": {reason}" if re.fullmatch("[A-Za-z][A-Za-z ,'-]{0,80}", reason) else ""
+        # Print only the reasons this file writes itself. Other text can name a sandbox.
+        shown = f": {error}" if isinstance(error, Refused) else ""
         print(f"Core scene failed {phase} {type(error).__name__}{shown}", file=sys.stderr)
         return 1
 
