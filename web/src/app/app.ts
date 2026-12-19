@@ -1,23 +1,49 @@
 import { Api, ApiError, type Workshop } from "../api/client";
-import { follow, type WorkshopEvent } from "../api/events";
+import { follow, parseEvent, type WorkshopEvent } from "../api/events";
 import { showSuccessCursor } from "../c/cursor";
 import { pillBar } from "../c/pill-bar";
 import { createReceipt } from "../c/receipt";
 import { startSmoothScroll } from "../c/smooth-scroll";
 import { words } from "../c/words";
-import { advance, initial, receive, type State } from "../plain/flow";
+import { advance, initial, receive, type Stamp, type State } from "../plain/flow";
 import { art } from "./art";
 import { cards, forFlow } from "./cards";
 import { drawing } from "./draw";
 import { welcome } from "./intro";
 import "./app.css";
 
-type Saved = { workshop: Workshop; state: State; events?: WorkshopEvent[] };
+type Saved = { origin: string; workshop: Workshop; state: State; events?: WorkshopEvent[] };
+const screens: State["screen"][] = ["draw", "upload", "cards", "takeback", "receipt"];
+const stamps: Stamp[] = [
+  words.wall.photo, words.stamp.rebuilt, words.stamp.not_rebuilt, words.stamp.cut, words.stamp.refused,
+];
+
+function valid(saved: unknown): saved is Saved {
+  if (!saved || typeof saved !== "object") return false;
+  const { origin, workshop, state, events } = saved as Partial<Saved>;
+  if (origin !== location.origin || typeof workshop?.token !== "string" || !workshop.token.trim() ||
+      typeof workshop.workshop_id !== "string" || !workshop.workshop_id.trim()) return false;
+  if (!state || !screens.includes(state.screen) || !Number.isSafeInteger(state.after) || state.after < 0 ||
+      typeof state.ready !== "boolean" || (state.screen === "receipt" && !state.ready)) return false;
+  if (!Array.isArray(state.tiles) || !state.tiles.every(tile =>
+    typeof tile?.id === "string" && typeof tile.released === "boolean" &&
+    (tile.helper === undefined || typeof tile.helper === "string") &&
+    Array.isArray(tile.stamps) && tile.stamps.every(stamp => stamps.includes(stamp)))) return false;
+  return events === undefined || (Array.isArray(events) && events.every(event => parseEvent(JSON.stringify(event))));
+}
+
+function clearWorkshop() {
+  try { sessionStorage.removeItem("workshop"); } catch { /* Storage is optional. */ }
+}
+
 function restore(): Saved | undefined {
   try {
-    const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
-    if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) return saved;
+    const raw = sessionStorage.getItem("workshop");
+    if (raw === null) return;
+    const saved: unknown = JSON.parse(raw);
+    if (valid(saved)) return saved;
   } catch { /* Storage is optional. */ }
+  clearWorkshop();
 }
 
 // Keep only the fields the wall needs for replacement IDs and helper verdicts.
@@ -59,8 +85,9 @@ export function mount(root: HTMLElement) {
 
   function save() {
     if (signal.aborted) return;
-    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state, events })); }
-    catch { /* Continue in memory. */ }
+    try {
+      sessionStorage.setItem("workshop", JSON.stringify({ origin: location.origin, workshop: api.workshop, state, events }));
+    } catch { /* Continue in memory. */ }
   }
 
   function clearReceipt() {
@@ -98,7 +125,7 @@ export function mount(root: HTMLElement) {
     if (error instanceof ApiError && [401, 403].includes(error.status)) {
       alert.textContent = words.common.expired;
       close();
-      try { sessionStorage.removeItem("workshop"); } catch { /* Storage is optional. */ }
+      clearWorkshop();
       panel.replaceChildren(action(words.common.restart, () => location.reload()));
     }
   }

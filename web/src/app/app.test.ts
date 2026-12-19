@@ -111,8 +111,48 @@ test("skip during a stalled font download and remember the visit", async () => {
   expect(root.querySelector(".draw-canvas")).toBeTruthy();
 });
 
+const tile = { id: "c1", released: false, stamps: [] };
+const event = { seq: 1, name: "grant.loaded", time: new Date().toISOString() };
+test.each([
+  ["empty token", { workshop: { ...workshop, token: "" } }],
+  ["non-string token", { workshop: { ...workshop, token: true } }],
+  ["empty workshop ID", { workshop: { ...workshop, workshop_id: "" } }],
+  ["non-string workshop ID", { workshop: { ...workshop, workshop_id: 1 } }],
+  ["unknown screen", { state: { ...cards, screen: "other" } }],
+  ["negative cursor", { state: { ...cards, after: -1 } }],
+  ["fractional cursor", { state: { ...cards, after: 0.5 } }],
+  ["unsafe cursor", { state: { ...cards, after: Number.MAX_SAFE_INTEGER + 1 } }],
+  ["missing tiles", { state: { ...cards, tiles: undefined } }],
+  ["missing stamps", { state: { ...cards, tiles: [{ id: tile.id, released: false }] } }],
+  ["unknown stamp", { state: { ...cards, tiles: [{ ...tile, stamps: ["other"] }] } }],
+  ["invalid tile ID", { state: { ...cards, tiles: [{ ...tile, id: 1 }] } }],
+  ["invalid release flag", { state: { ...cards, tiles: [{ ...tile, released: "false" }] } }],
+  ["invalid helper", { state: { ...cards, tiles: [{ ...tile, helper: {} }] } }],
+  ["non-array events", { events: {} }],
+  ["missing event data", { events: [event] }],
+  ["unknown event", { events: [{ ...event, name: "other", data: {} }] }],
+  ["invalid event time", { events: [{ ...event, time: "bad", data: {} }] }],
+  ["unready receipt", { state: { ...cards, screen: "receipt" } }],
+  ["missing ready flag", { state: { ...cards, screen: "receipt", ready: undefined } }],
+  ["non-boolean ready flag", { state: { ...cards, screen: "receipt", ready: "true" } }],
+  ["different origin", { origin: "https://other.invalid" }],
+  ["missing origin", { origin: undefined }],
+] as const)("clear the saved workshop and start fresh for %s", async (_, patch) => {
+  sessionStorage.setItem("workshop", JSON.stringify({ origin: location.origin, workshop, state: cards, ...patch }));
+  await visit();
+  expect(root.querySelector(".workshop[data-screen=draw] .draw-canvas")).toBeTruthy();
+  expect(sessionStorage.getItem("workshop") === null).toBe(true);
+});
+
+test("clear invalid workshop JSON", async () => {
+  sessionStorage.setItem("workshop", "{");
+  await visit();
+  expect(root.querySelector(".draw-canvas")).toBeTruthy();
+  expect(sessionStorage.getItem("workshop") === null).toBe(true);
+});
+
 async function stream(state = cards) {
-  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  sessionStorage.setItem("workshop", JSON.stringify({ origin: location.origin, workshop, state }));
   const { Api } = await import("../api/client");
   let pipe!: ReadableStreamDefaultController<Uint8Array>;
   const events = vi.spyOn(Api.prototype, "events").mockImplementation(async () =>
@@ -127,6 +167,13 @@ async function stream(state = cards) {
 }
 
 const queue = (card: string, picture = true) => ({ card, picture, helper: "printer", template: "foil" });
+
+test("save the current origin when the workshop advances", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  expect(JSON.parse(sessionStorage.getItem("workshop")!).origin).toBe(location.origin);
+});
 
 test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo card", async () => {
   reduce = false;
