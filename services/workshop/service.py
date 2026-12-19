@@ -1,5 +1,6 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import errno
 import fcntl
 import json
 import logging
@@ -31,6 +32,30 @@ from .config import Config
 from .environment import AccessRequest, CardRequest, Environment, PartialBoot
 
 _LOG = logging.getLogger(__name__)
+
+
+def _failure(exc: BaseException) -> str:
+    """Name a failure for the worker journal from fixed labels only.
+
+    Exception text can carry gateway diagnostics or private values, so only
+    type names, errno names and the boot step set by our own code are kept.
+    """
+    parts = []
+    seen = set()
+    while exc is not None and id(exc) not in seen and len(parts) < 4:
+        seen.add(id(exc))
+        part = type(exc).__name__
+        code = exc.errno if isinstance(exc, OSError) else None
+        if isinstance(code, int) and code in errno.errorcode:
+            part += " " + errno.errorcode[code]
+        step = getattr(exc, "boot_step", None)
+        if isinstance(step, str) and re.fullmatch(r"[a-z][a-z0-9 -]{0,40}", step):
+            part += " at " + step
+        parts.append(part)
+        exc = exc.__cause__ or exc.__context__
+    return " <- ".join(parts)
+
+
 _WORKER_TIMEOUT = 0.1
 _TEARDOWN_TIMEOUT = 0.1
 _RETRY_DELAY = 0.5
@@ -277,8 +302,10 @@ class _Workshop:
             if jobs:
                 with ThreadPoolExecutor(max_workers=len(helpers)) as pool:
                     list(pool.map(self.make, jobs.values()))
-        except Exception:
-            # Never put gateway diagnostics in the event stream.
+        except Exception as exc:
+            # Never put gateway diagnostics in the event stream. The journal
+            # gets fixed labels so an operator can find the failing step.
+            _LOG.warning("Workshop run failed (%s).", _failure(exc))
             final = "failed"
         else:
             final = "ready"

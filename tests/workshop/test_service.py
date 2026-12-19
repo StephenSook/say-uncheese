@@ -1,5 +1,6 @@
 """Run workshops with real files and no gateway."""
 
+import errno
 import json
 import re
 import secrets
@@ -20,7 +21,7 @@ from services.ledger import Ledger
 from services.picture.server import PictureApp
 from services.renderer_py.render import CARDS, TEMPLATES
 from services.workshop.config import Config
-from services.workshop.environment import AccessRequest
+from services.workshop.environment import AccessRequest, PartialBoot
 from services.workshop.service import Workshops
 from tests.api.test_app import ORIGIN, call, workshop
 from tests.api.test_images import PNG
@@ -178,6 +179,30 @@ def test_boot_failure(service, env):
     assert service.receipt("one")["state"] == "failed"
     assert list(service.events("one").stream(0, 0)) == []
     assert not service.numbers()["cards_made"]
+
+
+def test_boot_failure_names_the_step_in_the_journal_only(service, env, caplog):
+    inner = OSError(errno.EADDRINUSE, "private gateway detail")
+    inner.boot_step = "listeners"
+    try:
+        raise PartialBoot(["helper-1"]) from inner
+    except PartialBoot as exc:
+        env.boot_error = exc
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert service.receipt("one")["state"] == "failed"
+    assert "Workshop run failed (PartialBoot <- OSError EADDRINUSE at listeners)." in caplog.text
+    assert "private gateway detail" not in caplog.text
+    assert list(service.events("one").stream(0, 0)) == []
+
+
+def test_journal_label_ignores_a_step_that_is_not_a_fixed_label(service, env, caplog):
+    env.boot_error = ValueError("boot failed")
+    env.boot_error.boot_step = "listeners; token=abc"
+    start(service, "one")
+    service.wait_for_jobs("one", 3)
+    assert "Workshop run failed (ValueError)." in caplog.text
+    assert "token" not in caplog.text and "boot failed" not in caplog.text
 
 
 def test_expire_on_token_deadline(service, env):
