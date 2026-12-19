@@ -2,12 +2,15 @@
 
 import json
 import os
+import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+LOCK = ".cache/say-uncheese/front.lock"
 FILES = [
     "scripts/deploy_front.sh",
     "scripts/gen_front_config.py",
@@ -113,10 +116,17 @@ def test_build_environment(release, tmp_path):
     assert result.returncode == 0, result.stderr
     assert "npm ci" in calls and "npm run build" in calls
     for name in ["ci", "run"]:
-        names = set(json.loads((tmp_path / "bin" / name).read_bytes()))
+        info = json.loads((tmp_path / "bin" / name).read_bytes())
+        home = Path(info["home"])
+        assert home != tmp_path and home == Path(info["work"]) / "home"
+        assert info["mode"] == 0o700
+        assert Path(info["cache"]).parent == home
+        assert not home.exists()
+        names = set(info["names"])
         # Python may add these names even when launched with env -i.
         assert names - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"} == {
             "HOME",
+            "npm_config_cache",
             "PATH",
             "SAY_UNCHEESE_BUILD_SHA",
             "VITE_SAY_UNCHEESE_API_ORIGIN",
@@ -129,18 +139,51 @@ def test_private_workspace(release):
     assert "private True" in calls and "untracked False" in calls
 
 
+def assert_lock_refusal(result, calls, lock):
+    assert result.returncode != 0 and not calls
+    assert "Traceback" not in result.stderr
+    assert str(lock) in result.stderr
+    directory = shlex.quote(str(lock))
+    assert f"rm -f -- {directory}/pid && rmdir -- {directory}" in result.stderr
+
+
 def test_held_lock(release, tmp_path):
-    lock = tmp_path / "say-uncheese-front.lock"
-    lock.mkdir()
+    lock = tmp_path / LOCK
+    lock.mkdir(parents=True)
     (lock / "pid").write_text(str(os.getpid()))
-    result, calls = release()
-    assert result.returncode != 0 and "lock" in result.stderr and not calls
+    result, calls = release("relative")
+    assert_lock_refusal(result, calls, lock)
+    assert f"PID {os.getpid()}" in result.stderr
     assert (lock / "pid").read_text() == str(os.getpid())
 
 
+@pytest.mark.parametrize("contents", [None, "", "invalid"])
+def test_incomplete_lock(release, tmp_path, contents):
+    lock = tmp_path / LOCK
+    lock.mkdir(parents=True)
+    if contents is not None:
+        (lock / "pid").write_text(contents)
+    result, calls = release()
+    assert_lock_refusal(result, calls, lock)
+    assert lock.exists()
+
+
+@pytest.mark.parametrize("contents", [None, ""])
+def test_abandoned_lock(release, tmp_path, contents):
+    lock = tmp_path / LOCK
+    lock.mkdir(parents=True)
+    if contents is not None:
+        (lock / "pid").write_text(contents)
+    old = time.time() - 61
+    os.utime(lock, (old, old))
+    result, calls = release()
+    assert result.returncode == 0 and "netlify deploy" in calls
+    assert not lock.exists()
+
+
 def test_stale_lock(release, tmp_path):
-    lock = tmp_path / "say-uncheese-front.lock"
-    lock.mkdir()
+    lock = tmp_path / LOCK
+    lock.mkdir(parents=True)
     (lock / "pid").write_text("2147483647")
     result, _ = release()
     assert result.returncode == 0 and not lock.exists()
@@ -176,7 +219,8 @@ def test_release(release, tmp_path):
         assert f"GET {host} /front-manifest.json" in calls
         assert f"GET {host} /app.js" in calls
     assert "rollback" not in calls and N_BACK not in calls
-    assert not (tmp_path / "say-uncheese-front.lock").exists()
+    assert (tmp_path / LOCK).parent.stat().st_mode & 0o777 == 0o700
+    assert not (tmp_path / LOCK).exists()
 
 
 @pytest.mark.parametrize("case", ["no-vercel", "no-netlify", "bad-id", "alias-error", "site-error"])
@@ -203,7 +247,7 @@ def test_failed_second_publish(release, tmp_path):
     assert V_BACK in calls and N_BACK not in calls
     assert ALIAS in calls.split(V_BACK)[1]
     assert "Vercel restored" in result.stderr and "Netlify not restored" in result.stderr
-    assert not (tmp_path / "say-uncheese-front.lock").exists()
+    assert not (tmp_path / LOCK).exists()
 
 
 @pytest.mark.parametrize("case", ["check", "late-failure", "rollback-noop"])
@@ -270,4 +314,4 @@ def test_relative_tmpdir_cleanup(release, tmp_path):
     result, _ = release("relative")
     assert result.returncode == 0, result.stderr
     assert not list(tmp_path.glob("front.*"))
-    assert not (tmp_path / "say-uncheese-front.lock").exists()
+    assert not (tmp_path / LOCK).exists()

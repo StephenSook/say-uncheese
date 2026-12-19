@@ -36,7 +36,15 @@ def fetch(base, path, mirror, **kwargs):
 
 
 def npm(args):
-    (ROOT / args[0]).write_text(json.dumps(sorted(os.environ)))
+    home = Path.home()
+    info = {
+        "names": sorted(os.environ),
+        "home": str(home),
+        "mode": home.stat().st_mode & 0o777,
+        "work": str(Path.cwd().parents[1]),
+        "cache": dict(os.environ).get("npm_config_cache"),
+    }
+    (ROOT / args[0]).write_text(json.dumps(info))
     record("private", str(os.umask(0o077) == 0o077))
     record("untracked", str(Path("untracked").exists()))
     if args == ["run", "build"]:

@@ -20,49 +20,71 @@ target="${target:-both}"
 
 umask 077
 tmp=$(cd "${TMPDIR:-/tmp}" && pwd -P)
-lock="$tmp/say-uncheese-front.lock"
-# Serialize stale PID checks so two contenders cannot both replace a dead owner.
-python3 -B -I - "$lock" "$$" <<'PY'
-import fcntl, os, sys
+lock="$HOME/.cache/say-uncheese/front.lock"
+work=""
+release_lock() {
+  python3 -B -I - "$lock" "$$" "$1" "$work" <<'PY'
+import fcntl, os, shlex, shutil, sys, time
 from pathlib import Path
 
-lock = Path(sys.argv[1])
+path, ours, action, work = sys.argv[1:]
+lock = Path(path)
 pid = lock / "pid"
+owner = "unknown"
+
+def refuse(reason):
+    directory = shlex.quote(path)
+    clear = f"rm -f -- {directory}/pid && rmdir -- {directory}"
+    if lock.is_symlink():
+        clear = f"unlink {directory}"
+    sys.exit(f"deploy_front: {reason}: {lock} (owner PID {owner}). "
+             f"Only if stale, run: {clear}")
+
+if action == "release" and work:
+    shutil.rmtree(work, ignore_errors=True)
 try:
-    lock.mkdir()
-except FileExistsError:
-    if lock.is_symlink() or pid.is_symlink():
-        sys.exit("Unsafe release lock")
-    with pid.open() as owner:
-        fcntl.flock(owner, fcntl.LOCK_EX)
-        if not os.path.samefile(pid, owner.fileno()):
-            sys.exit("Release lock changed")
+    lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # The parent stays in place even when a crash left no pid file.
+    guard = os.open(lock.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(guard, fcntl.LOCK_EX)
+    if lock.is_symlink() or pid.is_symlink() or (pid.exists() and not pid.is_file()):
+        refuse("Unsafe release lock")
+    if lock.exists():
         try:
-            os.kill(int(owner.read()), 0)
-        except ProcessLookupError:
+            raw = pid.read_text().strip()
+        except FileNotFoundError:
+            raw = ""
+        if raw:
+            if not raw.isascii() or not raw.isdecimal() or int(raw) <= 0:
+                refuse("Invalid release lock")
+            owner = raw
+        if action == "release":
+            if owner != ours:
+                refuse("Release lock changed")
             pid.unlink()
             lock.rmdir()
-            lock.mkdir()
-        else:
-            sys.exit("Another release holds the lock")
-pid.write_text(sys.argv[2])
-PY
-
-work=""
-cleanup() {
-  python3 -B -I - "$work" "$lock" "$$" <<'PY'
-import shutil, sys
-from pathlib import Path
-
-work, lock, owner = sys.argv[1:]
-if work:
-    shutil.rmtree(work, ignore_errors=True)
-pid = Path(lock) / "pid"
-if pid.read_text() == owner:
-    pid.unlink()
-    pid.parent.rmdir()
+            sys.exit(0)
+        if raw:
+            try:
+                os.kill(int(owner), 0)
+            except ProcessLookupError:
+                pass
+            else:
+                refuse("Another release holds the lock")
+        elif time.time() - lock.stat().st_mtime <= 60:
+            refuse("Release lock may still be starting")
+        pid.unlink(missing_ok=True)
+        lock.rmdir()
+    if action == "acquire":
+        lock.mkdir(mode=0o700)
+        pid.write_text(ours)
+except (OSError, ValueError, OverflowError):
+    refuse("Cannot update release lock")
 PY
 }
+
+release_lock acquire
+cleanup() { release_lock release; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 work=$(mktemp -d "$tmp/front.XXXXXXXX")
@@ -100,8 +122,9 @@ main_url=$(setting vercel_url); mirror_url=$(setting netlify_url); site_name=$(s
 python3 -B -I scripts/gen_front_config.py --check
 
 # Build once, stamped with the release SHA.
-build_env=(env -i PATH="$PATH" HOME="$HOME" VITE_SAY_UNCHEESE_API_ORIGIN="$api"
-           SAY_UNCHEESE_BUILD_SHA="$sha")
+mkdir -m 700 "$work/home" "$work/home/npm-cache"
+build_env=(env -i PATH="$PATH" HOME="$work/home" npm_config_cache="$work/home/npm-cache"
+           VITE_SAY_UNCHEESE_API_ORIGIN="$api" SAY_UNCHEESE_BUILD_SHA="$sha")
 (
   cd web
   cli "${build_env[@]}" npm ci --no-audit --no-fund >/dev/null
@@ -272,7 +295,7 @@ if [ "$target" != netlify ]; then
   (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team") \
     >"$work/Vercel.receipt" || status=$?
   url=$(<"$work/Vercel.receipt")
-  [[ "$url" =~ ^https://[a-zA-Z0-9.-]+/?$ ]] && [ "${url%/}" != "$main_url" ] \
+  [[ "$url" =~ ^https:\/\/[a-zA-Z0-9.-]+/?$ ]] && [ "${url%/}" != "$main_url" ] \
     || fail "expected a unique Vercel deployment URL"
   new_vercel=$(inspect_vercel "$url")
   [ "$status" = 0 ] || fail "Vercel deploy failed"
