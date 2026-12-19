@@ -354,6 +354,19 @@ test.each([queue("c1"), { card: "c1", picture: true, helper: "helper-1" }])("sho
   expect(root.textContent).not.toContain("render failed");
 });
 
+test("leave out a reason that only repeats the stamp", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("card.made", { card: "c1", helper: "helper-1" });
+  await send("takeback.committed", { revision: 2 });
+  await send("card.not_rebuilt", { replaces: "c1", card: "c2", reason: "failed" });
+  const card = root.querySelector("[data-card=c1]")!;
+  expect(card.textContent).toContain("Not rebuilt yet");
+  expect(card.textContent).not.toContain("failed");
+  expect(card.querySelector("button")?.textContent).toBe("Try again");
+});
+
 test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo card", async () => {
   reduce = false;
   const { send, Api } = await stream();

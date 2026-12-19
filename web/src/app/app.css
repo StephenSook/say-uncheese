@@ -188,6 +188,7 @@ main:has(.workshop) { max-width: 70rem; }
   z-index: -1;
 }
 .workshop .card-stamps { margin-bottom: .5rem; }
+.workshop .card-stamps + div::first-letter { text-transform: uppercase; }
 .workshop .sticker-front::before { border-width: 3px; }
 .workshop .card-receipt small { font-size: 1rem; }
 .workshop .card-receipt h2 {

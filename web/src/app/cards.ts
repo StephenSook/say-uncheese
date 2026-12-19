@@ -95,7 +95,9 @@ export function cards(panel: HTMLElement, actions: Actions) {
         } else if (item.dataset.state === "not_rebuilt") {
           // The shared wall leaves the reason beside Retry empty when stickers are enabled.
           const reason = item.querySelector(".card-stamps + div");
-          if (reason) reason.textContent = tiles[index]?.reason ?? "";
+          const why = tiles[index]?.reason ?? "";
+          // The stamp already says that it failed.
+          if (reason) reason.textContent = why === "failed" ? "" : why;
         }
       }
       const rebuilt = tiles.filter(tile => tile.state === "rebuilt").length;
