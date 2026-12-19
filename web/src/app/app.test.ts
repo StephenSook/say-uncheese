@@ -191,6 +191,39 @@ test("resume an upload, skip a future event and approve only a valid request", a
   expect(JSON.parse(sessionStorage.getItem("workshop")!).state.pending).toEqual([]);
 });
 
+test("announce a stall once after three failed polls and clear it on a clean empty reply", async () => {
+  const { events } = await stream();
+  events.mockRejectedValue(new Error("dropped"));
+  await visit();
+  const status = root.querySelector('[role="status"]');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(events).toHaveBeenCalledTimes(2);
+  expect(root.textContent).not.toContain("Card updates stopped");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(events).toHaveBeenCalledTimes(3);
+  expect(status?.textContent).toBe("Card updates stopped. Trying again.");
+  const message = status!.firstChild;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(events).toHaveBeenCalledTimes(4);
+  expect(status!.firstChild).toBe(message);
+  events.mockResolvedValueOnce(new Response("").body!);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(events).toHaveBeenCalledTimes(5);
+  expect(status!.textContent).toBe("");
+});
+
+test("keep the status line silent through clean empty polls", async () => {
+  const { events } = await stream();
+  events.mockImplementation(async () => new Response("").body!);
+  await visit();
+  const status = root.querySelector('[role="status"]');
+  for (let i = 0; i < 4; i++) {
+    await vi.advanceTimersByTimeAsync(500);
+    expect(status?.textContent).toBe("");
+  }
+  expect(events).toHaveBeenCalledTimes(5);
+});
+
 test("save the current origin when the workshop advances", async () => {
   const { send } = await stream();
   await visit();

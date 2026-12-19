@@ -16,6 +16,7 @@ object Words {
         const val card = "Card"
         const val cards = "Cards"
         const val broken = "Card updates stopped"
+        const val retrying = "Trying again."
         const val queued = "Queued"
         const val fetching = "Fetching"
         const val made = "Made"

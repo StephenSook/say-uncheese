@@ -4,6 +4,7 @@ export const words = {
     card: "Card",
     cards: "Cards",
     broken: "Card updates stopped",
+    retrying: "Trying again.",
     queued: "Queued",
     fetching: "Fetching",
     made: "Made",

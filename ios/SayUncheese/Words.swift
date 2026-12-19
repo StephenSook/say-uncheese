@@ -4,6 +4,7 @@ enum Words {
         static let card = "Card"
         static let cards = "Cards"
         static let broken = "Card updates stopped"
+        static let retrying = "Trying again."
         static let queued = "Queued"
         static let fetching = "Fetching"
         static let made = "Made"

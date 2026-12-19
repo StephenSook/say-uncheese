@@ -246,8 +246,15 @@ export function mount(root: HTMLElement) {
     stream?.abort();
     if (signal.aborted || !api.workshop || state.ready || state.screen === "draw") return;
     const controller = stream = new AbortController();
+    const updates = document.createElement("div");
+    updates.role = "status";
+    panel.before(updates);
+    controller.signal.addEventListener("abort", () => updates.remove(), { once: true });
     void follow(api, {
       after: state.after, signal: controller.signal,
+      onStall(stalled) {
+        updates.textContent = stalled ? words.wall.broken + ". " + words.wall.retrying : "";
+      },
       onSkip(after) {
         state = { ...state, after };
         save();
@@ -259,7 +266,11 @@ export function mount(root: HTMLElement) {
         if (event.name === "takeback.committed") cursor = showSuccessCursor();
         showCards(event);
       },
-    }).catch(error => { if (!controller.signal.aborted) fail(error); });
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      fail(error);
+    });
   }
 
   function uploading() {
