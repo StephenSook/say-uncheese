@@ -124,10 +124,10 @@ def inventory():
         if path.match("requirements*.txt"):
             # Hashed locks continue one pin over several lines and add --hash options.
             for line in path.read_text().replace("\\\n", " ").splitlines():
-                pin = line.partition("#")[0]
-                pin = re.sub(r"\s--hash=sha256:[0-9a-f]{64}(?=\s|$)", "", " " + pin).strip()
-                if not pin or pin.startswith(("-r ", "-c ")):
+                pin = line.partition("#")[0].strip()
+                if not pin or (pin.startswith(("-r ", "-c ")) and "--hash=" not in pin):
                     continue
+                pin = re.sub(r"\s--hash=sha256:[0-9a-f]{64}(?=\s|$)", "", " " + pin).strip()
                 match = re.fullmatch(r"([\w.-]+)(?:\[.*?\])?\s*==\s*([^\s;]+)(?:\s*;.*)?", pin)
                 if not match:
                     raise SystemExit(f"Expected pinned dependencies in {path}")
