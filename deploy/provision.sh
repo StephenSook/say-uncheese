@@ -267,17 +267,58 @@ fi
 
 api_uid=$(id -u "$API_USER")
 [[ "$api_uid" =~ ^[0-9]+$ && "$VM_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
-# Use a staged extension or the copy bundled with the pinned CLI.
-install -d -o root -g root -m 0755 "$PREFIX/extensions"
+# Pinned OpenShell plugin. OpenClaw 2026.12.14 does not bundle it. The npm tarball bundles
+# every dependency, so its sha512 covers every byte we run and no npm install happens.
+# Refuse a tarball whose integrity, name or version differs from the pin, extract it into
+# a new versioned folder outside the tree helper profiles copy, link its openclaw peer to
+# the pinned host, then point extensions/openshell at it with one rename. Older folders
+# stay, because running workshops may still link to them. A re-run skips the download only
+# when the linked folder still matches its recorded tree digest.
+OPENSHELL_PLUGIN="@openclaw/openshell-sandbox"
+OPENSHELL_PLUGIN_VERSION="2026.12.14"
+OPENSHELL_PLUGIN_INTEGRITY="sha512-jbHvSg335fkzJg8BNENC5Bd3p3OUd5Fybs25H/iroVb23u0M2W3ah2c7e0EqrAFjH9vB6flG31PGj5YtOwrraw=="
+OPENSHELL_PLUGIN_URL="https://registry.npmjs.org/@openclaw/openshell-sandbox/-/openshell-sandbox-$OPENSHELL_PLUGIN_VERSION.tgz"
+install -d -o root -g root -m 0755 "$PREFIX/extensions" "$PREFIX/plugins"
 plugin=$PREFIX/extensions/openshell
-bundled=$PREFIX/openclaw/lib/node_modules/openclaw/dist/extensions/openshell
-if [ ! -e "$plugin" ] && [ -f "$bundled/package.json" ]; then
-  ln -s "$bundled" "$plugin"
+host=$PREFIX/openclaw/lib/node_modules/openclaw
+tree_tool=$root/deploy/plugin_tree.py
+pin="$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION $OPENSHELL_PLUGIN_INTEGRITY $host"
+plugin_ok() {
+  [ -f "$1/package.json" ] && [ "$(cat "$1/.pin" 2>/dev/null || true)" = "$pin" ] &&
+    [ "$(cat "$1/.tree" 2>/dev/null || true)" = "$(python3 -I "$tree_tool" tree "$1" 2>/dev/null || true)" ]
+}
+if ! plugin_ok "$plugin"; then
+  (
+    umask 022
+    stage=$(mktemp -d "$PREFIX/plugins/.stage.XXXXXX")
+    dest=
+    linked=no
+    cleanup() {
+      rm -rf -- "$stage"
+      if [ "$linked" = no ] && [ -n "$dest" ]; then rm -rf -- "$dest"; fi
+    }
+    trap cleanup EXIT
+    refuse() { echo "provision: OpenShell plugin $1" >&2; exit 1; }
+    curl -fsSL --proto '=https' -o "$stage/plugin.tgz" "$OPENSHELL_PLUGIN_URL"
+    [ "$(python3 -I "$tree_tool" sri "$stage/plugin.tgz")" = "$OPENSHELL_PLUGIN_INTEGRITY" ] ||
+      refuse "tarball integrity does not match the pin"
+    mkdir "$stage/new"
+    tar -xzf "$stage/plugin.tgz" -C "$stage/new" --strip-components=1 --no-same-owner
+    [ "$(jq -r '.name + "@" + .version' "$stage/new/package.json")" = \
+      "$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION" ] ||
+      refuse "package is not $OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION"
+    mkdir -p "$stage/new/node_modules"
+    ln -s "$host" "$stage/new/node_modules/openclaw"
+    printf '%s\n' "$pin" > "$stage/new/.pin"
+    python3 -I "$tree_tool" tree "$stage/new" > "$stage/new/.tree"
+    dest=$PREFIX/plugins/openshell-$OPENSHELL_PLUGIN_VERSION-${stage##*.}
+    mv "$stage/new" "$dest"
+    plugin_ok "$dest" || refuse "the new copy did not validate"
+    python3 -I "$tree_tool" swap "$dest" "$plugin" || refuse "could not point $plugin at the new copy"
+    linked=yes
+  )
 fi
-if [ ! -f "$plugin/package.json" ]; then
-  echo "provision: install the OpenShell plugin at $plugin before starting workshops" >&2
-  exit 1
-fi
+plugin_ok "$plugin" || { echo "provision: the OpenShell plugin at $plugin did not validate" >&2; exit 1; }
 systemctl start docker
 sudo -u "$GW_USER" docker build -t say-uncheese-sandbox:live \
   --build-arg "PICTURE_HOST=pictures.$VM_HOST" \

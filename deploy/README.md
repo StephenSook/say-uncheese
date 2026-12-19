@@ -16,8 +16,12 @@ Caddy -> API (uncheese-api) -> /run/say-uncheese/worker.sock
 1. Point the API and origin names at the VM. Set `VM_HOST` to the base hostname.
 2. Have the operator install `/etc/say-uncheese/credentials/requesty-api-key`
    as root, mode 0600, inside a root-only directory (0700). Keep it out of shell history.
-3. Use the pinned CLI's bundled OpenShell plugin if present. Otherwise stage the
-   matching plugin under `/opt/say-uncheese/extensions/openshell` as root.
+3. Provisioning installs the OpenShell plugin (`@openclaw/openshell-sandbox`, the same
+   version as OpenClaw). It downloads the npm tarball, refuses it unless its sha512, name
+   and version match the pin, and runs no npm install: the tarball bundles every dependency.
+   Each install gets its own folder under `/opt/say-uncheese/plugins`, and
+   `/opt/say-uncheese/extensions/openshell` is a link switched with one rename. Older
+   folders stay, because a running workshop's profile may still link to one.
 4. Deploy as described below. Provisioning builds the live sandbox for the picture
    host. It generates the session credential on the VM only when missing.
 5. Run `sudo bash deploy/check_worker.sh` on the VM. Check the infra matrix
