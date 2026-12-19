@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from services.evidence import facts
-from services.evidence.collector import collect
+from services.evidence.collector import _gap, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LOAD, STALE = (FIXTURES / "takeback.txt").read_text().splitlines()
@@ -225,6 +225,13 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
         "CONFIG:FAILED [HIGH] Policy reload failed",
         "EVENT [INFO] tunnel closed",
         "FILE:OPEN [INFO] /sandbox/picture.png",
+        # A routine start must not carry a second message past the reader.
+        f"CONFIG:OBSERVATION [INFO] tunnel closed for {HOST}:443: policy generation is stale",
+        "CONFIG:READY [INFO] " + STALE,
+        "PROC:LAUNCH [INFO] /usr/bin/sleep(59)" + STALE,
+        "SSH:OPEN [INFO] ALLOWED " + DENY,
+        "PROC:TERMINATE [INFO] tunnel closed",
+        "SSH:FAIL [LOW] generation 2",
     ],
 )
 def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
@@ -232,6 +239,20 @@ def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
     result = facts.cut(attempt(tmp_path, LOAD, line), **(CUT | {"before": DONE, "after": DONE}))
     assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
     assert "routine" not in result.evidence["gap"]
+
+
+@pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window"])
+def test_a_join_gap_keeps_its_line_and_hides_nothing(tmp_path, reason):
+    # The line was read and kept as its own record. Only its tool call is unknown.
+    params = CUT | {"before": DONE, "after": DONE}
+    gap = _gap("sandbox-logs.txt:1", reason)
+    records = attempt(tmp_path, LOAD)
+    assert facts.cut([*records, gap], **params).status == "none_open"
+    closed = attempt(tmp_path, LOAD, STALE)
+    assert facts.cut([*closed, gap], **params).evidence["reason"] == (
+        "closure conflicts with idle counters"
+    )
+    assert facts.cut([*records, gap | {"gap": "unknown_state"}], **params).status == "not_cut"
 
 
 def test_routine_lines_count_only_from_the_sandbox(tmp_path):
