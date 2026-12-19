@@ -1,0 +1,81 @@
+"""Run live workshops under the gateway account."""
+
+import os
+import signal
+from pathlib import Path
+
+from services.picture.server import PictureApp
+
+from .server import WorkerServer
+
+
+class SharedPictures(PictureApp):
+    def put(self, asset_id, data):
+        super().put(asset_id, data)
+        # The setgid upload directory gives the file the picture service's group.
+        fd = os.open(self._path(asset_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            os.fchmod(fd, 0o640)
+        finally:
+            os.close(fd)
+
+
+def _credential(name):
+    try:
+        value = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / name).read_text().strip()
+        if value and "\x00" not in value:
+            return value
+    except (KeyError, OSError, UnicodeError):
+        pass
+    raise ValueError(f"Missing or invalid credential {name}.")
+
+
+def build_service():
+    if os.environ.get("SAY_UNCHEESE_ENVIRONMENT") != "live":
+        raise ValueError("Set SAY_UNCHEESE_ENVIRONMENT=live to serve workshops.")
+    if os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty":
+        os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
+    # Read only the generated admin field, never evaluate the origin's env file.
+    tokens = [
+        line.partition("=")[2]
+        for line in _credential("picture.env").splitlines()
+        if line.startswith("PICTURE_ADMIN_TOKEN=")
+    ]
+    if len(tokens) != 1 or not tokens[0]:
+        raise ValueError("Missing picture.env admin credential.")
+    os.environ["PICTURE_ADMIN_TOKEN"] = tokens[0]
+
+    from .runtime import live_workshops
+
+    service = live_workshops()
+    service.origin = SharedPictures(service.config.origin_root)
+    return service
+
+
+def main():
+    path = Path(os.environ["SAY_UNCHEESE_WORKER_SOCKET"])
+    uid = int(os.environ["SAY_UNCHEESE_API_UID"])
+    service = build_service()
+    from .runtime import stop_workshops
+
+    try:
+        with WorkerServer(str(path), service, uid, bind_and_activate=False) as server:
+            if path.is_socket():
+                path.unlink()
+            server.server_bind()
+            try:
+                path.chmod(0o660)
+                server.server_activate()
+                signal.signal(signal.SIGTERM, signal.default_int_handler)
+                try:
+                    server.serve_forever()
+                except KeyboardInterrupt:
+                    pass
+            finally:
+                path.unlink(missing_ok=True)
+    finally:
+        stop_workshops(service)
+
+
+if __name__ == "__main__":
+    main()

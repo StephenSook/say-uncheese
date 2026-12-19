@@ -22,6 +22,7 @@ The deployment scripts set their own installation prefix.
 | `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
+| `CREDENTIALS_DIRECTORY` | systemd (private credential directory) | no | empty |
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
@@ -46,6 +47,7 @@ The deployment scripts set their own installation prefix.
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
 | `REQUESTY_API_KEY` | Workshop operator (required for the hosted route) | yes | empty |
 | `RUNNER_TEMP` | Actions runner | no | empty |
+| `SAY_UNCHEESE_API_UID` | Provisioner (numeric API user ID) | no | empty |
 | `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
 | `SAY_UNCHEESE_BACKGROUND_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_ASSET` | Origin operator or live tester | no | empty |
@@ -75,6 +77,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
