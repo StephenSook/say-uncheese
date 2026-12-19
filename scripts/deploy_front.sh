@@ -136,6 +136,9 @@ build_env=(env -i PATH="$PATH" HOME="$work/home" npm_config_cache="$work/home/np
            VITE_SAY_UNCHEESE_API_ORIGIN="$api" SAY_UNCHEESE_BUILD_SHA="$sha")
 (
   cd web
+  cli npm --version >/dev/null || fail \
+    "Your version manager may need the real HOME." \
+    "Put the directory with node and npm before the version manager on PATH."
   cli npm ci --no-audit --no-fund >/dev/null
   cli npm run build >/dev/null
 )

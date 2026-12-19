@@ -46,6 +46,9 @@ def npm(args):
         "cache": dict(os.environ).get("npm_config_cache"),
     }
     (ROOT / args[0]).write_text(json.dumps(info))
+    if args == ["--version"] and CASE == "npm-home":
+        print("private detail", file=sys.stderr)
+        sys.exit(2)
     record("private", str(os.umask(0o077) == 0o077))
     record("untracked", str(Path("untracked").exists()))
     if args[0] == "ci":

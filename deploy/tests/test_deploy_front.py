@@ -145,11 +145,23 @@ def test_pinned_targets(release, release_env, case):
     assert f"netlify deploy --prod --no-build --dir web/dist --site {site}" in calls
 
 
+def test_npm_preflight_stops_before_install(release, tmp_path):
+    result, calls = release("npm-home")
+    assert result.returncode != 0 and "npm --version" in calls
+    assert "npm ci" not in calls and "npm run" not in calls and " deploy " not in calls
+    assert "version manager" in result.stderr and "real HOME" in result.stderr
+    assert "node and npm" in result.stderr and "PATH" in result.stderr
+    assert "private detail" not in result.stdout + result.stderr
+    info = json.loads((tmp_path / "bin/--version").read_bytes())
+    assert Path(info["home"]) == Path(info["work"]) / "home" != tmp_path
+    assert not Path(info["work"]).exists()
+
+
 def test_build_environment(release, tmp_path):
     result, calls = release()
     assert result.returncode == 0, result.stderr
-    assert "npm ci" in calls and "npm run build" in calls
-    for name in ["ci", "run"]:
+    assert calls.index("npm --version") < calls.index("npm ci") < calls.index("npm run build")
+    for name in ["--version", "ci", "run"]:
         info = json.loads((tmp_path / "bin" / name).read_bytes())
         home = Path(info["home"])
         assert home != tmp_path and home == Path(info["work"]) / "home"
