@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Provision the Say Uncheese worker (Ubuntu 24.04, x86_64). Safe to re-run.
-# Installs: Docker (Ubuntu package), Caddy (official apt repo) for TLS on 443,
+# Installs: Docker with buildx (Ubuntu packages; images use BuildKit-only flags), Caddy (official apt repo) for TLS on 443,
 # pinned OpenShell (scripts/install_openshell.sh), Node 24 (official tarball,
 # SHA-256 checked) and pinned OpenClaw plus its OpenShell plugin.
 # Run on the worker from a checkout of this repo: sudo -E bash deploy/provision.sh
@@ -19,7 +19,7 @@ PREFIX="/opt/say-uncheese"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
-  ca-certificates curl gnupg acl openssl docker.io python3.12 python3.12-venv git jq \
+  ca-certificates curl gnupg acl openssl docker.io docker-buildx python3.12 python3.12-venv git jq \
   debian-keyring debian-archive-keyring apt-transport-https
 
 # Caddy from its official repository.
