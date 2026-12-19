@@ -65,6 +65,7 @@ class LiveFacts:
     replacements: dict[int, int] = field(default_factory=dict)
     core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
+    _closed: dict[str, dict] = field(default_factory=dict, init=False)
 
     @property
     def gateway(self):
@@ -121,10 +122,13 @@ class LiveFacts:
             raise ValueError("Missing picture job")
         return records
 
-    def _row(self, helper):
+    def _report(self):
         report = self.admin.counters(self.origin_id)
         if not self.origin_run or report.get("run") != self.origin_run:
             raise ValueError("The picture origin restarted")
+        return report
+
+    def _row(self, helper, report):
         row = report["helpers"].get(helper.helper_id)
         # The origin makes a row for the first picture request it serves. No row means no
         # request, unless it folded some names together and could have hidden this one.
@@ -137,7 +141,9 @@ class LiveFacts:
             return
         self._before.pop(helper.sandbox, None)
         try:
-            before = self._row(helper)
+            report = self._report()
+            before = self._row(helper, report)
+            self._closed[helper.sandbox] = self._row(helper, report["at_takeback"])
             with self._sandbox_snapshot(helper) as root:
                 records = collect(root)
             prior = facts.latest_load_ms(records, helper.helper_id)
@@ -168,7 +174,7 @@ class LiveFacts:
             loaded_hash=matches[0],
             prior_load_ms=prior,
             before=before,
-            after=self._row(helper),
+            after=self._row(helper, self._report()),
         )
 
     def cut(self, helper: HelperBinding) -> Observation:
@@ -194,6 +200,12 @@ class LiveFacts:
             least = 1 if picture["before"]["requests"] else 0
             if type(count) is not int or count < least:
                 return Observation("not_cut", {"reason": "no settled picture log"})
+            # The origin stops serving before the new policy loads. A download that ends in
+            # between was neither cut nor absent, and the helper now has the whole picture.
+            closed = self._closed[helper.sandbox]
+            if picture["before"]["completed"] != closed["completed"]:
+                reason = "a download finished after the take-back"
+                return Observation("not_cut", picture | dict(reason=reason, at_takeback=closed))
             result = facts.cut(records, size=self.size, **picture)
             if self.core_scene_background:
                 result.evidence["core_scene_background"] = True

@@ -179,6 +179,7 @@ class Origin:
         self.counts = defaultdict(_Helpers)
         # A restart forgets every count. A new name tells a reader not to trust a zero.
         self.run = secrets.token_hex(16)
+        self.closed = {}  # Each picture's counts at the moment it stopped being served.
 
     def _path(self, asset_id):
         # Hex keeps IDs distinct even on case-insensitive disks.
@@ -230,6 +231,7 @@ class Origin:
             if action == "counters":
                 report = {
                     "run": self.run,
+                    "at_takeback": self.closed.get(asset_id),
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
                     "max_transfer_seconds": self.max_transfer_seconds,
@@ -239,6 +241,8 @@ class Origin:
                 return _response(start_response, "200 OK", data, "application/json")
             with marker.open("ab") as file:
                 os.fsync(file.fileno())
+            if asset_id not in self.closed:
+                self.closed[asset_id] = self.counts[asset_id].report()
             if action == "purge":
                 path.unlink(missing_ok=True)
             directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)

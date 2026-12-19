@@ -190,19 +190,17 @@ def stack(tmp_path, monkeypatch):
         return profile.gateway.exec("box-" + helper, "card", job)
 
     def counters(admin, asset):
-        return {
-            "run": case.origin_run,
-            "helpers": {
-                HELPER: dict(
-                    requests=case.reads,
-                    completed=case.reads,
-                    bytes_sent=len(PNG) * case.reads,
-                    closed_client=0,
-                    closed_server=0,
-                    closed_first="none",
-                )
-            },
-        }
+        row = dict(
+            requests=case.reads,
+            completed=case.reads,
+            bytes_sent=len(PNG) * case.reads,
+            closed_client=0,
+            closed_server=0,
+            closed_first="none",
+        )
+        helpers = {HELPER: row}
+        closed = {"helpers": helpers, "folded_ids": 0}
+        return {"run": case.origin_run, "helpers": helpers, "at_takeback": closed}
 
     monkeypatch.setattr(OriginAdmin, "counters", counters)
 
