@@ -6,6 +6,7 @@ import secrets
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from io import BytesIO
@@ -357,6 +358,38 @@ def test_digest_read_failure_blocks_forwarding(app, upstream):
     app.picture_digests = Mock(side_effect=OSError)
     assert_refused(app, upstream, b"{}", "digests_unavailable", 503)
     assert json.loads(app.record.read_text())["verdict"] == "digests_unavailable"
+
+
+@pytest.mark.parametrize("stage", ["inspection", "connect"])
+def test_closed_attempt_gets_no_late_rows(app, upstream, tmp_path, stage):
+    record = tmp_path / "attempt.jsonl"
+    record.touch()
+    with ExitStack() as attempts:
+        attempts.enter_context(app.record_attempt("helper", record))
+
+        def close_attempt():
+            attempts.close()
+            before.append(record.read_bytes())
+            # Even a new attempt using the same path must not inherit this request.
+            attempts.enter_context(app.record_attempt("helper", record))
+            if stage == "connect":
+                raise ConnectionRefusedError
+            return set()
+
+        before = []
+        if stage == "inspection":
+            app.picture_digests = close_attempt
+        else:
+            upstream.return_value.connect.side_effect = close_attempt
+        status, _, _ = request(app, b"{}", HTTP_X_WORKSHOP_HELPER="helper")
+
+    rows = [json.loads(line) for line in app.record.read_text().splitlines()]
+    if stage == "inspection":
+        assert (status, rows[-1]["verdict"]) == (200, "pass")
+        assert before == [b""]
+    else:
+        assert (status, rows[-1]["verdict"]) == (502, "upstream_error")
+    assert [record.read_bytes()] == before
 
 
 def test_record_write_failure_blocks_forwarding(app, upstream):

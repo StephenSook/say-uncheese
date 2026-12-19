@@ -16,6 +16,7 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -285,6 +286,12 @@ class _Stream:
             self.close()
 
 
+@dataclass(frozen=True)
+class _Attempt:
+    helper: str
+    record: Path
+
+
 class ModelProxy:
     def __init__(
         self,
@@ -315,7 +322,7 @@ class ModelProxy:
         self.auth_env = auth_env
         self.max_body = max_body
         self.picture_digests = picture_digests
-        self._attempts: dict[str, Path] = {}
+        self._attempts: dict[str, _Attempt] = {}
 
     @contextmanager
     def record_attempt(self, helper: str, record: Path):
@@ -323,7 +330,7 @@ class ModelProxy:
         with self.lock:
             if helper in self._attempts:
                 raise ValueError("This helper already has a turn in progress.")
-            self._attempts[helper] = record
+            self._attempts[helper] = _Attempt(helper, record)
         try:
             yield
         finally:
@@ -345,9 +352,9 @@ class ModelProxy:
         with self.lock:
             self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with _open_record(self.record) as workshop:
-                if attempt is not None:
+                if attempt is not None and self._attempts.get(attempt.helper) is attempt:
                     try:
-                        with _open_record(attempt) as log:
+                        with _open_record(attempt.record) as log:
                             log.write(line)
                     except OSError:
                         row["verdict"] = "record_unavailable"
@@ -358,7 +365,7 @@ class ModelProxy:
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
         environ = environ.get("model_proxy.request", environ)
-        # Pin the same destination for a late upstream error. Never forward the tag.
+        # Keep the registration, since a later attempt can reuse the path.
         with self.lock:
             helper = environ.get("HTTP_X_WORKSHOP_HELPER")
             attempt = self._attempts.get(helper)
