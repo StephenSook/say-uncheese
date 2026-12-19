@@ -527,7 +527,7 @@ fn make_card(
     let intake = config.intake();
     let authority = intake.authority().ok_or(ConfigUnsafe)?.as_str();
     let mut plan = get_plan(
-        Deadline::new(streams.plan, config.timeout()),
+        Deadline::new(streams.plan, config.timeout().min(Duration::from_secs(10))),
         authority,
         &sandbox,
         job,

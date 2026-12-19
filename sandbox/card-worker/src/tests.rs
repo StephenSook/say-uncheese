@@ -366,6 +366,37 @@ fn path_overrides_require_the_test_feature() {
 }
 
 #[test]
+fn silent_plan_uses_the_shorter_deadline() {
+    use std::time::Instant;
+
+    let file = settings();
+    let mut cfg = load_config(&file.path, file.uid).unwrap();
+    for (timeout, expected) in [(13, 10), (1, 1)] {
+        cfg.timeout_seconds = timeout;
+        let (plan, mut server) = transport::pair();
+        let (card, mut card_peer) = transport::pair();
+        let (picture, mut picture_peer) = transport::pair();
+        let streams = Streams {
+            plan,
+            card,
+            picture: Ok(picture),
+        };
+        // Keep the server open without sending a response.
+        let start = Instant::now();
+        let result = make_card(streams, &cfg, "abc", "foil-v1", |_| panic!("CA probe"));
+        let elapsed = start.elapsed();
+        assert_eq!(result, Err(NoPlan));
+        let mut request = String::new();
+        server.read_to_string(&mut request).unwrap();
+        assert!(request.starts_with("GET /intake/abc/plan HTTP/1.0\r\n"));
+        assert_eq!(picture_peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(card_peer.read(&mut [0]).unwrap(), 0);
+        assert!(elapsed >= Duration::from_secs(expected), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(expected + 2), "{elapsed:?}");
+    }
+}
+
+#[test]
 fn intake_receives_kernel_hostname_on_both_requests() {
     no_picture("foil-v1", "null");
 }
