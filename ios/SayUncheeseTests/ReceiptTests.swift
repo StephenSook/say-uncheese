@@ -2,6 +2,22 @@ import XCTest
 @testable import SayUncheese
 
 final class ReceiptTests: XCTestCase {
+    func testNumberOnlyOriginalCardsAndKeepTheirStamps() throws {
+        let cards = #"[{"card":"c7","state":"sent"},{"card":"c9","state":"rebuilt"},{"card":"c3","state":"not_rebuilt"}]"#
+        let rows = #"[{"old_version_id":3,"replacement_version_id":9,"withdrawal_revision":2,"status":"failed"}]"#
+        func summary(_ extra: String) throws -> ReceiptSummary {
+            let json = #"{"state":"done","takeback":"complete","N":1,"K":0,"F":1,"pending":0,"unverified":0,"cards":\#(cards)\#(extra)}"#
+            return ReceiptSummary(try JSONDecoder().decode(Receipt.self, from: Data(json.utf8)))
+        }
+        let wall = try summary(#","rows":\#(rows)"#)
+        let all = try summary("")
+        XCTAssertEqual(wall.cards.map(\.label), ["Card 1", "Card 2"])
+        XCTAssertEqual(wall.cards.map(\.kind), [.sent, .notRebuilt])
+        XCTAssertEqual(all.cards.map(\.label), ["Card 1", "Card 2", "Card 3"])
+        XCTAssertNotNil(wall.share)
+        XCTAssertEqual(wall.share, all.share)
+    }
+
     func testRecoveryShowsWorkshopStateBeforeTakeback() throws {
         let ready = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-ready.json"))
         XCTAssertEqual(ReceiptSummary(ready).guide, ready.state)
@@ -45,7 +61,7 @@ final class ReceiptTests: XCTestCase {
         let summary = ReceiptSummary(model)
         XCTAssertEqual(summary.check, "5 + 0 + 2 + 1 = 8")
         XCTAssertEqual(summary.cards.first?.kind, .sent)
-        XCTAssertEqual(summary.cards.last?.kind, .rebuilt)
+        XCTAssertEqual(summary.cards.last?.kind, .sent)
         let elapsed = Tokens.Duration.counterStagger + Tokens.Duration.counterRoll / 2
         XCTAssertEqual(ReceiptRoll.number(8, row: 1, elapsed: elapsed, reduced: false), 4)
         model.K = Int.max

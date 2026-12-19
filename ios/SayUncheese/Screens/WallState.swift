@@ -80,7 +80,8 @@ struct WallState: Equatable {
             guard revision != nil, Receipt.validID(item.card), !hasCard(item.card),
                   let i = unsent(item.replaces) else { return }
             tiles[i].failedVersion = item.card
-            tiles[i].reason = item.reason.replacingOccurrences(of: "_", with: " ")
+            let reason = item.reason.replacingOccurrences(of: "_", with: " ")
+            tiles[i].reason = reason == "failed" ? nil : reason.prefix(1).uppercased() + reason.dropFirst()
             tiles[i].state = .notRebuilt
         case .receipt(let result):
             receiptStatus = result.status
