@@ -22,6 +22,7 @@ SAY_UNCHEESE_GATEWAY_CLI=/path/to/openshell/bin/openshell
 SAY_UNCHEESE_GATEWAY_ENDPOINT=https://127.0.0.1:17691
 SAY_UNCHEESE_INTAKE_BIND=127.0.0.1:8091
 SAY_UNCHEESE_SANDBOX_IMAGE=say-uncheese-sandbox:live
+SAY_UNCHEESE_MODEL_ROUTE=ollama
 SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
 OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
 SAY_UNCHEESE_OPENCLAW_EXTENSIONS=/path/to/extensions
@@ -33,7 +34,8 @@ SAY_UNCHEESE_LIVE=0
 
 ## Before the first workshop
 
-1. Start Docker Desktop and Ollama. Load the selected local model on port 11434.
+1. Start Docker Desktop. For the default local route, start Ollama and load the
+   selected model on port 11434. Skip Ollama for the hosted route.
 2. Install OpenClaw with the OpenShell plugin under the extensions directory.
    The gateway CLI, gateway server and prover must share the same bin directory.
    If you omit the CLI path, the gateway uses `OPENSHELL_PREFIX` or its local default.
@@ -59,12 +61,37 @@ Start the picture server in its own terminal.
 .venv/bin/python -B -m services.picture serve --root "$SAY_UNCHEESE_ORIGIN_ROOT" --host 127.0.0.1 --port 8090
 ```
 
-Start the API in a second terminal. It listens on `127.0.0.1:8080`.
+## Start the API
+
+Choose one command in a second terminal. The API listens on `127.0.0.1:8080`.
 Use the exact page origin without a trailing slash. To serve the same page from two hosts (the site and its mirror), list both, separated by a comma and no space: `https://say-uncheese-web.vercel.app,https://say-uncheese.netlify.app`. The API returns the matching listed origin in its CORS header. It refuses preflight requests from any other origin and leaves CORS headers off their ordinary responses, so a browser on another site cannot read them.
+
+For the default `ollama` route, use the local model.
 
 ```sh
 .venv/bin/python -B -m services.api
 ```
+
+For the hosted `requesty` route, store the key in macOS Keychain under
+`requesty-api-key`. Keep the picture admin token in a separate variable.
+This subshell loads the key for this API run only. It stops if the lookup
+fails or returns an empty value.
+
+```sh
+(
+  set +x
+  REQUESTY_API_KEY="$(security find-generic-password -s requesty-api-key -w)" || exit 1
+  [ -n "$REQUESTY_API_KEY" ] || exit 1
+  export REQUESTY_API_KEY
+  export SAY_UNCHEESE_MODEL_ROUTE=requesty
+  exec .venv/bin/python -B -m services.api
+)
+```
+
+The hosted model defaults to `nvidia/nemotron-3-ultra-550b-a55b`. To change it,
+export `SAY_UNCHEESE_HOSTED_MODEL` before running the hosted command. Use the
+model ID without a `requesty/` prefix. The workshop adds that prefix when it
+builds the OpenClaw profile.
 
 ## Limits
 

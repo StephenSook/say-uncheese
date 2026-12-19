@@ -26,6 +26,7 @@ import os
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -177,6 +178,7 @@ class ModelRoute:
     provider_id: str
     model: str
     provider: dict
+    auth_env: str = ""
 
     @property
     def model_id(self) -> str:
@@ -193,6 +195,21 @@ def ollama_route(model: str = "granite4:small-h", base_url: str = "http://127.0.
             "timeoutSeconds": 300,
             "models": [{"id": model, "name": model, "params": {"keep_alive": "15m"}}],
         },
+    )
+
+
+def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") -> ModelRoute:
+    return ModelRoute(
+        "requesty",
+        model,
+        {
+            "baseUrl": base_url,
+            "api": "openai-completions",
+            "apiKey": "${REQUESTY_API_KEY}",
+            "timeoutSeconds": 300,
+            "models": [{"id": model, "name": model}],
+        },
+        auth_env="REQUESTY_API_KEY",
     )
 
 
@@ -287,6 +304,62 @@ def _lock_refusal(out) -> str | None:
     return None
 
 
+_SCAN_CHUNK = 1 << 20
+_SCAN_FAILED = "the helper profile folder could not be scanned"
+
+
+def _scan_failed(_error: OSError) -> None:
+    raise ProfileError(_SCAN_FAILED) from None
+
+
+def _holds(root: Path, secret: bytes) -> bool:
+    """Search every regular file under root for secret, without following links.
+
+    Files are read in chunks with an overlap, so a large database costs little memory and
+    a key across a chunk boundary is still found. Any listing or read error raises one
+    fixed ProfileError: an unreadable part never passes as clean, and no file name, which
+    could hold the key, reaches the message.
+    """
+    keep = len(secret) - 1
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        for top, _dirs, files in os.walk(root, onerror=_scan_failed):
+            for name in files:
+                path = os.path.join(top, name)
+                try:
+                    # Sockets, pipes and links hold no saved text; opening a socket fails.
+                    if not stat.S_ISREG(os.lstat(path).st_mode):
+                        continue
+                    fd = os.open(path, flags)
+                except FileNotFoundError:
+                    continue  # Removed after listing, so it holds nothing now.
+                with os.fdopen(fd, "rb") as fh:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        continue
+                    tail = b""
+                    while chunk := fh.read(_SCAN_CHUNK):
+                        data = tail + chunk
+                        if secret in data:
+                            return True
+                        tail = data[len(data) - keep :]
+    except OSError:
+        raise ProfileError(_SCAN_FAILED) from None
+    return False
+
+
+def route_key(route: ModelRoute) -> str | None:
+    """The hosted route's key from the environment, or None for a route without one.
+
+    A missing or blank key raises before any process starts.
+    """
+    if not (name := route.auth_env):
+        return None
+    value = os.environ.get(name)
+    if not value or not value.strip():
+        raise ProfileError(f"Missing {name}")
+    return value
+
+
 @dataclass
 class HelperProfile:
     gateway: Gateway
@@ -299,7 +372,10 @@ class HelperProfile:
     dir: Path | None = field(default=None, init=False)
 
     def env(self) -> dict[str, str]:
-        return self.gateway.env()
+        env = self.gateway.env()
+        if (value := route_key(self.model)) is not None:
+            env[self.model.auth_env] = value
+        return env
 
     def build(self) -> Path:
         if self.dir is not None:
@@ -318,7 +394,7 @@ class HelperProfile:
             "#!/bin/sh\n"
             f"export HOME={shlex.quote(str(home))} OPENSHELL_TELEMETRY_ENABLED=false "
             f"OPENSHELL_LOCAL_TLS_DIR={shlex.quote(env['OPENSHELL_LOCAL_TLS_DIR'])}\n"
-            "unset OPENSHELL_GATEWAY OPENSHELL_GATEWAY_ENDPOINT\n"
+            "unset OPENSHELL_GATEWAY OPENSHELL_GATEWAY_ENDPOINT REQUESTY_API_KEY\n"
             f'exec {shlex.quote(str(self.gateway.cli))} "$@"\n'
         )
         wrap.chmod(0o700)
@@ -361,14 +437,31 @@ class HelperProfile:
         deadline = time.monotonic() + 60
         delay = 1
         while True:
-            out = subprocess.run(
-                [str(self.openclaw), "--profile", self.name, *args],
-                env=self.env(),
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            env = self.env()
+            name = self.model.auth_env
+            try:
+                out = subprocess.run(
+                    [str(self.openclaw), "--profile", self.name, *args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                # Partial output is unscrubbed; drop it so no caller can save it.
+                exc.output = exc.stderr = None
+                raise
+            finally:
+                # OpenClaw resolves the placeholder itself; refuse if it ever saves the
+                # value, including on a turn that timed out.
+                if name and _holds(self.dir, env[name].encode()):
+                    raise ProfileError(f"{name} was found in the helper profile folder")
+            # The runner saves both streams, including errors from the provider.
+            if name:
+                placeholder = self.model.provider["apiKey"]
+                out.stdout = out.stdout.replace(env[name], placeholder)
+                out.stderr = out.stderr.replace(env[name], placeholder)
             reason = _lock_refusal(out)
             if not reason:
                 return out
@@ -397,6 +490,7 @@ class HelperProfile:
         if self.dir is None:
             raise ProfileError("build the profile first")
         db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
+        key = self.env()[self.model.auth_env] if self.model.auth_env else None
         # Tool output comes from inside the sandbox. SQLite loads a whole value for most
         # functions on it, so sizes come first from octet_length() and length() on the blob
         # (neither loads the value), then each value is loaded alone, and only when it is
@@ -450,6 +544,9 @@ class HelperProfile:
                 else:
                     data, cut = b"", False
                 raw, cut = _kept_text(data, cut)
+                if key and key in raw:
+                    safe = raw.replace(key, self.model.provider["apiKey"])
+                    raw, cut = _kept_text(safe.encode("utf-8"), cut)
                 cost = len(raw.encode("utf-8"))
                 if spent + cost > TRANSCRIPT_SESSION_MAX:
                     stop = "bytes"

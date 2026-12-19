@@ -404,7 +404,8 @@ def peak():
     return r if sys.platform == "darwin" else r * 1024
 
 before = peak()
-rows = op.HelperProfile.transcript(SimpleNamespace(dir=Path(sys.argv[2])), "s1")
+profile = SimpleNamespace(dir=Path(sys.argv[2]), model=op.ollama_route())
+rows = op.HelperProfile.transcript(profile, "s1")
 print(json.dumps({"delta": peak() - before, "rows": rows}))
 """
 
