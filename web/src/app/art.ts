@@ -27,6 +27,12 @@ const drawings = {
   face: `<path class="pine" d="M50 12L75 46H66L85 71H59V88H41V71H15L34 46H25Z"/>
     <path class="gold" d="M50 3L55 13L66 14L58 22L60 33L50 28L40 33L42 22L34 14L45 13Z"/>
     <path d="M34 46Q53 59 68 42"/><circle class="holly" cx="42" cy="60" r="5"/>`,
+  envelope: `<rect x="12" y="24" width="76" height="54" rx="5" class="snow"/>
+    <path fill="none" d="M14 27L50 56L86 27M14 75L39 48M86 75L61 48"/>
+    <circle class="holly" cx="50" cy="55" r="9"/>`,
+  tag: `<path class="snow" d="M34 12L66 12L80 31V88H20V31Z"/>
+    <circle class="gold" cx="50" cy="29" r="6"/>
+    <path fill="none" d="M50 29Q58 12 74 6M34 54H66M34 68H58"/>`,
   filler: `<circle class="snow" cx="49" cy="58" r="33"/>
     <circle class="snow" cx="49" cy="31" r="23"/>
     <path class="holly" d="M26 40Q48 49 70 40V52H26Z"/>

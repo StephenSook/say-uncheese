@@ -16,6 +16,13 @@ const facts = new Map<string, Verdict>([
   ["fetch.could_not_check", "unchecked"], ["regrant.could_not_check", "unchecked"],
 ]);
 
+const plain = { "envelope-v1": "envelope", "tag-v1": "tag" } as const;
+export type PlainItem = typeof plain[keyof typeof plain];
+/** The name of an item that never uses the picture. */
+export function plainItem(template: unknown): PlainItem | undefined {
+  if (typeof template === "string" && Object.hasOwn(plain, template)) return plain[template as keyof typeof plain];
+}
+
 type Tile = {
   id: string; current: string; helper: string; template: string; picture: boolean;
   state: "queued" | "fetching" | "made" | "sent" | "rebuilt" | "not_rebuilt";
@@ -133,7 +140,7 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   return { tiles, noneUnsent: [...none] };
 }
 
-type Options = { onRetry(): void; art?(rebuilt: boolean, index: number): Element };
+type Options = { onRetry(): void; art?(rebuilt: boolean, index: number, item?: PlainItem): Element };
 export type WallTile = Omit<Tile, "stamps"> & {
   stamps: (Verdict | "photo")[];
   sticker?: Parameters<ReturnType<typeof createStickerLayer>["apply"]>[0];
@@ -155,13 +162,14 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
   retry.type = "button";
   retry.textContent = words.common.retry;
   const owner = document.createElement("small");
-  owner.textContent = model.sticker ? words.wall.card + " " + (index + 1) : model.helper;
+  const plainName = plainItem(model.template);
+  owner.textContent = !model.sticker ? model.helper : plainName ? words.wall[plainName] : words.wall.card + " " + (index + 1);
   item.append(face, owner, row);
   let currentVersion = model.id;
   function swap(card: string) {
     if (card !== currentVersion) return;
     item.dataset.card = card;
-    if (art) version.replaceChildren(art(item.dataset.state === "rebuilt", index));
+    if (art) version.replaceChildren(art(item.dataset.state === "rebuilt", index, plainName));
     else version.textContent = card;
   }
   swap(model.id);
@@ -170,7 +178,8 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
     show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
       currentVersion = current;
       item.dataset.state = state;
-      stage.textContent = state === "queued" || state === "fetching" || state === "made"
+      // No helper makes an item without the picture, so it is never waiting.
+      stage.textContent = !(plan && plainName) && (state === "queued" || state === "fetching" || state === "made")
         ? words.wall[state] : "";
       if (plan) {
         if ((state === "sent" && item.dataset.card !== current) || (restore && state === "rebuilt")) swap(current);

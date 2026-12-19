@@ -617,8 +617,18 @@ test("upload the canvas, recover from a failed grant and replay the recorded wor
   await tick();
   expect(put).toHaveBeenCalledExactlyOnceWith(picture);
   expect(grant).toHaveBeenCalledTimes(2);
-  expect(root.querySelectorAll(".card-wall li")).toHaveLength(8);
+  const tiles = [...root.querySelectorAll<HTMLElement>(".card-wall li")];
+  expect(tiles).toHaveLength(8);
   expect(stamp("Rebuilt")).toHaveLength(5);
+  // The envelope and the tag never use the picture, so no helper makes them and nothing is pending.
+  expect(tiles.map(tile => tile.querySelector("small")?.textContent)).toEqual([
+    "Card 1", "Card 2", "Card 3", "Card 4", "Card 5", "Card 6", "Envelope", "Tag",
+  ]);
+  expect(tiles.slice(6).map(tile => tile.querySelector<HTMLElement>("[data-art]")?.dataset.art)).toEqual(["envelope", "tag"]);
+  for (const tile of tiles.slice(6)) {
+    expect(tile.textContent).not.toContain("Queued");
+    expect(tile.querySelector(".verdict-stamp,.sticker")).toBeNull();
+  }
   expect(root.querySelectorAll('[role="group"]')).toHaveLength(0);
   expect(root.querySelector(".sticker")).toBeTruthy();
   expect(button("Open receipt")).toBeTruthy();

@@ -113,6 +113,27 @@ test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }, { pending:
   },
 );
 
+test("name the items without the picture and show whether they changed", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, {
+    ...base, N: 1, K: 1, F: 0, pending: 0, unverified: 0, U: 1, U_changed: 1, takeback: "complete",
+    cards: [
+      { card: "c1", state: "rebuilt" },
+      { card: "c7", template: "envelope-v1", state: "unchanged" },
+      { card: "c8", template: "tag-v1", state: "changed" },
+      { card: "c9", template: "tag-v1", state: "unknown" },
+    ],
+  });
+  const rows = [...root.querySelectorAll("li")];
+  expect(rows.map(row => row.textContent)).toEqual([
+    "Card 1Rebuilt", "EnvelopeUnchanged", "TagChanged", "TagNot checked",
+  ]);
+  expect(rows.map(row => row.querySelector<HTMLElement>("[data-verdict]")?.dataset.verdict))
+    .toEqual(["rebuilt", "unchanged", "changed", "unchecked"]);
+  view.destroy();
+});
+
 test("count up and stop immediately on a change to reduced motion", () => {
   const motion = media();
   const root = document.createElement("div");

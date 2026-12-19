@@ -55,7 +55,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): DesignedTile[] {
 type Actions = { takeBack(): void; retry(): void; open(): void };
 export function cards(panel: HTMLElement, actions: Actions) {
   const wall = createCardWall(panel, {
-    art: rebuilt => art(rebuilt ? "filler" : "face"), onRetry: actions.retry,
+    art: (rebuilt, _, item) => art(item ?? (rebuilt ? "filler" : "face")), onRetry: actions.retry,
   });
   const row = document.createElement("div");
   row.className = "actions";

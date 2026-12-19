@@ -3,6 +3,8 @@ export const words = {
     photo: "Has your photo",
     card: "Card",
     cards: "Cards",
+    envelope: "Envelope",
+    tag: "Tag",
     broken: "Card updates stopped",
     retrying: "Trying again.",
     queued: "Queued",
@@ -23,6 +25,8 @@ export const words = {
     sent: "Sent (demo)",
     rebuilt: "Rebuilt",
     not_rebuilt: "Not rebuilt yet",
+    unchanged: "Unchanged",
+    changed: "Changed",
   },
   hold: {
     guide: "Hold to take it back",

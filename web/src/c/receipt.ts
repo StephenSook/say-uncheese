@@ -1,5 +1,5 @@
 import type { Api, Receipt } from "../api/client";
-import { createCardWall } from "./card-wall";
+import { createCardWall, plainItem } from "./card-wall";
 import { durations } from "../base/tokens.gen";
 import { watchMotion } from "./motion";
 import { createStamp } from "./verdict-stamp";
@@ -72,6 +72,7 @@ function verdict(state: unknown) {
     case "released": case "sent": case "already_sent": case "already sent": return "sent";
     case "rebuilt": return "rebuilt";
     case "not_rebuilt": case "not_rebuilt_yet": case "not rebuilt": return "not_rebuilt";
+    case "unchanged": case "changed": return state;
   }
 }
 
@@ -136,8 +137,9 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
       const id = card?.card ?? card?.card_id;
       if (typeof id !== "string" || !id || replacements.has(id)) continue;
       const row = document.createElement("li");
-      row.textContent = words.wall.card + " " + (list.childElementCount + 1);
-      const kind = verdict(card.state);
+      const item = plainItem(card.template);
+      row.textContent = item ? words.wall[item] : words.wall.card + " " + (list.childElementCount + 1);
+      const kind = item && card.state === "unknown" ? "unchecked" : verdict(card.state);
       if (kind) {
         const stamp = createStamp(kind);
         row.append(stamp.el);

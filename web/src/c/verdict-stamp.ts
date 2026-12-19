@@ -24,6 +24,8 @@ const marks: Record<Verdict | "photo", [keyof typeof shapes, string]> = {
   sent: ["ticket", "M9 11H23V21H9ZM9 11L16 17L23 11"],
   rebuilt: ["burst", "M9 16L14 21L23 11"],
   not_rebuilt: ["square", "M12 10V22M20 10V22"],
+  unchanged: ["circle", "M9 13H23M9 19H23"],
+  changed: ["burst", "M9 13H23M9 19H23M20 9L12 23"],
 };
 
 export function createStamp(kind: Verdict | "photo", workshop = false) {

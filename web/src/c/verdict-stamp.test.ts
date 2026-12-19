@@ -7,6 +7,7 @@ const labels = {
   not_cut: "Not stopped", not_denied: "Not blocked", allowed: "Let back in",
   unchecked: "Not checked", none_open: "Nothing open",
   sent: "Sent (demo)", rebuilt: "Rebuilt", not_rebuilt: "Not rebuilt yet",
+  unchanged: "Unchanged", changed: "Changed",
 } satisfies Record<Verdict, string>;
 
 test("each verdict has a seal, an icon and its own label", () => {
