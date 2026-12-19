@@ -14,7 +14,7 @@ import subprocess
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -283,6 +283,7 @@ class LiveEnvironment:
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
         self.origin_runs: dict[str, str | None] = {}
+        self.picture_sizes: dict[str, int] = {}
         self.cuts: defaultdict[str, set[str]] = defaultdict(set)
         self.approver = Approver(
             self.gateway.channel,
@@ -529,10 +530,8 @@ class LiveEnvironment:
         if sorted(helpers) != sorted(self.bindings):
             raise ValueError("Withdrawal must cover every bound helper.")
         picture = PictureApp(self.settings.config.origin_root)._path(origin_id)
-        try:
-            size = picture.stat().st_size
-        except FileNotFoundError:
-            size = 0  # A repeat can follow a completed purge.
+        with suppress(FileNotFoundError):  # A repeat can follow a completed purge.
+            self.picture_sizes[origin_id] = picture.stat().st_size
         bindings = [HelperBinding(h, self.bindings[h][0], self.base) for h in helpers]
         gw = self.gateway
         policies = GatewayPolicies(gw)
@@ -557,7 +556,7 @@ class LiveEnvironment:
                 self.admin,
                 origin_id,
                 self.host,
-                size,
+                self.picture_sizes.get(origin_id, 0),
                 self.attempts,
                 states,
                 lambda: ledger.revision,

@@ -451,6 +451,23 @@ def test_a_take_back_goes_on_when_the_origin_cannot_be_read(stack, monkeypatch):
     env.teardown()
 
 
+def test_a_retry_after_the_picture_is_deleted_remembers_its_size(stack, monkeypatch):
+    from services.workshop import live as module
+
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    sizes = []
+    real = module.LiveFacts
+    monkeypatch.setattr(module, "LiveFacts", lambda *a, **k: sizes.append(a[4]) or real(*a, **k))
+    size = stack.app._path(ASSET).stat().st_size
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    assert not stack.app._path(ASSET).exists()
+    env.take_back(DIGEST, ASSET, helpers)
+    assert size > 0 and sizes == [size, size]
+    env.teardown()
+
+
 @pytest.mark.parametrize("step", ["denial", "rebuild"])
 def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
     env = stack.env
