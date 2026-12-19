@@ -22,8 +22,8 @@ from wsgiref.simple_server import make_server
 
 import yaml
 
-from eval.run_cut_pair import CutError, eval_policy
 from services.broker import settle
+from services.broker.control_policy import PolicyError, control_policy
 from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
@@ -294,11 +294,11 @@ class LiveEnvironment:
                 raise ValueError(_INVALID_SCENE)
             with TemporaryDirectory(dir=self.root) as folder:
                 out = Path(folder) / "expected.yaml"
-                expected = eval_policy(_POLICY / "helper.base.yaml", host, out).read_bytes()
+                expected = control_policy(_POLICY / "helper.base.yaml", host, out).read_bytes()
             if os.read(fd, len(expected) + 1) != expected:
                 raise ValueError(_INVALID_SCENE)
             return expected
-        except (OSError, CutError):
+        except (OSError, PolicyError):
             raise ValueError(_INVALID_SCENE) from None
         finally:
             os.close(fd)

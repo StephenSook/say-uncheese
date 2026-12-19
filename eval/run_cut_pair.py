@@ -28,6 +28,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from services.broker.control_policy import PolicyError, control_policy
 from services.broker.helpers import CardJob, HelperRunner
 from services.broker.origin import OriginAdmin
 from services.broker.takeback import LOADED_LINE
@@ -448,25 +449,6 @@ def problems(r: ArmRecord, picture_size: int, background_size: int) -> list[str]
     return out
 
 
-CONTROL_RULE = """\
-  # OS04 only (eval, never the product): the control download from the sandbox's Python
-  # to the background host, so the pair shows a push cuts the picture and not this one.
-  background_control:
-    name: background_control
-    endpoints:
-      - host: {host}
-        port: 443
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow:
-              method: GET
-              path: /b/*
-    binaries:
-      - path: /usr/bin/python3.12
-"""
-
-
 def scrub(value, secrets: dict[str, str], root: str):
     """Replace secrets and the local root in every string, key or value, before JSON."""
     if isinstance(value, str):
@@ -510,14 +492,10 @@ def eval_policy(base: Path, background_host: str, out: Path) -> Path:
     Both arms start from it, and the push arm pushes it again (it has no picture grant),
     so only the picture grant changes between before and after.
     """
-    text = Path(base).read_text()
-    if not text.rstrip().endswith("card-worker") or "network_policies:" not in text:
-        raise CutError("the base policy no longer ends with the card_intake rule; update OS04")
-    host = background_host.strip().lower()
-    if not host or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for c in host):
-        raise CutError("the background host must be a plain DNS name")
-    Path(out).write_text(text.rstrip("\n") + "\n" + CONTROL_RULE.format(host=host))
-    return Path(out)
+    try:
+        return control_policy(base, background_host, out)
+    except PolicyError as exc:
+        raise CutError(str(exc)) from None
 
 
 def digest(path: Path) -> tuple[str, int]:
