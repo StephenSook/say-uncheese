@@ -1078,6 +1078,11 @@ def _job(source, obj):
     return _record("app", "job", source, **fields)
 
 
+def _intake_request(source, obj):
+    fields = _pick(obj, "start_monotonic method kind job_id sandbox_match status duration_ms")
+    return _record("intake", "request", source, _ms(obj["time"]), **fields)
+
+
 def _snapshot(source, obj):
     if source == "origin-counters.json":
         counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
@@ -1121,6 +1126,9 @@ def collect(attempt: Path, gateway: Path | None = None) -> list[dict]:
     events = list(_events(structured, _read(attempt / "sandbox-logs.txt", _sandbox)))
     _join(events, calls, job)
     timed = calls + events
+    requests = attempt / "intake-requests.json"
+    if requests.exists():
+        timed.extend(_read(requests, _intake_request, array=True))
     timed.extend(_approvals(_read(attempt / "approvals.jsonl", _approval)))
     if gateway:
         timed.extend(_guards(gateway, events))

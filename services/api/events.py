@@ -14,6 +14,7 @@ EVENT_NAMES = frozenset(
         "card.queued",
         "card.fetching",
         "card.made",
+        "card.failed",
         "card.released",
         "takeback.committed",
         "policy.loaded",

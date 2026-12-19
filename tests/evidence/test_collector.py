@@ -25,6 +25,30 @@ def layer(records, name):
     return [r for r in records if r["layer"] == name]
 
 
+def test_optional_intake_requests(attempt):
+    path = attempt / "intake-requests.json"
+    assert not any(row["source"].startswith(path.name) for row in collect(attempt))
+    fields = dict(
+        start_monotonic=1.5,
+        method="GET",
+        kind="plan",
+        job_id="job-1",
+        sandbox_match=True,
+        status=200,
+        duration_ms=0.75,
+    )
+    stamp = datetime.now().astimezone()
+    path.write_text(json.dumps([dict(fields, time=stamp.isoformat(), headers="private")]))
+    (row,) = layer(collect(attempt), "intake")
+    assert row == dict(
+        fields,
+        layer="intake",
+        event="request",
+        source=path.name + ":1",
+        time_ms=int(stamp.timestamp() * 1000),
+    )
+
+
 def test_real_records_and_refusal_sources(attempt):
     records = collect(attempt, attempt / "gateway")
     # Two network actions, one HTTP action and one proposal in OCSF.

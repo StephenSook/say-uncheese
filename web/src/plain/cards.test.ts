@@ -11,6 +11,29 @@ const cut = ["download.cut", { helper: "helper-1" }] as const;
 const rebuilt = ["card.rebuilt", { card: "c9", replaces: "c1" }] as const;
 const failed = ["card.not_rebuilt", { card: "c9", replaces: "c1", reason: "failed" }] as const;
 
+test("show Not made until take-back replaces the failed card in its own slot", () => {
+  const view = wall();
+  let state = initial;
+  function send(name: WorkshopEvent["name"], data: Record<string, unknown>) {
+    state = receive(state, { seq: state.after + 1, time: "", name, data });
+    view.show(state.tiles);
+  }
+  const fields = { card: "c1", helper: "helper-1" };
+  send("card.queued", { ...fields, picture: true });
+  send("access.requested", { helper: fields.helper, request: "request1" });
+  send("card.failed", fields);
+  expect(state.pending).toEqual([]);
+  send("card.made", { ...fields, card: "c2" });
+  send(...commit);
+  send(...cut);
+  expect(view.list.firstElementChild?.textContent).toContain("Not made");
+  expect(state.tiles[0]).toMatchObject({ picture: false, released: false, stamps: ["Not made"] });
+  send(...rebuilt);
+  expect(state.tiles.map(t => [t.id, t.stamps])).toEqual([
+    ["c9", ["Rebuilt"]], ["c2", ["Has your photo", "Stopped by OpenShell"]],
+  ]);
+});
+
 test.each([
   ["cut after release", [release, commit, cut]],
   ["rebuild after release", [release, commit, rebuilt]],

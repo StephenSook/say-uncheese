@@ -13,6 +13,7 @@ FIELDS = {
     "card.queued": "card helper template picture",
     "card.fetching": "card helper",
     "card.made": "card helper",
+    "card.failed": "card helper",
     "card.released": "card recipient",
     "takeback.committed": "revision",
     "policy.loaded": "helper",

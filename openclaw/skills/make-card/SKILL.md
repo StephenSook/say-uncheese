@@ -24,7 +24,7 @@ If the command names a bad field, apply its fix and try again.
 | BAD_INPUT | Check the job ID and recipe against the job. Correct the arguments. |
 | SEAL_FAILED | The worker could not protect its memory. Stop and ask the operator to check the sandbox. |
 | CONFIG_UNSAFE | The worker could not trust or read its settings. Ask the operator to repair them. |
-| NO_PLAN | The host did not return a valid plan. Check the job ID and ask the host to check the plan. |
+| NO_PLAN | The command already retried once. Check the job ID and ask the host to check the plan. |
 | NO_ACCESS | The picture request was refused. Run the openshell-request-access skill once. Retry only if granted. |
 | PICTURE_GONE | The person took the picture back. Rebuild with the same recipe once the plan has no picture. |
 | CUT | The stream stopped. Treat this as the person taking the picture back. Rebuild with the same recipe once the plan has no picture. |
