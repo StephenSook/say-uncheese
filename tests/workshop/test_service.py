@@ -1666,9 +1666,28 @@ def test_idle_poll_lasts_until_last_stream_closes(service, idle):
         first.close()
         idle[0] = 300
         assert ask(service)
+        # This poll carried the last event. Its end still gives the visitor the full idle time.
+        service._rooms["one"].state = "ready"
     idle[0] = 419
     assert ask(service)
     idle[0] = 420
+    assert not ask(service)
+
+
+@pytest.mark.parametrize("state", ["granting", "taking_back"])
+def test_idle_never_ends_a_workshop_that_is_still_working(service, idle, state):
+    service.create("one", None)
+    room = service._rooms["one"]
+    room.state = state
+    idle[0] = 1000
+    with pytest.raises(Busy) as error:
+        service.create("asker", None)
+    assert (error.value.reason, error.value.retry_after) == ("session", 800)
+    assert service.status()["workshops_open"] == 1
+    room.state = "ready"
+    idle[0] = 1119
+    assert ask(service)
+    idle[0] = 1120
     assert not ask(service)
 
 
@@ -1705,6 +1724,7 @@ def test_idle_during_upload(service, idle, monkeypatch):
 
 def test_idle_cannot_extend_session(service, idle):
     service.create("one", None, remaining=lambda: 75 - idle[0])
+    service._rooms["one"].state = "granting"
     log = service.events("one")
     log.append("workshop.ready", {})
     with closing(log.stream(0, 25)) as poll:
@@ -1713,6 +1733,7 @@ def test_idle_cannot_extend_session(service, idle):
         with pytest.raises(Busy) as error:
             service.create("two", None)
         assert error.value.retry_after == 2
+        service._rooms["one"].state = "ready"  # Lets the cleaner finish this stand-in.
         idle[0] = 75
         assert service.status()["workshops_open"] == 0
 
@@ -1827,6 +1848,8 @@ def test_old_log_cannot_reset_idle_time_for_a_new_room(service, idle):
     wait_for_eviction(service, "one")
     service.create("one", None)
     idle[0] = 239
+    service._rooms["one"].state = "granting"
     assert not list(old.stream(0, 0))
+    service._rooms["one"].state = "ready"
     idle[0] = 240
     assert not ask(service)

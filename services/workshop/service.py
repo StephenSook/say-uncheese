@@ -102,6 +102,10 @@ def _withdraw_origin(root, origin_id):
     path.with_suffix(".part").unlink(missing_ok=True)
 
 
+# The visitor waits for the workshop in these states, so it never counts as idle.
+_WORKING = ("granting", "taking_back")
+
+
 class _RoomLog(EventLog):
     def __init__(self, activity):
         super().__init__()
@@ -570,6 +574,10 @@ class Workshops:
         if any(room.expired for room in self._rooms.values()):
             return
         now = self.clock()
+        for room in self._rooms.values():
+            if room.state in _WORKING:
+                # A sleeping phone still gets the full idle time once its cards are ready.
+                room.idle_until = now + self.config.idle_seconds
         idle = [r for r in self._rooms.values() if not r.active and r.idle_until <= now]
         if idle:
             min(idle, key=lambda room: room.idle_until).expired = True
@@ -695,7 +703,7 @@ class Workshops:
                 continue
             session = room.remaining()
             idle = room.idle_until - self.clock()
-            if room.active or session <= idle:
+            if room.active or room.state in _WORKING or session <= idle:
                 waits.append((session, "session"))
             elif idle > 0:  # An overdue one is only still here because another slot is closing.
                 waits.append((idle, "idle"))
@@ -758,7 +766,7 @@ class Workshops:
                 raise WrongState
             # A forgotten tab keeps polling. A poll is a sign of use only while the visitor
             # is waiting for this workshop to finish something.
-            held = not poll or room.state in ("granting", "taking_back")
+            held = not poll or room.state in _WORKING
             room.active += held
         try:
             yield room
