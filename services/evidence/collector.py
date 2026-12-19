@@ -37,17 +37,23 @@ _ROUTINE = re.compile(
 
 
 # A routine start must not carry a connection's end or a second record past the reader. A
-# host name may hold any of these words, so the three sentences that name one are cut first.
-_NAMES = re.compile(
-    r"(?:Policy DNS (?:mapped|staged unapproved name)|DENIED) [\w.-]+ "
-    r"(?=resolved=|synthetic=|\[reason:)"
+# host name may hold any of these words, but only these three sentences name a host.
+_HOST = r"[\w-]+(?:\.[\w-]+)+"
+_NAMED = re.compile(
+    rf"(?:CONFIG:[A-Z]+ \[INFO\] Policy DNS (?:mapped (?={_HOST} resolved=)"
+    rf"|staged unapproved name (?={_HOST} synthetic=))"
+    rf"|NET:REFUSE \[MED\] DENIED (?={_HOST} \[reason:)){_HOST}"
 )
-_ENDING = re.compile(r"(?i:\[OCSF|connection|generation|stale|tunnel)|(?<=.)\b(?:NET|HTTP):[A-Z]")
+_ENDING = re.compile(r"(?i)\[OCSF|connection|generation|stale|tunnel|(?:NET|HTTP):[A-Z]")
 
 
 def _routine(line):
+    if not _ROUTINE.fullmatch(line):
+        return False
     text = line.partition("[ocsf] ")[2]
-    return bool(_ROUTINE.fullmatch(line)) and not _ENDING.search(_NAMES.sub("", text))
+    named = _NAMED.match(text)
+    # Position 1 skips the record's own "NET:" marker.
+    return not _ENDING.search(text, named.end() if named else 1)
 
 
 class _Invalid(ValueError):

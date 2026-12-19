@@ -244,6 +244,11 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
         f"PROC:TERMINATE [INFO] tunnel-closed for {HOST}:443",
         f"PROC:TERMINATE [INFO] tunnel_closed:{HOST}:443",
         f"CONFIG:READY [INFO] {HOST}:443.tunnel closed",
+        f"SSH:OPEN [INFO] ALLOWED net:close [INFO] {HOST}:443",
+        f"PROC:LAUNCH [INFO] x_NET:CLOSE [INFO] {HOST}:443",
+        "PROC:TERMINATE [INFO] DENIED tunnel-closed [reason:done]",
+        "PROC:TERMINATE [INFO] DENIED tunnel.closed [reason:done]",
+        "CONFIG:READY [INFO] Policy DNS mapped connection-closed synthetic=1",
     ],
 )
 def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
