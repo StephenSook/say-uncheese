@@ -105,7 +105,11 @@ def counts(records, receipt, case):
         r for r in records if r["layer"] == "broker" and r["event"] == "takeback.committed"
     ]
     require(commit["revision"] == proof["revision"])
-    require(receipt["state"] == "done" and receipt["takeback"] == "complete")
+    if receipt["takeback"] == "complete":
+        require(receipt["state"] == "done")
+    else:
+        require(receipt["state"] in ("failed", "ready"))
+        require(receipt["takeback"] in ("incomplete", "superseded"))
 
     ledger = [r for r in records if r["layer"] == "ledger"]
     seq = [int(r["source"].split(":")[-1]) for r in ledger]
@@ -137,7 +141,7 @@ def counts(records, receipt, case):
             row["snapshot_digest"] == item["snapshot"] and row["current_digest"] == item["digest"]
         )
     clean = {k for k in new if queued[k]["checked"] is True}
-    require(clean == late & new.keys())
+    require(clean <= late)
     require(
         clean
         == {f"c{r['replacement_version_id']}" for r in receipt["rows"] if r["status"] == "passed"}
@@ -160,7 +164,7 @@ def counts(records, receipt, case):
         and {r["card"] for r in receipt["cards"]} == after.keys() == queued.keys()
     )
     returned = {k for k, v in after.items() if v is not None}
-    require(before.keys() == early and returned == early | late)
+    require(before.keys() == early and returned == early | (old & late) | clean)
     for k in returned:
         require(re.fullmatch("[0-9a-f]{64}", after[k]) and after[k] == queued[k]["digest"])
     for k, digest in before.items():
@@ -174,22 +178,29 @@ def counts(records, receipt, case):
         D=len((pictures.keys() & returned) - before.keys()),
         S=len(pictures.keys() & before.keys()),
     )
-    require(file_counts == ledger_counts == {k: receipt[k] for k in TOTALS})
+    reported = {k: receipt[k] for k in TOTALS}
+    reported["F"] += receipt["pending"] + receipt["unverified"]
+    require(file_counts == ledger_counts == reported)
     return file_counts
+
+
+def failure(receipt, values):
+    if receipt["takeback"] != "complete" or values["F"]:
+        return "not-complete"
+    return "late-release" if values["D"] else None
 
 
 def totals(root):
     order = cases()
     result = dict.fromkeys(TOTALS, 0)
-    result.update(attempts=0, passed=0, build=None)
+    result.update(attempts=0, passed=0, uncounted=0, build=None, stopped=None)
     require(root.is_dir() and not root.is_symlink())
-    stopped = False
     for folder in sorted(root.iterdir()):
         if folder.name == "summary.json":
             require(folder.is_file() and not folder.is_symlink())
             continue
         require(
-            not stopped
+            not result["stopped"]
             and STAMP.fullmatch(folder.name)
             and folder.is_dir()
             and not folder.is_symlink()
@@ -217,24 +228,30 @@ def totals(root):
                 (row["outcome"] == "timeout" and reason == "timeout")
                 or (
                     row["outcome"] == "fail"
-                    and reason in STOP | {"case-not-reached", "visit-failed", "late-release"}
+                    and reason
+                    in STOP | {"case-not-reached", "visit-failed", "late-release", "not-complete"}
                 )
             )
-            stopped = reason in STOP
+            if reason in STOP:
+                result["stopped"] = reason
             if set(folder.iterdir()) == {log}:
-                require(reason != "late-release")
+                require(reason not in ("late-release", "not-complete"))
+                result["uncounted"] += 1
                 continue
         else:
             require(reason is None)
         require(base.verify_folder(folder, result["build"]) is None)
         run, records, data = base.read_folder(folder)
         require(run["complete"] == passed and run["scenario"] == row["scenario"])
-        values = counts(records, base.loads(data["receipt.json"]), case)
-        require(bool(values["D"]) == (reason == "late-release"))
+        receipt = base.loads(data["receipt.json"])
+        values = counts(records, receipt, case)
+        require(reason in STOP or reason == failure(receipt, values))
         result["passed"] += passed
         for key in TOTALS:
             result[key] += values[key]
     require(result["attempts"])
+    if result["uncounted"] == result["attempts"]:
+        result.update(dict.fromkeys(TOTALS))
     return result
 
 
@@ -289,7 +306,12 @@ def health(scene, build, room=None):
         path = room / "model-requests.jsonl"
         if path.exists():
             for line in path.read_bytes().splitlines():
-                if any(t["status"] == 402 for t in base.loads(line).get("tries", [])):
+                answers = [
+                    t["status"]
+                    for t in base.loads(line).get("tries", [])
+                    if t["status"] is not None
+                ]
+                if answers and answers[-1] == 402 and not any(200 <= s < 300 for s in answers):
                     raise Halt("model-credit")
 
 
@@ -469,18 +491,18 @@ def takeback(api):
         while state == "taking_back":
             time.sleep(1)
             state = api.call("/receipt")["state"]
-        require(state == "done")
+        require(state in ("done", "ready", "failed"))
         return None
-    require(reply["status"] == "complete")
-    return reply["revision"]
+    require(reply["status"] in ("complete", "incomplete", "superseded"))
+    return reply
 
 
-def read_receipt(scene, api, proof, revision):
+def read_receipt(scene, api, proof, reply):
     raw = api.call("/receipt")
-    while raw["state"] not in ("done", "failed"):
+    while raw["state"] not in ("done", "failed", "ready"):
         time.sleep(0.25)
         raw = api.call("/receipt")
-    require(raw["state"] == "done" and raw["takeback"] == "complete")
+    require(reply is None or raw["takeback"] == reply["status"])
     # Exclude the sender and any later additions to the public API.
     keys = "state takeback failed pending unverified U_changed U_unknown U_candidates".split()
     receipt = {k: raw[k] for k in [*keys, *TOTALS]}
@@ -505,7 +527,7 @@ def read_receipt(scene, api, proof, revision):
     if len(commits) != 1 or any(r["seq"] != i for i, r in enumerate(events, 1)):
         raise Missed
     proof.update(commit=commits[0]["seq"], revision=commits[0]["data"]["revision"])
-    require(revision is None or proof["revision"] == revision)
+    require(reply is None or proof["revision"] == reply["revision"])
     proof["replay"] = [
         [r["seq"], r["name"], r["data"]["card"]]
         for r in events[: proof["cursor"]]
@@ -536,20 +558,26 @@ def visit(scene, work, attempt):
         except TimeoutError:
             raise Missed from None
         with limit(scene.TAKEBACK_SECONDS):
-            revision = takeback(api)
+            reply = takeback(api)
         with limit(RECEIPT):
-            receipt = read_receipt(scene, api, proof, revision)
-    finally:
+            receipt = read_receipt(scene, api, proof, reply)
+    except Exception:
         health(scene, build, room)
+        raise
     records = [
         proof,
         *ledger_evidence(scene, room, digest),
         *broker_evidence(scene, room, api, digest, proof["revision"]),
     ]
     values = counts(records, receipt, attempt["case"])
-    passed = not values["D"]
-    outcome = dict(outcome="pass") if passed else dict(outcome="fail", reason="late-release")
     checks = scene.controls(work, digest)
+    reason = failure(receipt, values)
+    try:
+        health(scene, build, room)
+    except Halt as error:
+        reason = str(error)
+    passed = reason is None
+    outcome = dict(outcome="pass") if passed else dict(outcome="fail", reason=reason)
     with TemporaryDirectory(dir=work) as tmp:
         folder = Path(tmp) / attempt["run_id"]
         write_run(
@@ -578,9 +606,8 @@ def visit(scene, work, attempt):
         for path in folder.iterdir():
             text = path.read_text()
             require(not scene.PRIVATE.search(text) and all(v not in text for v in private))
-        health(scene, build, room)
         scene._publish(folder, work / "public" / folder.name)
-    return 0 if passed else 1
+    return 2 if reason in STOP else int(not passed)
 
 
 def run(work, stamp, number):
@@ -615,8 +642,6 @@ def run(work, stamp, number):
         reason = "case-not-reached"
     except TimeoutError:
         reason = "timeout"
-    except HTTPError as error:
-        reason = "model-credit" if error.code == 402 else "visit-failed"
     except Exception:
         reason = "visit-failed"
     attempt.update(reason=reason, outcome="timeout" if reason == "timeout" else "fail")

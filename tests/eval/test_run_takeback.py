@@ -45,6 +45,11 @@ def visit(root, number, fault=""):
     product = Product(work, scene.drawing())
     plain = {name: render(approved_recipe(name)) for name in PLAIN}
     env = RecordingEnvironment(HELPERS, product.png, plain, [])
+    broken = fault in ("rebuild", "pending", "unverified")
+    if broken or fault == "incomplete":
+        env.status = "incomplete"
+    if fault == "superseded":
+        env.status = fault
     config = Config(work / "origin", HOST, work / "rooms", approval_timeout=5)
     hold = Event()
     downloading = number == 1 and fault != "missed"
@@ -81,9 +86,11 @@ def visit(root, number, fault=""):
         folder = env.path.parent / "takeback"
         folder.mkdir()
         (folder / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in result.events))
-        if fault == "rebuild":
+        if fault in ("rebuild", "pending"):
             with closing(Ledger(env.path)) as ledger:
-                ledger.mark_failed(result_version := original(ledger)[0].version)
+                result_version = original(ledger)[0].version
+                if fault == "rebuild":
+                    ledger.mark_failed(result_version)
                 failed.add(result_version)
         return result
 
@@ -112,7 +119,8 @@ def visit(root, number, fault=""):
         raw = b"".join(app(fields, lambda status, _: codes.append(int(status.split()[0]))))
         if route == "picture":
             secrets_seen.append(json.loads(raw)["asset_id"])
-            tries = [{"status": 402}, {"status": 200}] if fault == "credit" else [{"status": 200}]
+            statuses = {"credit": [503, 402], "fallback": [402, 200], "busy": [402, 503]}
+            tries = [{"status": status} for status in statuses.get(fault, [200])]
             (env.path.parent / "model-requests.jsonl").write_text(
                 json.dumps(dict(tries=tries)) + "\n"
             )
@@ -133,7 +141,7 @@ def visit(root, number, fault=""):
 
     env.make_card = make
     env.take_back = withdraw
-    if fault == "rebuild":
+    if fault in ("rebuild", "pending"):
         failed = set()
         original = Ledger.pending
 
@@ -142,8 +150,22 @@ def visit(root, number, fault=""):
             return [job for job in jobs if job.version not in failed]
 
     with closing(Workshops(config, env.factory)) as service, pytest.MonkeyPatch.context() as patch:
-        if fault == "rebuild":
+        if fault in ("rebuild", "pending"):
             patch.setattr(Ledger, "pending", pending)
+        if fault == "unverified":
+            from services.workshop.environment import read_rebuilds
+
+            def rebuild(asset, revision):
+                RecordingEnvironment.rebuild(env, asset, revision)
+                with closing(Ledger(env.path)) as ledger:
+                    ledger.db.execute(
+                        "UPDATE versions SET release_protocol=NULL "
+                        "WHERE id=(SELECT MAX(id) FROM versions)"
+                    )
+                    ledger.db.commit()
+                    return read_rebuilds(ledger, asset, revision, {})
+
+            patch.setattr(env, "rebuild", rebuild)
         app = ApiApp(service, Sessions(secrets.token_bytes(32)), ORIGIN)
         patch.setenv("SAY_UNCHEESE_EVIDENCE_ROOT", str(config.evidence_root))
         patch.setattr(
@@ -214,7 +236,7 @@ def test_counts(batch):
     result = check(batch)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == dict(
-        attempts=3, passed=3, N=16, K=16, F=0, U=6, D=0, S=2, build=SHA
+        attempts=3, passed=3, uncounted=0, stopped=None, N=16, K=16, F=0, U=6, D=0, S=2, build=SHA
     )
 
 
@@ -243,11 +265,50 @@ def test_failed_attempt(tmp_path, fault, reason):
     totals = json.loads(check(folder.parent).stdout)
     assert (totals["attempts"], totals["passed"]) == (1, 0)
 
+    if fault == "build":
+        assert totals["uncounted"] == 0 and totals["N"] == 6
+        assert totals["stopped"] == reason
+        return
+    assert totals["uncounted"] == 1
+    assert totals["stopped"] == (reason if code == 2 else None)
+    assert all(totals[k] is None for k in "NKFUDS")
 
-def test_failed_rebuild_counts(tmp_path):
-    code, folder = visit(tmp_path, 1, "rebuild")
-    assert code == 0
-    assert json.loads(check(folder.parent).stdout)["F"] == 1
+
+@pytest.mark.parametrize("fault", ["rebuild", "pending", "unverified", "superseded", "incomplete"])
+def test_failed_rebuild_counts(tmp_path, fault):
+    code, folder = visit(tmp_path, 1, fault)
+    row = base.loads((folder / "attempts.jsonl").read_bytes())
+    assert code == 1 and row["outcome"] == "fail" and row["reason"] == "not-complete"
+    assert base.verify_folder(folder, SHA) is None
+    receipt = base.loads((folder / "receipt.json").read_bytes())
+    failures = int(fault not in ("incomplete", "superseded"))
+    if failures:
+        assert receipt["F" if fault == "rebuild" else fault] == 1
+    assert json.loads(check(folder.parent).stdout) == dict(
+        attempts=1,
+        passed=0,
+        uncounted=0,
+        stopped=None,
+        build=SHA,
+        N=6,
+        K=6 - failures,
+        F=failures,
+        U=2,
+        D=0,
+        S=0,
+    )
+
+
+def test_ready_after_failure(tmp_path):
+    code, folder = visit(tmp_path, 3, "incomplete")
+    assert code == 1
+    assert base.loads((folder / "receipt.json").read_bytes())["state"] == "ready"
+
+
+@pytest.mark.parametrize("fault", ["fallback", "busy"])
+def test_credit_fallback(tmp_path, fault):
+    code, folder = visit(tmp_path, 1, fault)
+    assert code == 0 and check(folder.parent).returncode == 0
 
 
 @pytest.mark.parametrize(
