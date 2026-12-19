@@ -1404,6 +1404,115 @@ def test_proposal_candidates(attempt, claim):
     assert any(r.get("gap") == "ambiguous_proposal" for r in records)
 
 
+def resubmit(attempt, count=2, order=None):
+    path = attempt / "ocsf-events.json"
+    events = json.loads(path.read_text())
+    proposal = events[1]
+    first = proposal["unmapped"]["chunk_id"]
+    log = attempt / "sandbox-logs.txt"
+    lines = log.read_text().splitlines()
+    chunks = [first]
+    for i in range(1, count):
+        chunk = f"retry-{i}"
+        other = json.loads(json.dumps(proposal).replace(first, chunk))
+        other["metadata"]["uid"] = chunk
+        other["time"] += 2 * i
+        events.insert(1, other)  # File order differs from submission order.
+        time = other["time"]
+        previous = chunks[-1]
+        lines.append(
+            f"[{(time - 1) / 1000:.3f}] [gateway] [OCSF ] [ocsf] CONFIG:REJECTED [INFO] "
+            f"gateway rejected draft chunk {previous}: rule [chunk_id:{previous} "
+            rf"rejection_reason:superseded\u{{20}}by\u{{20}}chunk\u{{20}}draft_{i} "
+            "actor:gateway:auto]"
+        )
+        lines.append(f"[{time / 1000:.3f}]" + lines[1].split("]", 1)[1].replace(first, chunk))
+        chunks.append(chunk)
+    path.write_text(json.dumps(events))
+    lines[2] = lines[2].replace(first, chunks[-1])
+    log.write_text("\n".join(lines) + "\n")
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    printed = chunks if order is None else [chunks[i] for i in order]
+    output = "".join(f"chunk={chunk}\n" for chunk in printed)
+    data[5]["event"]["message"]["content"][0]["text"] = output + "APPROVED_AND_RELOADED"
+    write_rows(path, data)
+    return chunks
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_resubmission_links_only_last_proposal(attempt, count):
+    chunks = resubmit(attempt, count)
+    records = collect(attempt)
+    ask = layer(records, "agent")[2]
+    policy = layer(records, "openshell_policy")
+    assert [r["chunk_id"] for r in policy if r["event"] == "PROPOSED"] == chunks
+    assert not any(r.get("gap") in {"ambiguous_proposal", "conflicting_output"} for r in records)
+    joined = [r for r in policy if r["joined"]]
+    assert [r["event"] for r in joined] == ["PROPOSED", "APPROVED"]
+    assert ask["joined"]
+    for row in joined:
+        assert row["chunk_id"] == chunks[-1]
+        assert row["tool_call_id"] == ask["tool_call_id"]
+        assert row["join_rule"] == "openshell_proposal_window"
+
+
+@pytest.mark.parametrize(
+    ("valid", "invalid"),
+    [
+        ("actor:gateway:auto]", "actor:reviewer]"),
+        ("draft_1 ", r"draft_1\u{20}extra "),
+        ("[gateway]", "[sandbox]"),
+    ],
+    ids=["reviewer", "extra-text", "sandbox"],
+)
+def test_resubmission_requires_gateway_supersession(attempt, valid, invalid):
+    resubmit(attempt)
+    log = attempt / "sandbox-logs.txt"
+    original = log.read_text()
+    line = original.splitlines()[-2]
+    assert valid in line
+    replace(log, line, line.replace(valid, invalid))
+    records = collect(attempt)
+    assert any(r.get("gap") == "ambiguous_proposal" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+    log.write_text(original)
+    assert layer(collect(attempt), "agent")[2]["joined"]
+
+
+@pytest.mark.parametrize("order", [(1, 0), (1,), ()], ids=["reversed", "missing-first", "empty"])
+def test_resubmission_rejects_conflicting_output(attempt, order):
+    resubmit(attempt, order=order)
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
+def test_resubmission_cannot_end_with_retired_chunk(attempt):
+    first, second = resubmit(attempt)
+    log = attempt / "sandbox-logs.txt"
+    rejection = log.read_text().splitlines()[-2]
+    replace(log, rejection, rejection.replace(first, second))
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_resubmission_preserves_duplicate_claim_conflict(attempt, index):
+    chunks = resubmit(attempt)
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    extra = json.loads(json.dumps(data[4:6]).replace("call_yn0it6yc", "other"))
+    for row in extra:
+        row["created_at"] += 10000
+    extra[1]["event"]["message"]["content"][0]["text"] = f"chunk={chunks[index]}"
+    write_rows(path, data + extra)
+    records = collect(attempt)
+    assert any(r.get("gap") == "conflicting_output" for r in records)
+    assert not any(r["joined"] for r in layer(records, "openshell_policy"))
+
+
 @pytest.mark.parametrize("case", ["depth", "arguments", "session", "name", "role", "id"])
 def test_malformed_parallel(attempt, case):
     path = attempt / "transcript.jsonl"
