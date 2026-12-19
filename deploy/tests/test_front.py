@@ -23,6 +23,23 @@ def test_front_command(command):
     assert result.returncode == 0
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "changed asset hash",
+        "missing asset (404)",
+        "changed manifest hash",
+        "extra manifest path",
+        "missing manifest path",
+    ],
+)
+def test_asset_selftest(fault, capsys):
+    from scripts import check_front as front
+
+    assert front.selftest() == 0
+    assert f"selftest: {fault} returned 1 as expected" in capsys.readouterr().out.splitlines()
+
+
 def test_same_policy_except_for_the_embed():
     config = tomllib.loads(Path("deploy/front.toml").read_text())
     main = json.loads(Path("vercel.json").read_text())

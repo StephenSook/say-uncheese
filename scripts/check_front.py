@@ -167,6 +167,8 @@ def selftest():
     policy = "default-src 'self'; frame-ancestors 'self'"
     embed = policy + " https://dev.to"
 
+    asset = "app"
+
     def exercise(
         label, error="", *, target=1, path="/", body=None, csp=None, status=200, split=False
     ):
@@ -181,12 +183,12 @@ def selftest():
             def send(data):
                 route = data.split()[1].decode()
                 requests.append((index, route))
-                text = {"/front.json": stamp, "/" + MANIFEST: manifest}.get(route, html)
+                text = replies[route]
                 if split and index == 1:
                     text = text.replace("release", "other")
                 selected = target == index and route == path
                 if selected and body is not None:
-                    text = body
+                    text = json.dumps(body(json.loads(text))) if callable(body) else body
                 rule = [policy, embed][index] if not selected or csp is None else csp
                 reply = f"HTTP/1.1 {status if selected else 200} test\r\n"
                 if rule:
@@ -207,18 +209,31 @@ def selftest():
         ):
             (DIST / "front.json").write_text(stamp)
             (DIST / "index.html").write_text(html)
+            (DIST / "app.js").write_text(asset)
             write_manifest(DIST, inventory(DIST))
-            manifest = (DIST / MANIFEST).read_text()
+            replies = {
+                "/front.json": stamp,
+                "/": html,
+                "/index.html": html,
+                "/app.js": asset,
+                "/" + MANIFEST: (DIST / MANIFEST).read_text(),
+            }
             result = main([*bases, "--sha", sha])
         if result != bool(error) or error not in output.getvalue():
             raise AssertionError(f"{label}: {output.getvalue()}")
-        if not error and requests != [
-            (i, route) for i in range(2) for route in [*LIMITS, "/index.html"]
-        ]:
+        if not error and sorted(requests) != sorted((i, p) for i in range(2) for p in replies):
             raise AssertionError(requests)
         print(f"selftest: {label} returned {result} as expected")
 
     exercise("same build")
+    exercise("changed asset hash", "different asset /app.js", path="/app.js", body="bad")
+    exercise("missing asset (404)", "HTTP 404", path="/app.js", status=404)
+    for label, change in [
+        ("changed manifest hash", lambda files: {**files, "app.js": digest(b"bad")}),
+        ("extra manifest path", lambda files: {**files, "extra.js": digest(b"extra")}),
+        ("missing manifest path", lambda files: {k: v for k, v in files.items() if k != "app.js"}),
+    ]:
+        exercise(label, "different asset manifest", path="/" + MANIFEST, body=change)
     exercise("different builds", "different build files", split=True)
     exercise("wrong SHA", "wrong commit", path="/front.json", body='{"sha":"bad"}')
     exercise("bad JSON", "Expecting value", path="/front.json", body="<html>")
