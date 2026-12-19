@@ -374,7 +374,8 @@ def test_unsafe_id(release):
 
 ALIAS = "vercel inspect https://say-uncheese-web.vercel.app"
 SITE = "netlify api getSite"
-V_BACK = "vercel rollback v-old --yes --scope ssookra-7703s-projects"
+V_BACK = "vercel promote v-old --yes --scope ssookra-7703s-projects"
+V_GO = "vercel promote https://new.vercel.app --yes --scope ssookra-7703s-projects"
 N_BACK = "netlify api restoreSiteDeploy"
 
 
@@ -384,11 +385,14 @@ def test_release(release, tmp_path):
     assert ALIAS in calls and SITE in calls
     assert calls.index("vercel project inspect") < calls.index("vercel link")
     assert max(calls.index(ALIAS), calls.index(SITE)) < calls.index("vercel deploy")
-    assert calls.index("vercel deploy") < calls.index("netlify deploy") < calls.index("GET ")
+    assert calls.index("vercel deploy") < calls.index(V_GO) < calls.index("netlify deploy")
+    assert calls.index("netlify deploy") < calls.index("GET ")
+    deploy = next(line for line in calls.splitlines() if line.startswith("vercel deploy"))
+    assert "--prod" in deploy and "--skip-domain" in deploy
     for host in ["vercel", "netlify"]:
         assert f"GET {host} /front-manifest.json" in calls
         assert f"GET {host} /app.js" in calls
-    assert "rollback" not in calls and N_BACK not in calls
+    assert "rollback" not in calls and V_BACK not in calls and N_BACK not in calls
     assert (tmp_path / LOCK).parent.stat().st_mode & 0o777 == 0o700
     assert not (tmp_path / LOCK).exists()
 
@@ -416,7 +420,8 @@ def test_failed_second_publish(release, tmp_path):
     assert result.returncode != 0
     assert V_BACK in calls and N_BACK not in calls
     assert ALIAS in calls.split(V_BACK)[1]
-    assert "Vercel restored" in result.stderr and "Netlify not restored" in result.stderr
+    # The Netlify upload failed before publishing, so Netlify never changed.
+    assert "Vercel restored" in result.stderr and "Netlify unchanged" in result.stderr
     assert not (tmp_path / LOCK).exists()
 
 
@@ -446,7 +451,7 @@ def test_restore_and_verify(release, case):
 def test_moved_host(release, host):
     result, calls = release("moved-" + host)
     assert result.returncode != 0 and "GET netlify /app.js" in calls
-    assert ("vercel rollback" in calls) == (host == "netlify")
+    assert (V_BACK in calls) == (host == "netlify")
     assert (N_BACK in calls) == (host == "vercel")
     assert host.capitalize() + " not restored" in result.stderr and "moved" in result.stderr
     assert f"before={host[0]}-old created={host[0]}-new now=other" in result.stderr
@@ -455,8 +460,26 @@ def test_moved_host(release, host):
 def test_failed_first_publish_with_receipt(release):
     result, calls = release("failed-vercel")
     assert result.returncode != 0 and "netlify deploy" not in calls
-    assert V_BACK in calls and N_BACK not in calls
+    # A staged deploy never moved production, so there is nothing to put back.
+    assert V_GO not in calls and V_BACK not in calls and N_BACK not in calls
+    assert "Vercel unchanged before=v-old created=v-new now=v-old" in result.stderr
     assert "before=n-old created=none now=n-old" in result.stderr
+
+
+def test_release_after_a_rollback(release):
+    # Vercel stops auto-assigning production after a rollback; the explicit promote still lands.
+    result, calls = release("pinned-vercel")
+    assert result.returncode == 0, result.stderr
+    assert V_GO in calls and "rollback" not in calls and V_BACK not in calls
+
+
+def test_failed_promote(release):
+    result, calls = release("promote-error")
+    assert result.returncode != 0 and V_GO in calls
+    assert "netlify deploy" not in calls and V_BACK not in calls
+    assert "vercel promote failed" in result.stderr
+    assert "private detail" not in result.stderr
+    assert "Vercel unchanged before=v-old created=v-new now=v-old" in result.stderr
 
 
 def test_lost_site(release):
@@ -470,7 +493,7 @@ def test_lost_site(release):
 def test_failed_repair(release):
     result, calls = release("repair", "netlify")
     assert result.returncode != 0 and "netlify deploy" in calls and "vercel deploy" not in calls
-    assert "vercel rollback" not in calls and N_BACK in calls
+    assert "vercel promote" not in calls and N_BACK in calls
     assert SITE in calls.split(N_BACK)[1]
 
 
@@ -478,12 +501,14 @@ def test_failed_repair(release):
 def test_unknown_receipt(release, host):
     result, calls = release("unknown-" + host)
     assert result.returncode != 0
-    assert host.capitalize() + " not restored" in result.stderr
     assert N_BACK not in calls
-    assert f"before={host[0]}-old created=unknown now={host[0]}-new" in result.stderr
     if host == "vercel":
-        assert "netlify deploy" not in calls and "vercel rollback" not in calls
+        # The unidentified deploy was staged, so production never left the prior deployment.
+        assert "Vercel unchanged before=v-old created=unknown now=v-old" in result.stderr
+        assert "netlify deploy" not in calls and "vercel promote" not in calls
     else:
+        assert "Netlify not restored" in result.stderr
+        assert "before=n-old created=unknown now=n-new" in result.stderr
         assert V_BACK in calls
 
 

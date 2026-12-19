@@ -127,7 +127,8 @@ def cli(tool, args):
             return
         if CASE == "alias-error":
             sys.exit(2)
-        if CASE == "no-vercel" and not pointer.exists():
+        # Only the production alias can be missing; a deployment URL always resolves.
+        if CASE == "no-vercel" and not pointer.exists() and args[1] != "https://new.vercel.app":
             # What vercel 68.9.0 prints for an alias that was never deployed (seen 2026-12-18).
             print(
                 f'Error: Can\'t find the deployment "{args[1].removeprefix("https://")}" '
@@ -142,7 +143,18 @@ def cli(tool, args):
         else:
             print(json.dumps({"id": "", "uid": current, "url": current + ".vercel.app"}))
     elif args[0] == "rollback":
+        # Real Vercel turns off auto-assignment of production domains after a rollback
+        # (vercel.com/docs/instant-rollback, read 2026-12-19); only a promote turns it back on.
         pointer.write_text(args[1])
+        (ROOT / "vercel.pinned").write_text("rollback")
+    elif args[0] == "promote":
+        if CASE == "promote-error":
+            print("private detail", file=sys.stderr)
+            sys.exit(1)
+        target = "v-new" if args[1] == "https://new.vercel.app" else args[1]
+        pointer.write_text(target)
+        (ROOT / "vercel.pinned").unlink(missing_ok=True)
+        (ROOT / "vercel.promoted").write_text(target)
     elif args[0] == "api":
         data = json.loads(args[args.index("--data") + 1])
         if args[1] == "getSite":
@@ -185,7 +197,13 @@ def cli(tool, args):
             linked = json.loads(Path(".vercel/project.json").read_bytes())
             record("linked", linked["orgId"], linked["projectId"])
         shutil.copytree(src, ROOT / (tool + "-files"))
-        pointer.write_text(tool[0] + "-new")
+        # Vercel moves production at deploy time only with auto-assignment on, which is off
+        # after a rollback (case pinned-vercel starts in that state) and with --skip-domain.
+        pinned = (ROOT / "vercel.pinned").exists() or (
+            CASE == "pinned-vercel" and not (ROOT / "vercel.promoted").exists()
+        )
+        if tool == "netlify" or ("--skip-domain" not in args and not pinned):
+            pointer.write_text(tool[0] + "-new")
         if CASE == "unknown-" + tool:
             print("{}")
             return
