@@ -1,10 +1,123 @@
 # Say Uncheese
 
-Take your photo back from AI helpers that are already using it, and every card that has not gone out comes back without you.
+**I said cheese for the Christmas card, then took my photo back, and every card that had not gone out came back without me.**
 
-Built for the DEV OpenClaw Challenge (December 2026) with OpenClaw and NVIDIA OpenShell.
+Three AI helpers make Christmas cards with your picture. You hold one button to take the picture back. A download that is still running stops. Every card that had not gone out is made again without you, from a blank page.
 
-**Status:** being built now. This README only describes what already runs; each section lands with the code it describes.
+Built for the [OpenClaw Challenge: Round 2](https://dev.to/challenges/openclaw-2026-12-16) with [OpenClaw](https://github.com/openclaw/openclaw) and [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell).
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Host as Say Uncheese (host)
+    participant Helper as OpenClaw helper
+    participant Shell as OpenShell sandbox
+    You->>Host: add a picture
+    Host->>Helper: make one card
+    Helper->>Shell: make-card
+    Shell-->>Helper: NO_ACCESS
+    Helper->>Shell: openshell-request-access asks for one file
+    Shell->>Host: a draft rule
+    Host->>You: Allow or Don't allow
+    You->>Host: Allow
+    Host->>Shell: approve the rule
+    Shell->>Shell: card worker downloads the picture
+    You->>Host: take my picture back
+    Host->>Host: write the withdrawal in the ledger
+    Host->>Shell: policy set --wait
+    Shell-->>Helper: CUT
+    Host->>Host: rebuild from the clean recipe
+    Host->>You: receipt
+```
+
+1. **You add a picture.** The app starts three OpenClaw helpers. Each one has its own OpenShell sandbox, and no sandbox can reach your picture.
+2. **A helper asks.** Its `make-card` skill comes back with `NO_ACCESS`. It runs a second skill that asks OpenShell for one file, on one host, for one program.
+3. **You decide.** You see the request and choose Allow or Don't allow. A policy check has to pass before your Allow counts.
+4. **You take it back.** The app writes your decision down first. Then it loads a new policy into each sandbox, and OpenShell closes the download that is still open. The sandbox keeps running.
+5. **The cards come back without you.** The host draws each unsent card again from a recipe that it saved before any helper had access. It compares the new card with a clean drawing of that recipe pixel by pixel.
+6. **You get a receipt.** It says what happened to each card, and which cards had already gone out.
+
+## Where OpenClaw does the work
+
+| What | Where |
+| --- | --- |
+| Three helpers, each one an OpenClaw agent with its own profile | [`services/broker/helpers.py`](services/broker/helpers.py), [`openclaw/profile`](openclaw/profile) |
+| A skill that makes the card and reports one status word | [`openclaw/skills/make-card`](openclaw/skills/make-card) |
+| A skill that asks for access when the sandbox says no | [`openclaw/skills/openshell-request-access`](openclaw/skills/openshell-request-access) |
+| OpenShell set as the sandbox backend for the helpers | [`openclaw/profile/config.json5.tmpl`](openclaw/profile/config.json5.tmpl) |
+
+## Where OpenShell does the work
+
+| What | Where |
+| --- | --- |
+| Nothing is allowed by default, and each rule is enforced | [`policy/helper.base.yaml`](policy/helper.base.yaml) |
+| The helper files one narrow rule through `policy.local` | [`ask_access.py`](openclaw/skills/openshell-request-access/ask_access.py) |
+| A person approves, after `openshell-prover` checks the result against a fixed limit | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
+| The take-back loads a new policy into a running sandbox and reads it back | [`services/broker/takeback.py`](services/broker/takeback.py) |
+| A gateway interceptor checks later writes against the record of withdrawals | [`services/guard`](services/guard) |
+| The receipt uses OpenShell's own OCSF log lines | [`services/evidence/collector.py`](services/evidence/collector.py) |
+
+### Was it really OpenShell that stopped the download?
+
+I ran the same download with and without the new policy.
+
+| | New policy loaded | New policy held back |
+| --- | --- | --- |
+| Bytes sent | 59,392 | 118,599 |
+| Download finished | no | yes |
+| Sandbox afterwards | still running | still running |
+
+Two recorded pairs gave the same numbers. The raw files are in [`evidence/os04`](evidence/os04), and [FACTS.md](FACTS.md) lists every number shown here with its source.
+
+## Check it yourself
+
+You need Git and Python 3.12. No account and no key.
+
+```sh
+git clone https://github.com/StephenSook/say-uncheese
+cd say-uncheese
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -I scripts/check_claims.py --all-surfaces
+.venv/bin/python -B -m pytest -q -m "not live" tests/broker tests/evidence tests/guard
+```
+
+The first check compares every public claim with the code that does it, and every measured number with the file that holds it. [CLAIMS.md](CLAIMS.md) is the list.
+
+## Run a workshop
+
+A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). The pinned versions are in [versions.lock](versions.lock), and [deploy/README.md](deploy/README.md) covers a server.
+
+## What it does not do
+
+- A card that has already gone out stays out. The receipt counts it.
+- If a download finished before you took the picture back, those bytes did reach that sandbox. The card made from them is held and replaced.
+- If the app cannot prove a step, the receipt says `incomplete` and the evidence is kept.
+- The guard is tested on the paths listed in the tests. I do not claim more than those.
+
+## Find your way around
+
+| Folder | What is in it |
+| --- | --- |
+| [`web`](web) | The page. TypeScript, no framework |
+| [`services/api`](services/api) | Sessions, uploads and events |
+| [`services/workshop`](services/workshop), [`services/worker`](services/worker) | One visit from start to finish |
+| [`services/broker`](services/broker) | Helpers, approvals, take-back, rebuild |
+| [`services/ledger`](services/ledger) | The record of consent. SQLite |
+| [`services/guard`](services/guard) | The gateway interceptor |
+| [`services/evidence`](services/evidence) | Log reading and receipts |
+| [`sandbox/card-worker`](sandbox/card-worker) | The small Rust program that downloads the picture and draws the card |
+| [`eval`](eval), [`evidence`](evidence) | Experiments and their raw results |
+| [`docs`](docs) | API, settings, evidence format, deployment |
+
+## Disclosures
+
+- **Models.** The hosted site uses NVIDIA Nemotron 3 models through Requesty, a paid service. The model names are in [`services/workshop/live.py`](services/workshop/live.py). A local run can use Ollama.
+- **Other people's work.** [THIRD-PARTY.md](THIRD-PARTY.md) lists every package and service with its licence.
+- **Pictures.** The test picture in this repo is a drawing. Card recipients are made up.
+- **AI tools.** Claude Code and Codex helped to write this code.
 
 ## License
 
