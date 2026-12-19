@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 from contextlib import closing, nullcontext
@@ -537,6 +538,88 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     )
     assert not env.teardown()["sandboxes_deleted"]
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
+
+
+@pytest.mark.parametrize("step", ["Ledger", "HelperRunner.warm", "second warm"])
+def test_boot_interrupt_closes_both_listeners(stack, monkeypatch, step):
+    from dataclasses import replace
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    interrupt = KeyboardInterrupt()
+    if step == "second warm":
+        warm = Mock(side_effect=[("box-1", NODE, {}), interrupt])
+        monkeypatch.setattr("services.workshop.live.HelperRunner.warm", warm)
+    else:
+        monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=interrupt))
+
+    # Real descriptors and threads, without opening a port.
+    with socket.socket() as intake, socket.socket() as proxy:
+        assert intake.fileno() >= 0 and proxy.fileno() >= 0
+        stack.server.server_close.side_effect = intake.close
+        stack.proxy_server.server_close.side_effect = proxy.close
+        try:
+            with pytest.raises(KeyboardInterrupt) as caught:
+                env.boot()
+            assert caught.value is interrupt
+            assert not env.thread.is_alive() and not env.proxy_thread.is_alive()
+            assert intake.fileno() == proxy.fileno() == -1
+            for server in (stack.server, stack.proxy_server):
+                server.serve_forever.assert_called_once()
+                server.shutdown.assert_called_once()
+                server.server_close.assert_called_once()
+        finally:
+            env.teardown()
+
+
+def test_shutdown_error_still_closes_both_sockets(stack):
+    env = stack.env
+    stop = stack.server.shutdown.side_effect
+
+    def stop_then_fail():
+        stop()
+        raise OSError("shutdown failed")
+
+    with socket.socket() as intake, socket.socket() as proxy:
+        stack.server.server_close.side_effect = intake.close
+        stack.proxy_server.server_close.side_effect = proxy.close
+        env.boot()
+        stack.server.shutdown.side_effect = stop_then_fail
+        try:
+            with pytest.raises(GatewayError, match="intake shutdown"):
+                env.teardown()
+            assert intake.fileno() == proxy.fileno() == -1
+            assert not env.thread.is_alive() and not env.proxy_thread.is_alive()
+        finally:
+            stack.server.shutdown.side_effect = stop
+            env.teardown()
+
+
+def test_cleanup_interrupt_keeps_boot_error_and_stops_proxy(stack, monkeypatch):
+    error = OSError("ledger failed")
+    monkeypatch.setattr("services.workshop.live.Ledger", Mock(side_effect=error))
+    stack.server.server_close.side_effect = [SystemExit(), None]
+    try:
+        with pytest.raises(OSError) as caught:
+            stack.env.boot()
+        assert caught.value is error
+        assert any("intake shutdown (SystemExit)" in note for note in error.__notes__)
+        assert not stack.env.proxy_thread.is_alive()
+        stack.proxy_server.server_close.assert_called_once()
+    finally:
+        stack.env.teardown()
+
+
+def test_busy_proxy_port_survives_cleanup_failure(stack):
+    stack.listen.side_effect = [stack.server, OSError(errno.EADDRINUSE, "Address in use")]
+    stack.server.server_close.side_effect = [OSError("close failed"), None]
+    try:
+        with pytest.raises(OSError, match="SAY_UNCHEESE_MODEL_PROXY_PORT") as caught:
+            stack.env.boot()
+        assert caught.value.errno == errno.EADDRINUSE
+        assert any("intake shutdown (OSError)" in note for note in caught.value.__notes__)
+        assert not stack.env.thread.is_alive()
+    finally:
+        stack.env.teardown()
 
 
 def test_busy_proxy_port_stops_boot(stack):

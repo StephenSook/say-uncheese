@@ -342,15 +342,22 @@ class LiveEnvironment:
                         raise GatewayError("Warm sessions share a sandbox.")
                     self.bindings[helper] = (box, node)
                     self.versions[helper] = []
-        except Exception as exc:
+            return list(self.bindings)
+        except BaseException as exc:
             if self.bindings:
                 # Keep the gateway and bound helpers available for withdrawal.
                 for error in self._stop_listeners():
                     exc.add_note(error)
-                raise PartialBoot(list(self.bindings)) from exc
-            self.teardown()
+                if isinstance(exc, Exception):
+                    raise PartialBoot(list(self.bindings)) from exc
+            else:
+                try:
+                    self.teardown()
+                except GatewayError as cleanup:
+                    exc.add_note(str(cleanup))
+                except BaseException as cleanup:
+                    exc.add_note(f"Workshop cleanup failed ({type(cleanup).__name__})")
             raise
-        return list(self.bindings)
 
     def make_card(
         self, job: CardRequest, on_request: Callable[[AccessRequest], Decision]
@@ -459,13 +466,19 @@ class LiveEnvironment:
 
     @staticmethod
     def _stop_listener(server, thread):
-        if server is not None:
+        if server is None:
+            return
+        try:
             if thread and thread.is_alive():
                 server.shutdown()
-                thread.join(timeout=10)
-                if thread.is_alive():
-                    raise GatewayError("Listener did not stop.")
-            server.server_close()
+        finally:
+            try:
+                server.server_close()
+            finally:
+                if thread and thread.is_alive():
+                    thread.join(timeout=10)
+                    if thread.is_alive():
+                        raise GatewayError("Listener did not stop.")
 
     def _sandbox_gone(self, name):
         # A delete can succeed before its reply times out. Check the gateway,
@@ -492,12 +505,12 @@ class LiveEnvironment:
         try:
             self._stop_listener(self.server, self.thread)
             self.server = None
-        except Exception as exc:
+        except BaseException as exc:
             errors.append(f"intake shutdown ({type(exc).__name__})")
         try:
             self._stop_listener(self.proxy_server, self.proxy_thread)
             self.proxy_server = None
-        except Exception as exc:
+        except BaseException as exc:
             errors.append(f"model proxy shutdown ({type(exc).__name__})")
         return errors
 
