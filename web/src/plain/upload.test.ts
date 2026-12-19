@@ -151,6 +151,8 @@ test("announce busy once and start with the same drawing when a slot opens", asy
   expect(open).toHaveBeenCalledTimes(3);
   expect(png.canvasPng).toHaveBeenCalledOnce();
   expect(put).toHaveBeenCalledOnce();
+  const drawn = await vi.mocked(png.canvasPng).mock.results[0]!.value;
+  expect(put.mock.calls[0]).toContain(drawn);
   expect(grant).toHaveBeenCalledOnce();
   expect(root.textContent).toContain("Your cards");
   expect(root.textContent).not.toContain(message);

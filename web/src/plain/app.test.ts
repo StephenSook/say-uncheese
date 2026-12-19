@@ -156,6 +156,28 @@ test("check in only while a visitor can see the cards", async () => {
   }
 });
 
+test("let the next visitor have the workshop while a receipt is open", async () => {
+  vi.useFakeTimers();
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state: { ...initial, screen: "receipt" } }));
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "done" });
+  const root = document.createElement("main");
+  const close = mount(root);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Receipt");
+    const loaded = receipt.mock.calls.length;
+    expect(loaded).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(receipt).toHaveBeenCalledTimes(loaded);
+  } finally {
+    close();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
 test("do not check in before a drawing is sent", async () => {
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
