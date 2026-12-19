@@ -3,6 +3,34 @@ import { Api } from "../api/client";
 import { mount } from "./app";
 import { advance, initial } from "./flow";
 
+test("show stalled updates and clear the notice when the stream resumes", async () => {
+  vi.useFakeTimers();
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const state = advance(advance(initial, "upload"), "grant");
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  const root = document.createElement("main");
+  const message = "Card updates stopped. Trying again.";
+  let attempts = 0;
+  vi.spyOn(Api.prototype, "events").mockImplementation(async () => {
+    if (++attempts <= 3) throw new Error("offline");
+    const row = { seq: 1, name: "receipt.ready", time: new Date().toISOString(), data: {} };
+    return new Response(JSON.stringify(row) + "\n").body!;
+  });
+  const close = mount(root);
+  try {
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(root.textContent).toContain(message);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(root.textContent).toContain("Open receipt");
+    expect(root.textContent).not.toContain(message);
+  } finally {
+    close();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
 test("restore the wall and cursor together and link only released cards with local URLs", async () => {
   const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
   const state = advance(advance(initial, "upload"), "grant");
@@ -16,6 +44,7 @@ test("restore the wall and cursor together and link only released cards with loc
         ["regrant.refused", { helper: "helper-2" }], ["card.rebuilt", { card: "c3", replaces: "c2" }],
         ["receipt.ready", { status: "incomplete" }],
       ] : [
+        ["future.event", {}],
         ["card.made", { card: "c1", helper: "helper-1" }],
         ["card.released", { card: "c1", recipient: "mock-recipient" }],
         ["card.made", { card: "c2", helper: "helper-2" }],
@@ -39,7 +68,7 @@ test("restore the wall and cursor together and link only released cards with loc
   expect(root.querySelectorAll("li")).toHaveLength(2);
   expect(root.textContent).toContain("Rebuilt");
   expect(events).toHaveBeenCalledTimes(2);
-  expect(cursor).toEqual([0, 5]);
+  expect(cursor).toEqual([0, 6]);
   expect(root.textContent).toContain("Refused");
   expect(root.textContent).not.toContain("Stopped by OpenShell");
   root.querySelector("button")!.click();

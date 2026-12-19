@@ -17,13 +17,21 @@ const names = {
 
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i;
 
-export function parseEvent(line: string): WorkshopEvent | undefined {
+function parseLine(line: string): { seq: number; event?: WorkshopEvent } | undefined {
   let row;
   try { row = JSON.parse(line); } catch { return; }
-  if (row && Object.keys(row).length === 4 && Number.isSafeInteger(row.seq) && row.seq > 0 &&
-      typeof row.name === "string" && Object.hasOwn(names, row.name) &&
+  if (!row || !Number.isSafeInteger(row.seq) || row.seq <= 0 ||
+      typeof row.name !== "string" || !row.name) return;
+  if (!Object.hasOwn(names, row.name)) return { seq: row.seq };
+  if (Object.keys(row).length === 4 &&
       typeof row.time === "string" && timestamp.test(row.time) && Number.isFinite(Date.parse(row.time)) &&
-      row.data && typeof row.data === "object" && !Array.isArray(row.data)) return row;
+      row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
+    return { seq: row.seq, event: row };
+  }
+}
+
+export function parseEvent(line: string): WorkshopEvent | undefined {
+  return parseLine(line)?.event;
 }
 
 async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
@@ -69,26 +77,39 @@ type Options = {
   after: number;
   signal: AbortSignal;
   onEvent: (event: WorkshopEvent) => void;
+  onSkip?: (seq: number) => void;
+  onStall?: (stalled: boolean) => void;
 };
 
-export async function follow(api: Api, { after, signal, onEvent }: Options) {
+export async function follow(api: Api, { after, signal, onEvent, onSkip, onStall }: Options) {
   let delay = 500;
+  let misses = 0;
   while (!signal.aborted) {
+    const before = after;
     const body = await api.events(after, signal).catch(error => {
-      if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;
+      if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) throw error;
     });
     if (body) {
       for await (const line of lines(body, signal)) {
         if (signal.aborted) return;
-        const event = parseEvent(line);
-        if (!event || event.seq > after + 1) break;
-        if (event.seq <= after) continue;
-        onEvent(event);
-        after = event.seq;
+        const row = parseLine(line);
+        if (!row || row.seq > after + 1) break;
+        if (row.seq <= after) continue;
+        if (misses >= 3) onStall?.(false);
+        if (signal.aborted) return;
+        misses = 0;
+        after = row.seq;
         delay = 500;
+        if (row.event) onEvent(row.event);
+        else onSkip?.(after);
       }
     }
     if (signal.aborted) return;
+    if (after === before) {
+      misses++;
+      if (misses === 3) onStall?.(true);
+      if (signal.aborted) return;
+    }
     await pause(delay, signal);
     delay = Math.min(5000, delay * 2);
   }

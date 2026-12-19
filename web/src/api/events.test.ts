@@ -41,13 +41,65 @@ test("read split UTF-8 and recover a torn line, duplicates and gaps from the las
   await result;
 });
 
-test.each([401, 403])("report %i without retry", async status => {
+test.each([401, 403, 404, 410])("report %i without retry", async status => {
   const error = { error: "session", fix: "Open a workshop." };
-  const fetch = vi.fn(async () => Response.json(error, { status }));
+  const fetch = vi.fn(async () => Response.json(error, { status: 401 }))
+    .mockResolvedValueOnce(Response.json(error, { status }));
   const api = new Api(session, "http://localhost", fetch);
   await expect(follow(api, { after: 9, signal: new AbortController().signal, onEvent: vi.fn() }))
     .rejects.toMatchObject({ status, ...error });
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("skip new event names in order and replay gaps and malformed lines", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const unknown = (seq: number) => line(seq, { name: "future.event" });
+  const replies = [
+    unknown(1) + line(2) + unknown(4),
+    "{\n" + line(3),
+    line(3, { data: null }),
+    unknown(3),
+    line(4),
+  ];
+  const cursors: number[] = [];
+  const api = new Api(session, "http://localhost", async request => {
+    cursors.push(Number(new URL(request.url).searchParams.get("after")));
+    return new Response(replies.shift());
+  });
+  const seen: number[] = [];
+  const result = follow(api, { after: 0, signal: stop.signal, onEvent(event) {
+    seen.push(event.seq);
+    if (event.seq === 4) stop.abort();
+  } });
+  await vi.advanceTimersByTimeAsync(5000);
+  stop.abort();
+  await result;
+  expect(cursors).toEqual([0, 2, 2, 2, 3]);
+  expect(seen).toEqual([2, 4]);
+});
+
+test("signal a stall once after three reconnects without progress and clear it on recovery", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const replies = [line(1), "", line(1), null, "", line(2) + line(3), "", "", "", line(4)];
+  const api = new Api(session, "http://localhost", async () => {
+    const body = replies.shift();
+    if (body == null) throw new Error("offline");
+    return new Response(body);
+  });
+  const onStall = vi.fn();
+  const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent(event) {
+    if (event.seq === 4) stop.abort();
+  } });
+  await vi.advanceTimersByTimeAsync(3499);
+  expect(onStall).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onStall.mock.calls).toEqual([[true]]);
+  await vi.advanceTimersByTimeAsync(20000);
+  stop.abort();
+  await result;
+  expect(onStall.mock.calls).toEqual([[true], [false], [true], [false]]);
 });
 
 test("cap retry delays and cancel a pending backoff", async () => {

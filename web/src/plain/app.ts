@@ -33,7 +33,9 @@ export function mount(root: HTMLElement) {
   const panel = document.createElement("div");
   const alert = document.createElement("p");
   alert.role = "alert";
-  root.replaceChildren(title, panel, alert);
+  const updates = document.createElement("p");
+  updates.role = "status";
+  root.replaceChildren(title, panel, updates, alert);
 
   function save(picturePending = false) {
     if (page.signal.aborted) return;
@@ -132,14 +134,26 @@ export function mount(root: HTMLElement) {
     stream?.abort();
     if (state.ready || state.screen === "draw" || page.signal.aborted || !api.workshop) return;
     const { signal } = stream = new AbortController();
+    signal.addEventListener("abort", () => { updates.textContent = ""; }, { once: true });
     void follow(api, {
       after: state.after, signal,
+      onStall(stalled) {
+        updates.textContent = stalled ? "Card updates stopped. Trying again." : "";
+      },
+      onSkip(after) {
+        state = { ...state, after };
+        save();
+      },
       onEvent(event) {
         if (state.screen === "upload") state = advance(state, "grant");
         state = receive(state, event);
         showCards();
       },
-    }).catch(error => { if (!signal.aborted) fail(error); });
+    }).catch(error => {
+      if (signal.aborted) return;
+      updates.textContent = "";
+      fail(error);
+    });
   }
 
   async function grant() {
