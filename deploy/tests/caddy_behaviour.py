@@ -20,7 +20,12 @@ from urllib.request import urlopen
 
 DEPLOY = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
-SITES = {"example.test": 18080, "pictures.example.test": 18090, "backgrounds.example.test": 18092}
+SITES = {
+    "example.test": 18080,
+    "api.example.test": 18081,
+    "pictures.example.test": 18090,
+    "backgrounds.example.test": 18092,
+}
 ALLOWED = [("GET", "/health"), ("GET", "/version")]
 DENIED = [
     ("HEAD", "/version"),
@@ -45,6 +50,33 @@ def cases(prefix, other):
         ("POST", asset),
         ("PUT", asset),
         ("DELETE", asset),
+    ]
+    return allowed, denied
+
+
+def api_cases():
+    room = "/v1/workshops/" + "a" * 16
+    allowed = [
+        ("POST", "/v1/workshops"),
+        *(("POST", f"{room}/{step}") for step in ("picture", "grant", "approve", "takeback")),
+        ("GET", f"{room}/events?after=1&wait=0"),
+        ("GET", f"{room}/receipt"),
+        ("GET", f"{room}/cards/c1"),
+        ("GET", "/health"),
+        ("GET", "/status.json"),
+        ("GET", "/numbers.json"),
+    ]
+    denied = [
+        *DENIED,
+        ("GET", "/version"),
+        ("GET", "/v1/workshops"),
+        ("GET", "/v1/workshops/short/events"),
+        ("POST", f"{room}/events"),
+        ("GET", f"{room}/grant"),
+        ("GET", f"{room}/cards/" + "c" * 65),
+        ("GET", "/statusXjson"),
+        ("GET", "/p/x"),
+        ("GET", "/b/x"),
     ]
     return allowed, denied
 
@@ -136,11 +168,28 @@ def request(site, case):
         client.close()
 
 
-def exercise(process, site, prefix, other, hits, unexpected):
-    allowed, denied = cases(prefix, other)
+def preflight():
+    for origin in ("https://say-uncheese-web.vercel.app", "https://say-uncheese.netlify.app"):
+        for method, path in (("POST", "/v1/workshops"), ("GET", "/status.json")):
+            client = HTTPConnection(LOOPBACK, SITES["api.example.test"], timeout=5)
+            try:
+                headers = {"Origin": origin, "Access-Control-Request-Method": method}
+                client.request("OPTIONS", path, headers=headers)
+                with client.getresponse() as response:
+                    if (
+                        response.status != 204
+                        or response.getheader("Access-Control-Allow-Origin") != origin
+                    ):
+                        raise AssertionError(f"Failed preflight for {origin} at {path}")
+            finally:
+                client.close()
+
+
+def exercise(process, site, requests, hits, *unexpected):
+    allowed, denied = requests
     for case in allowed + denied:
         before = len(hits)
-        other_before = len(unexpected)
+        other_before = sum(map(len, unexpected))
         for _ in range(50):
             if process.poll() is not None:
                 raise RuntimeError("Caddy stopped before the test finished")
@@ -151,7 +200,7 @@ def exercise(process, site, prefix, other, hits, unexpected):
                 time.sleep(0.1)
         else:
             raise TimeoutError("Caddy did not start")
-        if len(unexpected) != other_before:
+        if sum(map(len, unexpected)) != other_before:
             raise AssertionError(f"{site} {case} reached the wrong upstream")
         check_response(case, status, hits[before:], allowed)
     if hits != allowed:
@@ -191,13 +240,20 @@ def main():
         os.environ.update(XDG_CONFIG_HOME=directory, XDG_DATA_HOME=directory)
         config = configure(binary, work)
         with (
+            recording(8080) as api,
             recording(8090) as pictures,
             recording(8092) as backgrounds,
             subprocess.Popen([binary, "run", "--config", config]) as process,
         ):
             try:
-                exercise(process, "pictures.example.test", "p", "b", pictures, backgrounds)
-                exercise(process, "backgrounds.example.test", "b", "p", backgrounds, pictures)
+                exercise(
+                    process, "pictures.example.test", cases("p", "b"), pictures, backgrounds, api
+                )
+                exercise(
+                    process, "backgrounds.example.test", cases("b", "p"), backgrounds, pictures, api
+                )
+                exercise(process, "api.example.test", api_cases(), api, pictures, backgrounds)
+                preflight()
             finally:
                 process.terminate()
 

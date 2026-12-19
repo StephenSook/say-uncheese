@@ -16,7 +16,7 @@ def test_only_addresses_change():
     template = Path(__file__).resolve().parents[1] / "Caddyfile.tmpl"
     rendered = template.read_bytes().replace(b"${VM_HOST}", b"example.test")
     local = check.local_config()
-    for host, port in [("", 18080), ("pictures.", 18090), ("backgrounds.", 18092)]:
+    for host, port in [("", 18080), ("api.", 18081), ("pictures.", 18090), ("backgrounds.", 18092)]:
         address = f"http://127.0.0.1:{port}".encode()
         assert local.count(address) == 1
         local = local.replace(address, f"{host}example.test:443".encode())
@@ -84,7 +84,7 @@ def test_both_origins(monkeypatch, misroute):
     from deploy.tests import caddy_behaviour as check
 
     stubs = {}
-    requests = {18090: [], 18092: []}
+    requests = {18081: [], 18090: [], 18092: []}
 
     def server(address, handler):
         stub = MagicMock()
@@ -93,13 +93,20 @@ def test_both_origins(monkeypatch, misroute):
 
     def connect(host, port, timeout):
         client = MagicMock()
-        prefix, upstream = {18090: ("p", 8090), 18092: ("b", 8092)}[port]
+        prefix, upstream = {18081: ("api", 8080), 18090: ("p", 8090), 18092: ("b", 8092)}[port]
 
-        def send(method, path):
+        def send(method, path, **kwargs):
+            if method == "OPTIONS":
+                response = client.getresponse.return_value.__enter__.return_value
+                response.status = 204
+                response.getheader.return_value = kwargs["headers"]["Origin"]
+                return
             requests[port].append((method, path))
             allowed = (method == "GET" and path in ("/health", "/version")) or (
                 method in ("GET", "HEAD") and path == f"/{prefix}/x"
             )
+            if port == 18081:
+                allowed = (method, path) in check.api_cases()[0]
             if allowed:
                 stubs[8090 if misroute else upstream].hits.append((method, path))
             client.getresponse.return_value.__enter__.return_value.status = 200 if allowed else 404
@@ -120,7 +127,11 @@ def test_both_origins(monkeypatch, misroute):
             check.main()
         return
     check.main()
-    assert set(stubs) == {8090, 8092}
+    assert set(stubs) == {8080, 8090, 8092}
+    allowed, denied = check.api_cases()
+    assert requests[18081] == allowed + denied
+    assert ("POST", "/v1/workshops") in allowed
+    assert ("GET", "/v1/workshops") in denied
     for port, prefix, other in [(18090, "p", "b"), (18092, "b", "p")]:
         allowed, denied = check.cases(prefix, other)
         assert requests[port] == allowed + denied
@@ -139,3 +150,29 @@ def test_reject_false_positives():
         check.check_response(("GET", "/admin/a/counters"), 404, [("GET", "/admin/a/counters")])
     with pytest.raises(AssertionError):
         check.check_response(("POST", "/p/x"), 405, [])
+
+
+def test_api_fixture_covers_routes():
+    from deploy.tests import caddy_behaviour as check
+    from services.api.routes import ROUTES
+
+    allowed, denied = check.api_cases()
+    assert len(allowed) == len(ROUTES)
+    for route in ROUTES:
+        assert any(
+            method == route.method and route.match(path.split("?")[0]) for method, path in allowed
+        )
+    assert ("GET", "/version") in denied
+    assert ("GET", "/v1/workshops/short/events") in denied
+
+
+def test_preflight_rejects_missing_cors(monkeypatch):
+    from deploy.tests import caddy_behaviour as check
+
+    client = MagicMock()
+    response = client.getresponse.return_value.__enter__.return_value
+    response.status = 204
+    response.getheader.return_value = None
+    monkeypatch.setattr(check, "HTTPConnection", lambda *args, **kwargs: client)
+    with pytest.raises(AssertionError, match="preflight"):
+        check.preflight()
