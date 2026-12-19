@@ -441,19 +441,27 @@ class HelperRunner:
         profile_dir = getattr(self.profile, "dir", None)
         try:
             if profile_dir is not None:
-                workspace = profile_dir / "workspace"
-                if workspace.is_symlink():
-                    return None
-                path = workspace / name
-                if clear:
-                    path.unlink(missing_ok=True)
-                    return ""
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as file:
-                    info = os.fstat(fd)
-                    if stat.S_ISREG(info.st_mode) and info.st_size <= 128:
-                        return file.read(128).decode()
-                    return None
+                # Open the workspace once without following a link, then work relative to
+                # that descriptor, so a link swapped in after any check is never followed.
+                flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                wfd = os.open(profile_dir / "workspace", flags)
+                try:
+                    if os.fstat(wfd).st_uid != os.getuid():
+                        return None
+                    if clear:
+                        try:
+                            os.unlink(name, dir_fd=wfd)
+                        except FileNotFoundError:
+                            pass
+                        return ""
+                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=wfd)
+                    with os.fdopen(fd, "rb") as file:
+                        info = os.fstat(fd)
+                        if stat.S_ISREG(info.st_mode) and info.st_size <= 128:
+                            return file.read(128).decode()
+                        return None
+                finally:
+                    os.close(wfd)
             script = _CLEAR_STATE if clear else _READ_STATE
             path = f"/sandbox/workspace/{name}"
             out = self.gateway.exec(sandbox, "python3", "-I", "-B", "-c", script, path, timeout=10)

@@ -713,3 +713,21 @@ def test_failed_agent_exit_keeps_stderr_tail(tmp_path, ledger):
     result = runner(tmp_path, ledger, profile, FakeIntake(tmp_path)).make_card(job())
     assert result.errors[0] == "ProfileError: agent failed (exit 1): " + "a" * 400
     assert len(profile.turns) == 2
+
+
+def test_a_workspace_swapped_for_a_link_is_never_read(tmp_path, ledger, monkeypatch):
+    # The link appears after any earlier check (modelled by is_symlink saying no): the
+    # broker must open the workspace itself without following it, never by name twice.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fixture = Path(__file__).parents[2] / "sandbox/card-worker/tests/picture-state.json"
+    (elsewhere / "say-uncheese-card-a-1.json").write_bytes(fixture.read_bytes())
+    (tmp_path / "workspace").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+
+    r = runner(tmp_path, ledger, FakeProfile(lambda: reply("CUT")), FakeIntake(tmp_path))
+    r.profile.dir = tmp_path
+    r.counters = lambda _: {"helpers": {"helper-a": {"bytes_sent": 8}}}
+    result = r.make_card(job())
+    assert (result.picture_bytes_received, result.picture_bytes_declared) == (None, None)
+    assert (elsewhere / "say-uncheese-card-a-1.json").exists()
