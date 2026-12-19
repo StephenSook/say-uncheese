@@ -644,6 +644,20 @@ def test_busy_proxy_port_stops_boot(stack):
         env.teardown()
 
 
+def test_boot_names_the_gateway_start_and_listener_steps(stack, monkeypatch):
+    env = stack.env
+    env.gateway.start = Mock(side_effect=GatewayError("gateway not ready after 60 s"))
+    with pytest.raises(GatewayError) as failure:
+        env.boot()
+    assert failure.value.boot_step == "gateway start"
+    env.gateway.start = Mock()
+    monkeypatch.setattr(env, "_start_listeners", Mock(side_effect=OSError(errno.EADDRINUSE, "x")))
+    monkeypatch.setattr(env, "teardown", Mock())
+    with pytest.raises(OSError) as failure:
+        env.boot()
+    assert failure.value.boot_step == "listeners"
+
+
 @pytest.mark.parametrize(
     "step",
     [
@@ -680,8 +694,13 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
                 assert isinstance(failure.value.__cause__, GatewayError)
             else:
                 assert failure.value.__cause__ is error
+            assert failure.value.__cause__.boot_step == "warm helper-2"
         else:
             assert failure.value is error
+            assert error.boot_step == {
+                "Ledger": "ledger",
+                "HelperRunner.warm": "warm helper-1",
+            }.get(step, "profile helper-1")
         stack.proxy_server.serve_forever.assert_called_once()
         stack.proxy_server.shutdown.assert_called_once()
         stack.proxy_server.server_close.assert_called_once()
@@ -875,8 +894,9 @@ def test_hosted_route_without_a_key_fails_before_any_start(stack, monkeypatch, k
     monkeypatch.setenv("REQUESTY_API_KEY", key or "")
     env = LiveEnvironment("room", stack.path, settings)
     env.gateway.start = Mock(side_effect=AssertionError("gateway started"))
-    with pytest.raises(ProfileError, match="^Missing REQUESTY_API_KEY$"):
+    with pytest.raises(ProfileError, match="^Missing REQUESTY_API_KEY$") as missing:
         env.boot()
+    assert missing.value.boot_step == "model key"
     env.gateway.start.assert_not_called()
     stack.listen.assert_not_called()
 
