@@ -66,6 +66,7 @@ _TAKEBACK_WAIT = 2.0
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
 # What a helper's tile can show while the take-back runs.
+_COMMITS = {"takeback.committed", "takeback.resumed", "takeback.repeat"}
 _HELPER_STEPS = {
     "policy.loaded",
     "download.cut",
@@ -151,7 +152,8 @@ class _Workshop:
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
         self.plain: dict[int, str] = {}  # The template of each item without the picture.
-        self.shown: dict[tuple[str, str | None], str] = {}  # The last take-back step of each kind.
+        # The last take-back step of each kind, by helper, and each withdrawal, by revision.
+        self.shown: dict[tuple[str, str | int], str] = {}
         self.failed: set[int] = set()
         self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
@@ -386,20 +388,31 @@ class _Workshop:
         return accounting, releases, events, cards
 
     def show(self, row):
-        """Show a step of the running take-back once, as soon as the broker has saved it."""
+        """Show a step of the running take-back once, as soon as the broker has saved it.
+
+        A second policy makes the helper's earlier facts old. It is shown as another
+        policy.loaded, and the facts that follow it are shown again.
+        """
         name, helper = row["event"], row.get("helper")
         if row.get("asset") != self.digest or row.get("workshop") != self.wid:
             return
-        if name == "takeback.committed":
-            data = {"revision": row["revision"]}
-        elif helper in self.helpers and name in _HELPER_STEPS and not row.get("unsupported"):
-            data = {"helper": helper}
-        else:
+        if name in _COMMITS:
+            self.show_commit(row["revision"])
+        if helper not in self.helpers:
             return
+        if name == "quarantine.repushed":
+            name = "policy.loaded"
+            self.shown = {k: v for k, v in self.shown.items() if k[1] != helper}
         kind = name.partition(".")[0], helper
-        if self.shown.get(kind) != name:
+        if name in _HELPER_STEPS and not row.get("unsupported") and self.shown.get(kind) != name:
             self.shown[kind] = name
-            self.log.append(name, data)
+            self.log.append(name, {"helper": helper})
+
+    def show_commit(self, revision):
+        # A try can stop right after the ledger's commit. The next one then finds the withdrawal.
+        if self.shown.get(("takeback", revision)) is None:
+            self.shown["takeback", revision] = "takeback.committed"
+            self.log.append("takeback.committed", {"revision": revision})
 
     def publish(self, outcome, accounting):
         rows = [
@@ -458,7 +471,7 @@ class _Workshop:
         with self.changed:
             self.state = "failed"
             self.result = dict(**accounting, cards=[], takeback="no_helpers")
-            self.log.append("takeback.committed", {"revision": revision})
+            self.show_commit(revision)
             self.log.append("receipt.ready", {"status": "no_helpers"})
             return {"status": "no_helpers", "revision": revision}
 

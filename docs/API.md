@@ -37,7 +37,8 @@ The envelope and the tag never use the picture. In the list, each has its
 `template` and the state `unchanged`, `changed` or `unknown`, from a comparison
 of its digest before and after the take-back. `U` counts the unchanged ones.
 The stream sends `takeback.committed`, `policy.loaded` and the facts of each
-helper as soon as the broker has saved them, while the call still runs. The
+helper as soon as the broker has saved them, while the call still runs. A second
+`policy.loaded` for a helper means that its earlier facts no longer count. The
 rebuilt cards and `receipt.ready` come at the end. `receipt.ready` gives the
 same status. Only `complete` and `already_taken_back`
 confirm completion. Show `incomplete` or `superseded` as reported. `no_helpers`

@@ -686,7 +686,14 @@ def test_current_facts_on_page(service, env):
         (e["name"], e["data"])
         for e in events
         if e["name"].startswith(("download.", "fetch.", "regrant.", "policy.", "takeback."))
-    ] == [("policy.loaded", {"helper": helper}), ("download.not_cut", {"helper": helper})]
+    ] == [
+        ("takeback.committed", {"revision": 2}),
+        ("policy.loaded", {"helper": helper}),
+        ("download.cut", {"helper": helper}),
+        # A second policy makes the earlier facts old. The page clears them here.
+        ("policy.loaded", {"helper": helper}),
+        ("download.not_cut", {"helper": helper}),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -985,6 +992,42 @@ def test_a_fact_that_changes_after_a_second_push_is_shown_again(service, env):
     assert [n for n in names if n.startswith("fetch.")] == ["fetch.could_not_check", "fetch.denied"]
 
 
+def test_a_fact_that_a_second_policy_made_old_does_not_stay(service, env):
+    ready(service)
+    helper = dict(helper=HELPERS[0])
+    env.events[2:-1] = [
+        dict(event="policy.loaded") | helper,
+        dict(event="download.not_cut") | helper,
+        dict(event="quarantine.repushed") | helper,
+        dict(event="download.cut", unsupported=True) | helper,
+    ]
+    service.take_back("one")
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    start = names.index("takeback.committed")
+    assert names[start + 1 : start + 4] == ["policy.loaded", "download.not_cut", "policy.loaded"]
+    assert "download.cut" not in names
+
+
+def test_a_withdrawal_that_a_retry_finds_is_still_shown_once(service, env):
+    ready(service)
+    take_back = env.take_back
+    calls = []
+
+    def closed_early(asset, origin, helpers, on_event):
+        calls.append(asset)
+        if len(calls) == 1:
+            raise OSError("the origin did not answer")  # The ledger had already committed.
+        env.events[0] = dict(event="takeback.resumed")
+        return take_back(asset, origin, helpers, on_event)
+
+    env.take_back = closed_early
+    with pytest.raises(OSError):
+        service.take_back("one")
+    service.take_back("one")
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [r["data"] for r in rows if r["name"] == "takeback.committed"] == [{"revision": 2}]
+
+
 def test_partial_boot_keeps_known_helpers_for_withdrawal(service, env):
     env.helpers = HELPERS[:2]
     start(service, "one")
@@ -1066,9 +1109,11 @@ def test_no_helpers_withdrawal(service, env, step):
         assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
     assert not any(c[0] in ("take_back", "rebuild") for c in env.calls)
     assert service.numbers()["takebacks_completed"] == 0
+    service.take_back("one")
     rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
     assert [(r["name"], r["data"]) for r in rows] == [
         ("takeback.committed", {"revision": result["revision"]}),
+        ("receipt.ready", {"status": "no_helpers"}),
         ("receipt.ready", {"status": "no_helpers"}),
     ]
 

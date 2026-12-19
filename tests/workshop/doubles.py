@@ -79,8 +79,9 @@ class RecordingEnvironment:
         scope = dict(workshop=self.wid, revision=withdrawal.revision, asset=asset_id)
         events = [scope | row for row in self.events]
         # The broker reports only what this run adds, never the attempts that it read back.
-        starts = [i for i, row in enumerate(events) if row["event"] in STARTS]
-        for row in events[max(starts, default=0) :]:
+        own = [row for row in events if scope.items() <= row.items()]
+        starts = [i for i, row in enumerate(own) if row["event"] in STARTS]
+        for row in own[max(starts, default=0) :]:
             on_event(row)
         return TakeBackOutcome(withdrawal.revision, self.status, events)
 
