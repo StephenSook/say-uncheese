@@ -131,7 +131,7 @@ test.each([false, true])("quiet long polls stay healthy (explicit zero length: %
   expect(onStall).not.toHaveBeenCalled();
 });
 
-test("signal a stall once after three failed requests and clear it only on an event", async () => {
+test("signal a stall once after three failed requests and clear it on the next clean reply", async () => {
   vi.useFakeTimers();
   const stop = new AbortController();
   const replies = [null, null, "", null, null, null, "", null, line(1) + line(2)];
@@ -148,7 +148,7 @@ test("signal a stall once after three failed requests and clear it only on an ev
   expect(onStall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onStall.mock.calls).toEqual([[true]]);
-  await vi.advanceTimersByTimeAsync(2999);
+  await vi.advanceTimersByTimeAsync(1999);
   expect(onStall.mock.calls).toEqual([[true]]);
   await vi.advanceTimersByTimeAsync(1);
   expect(onStall.mock.calls).toEqual([[true], [false]]);
