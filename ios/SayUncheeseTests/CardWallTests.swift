@@ -68,11 +68,14 @@ final class CardWallTests: XCTestCase {
     func testReducedWallRetainsFailureAndRetry() throws {
         var wall = WallState()
         for item in try events().prefix(29) { wall.apply(item) }
-        let line = #"{"seq":30,"time":"\#(Date().ISO8601Format())","name":"card.not_rebuilt","data":{"card":"c9","replaces":"c2","reason":"not_ready"}}"#
-        wall.apply(try JSONDecoder().decode(WorkshopEvent.self, from: Data(line.utf8)))
-        XCTAssertEqual(wall.tiles[1].reason, "not ready")
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.notRebuilt])
-        XCTAssertTrue(wall.needsRetry)
+        for (reason, expected) in [("not_ready", "Not ready"), ("failed", nil), ("try_again_LATER", "Try again LATER")] {
+            let data = try testEvent(wall.lastSeq + 1, "card.not_rebuilt",
+                                     ["card": "c9", "replaces": "c2", "reason": reason])
+            wall.apply(try JSONDecoder().decode(WorkshopEvent.self, from: data))
+            XCTAssertEqual(wall.tiles[1].reason, expected)
+            XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.notRebuilt])
+            XCTAssertTrue(wall.needsRetry)
+        }
         XCTAssertEqual(CardWall.press(true), 0)
     }
 
