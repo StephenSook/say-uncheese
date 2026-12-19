@@ -5,9 +5,10 @@ import { pillBar } from "../c/pill-bar";
 import { createReceipt } from "../c/receipt";
 import { startSmoothScroll } from "../c/smooth-scroll";
 import { words } from "../c/words";
+import { approvals } from "../plain/approval";
 import { advance, initial, receive, type Stamp, type State } from "../plain/flow";
 import { art } from "./art";
-import { cards, forFlow } from "./cards";
+import { cards } from "./cards";
 import { drawing } from "./draw";
 import { welcome } from "./intro";
 import "./app.css";
@@ -25,6 +26,9 @@ function valid(saved: unknown): saved is Saved {
       typeof workshop.workshop_id !== "string" || !workshop.workshop_id.trim()) return false;
   if (!state || !screens.includes(state.screen) || !Number.isSafeInteger(state.after) || state.after < 0 ||
       typeof state.ready !== "boolean" || (state.screen === "receipt" && !state.ready)) return false;
+  if (state.pending !== undefined && (!Array.isArray(state.pending) || !state.pending.every(p =>
+    typeof p?.request === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(p.request) &&
+    typeof p.helper === "string" && Number.isFinite(p.expiresAt)))) return false;
   if (!Array.isArray(state.tiles) || !state.tiles.every(tile =>
     typeof tile?.id === "string" && typeof tile.released === "boolean" &&
     (tile.helper === undefined || typeof tile.helper === "string") &&
@@ -41,17 +45,18 @@ function restore(): Saved | undefined {
     const raw = sessionStorage.getItem("workshop");
     if (raw === null) return;
     const saved: unknown = JSON.parse(raw);
-    if (valid(saved)) return saved;
+    if (valid(saved)) {
+      saved.state.pending = saved.state.pending?.filter(p => p.expiresAt > Date.now());
+      return saved;
+    }
   } catch { /* Storage is optional. */ }
   clearWorkshop();
 }
 
 // Keep only the fields the wall needs to replay each card's history.
 function wallEvent({ name, time, seq, data }: WorkshopEvent) {
-  const { card, card_id, helper, helper_id, template, picture, replaces, reason } = data;
-  return { name, time, seq, data: {
-    card, card_id, helper: helper ?? helper_id, template, picture, replaces, reason,
-  } };
+  const { card, helper, template, picture, replaces, reason } = data;
+  return { name, time, seq, data: { card, helper, template, picture, replaces, reason } };
 }
 
 export function mount(root: HTMLElement) {
@@ -85,6 +90,14 @@ export function mount(root: HTMLElement) {
   const header = pillBar(bar);
   let scroll: ReturnType<typeof startSmoothScroll> | undefined;
 
+  const prompts = approvals(api, (request, expired) => {
+    if (signal.aborted) return;
+    alert.textContent = expired ? "This request expired." : "";
+    state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
+    prompts.show(state.pending);
+    save();
+  }, fail);
+
   function save() {
     if (signal.aborted) return;
     try {
@@ -102,6 +115,7 @@ export function mount(root: HTMLElement) {
   function close() {
     if (signal.aborted) return;
     page.abort();
+    prompts.show([]);
     stream?.abort();
     intro?.destroy();
     cursor?.destroy();
@@ -217,9 +231,10 @@ export function mount(root: HTMLElement) {
       main.dataset.screen = "cards";
       title.textContent = words.wall.cards;
       title.focus();
-      panel.replaceChildren();
+      panel.replaceChildren(prompts.list);
       wall = cards(panel, { takeBack, retry, open });
     }
+    prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     const hadHold = wall.hold.isConnected;
     wall.show(state, events, event);
     if (hadHold && !wall.hold.isConnected && document.activeElement === document.body) title.focus();
@@ -233,13 +248,16 @@ export function mount(root: HTMLElement) {
     const controller = stream = new AbortController();
     void follow(api, {
       after: state.after, signal: controller.signal,
+      onSkip(after) {
+        state = { ...state, after };
+        save();
+      },
       onEvent(event) {
-        if (event.name === "grant.loaded") state = advance(state, "grant");
-        state = receive(state, forFlow(event));
+        if (state.screen === "upload") state = advance(state, "grant");
+        state = receive(state, event);
         events.push(wallEvent(event));
         if (event.name === "takeback.committed") cursor = showSuccessCursor();
-        if (state.screen === "upload") save();
-        else showCards(event);
+        showCards(event);
       },
     }).catch(error => { if (!controller.signal.aborted) fail(error); });
   }

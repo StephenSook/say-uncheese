@@ -12,6 +12,8 @@ object Words {
         const val denied = "The workshop did not approve this request."
     }
     object wall {
+        const val photo = "Has your photo"
+        const val card = "Card"
         const val cards = "Cards"
         const val broken = "Card updates stopped"
         const val queued = "Queued"
@@ -33,6 +35,7 @@ object Words {
         const val not_rebuilt = "Not rebuilt yet"
     }
     object hold {
+        const val guide = "Hold to take it back"
         const val label = "Hold to withdraw"
         const val confirm = "Confirm"
     }
@@ -42,6 +45,11 @@ object Words {
         fun question(helper: String) = "Allow $helper to use your drawing?"
     }
     object receipt {
+        const val title = "Receipt"
+        const val open = "Open receipt"
+        const val card = "Open card"
+        const val rebuilt = "rebuilt"
+        const val already_sent = "already sent"
         const val guide = "No helper started"
         const val incomplete = "Not finished"
         const val superseded = "Replaced"
@@ -66,12 +74,18 @@ object Words {
         const val skip = "Skip"
     }
     object draw {
+        const val make = "Make cards"
+        const val making = "Making cards..."
         const val label = "Draw your face"
         const val clear = "Clear"
         const val position = "Position"
         const val guide = "Use the arrow keys to move. Hold Shift to draw."
     }
     object common {
+        const val brand = "Say Uncheese"
+        const val restart = "Start over"
+        const val expired = "Session expired"
+        const val offline = "Check your connection"
         const val takenBack = "Taken back"
         const val retry = "Try again"
         const val guide = "Counts do not add up"

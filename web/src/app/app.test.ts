@@ -166,7 +166,30 @@ async function stream(state = cards) {
   return { send, events, Api };
 }
 
-const queue = (card: string, picture = true) => ({ card, picture, helper: "printer", template: "foil" });
+const queue = (card: string, picture = true, helper = "helper-1") => ({ card, picture, helper, template: "foil-v1" });
+
+test("resume an upload, skip a future event and approve only a valid request", async () => {
+  const { send, Api } = await stream(advance(initial, "upload"));
+  const approve = vi.spyOn(Api.prototype, "approve").mockResolvedValue({ approved: true });
+  await visit();
+  await send("workshop.ready", { helpers: ["helper-1"] });
+  await send("future.event" as WorkshopEvent["name"]);
+  await send("card.queued", queue("c1"));
+  const draft = {
+    helper: "helper-1", method: "GET", host: "picture.invalid", path: "/p/drawing", binary: "/bin/worker",
+  };
+  await send("access.requested", { ...draft, request: "short" });
+  expect(root.querySelector('[role="group"]')).toBeNull();
+  await send("access.requested", { ...draft, request: "draft-helper-1" });
+  expect(root.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("helper-1 wants to fetch your picture");
+  expect(document.activeElement).toBe(button("Allow"));
+  button("Allow").click();
+  await tick();
+  expect(approve).toHaveBeenCalledExactlyOnceWith("draft-helper-1");
+  expect(root.querySelector('[role="group"]')).toBeNull();
+  expect(root.querySelector("[data-card=c1]")).toBeTruthy();
+  expect(JSON.parse(sessionStorage.getItem("workshop")!).state.pending).toEqual([]);
+});
 
 test("save the current origin when the workshop advances", async () => {
   const { send } = await stream();
@@ -184,7 +207,7 @@ test("announce the wait after grant and offer the hold only once a card arrives"
   expect(root.querySelector('[data-screen=cards]')).toBeTruthy();
   expect.soft(root.querySelector(".hold-button")).toBeNull();
   expect.soft(root.querySelector('output[aria-live=polite]')?.textContent).toBe("Making cards...");
-  await send("grant.loaded");
+  await send("grant.loaded", { request: "draft-helper-1", helper: "helper-1" });
   expect(root.querySelector(".hold-button")).toBeNull();
   await send("card.queued", queue("c1"));
   expect(root.textContent).not.toContain("Making cards...");
@@ -205,13 +228,13 @@ test("focus the cards heading when the keyboard hold completes", async () => {
   expect(document.activeElement).toBe(root.querySelector("h1[tabindex='-1']"));
 });
 
-test.each([queue("c1"), { card_id: "c1" }])("show the failure reason as text on the right tile for %o", async data => {
+test.each([queue("c1"), { card: "c1", picture: true, helper: "helper-1" }])("show the failure reason as text on the right tile for %o", async data => {
   const { send } = await stream();
   await visit();
   await send("card.queued", queue("c2"));
   await send("card.queued", data);
-  await send("card.made", { card: "c1" });
-  await send("takeback.committed");
+  await send("card.made", { card: "c1", helper: "helper-1" });
+  await send("takeback.committed", { revision: 2 });
   await send("card.not_rebuilt", { replaces: "c1", card: "c3", reason: "render_failed_<b>" });
   const failed = root.querySelector("[data-card=c1]")!;
   expect(failed.textContent).toContain("render failed <b>");
@@ -228,9 +251,9 @@ test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo 
   await visit();
   for (const card of ["c1", "c2", "c3"]) await send("card.queued", queue(card, card !== "c3"));
   expect(root.querySelector(".sticker")).toBeNull();
-  for (const card of ["c1", "c2", "c3"]) await send("card.made", { card });
+  for (const card of ["c1", "c2", "c3"]) await send("card.made", { card, helper: "helper-1" });
   expect(root.querySelectorAll(".sticker")).toHaveLength(2);
-  await send("card.released", { card: "c1" });
+  await send("card.released", { card: "c1", recipient: "mock-recipient" });
   expect(root.textContent).toContain("Already sent");
   const hold = button("Hold to take it back");
   hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
@@ -238,11 +261,11 @@ test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo 
   expect(post).toHaveBeenCalledOnce();
   expect(root.querySelector(".peeling,.rebuild-cover")).toBeNull();
   expect(document.documentElement.hasAttribute("data-cursor-success")).toBe(false);
-  await send("takeback.committed");
+  await send("takeback.committed", { revision: 2 });
   expect(document.documentElement.hasAttribute("data-cursor-success")).toBe(true);
   expect(root.querySelectorAll(".peeling")).toHaveLength(1);
   expect(root.querySelector("[data-card=c2] .peeling")).toBeTruthy();
-  await send("download.cut", { helper: "printer" });
+  await send("download.cut", { helper: "helper-1" });
   await send("card.rebuilt", { card: "c5", replaces: "c1" });
   expect(root.querySelector(".rebuild-cover")).toBeNull();
   expect(stamp("Rebuilt")).toHaveLength(0);
@@ -263,13 +286,13 @@ test("resume at the saved cursor without replaying effects or losing a failed ti
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed", takeback: "incomplete" });
   await visit();
   await send("card.queued", queue("c1"));
-  await send("card.made", { card: "c1" });
+  await send("card.made", { card: "c1", helper: "helper-1" });
   window.dispatchEvent(new Event("offline"));
   window.dispatchEvent(new Event("online"));
   await tick();
   expect(events.mock.calls.map(([n]) => n)).toEqual([0, 2]);
-  await send("takeback.committed");
-  await send("card.not_rebuilt", { replaces: "c1", card: "c2" });
+  await send("takeback.committed", { revision: 2 });
+  await send("card.not_rebuilt", { replaces: "c1", card: "c2", reason: "failed" });
   await send("receipt.ready", { status: "incomplete" });
   expect(stamp("Not rebuilt yet")).toHaveLength(1);
   expect(root.querySelector(".rebuild-cover")).toBeNull();
@@ -305,21 +328,22 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   });
   audit.observe(root, { childList: true, subtree: true });
   await visit();
-  const cards = ["star", "tree", "bell"];
-  for (const card_id of cards) {
-    for (const name of ["card.queued", "card.fetching", "card.made", "card.released"] as const) {
-      await send(name, { card_id, helper: "printer" });
-    }
+  for (const [card, helper] of [["c1", "helper-1"], ["c2", "helper-2"], ["c3", "helper-3"]] as const) {
+    await send("card.queued", queue(card, true, helper));
+    await send("card.fetching", { card, helper });
+    await send("card.made", { card, helper });
   }
+  await send("card.released", { card: "c1", recipient: "mock-recipient" });
   expect(root.querySelectorAll(".card-wall li")).toHaveLength(3);
   expect(stamp("Has your photo")).toHaveLength(3);
   controls();
-  await send("takeback.committed");
+  await send("takeback.committed", { revision: 2 });
   for (const name of ["download.cut", "fetch.denied", "regrant.refused"] as const) {
-    await send(name, { helper: "printer", card_id: cards[0] });
+    await send(name, { helper: "helper-2" });
   }
-  for (const card_id of cards.slice(0, 2)) await send("card.rebuilt", { card_id, helper: "printer" });
-  await send("receipt.ready");
+  await send("card.rebuilt", { card: "c4", replaces: "c2" });
+  await send("card.rebuilt", { card: "c5", replaces: "c3" });
+  await send("receipt.ready", { status: "complete" });
   audit.disconnect();
   expect(added).toEqual(["Has your photo", "Has your photo", "Has your photo",
     "Stopped by OpenShell", "Refused", "Rebuilt", "Rebuilt"]);
@@ -332,12 +356,12 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   await tick();
   expect(root.querySelector(".card-receipt")?.textContent).toContain("rebuilt 2");
   expect(root.textContent).toContain("already sent 1");
-  expect(card.mock.calls.map(([id]) => id)).toEqual(cards);
-  expect(root.querySelectorAll("a[href^='blob:card-']")).toHaveLength(3);
+  expect(card.mock.calls.map(([id]) => id)).toEqual(["c1"]);
+  expect(root.querySelectorAll("a[href^='blob:card-']")).toHaveLength(1);
   expect(root.querySelector("a")?.textContent).toBe("Open card 1");
   controls();
   window.dispatchEvent(new Event("pagehide"));
-  expect(revoke).toHaveBeenCalledTimes(3);
+  expect(revoke).toHaveBeenCalledTimes(1);
 });
 
 test("upload the canvas, recover from a failed grant and replay the recorded workshop", async () => {
@@ -352,6 +376,7 @@ test("upload the canvas, recover from a failed grant and replay the recorded wor
   const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
   const grant = vi.spyOn(Api.prototype, "grant").mockRejectedValueOnce(new ApiError(503, "busy", "Try again"))
     .mockResolvedValue({});
+  // From android/app/src/test/resources/fixtures/events.ndjson (API export f9e6b2b), with sample request IDs and paths.
   const log = (await import("./scripted.ndjson?raw")).default;
   vi.spyOn(Api.prototype, "events").mockResolvedValueOnce(new ReadableStream())
     .mockResolvedValueOnce(new Response(log).body!);
@@ -364,8 +389,9 @@ test("upload the canvas, recover from a failed grant and replay the recorded wor
   await tick();
   expect(put).toHaveBeenCalledExactlyOnceWith(picture);
   expect(grant).toHaveBeenCalledTimes(2);
-  expect(root.querySelectorAll(".card-wall li")).toHaveLength(3);
-  expect(stamp("Rebuilt")).toHaveLength(2);
+  expect(root.querySelectorAll(".card-wall li")).toHaveLength(8);
+  expect(stamp("Rebuilt")).toHaveLength(5);
+  expect(root.querySelectorAll('[role="group"]')).toHaveLength(0);
   expect(root.querySelector(".sticker")).toBeTruthy();
   expect(button("Open receipt")).toBeTruthy();
 });
@@ -403,19 +429,19 @@ test("respect the picture flag and replacement ID even without a template", asyn
   reduce = false;
   const { send } = await stream();
   await visit();
-  for (const card_id of ["sent", "mine", "blank"]) {
-    await send("card.queued", { card_id, picture: card_id !== "blank" });
-    await send("card.made", { card_id });
+  for (const card of ["c1", "c2", "c3"]) {
+    await send("card.queued", { card, helper: "helper-1", picture: card !== "c3" });
+    await send("card.made", { card, helper: "helper-1" });
   }
-  await send("card.released", { card_id: "sent" });
+  await send("card.released", { card: "c1", recipient: "mock-recipient" });
   expect(stamp("Has your photo")).toHaveLength(2);
-  expect(root.querySelector("[data-card=blank] .sticker")).toBeNull();
-  await send("takeback.committed");
+  expect(root.querySelector("[data-card=c3] .sticker")).toBeNull();
+  await send("takeback.committed", { revision: 2 });
   expect(root.querySelectorAll(".peeling")).toHaveLength(1);
-  await send("card.rebuilt", { card_id: "clean", replaces: "mine" });
-  expect(root.querySelector("[data-card=mine] .rebuild-cover")).toBeTruthy();
-  await send("card.rebuilt", { card_id: "sent" });
-  expect(root.querySelector("[data-card=sent] .rebuild-cover")).toBeNull();
+  await send("card.rebuilt", { card: "c4", replaces: "c2" });
+  expect(root.querySelector("[data-card=c2] .rebuild-cover")).toBeTruthy();
+  await send("card.rebuilt", { card: "c5", replaces: "c1" });
+  expect(root.querySelector("[data-card=c1] .rebuild-cover")).toBeNull();
   expect(root.querySelectorAll("li")).toHaveLength(3);
   expect(stamp("Rebuilt")).toHaveLength(1);
 });
@@ -430,9 +456,9 @@ test("a pending retry cannot displace an opened receipt", async () => {
   });
   await visit();
   await send("card.queued", queue("c1"));
-  await send("takeback.committed");
-  await send("card.not_rebuilt", { card: "c2", replaces: "c1" });
-  await send("receipt.ready");
+  await send("takeback.committed", { revision: 2 });
+  await send("card.not_rebuilt", { card: "c2", replaces: "c1", reason: "failed" });
+  await send("receipt.ready", { status: "incomplete" });
   button("Try again").click();
   await tick();
   button("Open receipt").click();

@@ -6,11 +6,13 @@ test("draw, approve each helper, take back and open the released card", async ({
   await takeBack(page);
   await expectResult(page);
   await page.getByRole("button", { name: "Open receipt" }).click();
-  await expect(page.getByText("rebuilt 1", { exact: true })).toBeVisible();
-  await expect(page.getByText("failed 1", { exact: true })).toBeVisible();
-  await expect(page.getByText("sent after take-back 0", { exact: true })).toBeVisible();
+  const ledger = page.locator(".card-receipt dl");
+  for (const [label, value] of [
+    ["Rebuilt clean", "1"], ["Not rebuilt", "1"], ["Released after take-back", "0"], ["Already sent", "1"],
+  ] as const) {
+    await expect(ledger.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd")).toHaveText(value);
+  }
   await expect(page.locator('section [role="alert"]')).toHaveCount(0);
-  await expect(page.getByText("already sent 1", { exact: true })).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(1);
   const popup = context.waitForEvent("page");
   await page.getByRole("link", { name: "Open card 1" }).click();

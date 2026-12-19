@@ -53,7 +53,7 @@ export async function expectResult(page: Page) {
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
   await expect(page.getByRole("listitem")).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
-  await expect(page.locator('[data-card="c1"] span')).toHaveCount(1);
+  await expect(page.locator('[data-card="c1"] [data-stamp]')).toHaveCount(1);
   await expect(page.locator('[data-card="c4"]')).toContainText("Stopped by OpenShell");
   await expect(page.locator('[data-card="c3"]')).toContainText("Refused");
   await expect(page.locator('[data-card="c3"]')).toContainText("Not rebuilt yet");
