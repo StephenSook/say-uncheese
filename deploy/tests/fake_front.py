@@ -128,7 +128,13 @@ def cli(tool, args):
         if CASE == "alias-error":
             sys.exit(2)
         if CASE == "no-vercel" and not pointer.exists():
-            print("null")
+            # What vercel 68.9.0 prints for an alias that was never deployed (seen 2026-12-18).
+            print(
+                f'Error: Can\'t find the deployment "{args[1].removeprefix("https://")}" '
+                'under the context "ssookra-7703s-projects"',
+                file=sys.stderr,
+            )
+            sys.exit(1)
         elif CASE == "bad-id":
             print('{"id":"","uid":7,"url":"old.vercel.app"}')
         elif args[1] == "https://new.vercel.app":
