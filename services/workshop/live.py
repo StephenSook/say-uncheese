@@ -783,6 +783,18 @@ class LiveEnvironment:
             errors.append(f"model proxy shutdown ({type(exc).__name__})")
         return errors
 
+    def _keep_tool_record(self, helper, profile):
+        # The gateway deletes the profile folder, so copy the plugin's record first.
+        try:
+            rows = (profile.dir / "tool-calls.jsonl").read_bytes()
+        except FileNotFoundError:
+            return  # The helper never asked for a tool.
+        folder = self.root / "tool-calls"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(folder / f"{helper}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as kept:
+            kept.write(rows)
+
     def teardown(self) -> dict:
         errors = self._stop_listeners()
         removed = []
@@ -796,6 +808,12 @@ class LiveEnvironment:
                 errors.append(f"{step} ({type(exc).__name__})")
 
         gw = self.gateway
+        # Copy each helper's tool record first: a gateway that ended makes cleanup forget
+        # the profiles, but their folders are still on this host.
+        for helper, profile in self.profiles.items():
+            if profile.dir is not None:
+                with attempt(f"tool record {helper}"):
+                    self._keep_tool_record(helper, profile)
         orphans = gw.state is None or gw.proc is None or gw.proc.poll() is not None
         if orphans:
             # A gateway that ended cannot list or delete its sandboxes. Docker still can.

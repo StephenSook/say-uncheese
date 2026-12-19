@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -522,6 +523,16 @@ def test_a_plugin_that_cannot_be_told_never_stops_the_take_back(stack, monkeypat
     expected = f"Helper plugin not told about the withdrawal ({HELPER}, {type(error).__name__})."
     assert lines.count(expected) == 1 and "private detail" not in caplog.text
     env.teardown()
+
+
+def test_teardown_keeps_the_plugin_record_of_every_tool_call(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    row = '{"event":"before_tool_call","decision":"allowed"}\n'
+    (tmp_path / "tool-calls.jsonl").write_text(row)
+    env.teardown()
+    kept = stack.path.parent / "tool-calls" / f"{HELPER}.jsonl"
+    assert kept.read_text() == row and stat.S_IMODE(kept.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("step", ["denial", "rebuild"])
