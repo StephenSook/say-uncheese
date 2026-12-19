@@ -149,6 +149,19 @@ def test_a_failed_disk_sync_does_not_move_the_counts_of_the_take_back(tmp_path, 
     assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 0
 
 
+def test_a_count_that_fails_leaves_the_origin_open_for_a_retry(tmp_path, admin, monkeypatch):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"ab")
+    with monkeypatch.context() as patch:
+        patch.setattr(type(app.counts[ASSET]), "report", Mock(side_effect=MemoryError))
+        with pytest.raises(MemoryError):
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    # A closed origin without its counts could never confirm what was open.
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 1
+
+
 def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"abc")
