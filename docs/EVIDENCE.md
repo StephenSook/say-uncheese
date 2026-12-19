@@ -165,3 +165,22 @@ Each attempt needs a unique `run_id`, the manifest's `scenario`, a UTC
 `started_at` and an `outcome` of `pass`, `fail` or `timeout`. Include this
 run exactly once. Its parsed start must equal the manifest start. A bad
 log, blank line or missing current run fails as `attempts`.
+
+## Core scene
+
+Use `bash deploy/run_core_scene.sh VM` from a clean checkout of the installed
+release. Reserve the VM for this run. The wrapper stops the API and worker
+for the withheld control, then restarts and checks both services.
+
+The harness uploads the snowman test drawing as an uncompressed PNG. It
+approves each helper through the public API and starts the OS04 background
+download inside the selected helper's sandbox. The visitor takes the picture
+back through the API while the picture download is open. The helper reports
+its own byte count inside the sandbox. The harness reads that count from
+`job.json`. The picture origin independently counts the bytes it sends.
+
+The worker must allow the OS04 background request for this test workshop
+and record the policy load while the picture job is still open. A missing
+observation fails the run. The scripted helper runs the withheld control
+on the same release. Check the copied folder with
+`python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
