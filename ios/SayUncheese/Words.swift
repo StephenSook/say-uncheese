@@ -8,6 +8,7 @@ enum Words {
         static let queued = "Queued"
         static let fetching = "Fetching"
         static let made = "Made"
+        static let not_made = "Not made"
         static let none_unsent = "Nothing unsent"
     }
 

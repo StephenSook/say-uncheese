@@ -224,6 +224,24 @@ test("keep the status line silent through clean empty polls", async () => {
   expect(events).toHaveBeenCalledTimes(5);
 });
 
+test("restore a failed card without replaying the photo or the peel", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("card.made", { card: "c1", helper: "helper-1" });
+  expect(root.querySelector(".sticker")).toBeTruthy();
+  await send("card.failed", { card: "c1", helper: "helper-1" });
+  expect(root.querySelector(".sticker,.peeling")).toBeNull();
+  window.dispatchEvent(new Event("pagehide"));
+  vi.resetModules();
+  const { Api } = await import("../api/client");
+  const resume = vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
+  await visit();
+  expect(resume.mock.calls[0]?.[0]).toBe(3);
+  expect(root.querySelector("[data-card=c1]")?.textContent).toContain("Not made");
+  expect(root.querySelector(".sticker,.peeling,.rebuild-cover")).toBeNull();
+});
+
 test("save the current origin when the workshop advances", async () => {
   const { send } = await stream();
   await visit();

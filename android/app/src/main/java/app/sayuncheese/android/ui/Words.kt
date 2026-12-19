@@ -20,6 +20,7 @@ object Words {
         const val queued = "Queued"
         const val fetching = "Fetching"
         const val made = "Made"
+        const val not_made = "Not made"
         const val none_unsent = "Nothing unsent"
     }
     object stamp {

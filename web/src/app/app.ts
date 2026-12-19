@@ -16,7 +16,8 @@ import "./app.css";
 type Saved = { origin: string; workshop: Workshop; state: State; events?: WorkshopEvent[] };
 const screens: State["screen"][] = ["draw", "upload", "cards", "takeback", "receipt"];
 const stamps: Stamp[] = [
-  words.wall.photo, words.stamp.rebuilt, words.stamp.not_rebuilt, words.stamp.cut, words.stamp.refused,
+  words.wall.photo, words.wall.not_made, words.stamp.rebuilt, words.stamp.not_rebuilt,
+  words.stamp.cut, words.stamp.refused,
 ];
 
 function valid(saved: unknown): saved is Saved {

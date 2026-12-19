@@ -8,6 +8,7 @@ export const words = {
     queued: "Queued",
     fetching: "Fetching",
     made: "Made",
+    not_made: "Not made",
     none_unsent: "Nothing unsent",
   },
   stamp: {
