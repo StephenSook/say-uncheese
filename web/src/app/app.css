@@ -124,6 +124,19 @@ main:has(.workshop) { max-width: 70rem; }
   rotate: -4deg;
 }
 .workshop[data-screen="draw"] .actions { grid-area: actions; }
+/* The take-back and the receipt stay in reach below a long list of cards. */
+.workshop[data-screen="cards"] .actions:not(:empty) {
+  position: sticky;
+  bottom: max(.75rem, env(safe-area-inset-bottom));
+  z-index: 1;
+  width: fit-content;
+  margin-inline: auto;
+  padding: .5rem;
+  background: var(--c-paper-eggnog);
+  border-radius: 1.2rem;
+}
+/* A focused button in a card must not end up under it. */
+.workshop[data-screen="cards"] .card-wall button { scroll-margin-block: 6rem; }
 .workshop[data-screen="draw"] [role="alert"] { grid-area: error; }
 .workshop[data-screen="draw"] .panel p { grid-area: hint; margin: .5rem 0 0; }
 .workshop[data-screen="draw"] button:first-child { background: var(--c-card-snow); }
