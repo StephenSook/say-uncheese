@@ -131,20 +131,23 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {
     // The wall keeps a replacement in its first card's place, so the receipt does too.
-    const replacements = new Set(Array.isArray(receipt.rows)
-      ? receipt.rows.map(row => "c" + row?.replacement_version_id) : []);
+    const replacements = new Map<string, string>(Array.isArray(receipt.rows)
+      ? receipt.rows.map(row => ["c" + row?.replacement_version_id, "c" + row?.old_version_id]) : []);
+    // A helper can stop before it finishes a card. The result is then that of the replacement.
+    const results = new Map(receipt.cards.map(card => [replacements.get(card?.card ?? card?.card_id), card?.state]));
     for (const card of receipt.cards) {
       const id = card?.card ?? card?.card_id;
       if (typeof id !== "string" || !id || replacements.has(id)) continue;
       const row = document.createElement("li");
       const item = plainItem(card.template);
       row.textContent = item ? words.wall[item] : words.wall.card + " " + (list.childElementCount + 1);
-      const kind = item && card.state === "unknown" ? "unchecked" : verdict(card.state);
+      const state = card.state === "failed" ? results.get(id) ?? "failed" : card.state;
+      const kind = item && state === "unknown" ? "unchecked" : verdict(state);
       if (kind) {
         const stamp = createStamp(kind);
         row.append(stamp.el);
         stamps.push(stamp);
-      } else row.append(labels.unknown);
+      } else row.append(state === "failed" ? words.wall.not_made : labels.unknown);
       list.append(row);
     }
   }

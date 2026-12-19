@@ -100,6 +100,26 @@ test("list each card of the wall once, without its replacement", () => {
   view.destroy();
 });
 
+test("show the result of a stopped card's replacement, or say that it was not made", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, {
+    ...base, N: 2, K: 1, F: 1, pending: 0, unverified: 0, takeback: "complete",
+    rows: [
+      { old_version_id: 1, replacement_version_id: 4, status: "passed" },
+      { old_version_id: 2, replacement_version_id: 5, status: "failed" },
+    ],
+    cards: [
+      { card: "c1", state: "failed" }, { card: "c2", state: "failed" }, { card: "c3", state: "failed" },
+      { card: "c4", state: "rebuilt" }, { card: "c5", state: "not_rebuilt" },
+    ],
+  });
+  expect([...root.querySelectorAll("li")].map(el => el.textContent)).toEqual([
+    "Card 1Rebuilt", "Card 2Not rebuilt yet", "Card 3Not made",
+  ]);
+  view.destroy();
+});
+
 test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }, { pending: "1" }, { unverified: -2 }])(
   "replace mismatched or invalid counters with an explicit warning %j", patch => {
     media();
