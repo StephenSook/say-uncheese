@@ -18,6 +18,7 @@ from tests.renderer.fixtures import snowman
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+BACKUP = "nebius/nvidia/nemotron-3-ultra-550b-a55b"
 CLI = [sys.executable, "-B", "-I", str(ROOT / "eval/run_model.py")]
 MARKER = "sk-" + "fake" * 10
 
@@ -37,7 +38,11 @@ def check(root, expected=0):
 def turn(folder, phase, count):
     folder.mkdir(parents=True)
     post = {"method": "POST", "path": "/chat/completions", "verdict": "pass"}
-    rows = [post] * count + [post | {"verdict": "image"}, post | {"method": "GET"}]
+    first = post | {"tries": [{"model": MODEL, "status": 200}]}
+    # The asked model refused, so the backup host gave this answer.
+    backup = [{"model": MODEL, "status": 400}, {"model": BACKUP, "status": 200}]
+    rows = [first] * (count - 1) + [post | {"tries": backup}]
+    rows += [post | {"verdict": "image", "tries": []}, post | {"method": "GET"}]
     (folder / "model-requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
     agent = {"model": MODEL, "usage": {"total": count * 10}}
     record = {"meta": {"agentMeta": agent}, "stderr": MARKER}
@@ -155,6 +160,10 @@ def test_five_fresh_workshops(tmp_path):
     assert summary["runs"] == summary["passes"] == 5
     assert summary["requests_per_run"] == [3, 4, 5, 6, 7]
     assert [r["tokens"] for r in rows] == [30, 40, 50, 60, 70]
+    # One backup answer in each warm and each card turn.
+    assert [r["answered"] for r in rows] == [{MODEL: n, BACKUP: 2} for n in range(1, 6)]
+    assert summary["model"] == MODEL
+    assert summary["answered"] == {MODEL: 15, BACKUP: 10}
     for row in rows:
         assert row["model"] == MODEL and row["approved_by"] == "test-fixture:md02"
         assert row["picture_bytes_received"] == len(snowman())
@@ -177,6 +186,26 @@ def test_keeps_failure_without_retry(tmp_path, fault):
         assert not settings.decisions[1].approve
     assert MARKER not in (folder / "runs.jsonl").read_text()
     check(tmp_path)
+
+
+def test_an_error_answer_names_no_model(tmp_path):
+    from eval.run_model import answers
+
+    asked = {"model": MODEL, "status": 400}
+    assert answers([{"tries": [asked, {"model": BACKUP, "status": 503}]}]) == {}
+    assert answers([{"tries": [asked, {"model": BACKUP, "status": None}]}]) == {}
+    assert answers([{"tries": [asked, {"model": "other", "status": 200}]}]) == {"other": 1}
+    # A row with no list of tries cannot say who answered, so it must not pass.
+    with pytest.raises(KeyError):
+        answers([{}])
+
+
+def test_known_models_are_the_product_defaults(monkeypatch):
+    from eval.run_model import MODELS
+    from services.workshop.live import _hosted_fallbacks
+
+    monkeypatch.delenv("SAY_UNCHEESE_HOSTED_FALLBACKS", raising=False)
+    assert MODELS == (MODEL, *_hosted_fallbacks())
 
 
 def test_nearest_rank_includes_slowest():
@@ -210,6 +239,10 @@ def test_newest_empty_folder_wins(tmp_path):
         "bool",
         "duplicate",
         "smoke",
+        "answered_model",
+        "answered_count",
+        "answered_none",
+        "asked_model",
     ],
 )
 def test_rejects_damage(tmp_path, damage):
@@ -229,6 +262,14 @@ def test_rejects_damage(tmp_path, damage):
         rows[0]["run"] = True
     elif damage == "duplicate":
         rows[-1] = rows[0]
+    elif damage == "answered_model":
+        rows[0]["answered"] = {MARKER: 3}
+    elif damage == "answered_count":
+        rows[0]["answered"] = {MODEL: rows[0]["requests"] + 1}
+    elif damage == "answered_none":
+        rows[0]["answered"] = {}
+    elif damage == "asked_model":
+        rows[0]["model"] = BACKUP
     else:
         summary["smoke"] = False
     (folder / "runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
