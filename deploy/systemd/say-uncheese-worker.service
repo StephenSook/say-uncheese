@@ -7,6 +7,7 @@ Wants=say-uncheese-picture.service
 [Service]
 User=uncheese-gw
 Group=uncheese-gw
+# The OpenShell gateway uses the host Docker daemon to run sandboxes.
 SupplementaryGroups=docker
 WorkingDirectory=/opt/say-uncheese/app
 Environment=SAY_UNCHEESE_ENVIRONMENT=live
@@ -27,10 +28,14 @@ ExecStart=/opt/say-uncheese/venv/bin/python -B -m services.worker
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
+# Keep the OpenShell gateway socket under /tmp visible to the host Docker daemon.
+PrivateTmp=no
 PrivateDevices=yes
+# OpenShell writes its short home and TLS files under /tmp in Gateway._start.
 ReadWritePaths=/opt/say-uncheese/state/picture/picture /opt/say-uncheese/state/gw /tmp
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+SystemCallFilter=@system-service
 SystemCallArchitectures=native
 UMask=0077
 ProtectKernelTunables=yes
@@ -40,9 +45,13 @@ RestrictNamespaces=yes
 LockPersonality=yes
 RestrictSUIDSGID=yes
 ProtectProc=invisible
+ProcSubset=pid
 RestrictRealtime=yes
+# The worker shares memory with the OpenShell gateway and OpenClaw helpers.
 MemoryMax=4G
+# OpenClaw helper processes run alongside the gateway threads.
 TasksMax=1024
+# The gateway keeps sandbox connections and audit files open together.
 LimitNOFILE=8192
 Restart=on-failure
 

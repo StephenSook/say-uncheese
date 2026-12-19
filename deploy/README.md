@@ -43,16 +43,10 @@ The picture service owns the upload directory. A filesystem access list lets
 the worker place uploads there and update withdrawal markers. New uploads inherit
 the picture group. The worker grants that group read access after writing.
 
-The worker keeps the picture unit's restrictions with these changes.
-
-- Omit `PrivateTmp` so the Docker daemon can see the gateway's paths under `/tmp`.
-- Omit `SystemCallFilter=@system-service` to allow the gateway and its child
-  runtimes to use their own system calls.
-- Omit `ProcSubset=pid` so the runtimes can read CPU and memory information.
-- Allow `AF_NETLINK` for interface discovery. Allow writes to gateway state,
-  uploads and shared temporary storage. Raise process, memory and file limits
-  for the gateway and helpers. The API keeps the picture unit's hardening
-  and has a larger memory budget for concurrent uploads.
+The worker uses the picture unit's system call filter, process view and socket
+families. It writes uploads and gateway state. OpenShell creates a short home
+under `/tmp`. The worker shares that directory with the host so Docker can see
+the gateway socket. The worker has higher limits for the gateway and helpers.
 
 ## Picture and background origins
 

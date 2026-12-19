@@ -12,6 +12,30 @@ import pytest
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 
 
+@pytest.mark.parametrize(
+    "setting",
+    [
+        "SystemCallFilter=@system-service",
+        "ProcSubset=pid",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+    ],
+)
+def test_worker_restrictions(setting):
+    lines = (DEPLOY / "systemd/say-uncheese-worker.service").read_text().splitlines()
+    prefix = setting.partition("=")[0] + "="
+    assert [line for line in lines if line.startswith(prefix)] == [setting]
+
+
+def test_gateway_temp_directory():
+    lines = (DEPLOY / "systemd/say-uncheese-worker.service").read_text().splitlines()
+    for setting in (
+        "PrivateTmp=no",
+        "ReadWritePaths=/opt/say-uncheese/state/picture/picture /opt/say-uncheese/state/gw /tmp",
+    ):
+        reason = lines[lines.index(setting) - 1]
+        assert reason.startswith("#") and "OpenShell" in reason and "/tmp" in reason
+
+
 def test_worker_recovery_wait():
     unit = (DEPLOY / "systemd/say-uncheese-worker.service").read_text()
     post = next(line for line in unit.splitlines() if line.startswith("ExecStartPost=/bin/bash"))
