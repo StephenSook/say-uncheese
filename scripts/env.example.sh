@@ -53,7 +53,7 @@ export SAY_UNCHEESE_GATEWAY_CLI=""
 export SAY_UNCHEESE_GATEWAY_ENDPOINT="https://127.0.0.1:17691"
 export SAY_UNCHEESE_HELPER_COUNT="3"
 # Set this to an empty string to turn off hosted fallbacks.
-export SAY_UNCHEESE_HOSTED_FALLBACKS="fireworks/nemotron-3-ultra-nvfp4,nvidia/nemotron-3.5-lightning-30b-a3b"
+export SAY_UNCHEESE_HOSTED_FALLBACKS="nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,nvidia/nemotron-3.5-lightning-30b-a3b"
 # Leave empty to use nvidia/nemotron-3-ultra-550b-a55b.
 export SAY_UNCHEESE_HOSTED_MODEL=""
 export SAY_UNCHEESE_IDLE_SECONDS="120"

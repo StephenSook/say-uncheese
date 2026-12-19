@@ -1416,7 +1416,11 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         (
             "requesty",
             None,
-            ("fireworks/nemotron-3-ultra-nvfp4", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+            (
+                "nebius/nvidia/nemotron-3-ultra-550b-a55b",
+                "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
+                "nvidia/nemotron-3.5-lightning-30b-a3b",
+            ),
         ),
         ("requesty", "", ()),
         ("requesty", "one,two", ("one", "two")),

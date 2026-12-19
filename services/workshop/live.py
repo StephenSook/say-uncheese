@@ -140,7 +140,12 @@ def _model_route() -> ModelRoute:
 
 
 def _hosted_fallbacks() -> tuple[str, ...]:
-    default = "fireworks/nemotron-3-ultra-nvfp4,nvidia/nemotron-3.5-lightning-30b-a3b"
+    # The same model on a second host, then a smaller one that is quick, then a free one.
+    default = (
+        "nebius/nvidia/nemotron-3-ultra-550b-a55b,"
+        "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,"
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+    )
     value = os.environ.get("SAY_UNCHEESE_HOSTED_FALLBACKS", default)
     if not value:
         return ()
