@@ -1692,11 +1692,6 @@ def test_idle_never_ends_a_workshop_that_is_still_working(service, idle, state):
         service.create("asker", None)
     assert (error.value.reason, error.value.retry_after) == ("session", 800)
     assert service.status()["workshops_open"] == 1
-    room.state = "ready"
-    idle[0] = 1119
-    assert ask(service)
-    idle[0] = 1120
-    assert not ask(service)
 
 
 @pytest.mark.parametrize("final", ["ready", "failed"])
@@ -1712,6 +1707,14 @@ def test_idle_time_starts_when_the_cards_are_finished(service, env, idle, final)
 
     env.make_card = slow
     start(service, "one")
+    room = service._rooms["one"]
+    states, touch = [], room.touch
+
+    def record():
+        states.append(room.state)
+        touch()
+
+    room.touch = record
     try:
         for request in drafts(service.events("one")):
             service.approve("one", request)
@@ -1720,9 +1723,10 @@ def test_idle_time_starts_when_the_cards_are_finished(service, env, idle, final)
         idle[0] = 1009  # The page is asleep when the cards finish.
     finally:
         finish.set()
-    room = service._rooms["one"]
     room.worker.join(5)
     assert room.state == final
+    # The idle time is set first. No visitor can see a finished room with an old one.
+    assert states == ["granting"]
     idle[0] = 1128
     assert ask(service)
     idle[0] = 1129

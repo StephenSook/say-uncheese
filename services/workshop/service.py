@@ -580,10 +580,12 @@ class Workshops:
         if any(room.expired for room in self._rooms.values()):
             return
         now = self.clock()
-        for room in self._rooms.values():
-            if room.state in _WORKING:
-                self._touch(room)
-        idle = [r for r in self._rooms.values() if not r.active and r.idle_until <= now]
+        # A room sets its idle time before it leaves a working state, so read the state first.
+        idle = [
+            room
+            for room in self._rooms.values()
+            if room.state not in _WORKING and not room.active and room.idle_until <= now
+        ]
         if idle:
             min(idle, key=lambda room: room.idle_until).expired = True
             self._wake()
