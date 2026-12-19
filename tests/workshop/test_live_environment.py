@@ -768,7 +768,7 @@ def test_teardown_waits_for_an_asynchronous_sandbox_removal(stack, monkeypatch):
     env.sandbox_removal_wait = 30.0
     answers = iter([False, False, True])
     clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(env, "_sandbox_gone", lambda name: next(answers))
+    monkeypatch.setattr(env, "_sandbox_gone", lambda name, timeout: next(answers))
     monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
     monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
     report = env.teardown()
@@ -780,15 +780,24 @@ def test_teardown_waits_for_an_asynchronous_sandbox_removal(stack, monkeypatch):
 def test_teardown_gives_up_on_removal_at_the_deadline(stack, monkeypatch):
     env = stack.env
     env.boot()
-    env.sandbox_removal_wait = 5.0
+    env.sandbox_removal_wait = 45.0
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
     monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
     with monkeypatch.context() as patch:
-        patch.setattr(env, "_sandbox_gone", lambda name: False)
+        checks = []
+
+        def slow(name, timeout):
+            checks.append(timeout)
+            clock.now += timeout
+            return False
+
+        patch.setattr(env, "_sandbox_gone", slow)
         with pytest.raises(GatewayError, match="verify box-helper-1"):
             env.teardown()
-    assert 5 <= clock.now < 6
+    # A gateway that answers only at each call's timeout still ends the wait in time.
+    assert 45 <= clock.now <= 46
+    assert checks[0] == 30.0 and all(1.0 <= c <= 30.0 for c in checks)
     assert env.gateway.sandboxes == ["box-helper-1"]
     assert env.gateway.state is not None
     assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]

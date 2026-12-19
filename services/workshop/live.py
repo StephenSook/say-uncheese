@@ -527,21 +527,28 @@ class LiveEnvironment:
                     if thread.is_alive():
                         raise GatewayError("Listener did not stop.")
 
-    def _sandbox_gone(self, name):
+    def _sandbox_gone(self, name, timeout=30.0):
         # A delete can succeed before its reply times out. Check the gateway,
         # since the OpenClaw registry can still name an old sandbox.
         query = api.ListSandboxesRequest()
         query.workspace_scope.workspace = "default"
         with self.gateway.channel() as channel:
-            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=30)
+            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=timeout)
         return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
 
     def _wait_sandbox_gone(self, name):
+        # Every check and pause is capped by the time left, so the wait ends
+        # within the bound even when the gateway answers slowly.
         deadline = time.monotonic() + self.sandbox_removal_wait
-        while not self._sandbox_gone(name):
-            if time.monotonic() >= deadline:
+
+        def left():
+            return deadline - time.monotonic()
+
+        while not self._sandbox_gone(name, timeout=max(1.0, min(30.0, left()))):
+            left_now = left()
+            if left_now <= 0:
                 return False
-            time.sleep(1.0)
+            time.sleep(min(1.0, left_now))
         return True
 
     def _check_gateway_lock(self):
