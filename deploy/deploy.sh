@@ -64,10 +64,42 @@ promote() {
   fi
 }
 
+workshop_started=no
+restart_workshop() {
+  local attempt url="http://127.0.0.1:8080/status.json"
+  workshop_started=yes
+  systemctl restart say-uncheese-worker.service || return 1
+  for attempt in {1..30}; do
+    if test -S /run/say-uncheese/worker.sock; then break; fi
+    if [ "$attempt" = 30 ]; then
+      echo "worker: worker.sock did not appear" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  systemctl restart say-uncheese-api.service || return 1
+  for attempt in {1..20}; do
+    if curl --noproxy '*' -fsS --max-time 2 "$url" |
+        python3 -I -B -c 'import json,sys; sys.exit(type(json.load(sys.stdin)["workshops_open"]) is not int)' 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "worker: API could not read workshop status" >&2
+  return 1
+}
+
 activate() {
   local target=$1 sha=${1##*/} port url attempt served
   swap "$target" app || return 1
   VM_HOST="$2" SU_RELEASE_DIR="$target" bash "$target/deploy/provision.sh" </dev/null || return 1
+
+  if [ -f "$target/deploy/systemd/say-uncheese-worker.service" ]; then
+    restart_workshop || return 1
+  elif [ -f /etc/systemd/system/say-uncheese-worker.service ]; then
+    # Rollback to an origin-only release must retire the newer processes.
+    systemctl disable --now say-uncheese-api.service say-uncheese-worker.service || return 1
+  fi
 
   # A service can be active while the old process still answers.
   for port in 8090 8092; do
@@ -158,6 +190,10 @@ if [ -n "$old" ]; then
 fi
 
 # There is no verified release yet. Only restore a directory moved by this run.
+if [ "$workshop_started" = yes ]; then
+  systemctl disable --now say-uncheese-api.service say-uncheese-worker.service ||
+    fail "$error, REVERT FAILED stopping workshops"
+fi
 rm -f "$app" || fail "$error, REVERT FAILED removing app"
 if [ -n "$legacy" ]; then
   mv -T "$legacy" "$app" || fail "$error, REVERT FAILED restoring legacy app"

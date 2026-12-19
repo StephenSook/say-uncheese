@@ -1,0 +1,48 @@
+[Unit]
+Description=Say Uncheese workshop worker
+After=docker.service say-uncheese-picture.service
+Requires=docker.service
+Wants=say-uncheese-picture.service
+
+[Service]
+User=uncheese-gw
+Group=uncheese-gw
+SupplementaryGroups=docker
+WorkingDirectory=/opt/say-uncheese/app
+Environment=SAY_UNCHEESE_ENVIRONMENT=live
+Environment=SAY_UNCHEESE_WORKER_SOCKET=/run/say-uncheese/worker.sock
+EnvironmentFile=/etc/say-uncheese/worker.env
+LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key
+LoadCredential=picture.env:/etc/say-uncheese/picture.env
+RuntimeDirectory=say-uncheese
+RuntimeDirectoryMode=0750
+# Only this fixed group change runs as root. The worker stays outside the RPC group.
+ExecStartPost=/bin/bash -ec 'for i in {1..300}; do if [[ -S /run/say-uncheese/worker.sock ]]; then exit 0; fi; sleep 0.1; done; exit 1'
+ExecStartPost=+/usr/bin/chgrp -h uncheese-rpc /run/say-uncheese /run/say-uncheese/worker.sock
+KillMode=mixed
+TimeoutStopSec=1850
+ExecStart=/opt/say-uncheese/venv/bin/python -B -m services.worker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/say-uncheese/state/picture/picture /opt/say-uncheese/state/gw /tmp
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectProc=invisible
+RestrictRealtime=yes
+MemoryMax=4G
+TasksMax=1024
+LimitNOFILE=8192
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

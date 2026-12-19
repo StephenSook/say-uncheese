@@ -107,7 +107,7 @@ def test_paced_download_fits_inside_the_card_worker_deadline(tmp_path, monkeypat
 def provision(tmp_path):
     script = (DEPLOY / "provision.sh").read_text()
     assert "# Asset origins" in script
-    block = script.split("# Asset origins", 1)[1].split("\n", 1)[1].split("# Caddy: TLS")[0]
+    block = script.split("# Asset origins", 1)[1].split("\n", 1)[1].split("# Workshop services")[0]
     block = block.replace("/etc/", "./etc/")
     (tmp_path / "etc/systemd/system").mkdir(parents=True)
     stubs = """

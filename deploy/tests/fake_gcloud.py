@@ -63,11 +63,19 @@ chown() { echo "chown $*" >> events; }
 sha256sum() { shasum -a 256 "$@"; }
 systemctl() {
     echo "systemctl $*" >> events
-    if [ "$1" = restart ]; then cat prefix/app/legacy > served; fi
+    if [ "$1" = restart ] && [ "$2" = say-uncheese-picture.service ]; then
+        cat prefix/app/legacy > served
+    fi
+}
+test() {
+    [ "$1" = -S ] || exit 2
+    echo "socket $2" >> events
+    [[ "${DOWN:-}" != socket || "$(<prefix/app/RELEASE)" != "${FAULT_SHA:-}" ]]
 }
 sleep() { :; }
 curl() {
     echo "probe ${!#}" >> events
+    if [[ "${!#}" == *:8080/status.json ]]; then echo '{"workshops_open":0}'; return; fi
     if [ -n "${FAULT_SHA:-}" ] && [ "$(<prefix/app/RELEASE)" != "$FAULT_SHA" ]; then
         cat served
         return
