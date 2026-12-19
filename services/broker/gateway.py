@@ -102,6 +102,10 @@ def ocsf_records(stream: str) -> list[str]:
     return [r[:-1] if r.endswith("\r") else r for r in stream.split("\n")]
 
 
+# openshell 0.1.12 refuses longer names: "name exceeds maximum length (21 > 19)" (su-worker).
+SANDBOX_NAME_MAX = 19
+
+
 class GatewayError(RuntimeError):
     """A gateway step failed. The message names the step and the evidence file."""
 
@@ -437,6 +441,8 @@ class Gateway:
         )["id"]
 
     def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
+        if len(name) > SANDBOX_NAME_MAX:
+            raise GatewayError(f"Use a sandbox name of at most {SANDBOX_NAME_MAX} characters.")
         self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
                  "--no-auto-providers", "--detach", timeout=timeout)  # fmt: skip
         self.sandboxes.append(name)
