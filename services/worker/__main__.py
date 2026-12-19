@@ -7,9 +7,20 @@ import sys
 import time
 from pathlib import Path
 
-from services.picture.server import PictureApp
 
-from .server import WorkerServer
+def _startup_failure(exc):
+    print(f"startup {type(exc).__name__}", file=sys.stderr)
+    raise SystemExit(1) from None
+
+
+try:
+    from services.picture.server import PictureApp
+
+    from .server import WorkerServer
+except Exception as exc:
+    if __name__ != "__main__":
+        raise
+    _startup_failure(exc)
 
 
 class SharedPictures(PictureApp):
@@ -71,10 +82,8 @@ def main():
     uid = int(os.environ["SAY_UNCHEESE_API_UID"])
     # Acquire the workshop lock before replacing any existing socket.
     started = time.monotonic()
-    try:
-        service = build_service()
-    finally:
-        print(f"build_service {time.monotonic() - started:.3f}s", file=sys.stderr)
+    service = build_service()
+    duration = time.monotonic() - started
     from .runtime import stop_workshops
 
     try:
@@ -87,6 +96,7 @@ def main():
                 server.server_activate()
                 signal.signal(signal.SIGTERM, signal.default_int_handler)
                 _notify_ready(notify)
+                print(f"build_service {duration:.3f}s", file=sys.stderr)
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:
@@ -98,4 +108,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        _startup_failure(exc)

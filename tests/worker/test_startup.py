@@ -4,6 +4,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -122,16 +123,61 @@ def test_ready_after_listen(tmp_path, monkeypatch, address):
         worker.main()
 
 
+@pytest.mark.parametrize("uid", ["exception-marker", "42"])
+def test_startup_stderr(uid, tmp_path):
+    # A bad UID appears in int's error. A valid UID reaches the live mode check.
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "services.worker"],
+        cwd=DEPLOY.parent,
+        env={
+            "SAY_UNCHEESE_WORKER_SOCKET": str(tmp_path / "worker.sock"),
+            "SAY_UNCHEESE_API_UID": uid,
+            "SAY_UNCHEESE_ENVIRONMENT": "environment-marker",
+        },
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert result.stdout == b""
+    assert result.stderr == b"startup ValueError\n"
+
+
+def test_startup_import_failure():
+    program = """
+import runpy
+import sys
+sys.modules["services.worker.server"] = None
+runpy.run_module("services.worker", run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", program],
+        cwd=DEPLOY.parent,
+        env={},
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert result.stderr == b"startup ModuleNotFoundError\n"
+
+
 def test_build_duration(tmp_path, monkeypatch, capsys):
     from services.worker import __main__ as worker
+
+    def before_listen():
+        assert capsys.readouterr().err == ""
 
     monkeypatch.setenv("SAY_UNCHEESE_WORKER_SOCKET", str(tmp_path / "worker.sock"))
     monkeypatch.setenv("SAY_UNCHEESE_API_UID", "42")
     with (
         patch("time.monotonic", side_effect=[10.0, 52.25]),
-        patch.object(worker, "build_service", side_effect=RuntimeError("private marker")),
-        pytest.raises(RuntimeError),
+        patch.object(worker, "build_service"),
+        patch.object(worker, "WorkerServer") as factory,
+        patch.object(worker.signal, "signal"),
+        patch("services.worker.runtime.stop_workshops"),
     ):
+        server = factory.return_value.__enter__.return_value
+        server.server_bind.side_effect = (tmp_path / "worker.sock").touch
+        server.server_activate.side_effect = before_listen
         worker.main()
     assert capsys.readouterr().err == "build_service 42.250s\n"
 
