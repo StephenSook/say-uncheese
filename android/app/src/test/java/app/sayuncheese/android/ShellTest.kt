@@ -1,19 +1,93 @@
 package app.sayuncheese.android
 
+import android.os.Looper
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
+import app.sayuncheese.android.ui.LocalReducedMotion
 import java.io.File
-import org.junit.Assert.assertEquals
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.cancel
+import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class ShellTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun checkInOnlyWhileTheWorkshopIsVisible() {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        var reads = 0
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to fixture("events.ndjson")
+                "receipt" -> when (++reads) {
+                    1 -> 503 to """{"error":"busy","fix":"Wait"}"""
+                    5 -> 401 to """{"error":"Invalid session"}"""
+                    else -> 200 to fixture("receipt-ready.json")
+                }
+                else -> 200 to ""
+            }
+        }
+        fun advance(seconds: Long, expected: Int) {
+            compose.waitForIdle()
+            shadowOf(Looper.getMainLooper()).idleFor(seconds, TimeUnit.SECONDS)
+            compose.runOnIdle { assertEquals(expected, reads) }
+        }
+        try {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            compose.setContent {
+                CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalReducedMotion provides true) {
+                    Shell(model)
+                }
+            }
+            advance(90, 0)
+            compose.runOnIdle {
+                owner.lifecycle.currentState = Lifecycle.State.CREATED
+                model.start(byteArrayOf())
+            }
+            advance(90, 0)
+            val wall = checkNotNull(model.wall)
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+            advance(44, 0)
+            advance(1, 1)
+            assertNull(model.error)
+            advance(45, 2)
+            assertSame(wall, model.wall)
+            assertNull(model.receipt)
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+            advance(90, 2)
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+            advance(45, 3)
+            compose.runOnIdle { model.showReceipt() }
+            advance(90, 4)
+            assertNotNull(model.receipt)
+            compose.runOnIdle { model.closeReceipt() }
+            advance(45, 5)
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+            advance(90, 5)
+            assertNull(model.error)
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
 
     @Test
     fun showsTheTitle() {

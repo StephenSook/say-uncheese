@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
@@ -17,6 +18,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private var reader: Job? = null
     private var opening: Job? = null
     private var session: Workshop? = null
+    internal var checkInTarget by mutableStateOf<Workshop?>(null)
+        private set
     internal var verdicts = VerdictAnnouncements()
         private set
     var wall by mutableStateOf<WallState?>(null)
@@ -42,6 +45,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             streamBroken = true
             error = Words.wall.broken
         } catch (e: ApiError) {
+            if (e.status == 401) checkInTarget = null
             error = e.fix
         } catch (_: Exception) {
             error = Words.app.offline
@@ -84,13 +88,36 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     }
 
     fun start(png: ByteArray) = action {
+        checkInTarget = null
         val workshop = openWorkshop()
-        api.picture(workshop, png)
-        api.grant(workshop)
-        session = workshop
+        checkInTarget = workshop
+        try {
+            api.picture(workshop, png)
+            api.grant(workshop)
+            session = workshop
+        } finally {
+            if (session !== workshop) checkInTarget = null
+        }
         verdicts = VerdictAnnouncements()
         wall = WallState()
         follow(workshop)
+    }
+
+    internal fun checkInWhileVisible(workshop: Workshop) = viewModelScope.launch {
+        while (isActive) {
+            delay(45_000)
+            if (checkInTarget !== workshop || receipt != null) break
+            launch {
+                try {
+                    api.receipt(workshop)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // An expired workshop cannot be kept open. Ignore temporary failures.
+                    if (e is ApiError && e.status == 401 && checkInTarget === workshop) checkInTarget = null
+                }
+            }
+        }
     }
 
     private fun follow(workshop: Workshop) {
