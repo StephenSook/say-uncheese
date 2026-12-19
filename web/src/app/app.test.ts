@@ -415,6 +415,80 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   expect(revoke).toHaveBeenCalledTimes(1);
 });
 
+async function drawingSession() {
+  const { Api, ApiError } = await import("../api/client");
+  const png = await import("../api/png");
+  const picture = new Blob(["drawing"], { type: "image/png" });
+  const draw = vi.spyOn(png, "canvasPng").mockResolvedValue(picture);
+  vi.spyOn(png, "preparePng").mockImplementation(async blob => blob);
+  const open = vi.spyOn(Api.prototype, "open").mockImplementation(async function (this: InstanceType<typeof Api>) {
+    return this.workshop = workshop;
+  });
+  const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
+  const grant = vi.spyOn(Api.prototype, "grant").mockResolvedValue({});
+  vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
+  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:drawing");
+  await visit();
+  return { ApiError, draw, picture, open, put, grant };
+}
+
+test("busy workshop updates the estimate silently and uploads the original drawing once", async () => {
+  const { ApiError, draw, picture, open, put, grant } = await drawingSession();
+  open.mockRejectedValueOnce(new ApiError(503, "busy", "Wait about 65 seconds."))
+    .mockRejectedValueOnce(new ApiError(503, "busy", "Wait about 55 seconds."));
+  button("Make cards").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(root.textContent).toContain("Wait about 65 seconds.");
+  const status = root.querySelector('[role=status]')!;
+  expect(status.textContent).toBe("Workshop busy. Checking every 10 seconds.");
+  const notice = status.firstChild;
+  expect(sessionStorage.getItem("workshop")).toBeNull();
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(open).toHaveBeenCalledOnce();
+  await tick();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(root.textContent).toContain("Wait about 55 seconds.");
+  expect(root.querySelector('[role=status]')?.firstChild).toBe(notice);
+  expect(put).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(draw).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+  expect(put.mock.calls[0]![0]).toBe(picture);
+  expect(grant).toHaveBeenCalledOnce();
+  expect(root.querySelector("[data-screen=cards]")).toBeTruthy();
+  expect(root.textContent).not.toContain("seconds");
+});
+
+test("busy workshop stops checking on pagehide", async () => {
+  const { ApiError, open, put } = await drawingSession();
+  open.mockRejectedValue(new ApiError(503, "busy", "Wait here."));
+  button("Make cards").click();
+  await tick();
+  expect(root.textContent).toContain("Wait here.");
+  window.dispatchEvent(new Event("pagehide"));
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(open).toHaveBeenCalledOnce();
+  expect(put).not.toHaveBeenCalled();
+});
+
+test.each([[503, "offline"], [409, "busy"]] as const)(
+  "busy workshop returns the canvas after a different error (%s %s)", async (code, reason) => {
+    const { ApiError, open, put } = await drawingSession();
+    const canvas = root.querySelector("canvas");
+    open.mockRejectedValueOnce(new ApiError(503, "busy", "Wait here."))
+      .mockRejectedValueOnce(new ApiError(code, reason, "Stop."));
+    button("Make cards").click();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(root.querySelector("canvas")).toBe(canvas);
+    expect(root.querySelector("[role=alert]")?.textContent).toBe("Try again");
+    expect(root.textContent).not.toContain("Workshop busy");
+    expect(put).not.toHaveBeenCalled();
+  },
+);
+
 test("upload the canvas, recover from a failed grant and replay the recorded workshop", async () => {
   const { Api, ApiError } = await import("../api/client");
   const png = await import("../api/png");

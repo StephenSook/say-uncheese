@@ -1,4 +1,4 @@
-import { Api, ApiError, type Workshop } from "../api/client";
+import { ApiError, type Workshop } from "../api/client";
 import { follow, parseEvent, type WorkshopEvent } from "../api/events";
 import { showSuccessCursor } from "../c/cursor";
 import { pillBar } from "../c/pill-bar";
@@ -7,6 +7,7 @@ import { startSmoothScroll } from "../c/smooth-scroll";
 import { words } from "../c/words";
 import { approvals } from "../plain/approval";
 import { advance, initial, receive, type Stamp, type State } from "../plain/flow";
+import { WorkshopApi } from "../plain/workshop";
 import { art } from "./art";
 import { cards } from "./cards";
 import { drawing } from "./draw";
@@ -62,7 +63,6 @@ function wallEvent({ name, time, seq, data }: WorkshopEvent) {
 
 export function mount(root: HTMLElement) {
   const saved = restore();
-  const api = new Api(saved?.workshop);
   let state = saved?.state ?? initial;
   const events = saved?.events ?? [];
   const page = new AbortController();
@@ -90,6 +90,21 @@ export function mount(root: HTMLElement) {
   root.replaceChildren(main);
   const header = pillBar(bar);
   let scroll: ReturnType<typeof startSmoothScroll> | undefined;
+
+  const loading = document.createElement("p");
+  loading.role = "status";
+  const estimate = document.createElement("p");
+  const api = new WorkshopApi(saved?.workshop, signal, {
+    busy(fix, first) {
+      // The estimate can change on each check. Only the notice is live.
+      estimate.textContent = fix;
+      if (first) {
+        loading.textContent = words.draw.busy;
+        loading.after(estimate);
+      }
+    },
+    available: uploading,
+  });
 
   const prompts = approvals(api, (request, expired) => {
     if (signal.aborted) return;
@@ -277,8 +292,6 @@ export function mount(root: HTMLElement) {
   function uploading() {
     main.dataset.screen = "upload";
     alert.textContent = "";
-    const loading = document.createElement("p");
-    loading.role = "status";
     loading.textContent = words.draw.making;
     panel.replaceChildren(loading);
   }

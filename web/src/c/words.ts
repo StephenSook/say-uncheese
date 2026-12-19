@@ -61,6 +61,7 @@ export const words = {
   draw: {
     make: "Make cards",
     making: "Making cards...",
+    busy: "Workshop busy. Checking every 10 seconds.",
     label: "Draw your face",
     clear: "Clear",
     position: "Position",
