@@ -175,6 +175,12 @@ def test_agents_md_keeps_the_picture_rules():
         assert phrase in text
 
 
+def test_agents_md_ends_the_job_when_the_picture_is_taken_back():
+    text = " ".join(op.AGENTS_MD.read_text().split())
+    assert "PICTURE_GONE or CUT" in text and "Run nothing else" in text
+    assert "Rebuild the card" not in text and "The host rebuilds the card" in text
+
+
 def test_agents_md_names_the_exact_commands():
     # A small local model ran invented commands (make-card, openshell-request-access) and
     # never read either SKILL.md (measured, LP13 run 2026-12-18). AGENTS.md is in every

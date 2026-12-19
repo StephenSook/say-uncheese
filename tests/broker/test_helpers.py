@@ -71,6 +71,11 @@ def test_card_job_message_names_the_job_recipe_and_path_only():
     assert PICTURE_SHA not in text and HOST not in text
 
 
+def test_card_job_message_ends_the_job_when_the_picture_is_taken_back():
+    text = job().message()
+    assert "PICTURE_GONE or CUT" in text and "run nothing else" in text
+
+
 def test_allow_lines_match_only_this_exact_picture_url():
     log = "\n".join(
         [
