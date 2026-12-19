@@ -12,7 +12,7 @@ struct ReceiptSummary {
 
     let headline: String
     struct Card {
-        let id: String
+        let label: String
         let kind: Verdict?
     }
 
@@ -30,14 +30,16 @@ struct ReceiptSummary {
     }
 
     init(_ receipt: Receipt) {
-        cards = (receipt.cards ?? []).filter { !$0.card.isEmpty }.map { item in
+        let replacements = Set((receipt.rows ?? []).map(\.replacement))
+        let originals = (receipt.cards ?? []).filter { !$0.card.isEmpty && !replacements.contains($0.card) }
+        cards = originals.enumerated().map { index, item in
             let kind: Verdict? = switch item.state {
             case "released", "sent", "already_sent", "already sent": .sent
             case "rebuilt": .rebuilt
             case "not_rebuilt", "not_rebuilt_yet", "not rebuilt": .notRebuilt
             default: nil
             }
-            return Card(id: item.card, kind: kind)
+            return Card(label: Words.wall.card + " " + String(index + 1), kind: kind)
         }
         let n = receipt.N ?? -1, k = receipt.K ?? -1, f = receipt.F ?? -1
         let pending = receipt.pending ?? -1, unverified = receipt.unverified ?? -1

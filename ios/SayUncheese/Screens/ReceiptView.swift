@@ -43,9 +43,9 @@ struct ReceiptView: View {
                 .onChange(of: reduced) { _, still in if still { start = nil } }
                 Text(check).font(.script)
             }
-            ForEach(Array(summary.cards.enumerated()), id: \.offset) { _, card in
+            ForEach(summary.cards, id: \.label) { card in
                 HStack {
-                    Text(card.id)
+                    Text(card.label)
                     Spacer()
                     if let kind = card.kind { VerdictStamp(kind) }
                     else { Text(Words.receipt.unknown) }
