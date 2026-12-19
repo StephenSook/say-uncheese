@@ -351,6 +351,13 @@ def test_wrong_project_before_link(release):
     assert "vercel link" not in calls
 
 
+def test_non_object_site(release):
+    result, calls = release("site-list", "--first-release")
+    assert result.returncode != 0 and SITE in calls
+    assert result.stderr.strip() == "Invalid Netlify site response"
+    assert "listSiteDeploys" not in calls and " deploy " not in calls
+
+
 def test_wrong_site(release):
     result, calls = release("wrong-site")
     assert SITE in calls and result.returncode != 0

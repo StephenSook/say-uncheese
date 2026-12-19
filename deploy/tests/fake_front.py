@@ -140,6 +140,9 @@ def cli(tool, args):
     elif args[0] == "api":
         data = json.loads(args[args.index("--data") + 1])
         if args[1] == "getSite":
+            if CASE == "site-list":
+                print("[]")
+                return
             if CASE == "site-error" or (CASE == "lost-site" and pointer.exists()):
                 sys.exit(2)
             published = None if CASE == "no-netlify" and not pointer.exists() else {"id": current}

@@ -199,6 +199,8 @@ from pathlib import Path
 
 try:
     site = json.loads(Path(sys.argv[1]).read_bytes())
+    if not isinstance(site, dict):
+        raise ValueError
     published = site["published_deploy"]
     deployment = "" if published is None else published["id"]
 except (ValueError, KeyError, TypeError):
