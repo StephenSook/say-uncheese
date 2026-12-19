@@ -7,9 +7,7 @@ import { words } from "../c/words";
 import type { State } from "../plain/flow";
 import { art } from "./art";
 
-type DesignedTile = Omit<WallTile, "state"> & { state: WallTile["state"] | "not_made" };
-
-function tilesFor(state: State, events: WorkshopEvent[]): DesignedTile[] {
+function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
   const { tiles } = wallState(events);
   const plan = stickerPlan(events);
   return state.tiles.map(({ id: current, original, helper, stamps, released, picture }) => {
@@ -88,19 +86,9 @@ export function cards(panel: HTMLElement, actions: Actions) {
       if (reducedMotion()?.matches) {
         for (const tile of tiles) if (tile.sticker === "peeled") tile.sticker = "none";
       }
-      // Use the shared wall's empty slot for a failure, then replace its queue label.
-      wall.show(tiles.map(tile => ({
-        ...tile, state: tile.state === "not_made" ? "queued" : tile.state,
-      })), event);
+      wall.show(tiles, event);
       for (const [index, item] of panel.querySelectorAll<HTMLElement>(".card-wall li").entries()) {
-        if (tiles[index]?.state === "not_made") {
-          item.dataset.state = "not_made";
-          const label = document.createElement("span");
-          label.className = "verdict-stamp";
-          label.dataset.stamp = words.wall.not_made;
-          label.textContent = words.wall.not_made;
-          item.querySelector(".card-face > div")?.replaceChildren(label);
-        } else if (item.dataset.state === "not_rebuilt") {
+        if (item.dataset.state === "not_rebuilt") {
           // The shared wall leaves the reason beside Retry empty when stickers are enabled.
           const reason = item.querySelector(".card-stamps + div");
           const why = tiles[index]?.reason ?? "";

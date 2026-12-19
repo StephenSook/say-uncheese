@@ -27,7 +27,8 @@ test.each(["release", "rebuild"])("show Not made without effects until a later %
     expect(tile.dataset.state).toBe("queued");
     send("card.failed", fields);
     expect(tile.dataset.state).toBe("not_made");
-    expect(tile.querySelector('[data-stamp="Not made"]')?.textContent).toBe("Not made");
+    const label = tile.querySelector('[data-stamp="Not made"]');
+    expect(label?.textContent).toBe("Not made");
     expect(tile.textContent).not.toContain("Queued");
     expect(tile.querySelector(".sticker,.peeling,.rebuild-cover,button")).toBeNull();
     if (outcome === "release") {
@@ -35,7 +36,8 @@ test.each(["release", "rebuild"])("show Not made without effects until a later %
     } else {
       send("takeback.committed", { revision: 2 });
       expect(tile.querySelector(".peeling,.rebuild-cover")).toBeNull();
-      expect(tile.textContent).toContain("Not made");
+      // The same label stays, so no screen reader hears it twice.
+      expect(tile.querySelector('[data-stamp="Not made"]')).toBe(label);
       send("card.rebuilt", { card: "c2", replaces: "c1" });
     }
     const final = outcome === "release" ? "sent" : "rebuilt";

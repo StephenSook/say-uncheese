@@ -147,7 +147,8 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
 }
 
 type Options = { onRetry(): void; art?(rebuilt: boolean, index: number, item?: PlainItem): Element };
-export type WallTile = Omit<Tile, "stamps"> & {
+export type WallTile = Omit<Tile, "stamps" | "state"> & {
+  state: Tile["state"] | "not_made";
   stamps: (Verdict | "photo")[];
   sticker?: Parameters<ReturnType<typeof createStickerLayer>["apply"]>[0];
 };
@@ -186,7 +187,17 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
       item.dataset.state = state;
       // No helper makes an item without the picture, and a verdict ends the wait for a card.
       const waiting = (state === "queued" || state === "fetching") && !(plan && (plainName || next.length));
-      stage.textContent = waiting || (state === "made" && !(plan && plainName)) ? words.wall[state] : "";
+      const word = waiting || state === "not_made" || (state === "made" && !(plan && plainName)) ? words.wall[state] : "";
+      // Write only a new word, so a screen reader and the page do not see it again on each event.
+      if (stage.textContent !== word) {
+        stage.textContent = word;
+        if (state === "not_made") {
+          const label = document.createElement("span");
+          label.className = "verdict-stamp";
+          label.dataset.stamp = label.textContent = word;
+          stage.replaceChildren(label);
+        }
+      }
       if (plan) {
         if ((state === "sent" && item.dataset.card !== current) || (restore && state === "rebuilt")) swap(current);
         sticker.apply(plan);
