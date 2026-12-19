@@ -217,6 +217,8 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
     [
         f"NET:OPEN [INFO] ALLOWED {HOST}:443",
         "NET:OPEN [INFO] 203.0.113.9:443",
+        "NET:OPEN [INFO] host.docker.internal:443",
+        "NET:OPEN [INFO] host.docker.internal:176910",
         "NET:OPEN [INFO] 127.0.0.1:17691 -> 203.0.113.9:443",
         f"NET:REFUSE [MED] DENIED {HOST} [reason:other]",
         "NET:CLOSE [INFO] 127.0.0.1:17691",
@@ -277,6 +279,13 @@ def test_a_picture_host_may_use_any_name(tmp_path, name):
     assert lines != ROUTINE
     params = CUT | {"before": DONE, "after": DONE}
     assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
+
+
+def test_docker_desktop_names_the_gateway_differently(tmp_path):
+    line = next(row for row in ROUTINE if row.endswith("127.0.0.1:17691"))
+    params = CUT | {"before": DONE, "after": DONE}
+    records = attempt(tmp_path, line.replace("127.0.0.1", "host.docker.internal"), LOAD)
+    assert facts.cut(records, **params).status == "none_open"
 
 
 @pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window", "duplicate_log"])

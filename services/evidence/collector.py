@@ -31,6 +31,8 @@ _ROUTINE = re.compile(
     r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
     r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
     r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
+    # The same call to the sandbox's own gateway, as Docker Desktop names it.
+    r"|NET:OPEN \[INFO\] host\.docker\.internal:17691"
     r"|NET:REFUSE \[MED\] DENIED [\w.-]+ \[reason:policy_dns_ineligible\]"
     r"|PROC:(?:LAUNCH|TERMINATE) .*"
     r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
