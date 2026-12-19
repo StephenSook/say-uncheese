@@ -16,7 +16,7 @@ _COUNTS = ("requests", "bytes_sent", "completed", *_CLOSES)
 _WRITES = ("UpdateConfig", "ApproveDraftChunk", "ApproveAllDraftChunks")
 
 
-def _open_count(row):
+def open_count(row):
     return row["requests"] - row["completed"] - row["closed_client"] - row["closed_server"]
 
 
@@ -24,7 +24,7 @@ def _valid(row):
     return (
         isinstance(row, dict)
         and all(type(row.get(k)) is int and row[k] >= 0 for k in _COUNTS)
-        and _open_count(row) >= 0
+        and open_count(row) >= 0
         and row.get("closed_first") in ("none", "client", "server")
         and (
             row["closed_client"] == row["closed_server"] == 0
@@ -265,7 +265,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     evidence, events = _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after)
     if "reason" in evidence:
         return Fact("not_cut", evidence)
-    open_before = _open_count(before)
+    open_before = open_count(before)
     client = after["closed_client"] - before["closed_client"]
     server = after["closed_server"] - before["closed_server"]
     evidence.update(

@@ -12,7 +12,7 @@ import sqlite3
 import stat
 import subprocess
 import time
-from collections import deque
+from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -283,6 +283,7 @@ class LiveEnvironment:
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
         self.origin_runs: dict[str, str | None] = {}
+        self.cuts: defaultdict[str, set[str]] = defaultdict(set)
         self.approver = Approver(
             self.gateway.channel,
             sandbox_workspace="default",
@@ -562,6 +563,7 @@ class LiveEnvironment:
                 lambda: ledger.revision,
                 withdrawal_revision=lambda: broker.revision,
                 origin_runs=self.origin_runs,
+                cuts=self.cuts[origin_id],
                 failed=self.failed,
                 core_scene_background=self.core_scene_background,
             )

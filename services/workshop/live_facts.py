@@ -63,6 +63,8 @@ class LiveFacts:
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
+    # Helpers with a proven cut of this picture, kept for a retry of the take-back.
+    cuts: set[str] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
     core_scene_background: bool = False
@@ -206,12 +208,21 @@ class LiveFacts:
             # The origin stops serving before the new policy loads. A download that ends in
             # between was neither cut nor absent, and the helper now has the whole picture.
             closed = self._closed[helper.sandbox]
+            reason = None
             if picture["before"]["completed"] != closed["completed"]:
                 reason = "a download finished after the take-back"
+            elif (
+                facts.open_count(picture["before"]) != facts.open_count(closed)
+                and helper.helper_id not in self.cuts
+            ):
+                reason = "a download ended before the new policy loaded"
+            if reason:
                 return Observation("not_cut", picture | dict(reason=reason, at_takeback=closed))
             result = facts.cut(records, size=self.size, **picture)
             if self.core_scene_background:
                 result.evidence["core_scene_background"] = True
+            if result.status == "cut":
+                self.cuts.add(helper.helper_id)
             return _observed(result)
         except Exception as error:
             return _missing("not_cut", error)

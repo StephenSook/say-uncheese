@@ -243,9 +243,29 @@ def test_a_download_that_finished_after_the_take_back_is_not_called_idle(live):
     assert cut.evidence["at_takeback"] == OPEN and cut.evidence["before"] == DONE
 
 
-def test_a_retry_after_a_cut_can_still_call_the_helper_idle(live):
+@pytest.mark.parametrize("closed_by", ["client", "server"])
+def test_a_download_that_broke_before_the_new_policy_is_not_called_idle(live, closed_by):
+    # It was open at the take-back, and nothing shows that OpenShell is what stopped it.
+    ended = OPEN | {"closed_" + closed_by: 1, "closed_first": closed_by}
     closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
-    live.admin.counters.side_effect = lambda _: report({HELPER: SHORT}, at_takeback=closed)
+    live.admin.counters.side_effect = lambda _: report({HELPER: ended}, at_takeback=closed)
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "not_cut"
+    assert cut.evidence["reason"] == "a download ended before the new policy loaded"
+
+
+def test_a_retry_after_a_proven_cut_can_still_call_the_helper_idle(live):
+    closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
+    live.row.update(OPEN)
+    live.admin.counters.side_effect = lambda _: report({HELPER: live.row}, at_takeback=closed)
+    push(live)
+    live.row.update(SHORT)
+    live.logs.append(STALE)
+    assert live.facts.cut(HELP).status == "cut"
+    # The retry starts from fresh logs and policies, and keeps only the proven cuts.
+    live.logs[:] = [INITIAL]
+    live.policies.submitted.clear()
     push(live)
     assert live.facts.cut(HELP).status == "none_open"
 
