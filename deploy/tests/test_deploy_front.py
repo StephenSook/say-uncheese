@@ -200,7 +200,44 @@ def test_uses_fetched_main(release, tmp_path):
 def test_failed_command_has_limited_output(release):
     result, calls = release("noisy")
     assert result.returncode != 0 and "netlify deploy" in calls
-    assert (result.stdout + result.stderr).count("diagnostic") <= 20
+    assert "diagnostic" not in result.stdout + result.stderr
+    assert "netlify deploy failed" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("case", "step"),
+    [
+        ("failed-build", "npm run build"),
+        ("missing-project", "vercel project inspect"),
+        ("site-error", "netlify api getSite"),
+    ],
+)
+def test_cli_failure(release, case, step):
+    result, calls = release(case)
+    assert result.returncode != 0 and step in calls
+    assert "private detail" not in result.stderr + result.stdout
+    assert f"{step} failed" in result.stderr
+    assert "vercel link" not in calls and " deploy " not in calls
+
+
+def test_wrong_project_before_link(release):
+    result, calls = release("project")
+    assert result.returncode != 0 and "vercel project inspect" in calls
+    assert "vercel link" not in calls
+
+
+def test_wrong_site(release):
+    result, calls = release("wrong-site")
+    assert SITE in calls and result.returncode != 0
+    assert "Netlify site ID" in result.stderr
+    assert "listSiteDeploys" not in calls and " deploy " not in calls
+
+
+def test_unsafe_id(release):
+    result, calls = release("unsafe-id")
+    assert ALIAS in calls and result.returncode != 0
+    assert "private.invalid" not in result.stdout + result.stderr
+    assert " deploy " not in calls
 
 
 ALIAS = "vercel inspect https://say-uncheese-web.vercel.app"
@@ -213,6 +250,7 @@ def test_release(release, tmp_path):
     result, calls = release()
     assert result.returncode == 0, result.stderr
     assert ALIAS in calls and SITE in calls
+    assert calls.index("vercel project inspect") < calls.index("vercel link")
     assert max(calls.index(ALIAS), calls.index(SITE)) < calls.index("vercel deploy")
     assert calls.index("vercel deploy") < calls.index("netlify deploy") < calls.index("GET ")
     for host in ["vercel", "netlify"]:
@@ -261,7 +299,10 @@ def test_restore_and_verify(release, case):
         assert action in recovery
         before, after = recovery.split(action)
         assert lookup in before and lookup in after
-    assert "restore site n-old" in calls
+    assert "restore 4c20d7bb-3f7f-4e68-8e2a-36602533590e n-old" in calls
+    assert "before=v-old created=v-new now=v-old" in result.stderr
+    now = "n-new" if case == "rollback-noop" else "n-old"
+    assert f"before=n-old created=n-new now={now}" in result.stderr
     assert "Vercel restored" in result.stderr
     if case == "rollback-noop":
         assert "Netlify not restored" in result.stderr and "verify" in result.stderr
@@ -276,12 +317,22 @@ def test_moved_host(release, host):
     assert ("vercel rollback" in calls) == (host == "netlify")
     assert (N_BACK in calls) == (host == "vercel")
     assert host.capitalize() + " not restored" in result.stderr and "moved" in result.stderr
+    assert f"before={host[0]}-old created={host[0]}-new now=other" in result.stderr
 
 
 def test_failed_first_publish_with_receipt(release):
     result, calls = release("failed-vercel")
     assert result.returncode != 0 and "netlify deploy" not in calls
     assert V_BACK in calls and N_BACK not in calls
+    assert "before=n-old created=none now=n-old" in result.stderr
+
+
+def test_lost_site(release):
+    result, calls = release("lost-site")
+    assert result.returncode != 0 and "netlify deploy" in calls
+    assert N_BACK not in calls and V_BACK in calls
+    assert "netlify api getSite failed" in result.stderr
+    assert "before=n-old created=n-new now=unknown" in result.stderr
 
 
 def test_failed_repair(release):
@@ -297,6 +348,7 @@ def test_unknown_receipt(release, host):
     assert result.returncode != 0
     assert host.capitalize() + " not restored" in result.stderr
     assert N_BACK not in calls
+    assert f"before={host[0]}-old created=unknown now={host[0]}-new" in result.stderr
     if host == "vercel":
         assert "netlify deploy" not in calls and "vercel rollback" not in calls
     else:
@@ -307,6 +359,8 @@ def test_restore_error_after_change(release):
     result, calls = release("restore-error")
     assert result.returncode != 0 and N_BACK in calls
     assert SITE in calls.split(N_BACK)[1]
+    assert "netlify api restoreSiteDeploy failed" in result.stderr
+    assert "before=n-old created=n-new now=n-old" in result.stderr
     assert "Netlify restored" in result.stderr and "Vercel restored" in result.stderr
 
 

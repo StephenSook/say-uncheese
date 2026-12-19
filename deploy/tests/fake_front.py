@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CASE = (ROOT / "case").read_text()
+SITE_ID = "4c20d7bb-3f7f-4e68-8e2a-36602533590e"
 PROJECT = "prj_LZeSVOsFyBkXAoYKfwcSqKptEQNy"
 ORG = "team_2qTzvz9OIGdUuoCkvzgY0sQR"
 
@@ -80,6 +81,9 @@ def page(data):
 def cli(tool, args):
     record(tool, *args)
     if tool == "npm":
+        if CASE == "failed-build" and args == ["run", "build"]:
+            print("private detail", file=sys.stderr)
+            sys.exit(2)
         return npm(args)
     if args == ["--version"]:
         version = "Vercel CLI 68.9.0" if tool == "vercel" else "netlify-cli/27.30.2"
@@ -93,6 +97,9 @@ def cli(tool, args):
         linked = {"projectId": PROJECT, "orgId": "other" if CASE == "org" else ORG}
         Path(".vercel/project.json").write_text(json.dumps(linked))
     elif args[:2] == ["project", "inspect"]:
+        if CASE == "missing-project":
+            print("private detail", file=sys.stderr)
+            sys.exit(2)
         project = "other" if CASE == "project" else PROJECT
         if "--json" not in args:
             print("ID", PROJECT)
@@ -102,6 +109,9 @@ def cli(tool, args):
         print("https://latest.vercel.app")
     elif args[0] == "inspect":
         assert "--json" in args
+        if CASE == "unsafe-id":
+            print(json.dumps({"id": "https://private.invalid/", "url": "old.vercel.app"}))
+            return
         if CASE == "alias-error":
             sys.exit(2)
         if CASE == "no-vercel" and not pointer.exists():
@@ -117,10 +127,12 @@ def cli(tool, args):
     elif args[0] == "api":
         data = json.loads(args[args.index("--data") + 1])
         if args[1] == "getSite":
-            if CASE == "site-error":
+            if CASE == "site-error" or (CASE == "lost-site" and pointer.exists()):
                 sys.exit(2)
             published = None if CASE == "no-netlify" and not pointer.exists() else {"id": current}
-            print(json.dumps({"name": "say-uncheese", "id": "site", "published_deploy": published}))
+            site_id = "other" if CASE == "wrong-site" else SITE_ID
+            site = {"name": "say-uncheese", "id": site_id, "published_deploy": published}
+            print(json.dumps(site))
         elif args[1] == "restoreSiteDeploy":
             record("restore", data["site_id"], data["deploy_id"])
             if CASE != "rollback-noop":
@@ -147,7 +159,7 @@ def cli(tool, args):
             print("https://new.vercel.app")
             sys.exit(int(CASE == "failed-vercel"))
         print('{"deploy_id":"n-new"}' if "--json" in args else "Published")
-        sys.exit(int(CASE == "late-failure"))
+        sys.exit(int(CASE in {"late-failure", "lost-site"}))
     else:
         sys.exit(3)
 

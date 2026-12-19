@@ -91,7 +91,14 @@ work=$(mktemp -d "$tmp/front.XXXXXXXX")
 
 # Keep raw responses and diagnostics private, including on failure.
 cli() {
-  "$@" 2>"$work/error" || { echo "deploy_front: $1 $2 failed" >&2; return 1; }
+  local step="$1 $2"
+  case "$step" in
+    "vercel project"|"netlify api"|"npm run") step="$step $3" ;;
+  esac
+  if [ "$1" = npm ]; then
+    set -- "${build_env[@]}" "$@"
+  fi
+  "$@" 2>>"$work/error" || { echo "deploy_front: $step failed" >&2; return 1; }
 }
 
 cli git fetch -q origin main
@@ -127,8 +134,8 @@ build_env=(env -i PATH="$PATH" HOME="$work/home" npm_config_cache="$work/home/np
            VITE_SAY_UNCHEESE_API_ORIGIN="$api" SAY_UNCHEESE_BUILD_SHA="$sha")
 (
   cd web
-  cli "${build_env[@]}" npm ci --no-audit --no-fund >/dev/null
-  cli "${build_env[@]}" npm run build >/dev/null
+  cli npm ci --no-audit --no-fund >/dev/null
+  cli npm run build >/dev/null
 )
 python3 -B -I -c 'import json, re, sys; d = json.load(open("web/dist/front.json")); sys.exit(not (d["sha"] == sys.argv[1] and re.fullmatch(r"[A-Za-z0-9._-]+", d["build"])))' "$sha" \
   || fail "web/dist/front.json does not name $sha"
@@ -146,10 +153,13 @@ build=$(python3 -B -I -c 'import json; print(json.load(open("web/dist/front.json
 inspect_vercel() {
   cli vercel inspect "$1" --scope "$team" --json >"$work/inspect.json" || return 1
   python3 -B -I - "$work/inspect.json" "$1" "$main_url" <<'PY'
-import json, sys
+import json, re, sys
 from pathlib import Path
 
-data = json.loads(Path(sys.argv[1]).read_bytes())
+try:
+    data = json.loads(Path(sys.argv[1]).read_bytes())
+except ValueError:
+    sys.exit("Invalid Vercel deployment response")
 alias = sys.argv[2] == sys.argv[3]
 if data is None and alias:
     sys.exit(0)
@@ -158,6 +168,8 @@ if not isinstance(data, dict):
 for field in ("id", "uid"):
     value = data.get(field)
     if isinstance(value, str) and value.strip():
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", value):
+            sys.exit("Invalid Vercel deployment id")
         break
 else:
     sys.exit("Vercel inspect needs a non-empty deployment id or uid")
@@ -178,16 +190,21 @@ get_site() {
 import json, re, sys
 from pathlib import Path
 
-site = json.loads(Path(sys.argv[1]).read_bytes())
-if site["name"] != sys.argv[2] or not re.fullmatch(r"[\w-]+", site["id"]):
+try:
+    site = json.loads(Path(sys.argv[1]).read_bytes())
+    published = site["published_deploy"]
+    deployment = "" if published is None else published["id"]
+except (ValueError, KeyError, TypeError):
+    sys.exit("Invalid Netlify site response")
+if site.get("name") != sys.argv[2]:
     sys.exit("Unexpected Netlify site")
-if sys.argv[3] and sys.argv[3] != site["id"]:
+if not sys.argv[3] or sys.argv[3] != site.get("id"):
     sys.exit("Netlify site ID changed")
-published = site["published_deploy"]
-deployment = "" if published is None else published["id"]
-if published is not None and not re.fullmatch(r"[\w-]+", deployment):
+if published is not None and not (
+    isinstance(deployment, str) and re.fullmatch(r"[A-Za-z0-9_-]+", deployment)
+):
     sys.exit("Invalid Netlify published deploy id")
-print(site["id"], deployment)
+print(deployment)
 PY
 }
 
@@ -198,31 +215,42 @@ require_prior() {
   fi
 }
 
-site_id=""
-site=$(get_site)
-read -r site_id old_netlify <<<"$site"
+site_id=$(setting netlify_site_id)
+old_netlify=$(get_site)
 require_prior Netlify "$old_netlify"
 if [ "$target" != vercel ]; then
   python3 -B -I scripts/netlify_deploy_budget.py --site-id "$site_id" \
     --month "$(date -u +%Y-%m)" --cap "$cap" || fail "cannot confirm room under the Netlify cap"
 fi
 
-if [ "$target" != netlify ]; then
-  stage="$work/vercel"; mkdir -p "$stage/.vercel/output"
-  (cd "$stage" && cli vercel link --yes --project "$project" --scope "$team" >/dev/null)
-  cli vercel project inspect "$project" --scope "$team" --json >"$work/project.json"
-  python3 -B -I - "$stage/.vercel/project.json" "$work/project.json" <<'PY'
+check_project() {
+  python3 -B -I - "$1" "$2" <<'PY'
 import json, sys, tomllib
 from pathlib import Path
 
 config = tomllib.loads(Path("deploy/front.toml").read_text())
-link, project = [json.loads(Path(path).read_bytes()) for path in sys.argv[1:]]
-if not (link["orgId"] == config["vercel_org_id"]
-        and link["projectId"] == project["id"] == config["vercel_project_id"]
-        and project["name"] == config["vercel_project"]
-        and project["owner"]["slug"] == config["vercel_team"]):
-    sys.exit("Vercel link or project does not match the pinned project and team")
+try:
+    data = json.loads(Path(sys.argv[2]).read_bytes())
+    if sys.argv[1] == "project":
+        matches = (data["id"] == config["vercel_project_id"]
+                   and data["name"] == config["vercel_project"]
+                   and data["owner"]["slug"] == config["vercel_team"])
+    else:
+        matches = (data["orgId"] == config["vercel_org_id"]
+                   and data["projectId"] == config["vercel_project_id"])
+except (ValueError, KeyError, TypeError, OSError):
+    matches = False
+if not matches:
+    sys.exit(f"Vercel {sys.argv[1]} does not match the pinned project and team")
 PY
+}
+
+if [ "$target" != netlify ]; then
+  cli vercel project inspect "$project" --scope "$team" --json >"$work/project.json"
+  check_project project "$work/project.json"
+  stage="$work/vercel"; mkdir -p "$stage/.vercel/output"
+  (cd "$stage" && cli vercel link --yes --project "$project" --scope "$team" >/dev/null)
+  check_project link "$stage/.vercel/project.json"
   python3 -B -I scripts/gen_front_config.py --prebuilt "$stage/.vercel/output/config.json"
   cp -R web/dist "$stage/.vercel/output/static"
 fi
@@ -230,12 +258,10 @@ old_vercel=$(inspect_vercel "$main_url")
 require_prior Vercel "$old_vercel"
 
 current_id() {
-  local site
   if [ "$1" = Vercel ]; then
     inspect_vercel "$main_url"
   else
-    site=$(get_site) || return 1
-    echo "${site#* }"
+    get_site
   fi
 }
 
@@ -249,8 +275,13 @@ rollback() {
 }
 
 restore() {
-  local host=$1 prior=$2 ours=$3 current reason
+  local host=$1 prior=$2 ours=$3 current reason="" note="" outcome
+  if ! current=$(current_id "$host"); then
+    current=unknown
+    reason="cannot confirm current deployment"
+  fi
   if [ ! -f "$work/$host.receipt" ]; then
+    ours=none
     reason="publish not attempted"
   elif [ -z "$prior" ]; then
     reason="no prior deployment"
@@ -258,20 +289,24 @@ restore() {
     reason="cannot identify this run's deployment"
   elif [ "$prior" = "$ours" ]; then
     reason="deployment unchanged"
-  elif ! current=$(current_id "$host" 2>/dev/null); then
-    reason="cannot confirm current deployment"
-  elif [ "$current" != "$ours" ]; then
-    reason="production moved to another deployment"
-  else
-    local note=""
-    rollback "$host" "$prior" 2>/dev/null || note=" (restore command failed)"
-    if current=$(current_id "$host" 2>/dev/null) && [ "$current" = "$prior" ]; then
-      echo "deploy_front: $host restored and verified$note"
-      return
+  elif [ -z "$reason" ]; then
+    if [ "$current" != "$ours" ]; then
+      reason="production moved to another deployment"
+    else
+      rollback "$host" "$prior" || note=" (restore command failed)"
+      if ! current=$(current_id "$host"); then
+        current=unknown
+        reason="cannot confirm current deployment"
+      elif [ "$current" != "$prior" ]; then
+        reason="could not verify previous deployment"
+      fi
     fi
-    reason="could not verify previous deployment$note"
   fi
-  echo "deploy_front: $host not restored ($reason)"
+  outcome="restored and verified"
+  if [ -n "$reason" ]; then
+    outcome="not restored ($reason)"
+  fi
+  echo "deploy_front: $host $outcome$note before=${prior:-none} created=${ours:-unknown} now=${current:-none}"
 }
 
 finish() {
@@ -298,7 +333,7 @@ if [ "$target" != netlify ]; then
   [[ "$url" =~ ^https:\/\/[a-zA-Z0-9.-]+/?$ ]] && [ "${url%/}" != "$main_url" ] \
     || fail "expected a unique Vercel deployment URL"
   new_vercel=$(inspect_vercel "$url")
-  [ "$status" = 0 ] || fail "Vercel deploy failed"
+  [ "$status" = 0 ] || exit "$status"
 fi
 if [ "$target" != vercel ]; then
   status=0
@@ -309,14 +344,17 @@ if [ "$target" != vercel ]; then
 import json, re, sys
 from pathlib import Path
 
-data = json.loads(Path(sys.argv[1]).read_bytes())
-value = data.get("deploy_id")
-if not isinstance(value, str) or not re.fullmatch(r"[\w-]+", value):
+try:
+    data = json.loads(Path(sys.argv[1]).read_bytes())
+except ValueError:
+    sys.exit("Invalid Netlify deployment receipt")
+value = data.get("deploy_id") if isinstance(data, dict) else None
+if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", value):
     sys.exit("Missing Netlify deploy_id")
 print(value)
 PY
   )
-  [ "$status" = 0 ] || fail "Netlify deploy failed"
+  [ "$status" = 0 ] || exit "$status"
 fi
 python3 -B -I scripts/check_front.py "$main_url" "$mirror_url" --sha "$sha" --build "$build" \
   || fail "public check failed"

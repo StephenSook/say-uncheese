@@ -5,7 +5,7 @@ One static build serves both hosts.
 - Vercel serves the main site at `https://say-uncheese-web.vercel.app`. The project is `say-uncheese-web` on team `ssookra-7703s-projects`.
 - Netlify serves the mirror at `https://say-uncheese.netlify.app`. Only the mirror allows framing by `https://dev.to`. Use `{% netlify https://say-uncheese.netlify.app %}` in the DEV post.
 
-`deploy/front.toml` holds the host names, Vercel IDs, API origin and mirror cap. After a change, run `python -B -I scripts/gen_front_config.py`. Commit the generated `vercel.json` and `netlify.toml` with the change.
+`deploy/front.toml` holds the host names, Vercel IDs, Netlify site ID, API origin and mirror cap. After a change, run `python -B -I scripts/gen_front_config.py`. Commit the generated `vercel.json` and `netlify.toml` with the change.
 
 ## Before the first release
 
@@ -30,9 +30,9 @@ Run releases from the same account on one machine. The lock at `$HOME/.cache/say
 
 The script checks HEAD against `FETCH_HEAD` and exports that commit with `git archive`. It checks CLI versions and generated files. Both npm commands use a private throwaway `HOME` and `npm_config_cache`. They also receive `PATH`, `VITE_SAY_UNCHEESE_API_ORIGIN` from the config and `SAY_UNCHEESE_BUILD_SHA`. The approval timeout uses the build default.
 
-Before publishing, the script reads Netlify's `published_deploy.id` and inspects the Vercel production alias. For a mirror publish it counts ready production deploys in the current UTC month. It reads pages of 100 until a short page or a record before this month. A failed page stops publication. The cap is 12 production deploys per UTC calendar month.
+The script checks the Netlify site name and ID on every lookup. Before publishing, it reads Netlify's `published_deploy.id` and inspects the Vercel production alias. For a mirror publish it counts ready production deploys in the current UTC month. It reads pages of 100 until a short page or a record before this month. A failed page stops publication. The cap is 12 production deploys per UTC calendar month.
 
-For a Vercel publish, the script checks the linked project and organization IDs against the pins. It also checks the project ID, name and owner from JSON inspection. It sends prebuilt output to Vercel and the same files to Netlify with `--no-build`.
+Before linking, the script checks the existing Vercel project ID, name and owner. It then checks the linked project and organization IDs against the pins. It sends prebuilt output to Vercel and the same files to Netlify with `--no-build`.
 
 ## Check the files
 
@@ -46,6 +46,6 @@ Run `scripts/deploy_front.sh vercel` or `scripts/deploy_front.sh netlify` only w
 
 ## Roll back
 
-A failed publish or public check triggers recovery and a nonzero exit. The script checks each attempted host against this run's deployment ID. It leaves a host alone if the ID is unknown, the host moved or there is nothing to restore. It checks the production pointer again after each restore and reports a result for each host.
+A failed publish or public check triggers recovery and a nonzero exit. The script checks each attempted host against this run's deployment ID. It leaves a host alone if the ID is unknown, the host moved or there is nothing to restore. It checks the production pointer again after each restore and reports each host's deployment IDs. `before` is the previous ID, `created` is the ID from this run and `now` is the last observed ID. `none` means no deployment or no attempt. `unknown` means the script could not confirm the ID.
 
 Publication across hosts is not atomic. An outside release can still change a pointer between a lookup and a restore. Inspect both origins after a failure. To republish an earlier commit on main, check it out and run the script again. The mirror cap still applies.
