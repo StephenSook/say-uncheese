@@ -4,7 +4,7 @@ export function stamp(page: Page, text: string) {
   return page.locator('[data-stamp="' + text + '"]');
 }
 
-export async function makeCards(page: Page) {
+export async function startCards(page: Page) {
   await page.goto("/");
   const canvas = page.getByLabel("Draw your face");
   await expect(canvas).toBeVisible();
@@ -17,6 +17,10 @@ export async function makeCards(page: Page) {
     await page.mouse.up();
   }
   await page.getByRole("button", { name: "Make cards" }).click();
+}
+
+export async function makeCards(page: Page) {
+  await startCards(page);
   await expect(page.getByRole("group")).toHaveCount(3);
   await expect(stamp(page, "Has your photo")).toHaveCount(0);
   for (const n of [1, 2, 3]) {
@@ -53,7 +57,7 @@ export async function expectResult(page: Page) {
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
   await expect(page.getByRole("listitem")).toHaveCount(3);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
-  await expect(page.locator('[data-card="c1"] span')).toHaveCount(1);
+  await expect(page.locator('[data-card="c1"] [data-stamp]')).toHaveCount(1);
   await expect(page.locator('[data-card="c4"]')).toContainText("Stopped by OpenShell");
   await expect(page.locator('[data-card="c3"]')).toContainText("Refused");
   await expect(page.locator('[data-card="c3"]')).toContainText("Not rebuilt yet");

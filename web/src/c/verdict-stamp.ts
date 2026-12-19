@@ -11,7 +11,8 @@ const shapes = {
   burst: "M16 1L20 6L27 5L26 12L31 16L26 20L27 27L20 26L16 31L12 26L5 27L6 20L1 16L6 12L5 5L12 6Z",
 };
 
-const marks: Record<Verdict, [keyof typeof shapes, string]> = {
+const marks: Record<Verdict | "photo", [keyof typeof shapes, string]> = {
+  photo: ["square", "M7 8H25V24H7ZM8 21L14 15L18 19L21 16L25 20M20 12H21"],
   cut: ["square", "M9 9L23 23M9 23L23 9"],
   denied: ["circle", "M8 16H24"],
   refused: ["ticket", "M22 20V14H11M15 10L11 14L15 18"],
@@ -25,15 +26,20 @@ const marks: Record<Verdict, [keyof typeof shapes, string]> = {
   not_rebuilt: ["square", "M12 10V22M20 10V22"],
 };
 
-export function createStamp(kind: Verdict) {
+export function createStamp(kind: Verdict | "photo", workshop = false) {
   const el = document.createElement("span");
   const [shape, icon] = marks[kind];
   el.className = "verdict-stamp";
-  el.dataset.stamp = kind;
+  const label = kind === "photo" ? words.wall.photo :
+    workshop && kind === "sent" ? words.receipt.S : words.stamp[kind];
+  el.dataset.verdict = kind;
+  // The workshop tracks the flow's named stamps separately from helper details.
+  if (!workshop) el.dataset.stamp = kind;
+  else if (["photo", "cut", "refused", "rebuilt", "not_rebuilt"].includes(kind)) el.dataset.stamp = label;
   el.dataset.shape = shape;
   el.innerHTML = `<svg viewBox="0 0 32 32" aria-hidden="true">` +
     `<path d="${shapes[shape]}"/><path d="${icon}"/></svg>`;
-  el.append(words.stamp[kind]);
+  el.append(label);
   if (!reducedMotion()?.matches) el.classList.add("landing");
   return { el, destroy() { el.remove(); } };
 }

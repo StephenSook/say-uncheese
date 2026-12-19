@@ -1,10 +1,14 @@
 export const words = {
   wall: {
+    photo: "Has your photo",
+    card: "Card",
     cards: "Cards",
     broken: "Card updates stopped",
+    retrying: "Trying again.",
     queued: "Queued",
     fetching: "Fetching",
     made: "Made",
+    not_made: "Not made",
     none_unsent: "Nothing unsent",
   },
   stamp: {
@@ -21,10 +25,16 @@ export const words = {
     not_rebuilt: "Not rebuilt yet",
   },
   hold: {
+    guide: "Hold to take it back",
     label: "Hold to withdraw",
     confirm: "Confirm",
   },
   receipt: {
+    title: "Receipt",
+    open: "Open receipt",
+    card: "Open card",
+    rebuilt: "rebuilt",
+    already_sent: "already sent",
     guide: "No helper started",
     incomplete: "Not finished",
     superseded: "Replaced",
@@ -49,12 +59,18 @@ export const words = {
     skip: "Skip",
   },
   draw: {
+    make: "Make cards",
+    making: "Making cards...",
     label: "Draw your face",
     clear: "Clear",
     position: "Position",
     guide: "Use the arrow keys to move. Hold Shift to draw.",
   },
   common: {
+    brand: "Say Uncheese",
+    restart: "Start over",
+    expired: "Session expired",
+    offline: "Check your connection",
     takenBack: "Taken back",
     retry: "Try again",
     guide: "Counts do not add up",

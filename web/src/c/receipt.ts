@@ -78,6 +78,19 @@ function verdict(state: unknown) {
 export function createReceipt(root: HTMLElement, receipt: Receipt, options: { onRetry?(): void } = {}) {
   const panel = document.createElement("section");
   panel.className = "card-receipt";
+  // The compact ledger reports counts only. It makes no claim about helper checks.
+  const compact = receipt.totals ?? receipt;
+  if (!("N" in receipt) && compact && typeof compact === "object" &&
+      "rebuilt" in compact && count(compact.rebuilt) &&
+      "already_sent" in compact && count(compact.already_sent)) {
+    for (const key of ["rebuilt", "already_sent"] as const) {
+      const row = document.createElement("p");
+      row.textContent = labels[key] + " " + compact[key];
+      panel.append(row);
+    }
+    root.append(panel);
+    return { destroy() { panel.remove(); } };
+  }
   const headline = document.createElement("h2");
   panel.append(headline);
   const retry = document.createElement("button");

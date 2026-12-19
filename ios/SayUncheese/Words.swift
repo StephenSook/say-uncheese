@@ -1,10 +1,14 @@
 enum Words {
     enum wall {
+        static let photo = "Has your photo"
+        static let card = "Card"
         static let cards = "Cards"
         static let broken = "Card updates stopped"
+        static let retrying = "Trying again."
         static let queued = "Queued"
         static let fetching = "Fetching"
         static let made = "Made"
+        static let not_made = "Not made"
         static let none_unsent = "Nothing unsent"
     }
 
@@ -23,11 +27,17 @@ enum Words {
     }
 
     enum hold {
+        static let guide = "Hold to take it back"
         static let label = "Hold to withdraw"
         static let confirm = "Confirm"
     }
 
     enum receipt {
+        static let title = "Receipt"
+        static let open = "Open receipt"
+        static let card = "Open card"
+        static let rebuilt = "rebuilt"
+        static let already_sent = "already sent"
         static let guide = "No helper started"
         static let incomplete = "Not finished"
         static let superseded = "Replaced"
@@ -54,6 +64,8 @@ enum Words {
     }
 
     enum draw {
+        static let make = "Make cards"
+        static let making = "Making cards..."
         static let label = "Draw your face"
         static let clear = "Clear"
         static let position = "Position"
@@ -61,6 +73,10 @@ enum Words {
     }
 
     enum common {
+        static let brand = "Say Uncheese"
+        static let restart = "Start over"
+        static let expired = "Session expired"
+        static let offline = "Check your connection"
         static let takenBack = "Taken back"
         static let retry = "Try again"
         static let guide = "Counts do not add up"
