@@ -18,7 +18,7 @@ test("count pending and unverified replacements and keep other items separate", 
   expect(view.querySelector('[role="alert"]')).toBeNull();
   expect(Array.from(view.children, row => row.textContent)).toEqual([
     "Take-back complete", "cards to rebuild 4", "rebuilt 1", "failed 1", "pending 1", "unverified 1",
-    "sent after take-back 0", "already sent 2", "other items unchanged 3", "other items changed 1",
+    "sent after take-back (demo) 0", "already sent (demo) 2", "other items unchanged 3", "other items changed 1",
     "other items unknown 2",
   ]);
 });
@@ -31,7 +31,7 @@ test.each([{ N: 2 }, { D: 1 }, { pending: undefined }])("warn above the counts f
   const warning = view.querySelector('[role="alert"]');
   expect(warning?.textContent).toBe("Check this receipt. The counts do not match the take-back rules.");
   expect(warning?.nextElementSibling?.textContent).toBe("cards to rebuild " + data.N);
-  expect(view.textContent).toContain("sent after take-back " + data.D);
+  expect(view.textContent).toContain("sent after take-back (demo) " + data.D);
   expect(view.textContent).toContain("rebuilt 1");
 });
 
@@ -40,7 +40,7 @@ test("keep partial totals visible without treating them as a full ledger", async
   vi.spyOn(api, "receipt").mockResolvedValue({ totals: { rebuilt: 2, already_sent: 1 } });
   const view = await receipt(api, [], new AbortController().signal);
   expect(view.querySelector('[role="alert"]')).toBeTruthy();
-  expect(view.textContent).toContain("already sent 1");
+  expect(view.textContent).toContain("already sent (demo) 1");
   expect(view.textContent).toContain("rebuilt 2");
 });
 
@@ -57,7 +57,7 @@ test("fetch released cards together and keep the wall numbers when one fails", a
   await vi.waitFor(() => expect(card.mock.calls).toEqual([["c1"], ["c3"]]));
   reject(new Error("offline"));
   const view = await result;
-  expect(view.textContent).toContain("already sent 2");
+  expect(view.textContent).toContain("already sent (demo) 2");
   expect(view.textContent).toContain("Card 1 unavailable");
   expect(view.querySelectorAll("a")).toHaveLength(1);
   expect(view.querySelector("a")?.textContent).toBe("Open card 3");

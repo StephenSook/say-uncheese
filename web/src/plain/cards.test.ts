@@ -53,7 +53,7 @@ test.each([
   for (const [name, data] of sequence) show(name, data);
   expect(state.tiles).toMatchObject([{ id: "c1", released: true, picture: true, stamps: ["Has your photo"] }]);
   expect(view.list.children).toHaveLength(1);
-  expect(view.list.querySelector('[data-card="c1"]')?.textContent).toContain("Sent");
+  expect(view.list.querySelector('[data-card="c1"]')?.textContent).toContain("Sent (demo)");
   expect(view.list.querySelectorAll("[data-stamp]")).toHaveLength(1);
 });
 
