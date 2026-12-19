@@ -16,7 +16,11 @@ from services.workshop.config import Config
 ORIGIN = "http://127.0.0.1:5179"
 TEMPLATES = ("globe-v1", "foil-v1", "post-v1")
 HELPERS = ("helper-1", "helper-2", "helper-3")
-CARDS = dict(zip(HELPERS, ("c1", "c2", "c3"), strict=True))
+# The same order as a real workshop: two cards for each helper, then the two plain items.
+CARDS = {h: (f"c{2 * i + 1}", f"c{2 * i + 2}") for i, h in enumerate(HELPERS)}
+PLAIN = {"c7": ("helper-1", "envelope-v1"), "c8": ("helper-2", "tag-v1")}
+FAILS = "c6"  # One rebuild fails, so a test sees both results.
+OPEN = "c4"  # This download is still open when the visitor takes the picture back.
 WITHDRAWAL = 2  # The grant is revision 1.
 
 
@@ -41,8 +45,10 @@ class _Workshop:
     log: EventLog = field(default_factory=EventLog)
     lock: Lock = field(default_factory=Lock)
     pending: dict[str, str] = field(default_factory=dict)
+    working: dict[str, str] = field(default_factory=dict)
     approved: set[str] = field(default_factory=set)
     deadline: float = 0
+    stopped: list[str] = field(default_factory=list)
     sent: str | None = None
     rows: list[dict] = field(default_factory=list)
     rebuilt: set[str] = field(default_factory=set)
@@ -50,12 +56,15 @@ class _Workshop:
 
     def expire(self):
         if self.step == "granting" and time.monotonic() >= self.deadline:
+            for helper in self.pending.values():
+                del self.working[helper]
             self.pending.clear()
-            self.step = "ready"
+            if not self.working:
+                self.step = "ready"
 
-    def move(self, before, after):
+    def move(self, *before, after):
         self.expire()
-        if self.step != before:
+        if self.step not in before:
             raise WrongState
         self.step = after
 
@@ -73,23 +82,31 @@ class ScriptedWorkshops:
     def put_picture(self, workshop_id, png):
         work = self.workshops[workshop_id]
         with work.lock:
-            work.move("new", "picture")
+            work.move("new", after="picture")
         return "drawing"
 
     def grant(self, workshop_id):
         work = self.workshops[workshop_id]
         with work.lock:
-            work.move("picture", "granting")
+            work.move("picture", after="granting")
             work.log.append("workshop.ready", {"helpers": list(HELPERS)})
-            for helper, template in zip(HELPERS, TEMPLATES, strict=True):
+            for index, (helper, cards) in enumerate(CARDS.items()):
+                for offset, card in enumerate(cards):
+                    template = TEMPLATES[(index + offset) % len(TEMPLATES)]
+                    work.log.append(
+                        "card.queued",
+                        dict(card=card, helper=helper, template=template, picture=True),
+                    )
+            for card, (helper, template) in PLAIN.items():
                 work.log.append(
                     "card.queued",
-                    dict(card=CARDS[helper], helper=helper, template=template, picture=True),
+                    dict(card=card, helper=helper, template=template, picture=False),
                 )
             work.deadline = time.monotonic() + self.approval_timeout
             for helper in HELPERS:
                 request = secrets.token_urlsafe(12)
                 work.pending[request] = helper
+                work.working[helper] = CARDS[helper][0]
                 work.log.append(
                     "access.requested",
                     dict(
@@ -114,20 +131,30 @@ class ScriptedWorkshops:
             helper = work.pending.pop(request_id)
             work.approved.add(request_id)
             work.log.append("grant.loaded", {"request": request_id, "helper": helper})
-            card = CARDS[helper]
-            for name in ("card.fetching", "card.made"):
-                work.log.append(name, {"card": card, "helper": helper})
-            if not work.sent:
-                work.sent = card
-                work.log.append("card.released", {"card": card, "recipient": "mock-recipient"})
-            if not work.pending:
+            for card in CARDS[helper]:
+                work.working[helper] = card
+                if card == OPEN:
+                    break
+                for name in ("card.fetching", "card.made"):
+                    work.log.append(name, {"card": card, "helper": helper})
+                if not work.sent:
+                    work.sent = card
+                    released = {"card": card, "recipient": "mock-recipient"}
+                    work.log.append("card.released", released)
+            else:
+                del work.working[helper]
+            if not work.working:
                 work.step = "ready"
         return {"approved": True}
 
     def take_back(self, workshop_id):
         work = self.workshops[workshop_id]
         with work.lock:
-            work.move("ready", "taking_back")
+            work.move("granting", "ready", after="taking_back")
+            work.pending.clear()
+            work.stopped = list(work.working.values())
+            for helper, card in work.working.items():
+                work.log.append("card.failed", {"card": card, "helper": helper})
         Thread(target=self._withdraw, args=(work,), daemon=True).start()
         return {"status": "complete", "revision": WITHDRAWAL}
 
@@ -136,20 +163,19 @@ class ScriptedWorkshops:
         for helper in HELPERS:
             time.sleep(self.delay)
             work.log.append("policy.loaded", {"helper": helper})
-        for helper, card in CARDS.items():
-            download = "download.cut" if helper == "helper-2" else "download.none_open"
+        for helper in HELPERS:
+            time.sleep(self.delay)
+            download = "download.cut" if OPEN in CARDS[helper] else "download.none_open"
             for name in (download, "fetch.denied", "regrant.refused"):
                 work.log.append(name, {"helper": helper})
-            if card == work.sent:
-                work.log.append("card.none_unsent", {"helper": helper})
-        for card in CARDS.values():
+        for card in (card for cards in CARDS.values() for card in cards):
             if card == work.sent:
                 continue
             time.sleep(self.delay)
             with work.lock:
-                version = len(CARDS) + len(work.rows) + 1
+                version = 2 * len(CARDS) + len(PLAIN) + len(work.rows) + 1
                 new = f"c{version}"
-                passed = card != "c3"
+                passed = card != FAILS
                 work.rows.append(
                     dict(
                         withdrawal_revision=WITHDRAWAL,
@@ -167,7 +193,7 @@ class ScriptedWorkshops:
                 else:
                     work.log.append("card.not_rebuilt", dict(data, reason="failed"))
         with work.lock:
-            work.move("taking_back", "done")
+            work.move("taking_back", after="done")
             work.log.append("receipt.ready", {"status": "complete"})
 
     def receipt(self, workshop_id):
@@ -177,7 +203,11 @@ class ScriptedWorkshops:
             result = {"sender_name": work.sender, "state": work.step}
             if work.step == "done":
                 sent = []
-                states = {card: dict(state="sent") for card in CARDS.values()}
+                states = {
+                    card: dict(state="already_sent") for cards in CARDS.values() for card in cards
+                }
+                for card, (_, template) in PLAIN.items():
+                    states[card] = dict(template=template, state="unchanged")
                 if work.sent:
                     sent.append(dict(version_id=int(work.sent[1:]), sent_revision=1))
                 for row in work.rows:
@@ -186,7 +216,8 @@ class ScriptedWorkshops:
                     state = dict(state="rebuilt")
                     if row["status"] == "failed":
                         state = dict(state="not_rebuilt", reason="failed")
-                    states[old] = states[new] = state
+                    states[new] = state
+                    states[old] = dict(state="failed") if old in work.stopped else state
                 failed = len(work.rows) - len(work.rebuilt)
                 result.update(
                     takeback="complete",
@@ -201,10 +232,10 @@ class ScriptedWorkshops:
                     D=0,
                     S=len(sent),
                     S_rows=sent,
-                    U=0,
+                    U=len(PLAIN),
                     U_changed=0,
                     U_unknown=0,
-                    U_candidates=[],
+                    U_candidates=[int(card[1:]) for card in PLAIN],
                     U_rows=[],
                 )
             return result
@@ -212,7 +243,8 @@ class ScriptedWorkshops:
     def card(self, workshop_id, card_id):
         work = self.workshops[workshop_id]
         with work.lock:
-            if card_id == work.sent or card_id in work.rebuilt:
+            plain = card_id in PLAIN and work.step not in ("new", "picture")
+            if plain or card_id == work.sent or card_id in work.rebuilt:
                 return self.png
             return None
 
@@ -226,7 +258,7 @@ class ScriptedWorkshops:
         rooms = list(self.workshops.values())
         return {
             **self.status(),
-            "cards_made": sum(len(work.approved) for work in rooms),
+            "cards_made": sum(2 * len(work.approved) for work in rooms),
             "takebacks_completed": sum(work.step == "done" for work in rooms),
         }
 

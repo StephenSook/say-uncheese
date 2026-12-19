@@ -23,7 +23,8 @@ export async function makeCards(page: Page) {
   await startCards(page);
   await expect(page.getByRole("group")).toHaveCount(3);
   await expect(stamp(page, "Has your photo")).toHaveCount(0);
-  for (const n of [1, 2, 3]) {
+  // Each helper makes two cards. The second helper's last download stays open.
+  for (const [n, photos] of [[1, 2], [2, 3], [3, 5]] as const) {
     const prompt = page.getByRole("group", { name: "helper-" + n + " wants to fetch your picture" });
     const allow = prompt.getByRole("button", { name: "Allow", exact: true });
     if (n === 1) await expect(allow).toBeFocused();
@@ -32,9 +33,13 @@ export async function makeCards(page: Page) {
     await allow.click();
     expect(await (await approved).json()).toEqual({ approved: true });
     await expect(prompt).toHaveCount(0);
-    await expect(stamp(page, "Has your photo")).toHaveCount(n);
+    await expect(stamp(page, "Has your photo")).toHaveCount(photos);
   }
-  await expect(page.getByRole("listitem")).toHaveCount(3);
+  await expect(page.getByRole("listitem")).toHaveCount(8);
+  await expect(page.locator('[data-card="c4"]')).toContainText("Queued");
+  for (const [card, name] of [["c7", "Envelope"], ["c8", "Tag"]] as const) {
+    await expect(page.locator('[data-card="' + card + '"]')).toHaveText(name);
+  }
 }
 
 export async function takeBack(page: Page) {
@@ -51,14 +56,15 @@ export async function takeBack(page: Page) {
 
 export async function expectResult(page: Page) {
   await expect(stamp(page, "Stopped by OpenShell")).toHaveCount(1);
-  await expect(stamp(page, "Refused")).toHaveCount(2);
-  await expect(stamp(page, "Rebuilt")).toHaveCount(1);
+  await expect(stamp(page, "Refused")).toHaveCount(5);
+  await expect(stamp(page, "Rebuilt")).toHaveCount(4);
   await expect(stamp(page, "Not rebuilt yet")).toHaveCount(1);
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
-  await expect(page.getByRole("listitem")).toHaveCount(3);
+  await expect(page.getByRole("listitem")).toHaveCount(8);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
   await expect(page.locator('[data-card="c1"] [data-stamp]')).toHaveCount(1);
-  await expect(page.locator('[data-card="c4"]')).toContainText("Stopped by OpenShell");
-  await expect(page.locator('[data-card="c3"]')).toContainText("Refused");
-  await expect(page.locator('[data-card="c3"]')).toContainText("Not rebuilt yet");
+  // The stopped download belongs to card 4, which is now its replacement.
+  await expect(page.locator('[data-card="c11"]')).toContainText("Stopped by OpenShell");
+  await expect(page.locator('[data-card="c6"]')).toContainText("Refused");
+  await expect(page.locator('[data-card="c6"]')).toContainText("Not rebuilt yet");
 }

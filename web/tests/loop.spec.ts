@@ -8,10 +8,15 @@ test("draw, approve each helper, take back and open the released card", async ({
   await page.getByRole("button", { name: "Open receipt" }).click();
   const ledger = page.locator(".card-receipt dl");
   for (const [label, value] of [
-    ["Rebuilt clean", "1"], ["Not rebuilt", "1"], ["Released after take-back (demo)", "0"], ["Already sent (demo)", "1"],
+    ["Rebuilt clean", "4"], ["Not rebuilt", "1"], ["Released after take-back (demo)", "0"], ["Already sent (demo)", "1"],
+    ["Other items unchanged", "2"],
   ] as const) {
     await expect(ledger.locator("div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd")).toHaveText(value);
   }
+  await expect(page.locator(".card-receipt li")).toHaveText([
+    /Card 1.*Sent/, /Card 2.*Rebuilt/, /Card 3.*Rebuilt/, /Card 4.*Rebuilt/, /Card 5.*Rebuilt/, /Card 6.*Not rebuilt yet/,
+    /Envelope.*Unchanged/, /Tag.*Unchanged/,
+  ]);
   await expect(page.locator('section [role="alert"]')).toHaveCount(0);
   await expect(page.getByRole("link")).toHaveCount(1);
   const popup = context.waitForEvent("page");
