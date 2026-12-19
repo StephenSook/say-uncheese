@@ -53,6 +53,7 @@ class LiveFacts:
     settle_seconds: float = 5
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
+    core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
 
     @property
@@ -168,6 +169,8 @@ class LiveFacts:
             if not picture["before"]["requests"] or type(count) is not int or count <= 0:
                 return Observation("not_cut", {"reason": "no picture download recorded"})
             result = facts.cut(records, size=self.size, **picture)
+            if self.core_scene_background:
+                result.evidence["core_scene_background"] = True
             return _observed(result)
         except Exception as error:
             return _missing("not_cut", error)

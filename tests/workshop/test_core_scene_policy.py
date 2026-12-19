@@ -1,0 +1,142 @@
+"""Only a room with the worker's exact OS04 policy can keep the control download."""
+
+import json
+import os
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from eval.run_cut_pair import eval_policy
+from services.broker.helpers import Decision
+from services.workshop.live import LiveEnvironment
+from services.workshop.service import Workshops
+from tests.workshop import test_live_environment as replay
+
+stack = replay.stack
+POLICY = Path(__file__).resolve().parents[2] / "policy"
+BASE = POLICY / "helper.base.yaml"
+
+
+def ordinary_policy(source, settings):
+    policy = yaml.safe_load((POLICY / source).read_bytes())
+    rules = policy["network_policies"]
+    rules["card_intake"]["endpoints"][0]["port"] = settings.intake_port
+    if "backgrounds" in rules:
+        rules["backgrounds"]["endpoints"][0]["host"] = settings.background_host
+    return yaml.safe_dump(policy, sort_keys=False).encode()
+
+
+def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp_path):
+    env = stack.env
+    settings = stack.settings
+    request = eval_policy(BASE, settings.background_host, env.root / "core-scene.yaml")
+    expected = request.read_bytes()
+    other = tmp_path / "ordinary"
+    other.mkdir()
+    ordinary = LiveEnvironment("ordinary", other / "ledger.db", settings)
+    ordinary._policies()
+    boundary = ordinary_policy("boundary/no-photo.yaml", settings)
+    assert ordinary.base.read_bytes() == ordinary_policy("helper.base.yaml", settings)
+    assert ordinary.boundary.read_bytes() == boundary
+
+    helpers = env.boot()
+    try:
+        request.write_bytes(b"changed after boot")
+        assert env.profiles[replay.HELPER].base_policy.read_bytes() == expected
+        assert env.boundary.read_bytes() == boundary
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        result = env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        assert result.status == "complete"
+        (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        assert Path(push[push.index("--policy") + 1]).read_bytes() == expected
+        events = (env.root / "takeback/events.jsonl").read_text().splitlines()
+        (download,) = [
+            row for row in map(json.loads, events) if row["event"] == "download.none_open"
+        ]
+        assert download["evidence"]["core_scene_background"] is True
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "extra_byte",
+        "host",
+        "symlink",
+        "dangling",
+        "directory",
+        "fifo",
+        "owner",
+        "group",
+        "world",
+        "unset",
+    ],
+)
+def test_invalid_policy_fails_grant_before_gateway_start(stack, monkeypatch, problem):
+    settings = stack.settings
+    if problem == "unset":
+        settings = replace(settings, background_host="")
+    start = Mock(side_effect=AssertionError("Gateway must not start"))
+    errors = []
+
+    def factory(wid, path):
+        env = LiveEnvironment(wid, path, settings)
+        env.gateway.start = start
+        boot = env.boot
+
+        def record_boot():
+            try:
+                return boot()
+            except ValueError as error:
+                errors.append(str(error))
+                raise
+
+        env.boot = record_boot
+        return env
+
+    with closing(Workshops(settings.config, factory, helper_count=1)) as service:
+        service.create("room", None)
+        service.put_picture("room", replay.PNG)
+        root = service._room("room").env.root
+        host = "other.example.test" if problem == "host" else stack.settings.background_host
+        path = eval_policy(BASE, host, root / "core-scene.yaml")
+        if problem == "extra_byte":
+            path.write_bytes(path.read_bytes() + b"\n")
+        elif problem in ("symlink", "dangling"):
+            target = path.rename(root / "target")
+            if problem == "dangling":
+                target.unlink()
+            path.symlink_to(target)
+        elif problem in ("directory", "fifo"):
+            path.unlink()
+            if problem == "directory":
+                path.mkdir()
+            else:
+                os.mkfifo(path)
+        elif problem == "owner":
+            real_stat = os.fstat
+            inode = path.stat().st_ino
+
+            def other_owner(fd):
+                info = real_stat(fd)
+                if info.st_ino == inode:
+                    return os.stat_result((*info[:4], info.st_uid + 1, *info[5:]))
+                return info
+
+            monkeypatch.setattr(os, "fstat", other_owner)
+        elif problem in ("group", "world"):
+            path.chmod(0o620 if problem == "group" else 0o602)
+
+        service.grant("room")
+        service.wait_for_jobs("room", 5)
+        assert service.receipt("room")["state"] == "failed"
+        start.assert_not_called()
+        stack.listen.assert_not_called()
+        assert errors == ["Invalid core scene policy."]
