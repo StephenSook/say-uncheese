@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def test_unlisted_package_and_media(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -52,3 +54,67 @@ def test_unlisted_package_and_media(tmp_path):
     (tmp_path / "ios/OFL.txt").write_text("Fixture licence")
     run("--write")
     assert "ios/OFL.txt" in (tmp_path / "THIRD-PARTY.md").read_text()
+
+
+@pytest.fixture
+def hashed_lock(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "services.toml").write_text(
+        '[[service]]\nname="Cloud"\nsource="Vendor"\nlicence="Terms"\ncredit="Compute"\n'
+    )
+    script = scripts / "check_third_party.py"
+    shutil.copyfile(Path("scripts") / script.name, script)
+    lock = tmp_path / "requirements-locked.txt"
+    digest = "--hash=sha256:" + "0" * 64
+
+    def run():
+        return subprocess.run(
+            [sys.executable, "-B", str(script), "--write"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+
+    return lock, digest, run
+
+
+def test_hashed_requirements(tmp_path, hashed_lock):
+    lock, digest, run = hashed_lock
+    lock.write_text(
+        "# compiled lock\n"
+        f"hashed-fixture==2.0 \\\n    {digest} \\\n    {digest}\n"
+        "    # via other-fixture\n"
+        f"Other_Fixture==3.1 ; python_version >= '3.12' \\\n    {digest}\n"
+        f"release==1!2.0rc1.post2+build-3 {digest}\n"
+    )
+
+    result = run()
+    assert result.returncode == 0, result.stderr
+    report = (tmp_path / "THIRD-PARTY.md").read_text()
+    assert "| hashed-fixture | 2.0 |" in report
+    assert "| Other_Fixture | 3.1 |" in report
+    assert "| release | 1!2.0rc1.post2+build-3 |" in report
+    assert "--hash" not in report
+    lock.write_text(f"not a pin \\\n    {digest}\n")
+    result = run()
+    assert result.returncode == 1 and "Expected pinned dependencies" in result.stderr
+
+
+@pytest.mark.parametrize("prefix", ["", "-r base.txt ", "-c constraints.txt "])
+def test_hash_without_pin(hashed_lock, prefix):
+    lock, digest, run = hashed_lock
+    lock.write_text(f"valid==1.0\n    {prefix}{digest}\n")
+    result = run()
+    assert result.returncode == 1
+    assert "Expected pinned dependencies" in result.stderr and lock.name in result.stderr
+
+
+@pytest.mark.parametrize("version", ["1..2", "..", "", "1.", "rc1", "1++2", "1/2"])
+def test_bad_hashed_version(hashed_lock, version):
+    lock, digest, run = hashed_lock
+    lock.write_text(f"bad=={version} {digest}\n")
+    result = run()
+    assert result.returncode == 1
+    assert "Expected pinned dependencies" in result.stderr and lock.name in result.stderr
