@@ -139,7 +139,13 @@ def run_matrix(tmp_path, monkeypatch, fault="", guarded=True):
         if args == ["uname", "-r"]:
             return result(0, "kernel fixture")
         assert args[:2] == ["docker", "build"] and args[-1] == str(ROOT / "sandbox")
-        return result(int(fault == "build"), "image")
+        # The worker unit hides HOME, so the build needs its own docker config folder or
+        # the CLI never finds buildx (8650573 on su-worker: "unknown command: docker buildx").
+        config = Path(kwargs["env"]["DOCKER_CONFIG"])
+        assert config.is_dir() and not config.is_relative_to(Path.home())
+        built = result(int(fault == "build"), "image")
+        built.stderr = "the --chmod option requires BuildKit" if fault == "build" else ""
+        return built
 
     monkeypatch.setattr(matrix.subprocess, "run", command)
     out = tmp_path / "out"
@@ -204,6 +210,8 @@ def test_matrix_fails_closed(tmp_path, monkeypatch, fault, row):
         assert hashlib.sha256(POLICY.read_bytes()).hexdigest() in str(failed)
     if fault == "eperm":
         assert failed["evidence"]["denied"] is False
+    if fault == "build":
+        assert failed["evidence"]["build_error"] == "the --chmod option requires BuildKit"
     if fault in {"outside", "left_file", "transport", "no_stat", "eperm"}:
         assert report["rows"]["write_inside"]["status"] == "PASS"
 
