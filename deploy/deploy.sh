@@ -70,7 +70,9 @@ restart_workshop() {
   workshop_started=yes
   systemctl restart say-uncheese-worker.service || return 1
   for attempt in {0..120}; do
-    if test -S /run/say-uncheese/worker.sock; then break; fi
+    if test -S /run/say-uncheese/worker.sock && [[ ! -L /run/say-uncheese/worker.sock ]]; then
+      break
+    fi
     if [ "$attempt" = 120 ]; then
       echo "worker: worker.sock did not appear" >&2
       return 1

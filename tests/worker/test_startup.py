@@ -38,16 +38,22 @@ def test_gateway_temp_directory():
 
 def test_worker_recovery_wait():
     unit = (DEPLOY / "systemd/say-uncheese-worker.service").read_text()
-    post = next(line for line in unit.splitlines() if line.startswith("ExecStartPost=/bin/bash"))
-    assert "{1..1200}" in post and "sleep 0.1" in post
+    assert "Type=notify" in unit.splitlines()
+    assert [line for line in unit.splitlines() if line.startswith("ExecStartPost=")] == [
+        "ExecStartPost=+/usr/bin/chgrp -h uncheese-rpc /run/say-uncheese "
+        "/run/say-uncheese/worker.sock"
+    ]
     timeout = next(line for line in unit.splitlines() if line.startswith("TimeoutStartSec="))
     assert int(timeout.partition("=")[2]) > 120
 
 
-def test_deploy_socket_wait():
+def deploy_wait():
     script = (DEPLOY / "deploy.sh").read_text()
     wait = script.split("systemctl restart say-uncheese-worker.service || return 1\n")[1]
-    wait = wait.split("systemctl restart say-uncheese-api.service")[0]
+    return wait.split("systemctl restart say-uncheese-api.service")[0]
+
+
+def test_deploy_socket_wait():
     # Only execute the wait loop. Simulate a socket appearing at the deadline.
     stubs = """
     elapsed=0
@@ -55,8 +61,65 @@ def test_deploy_socket_wait():
     test() { [[ "$1" = -S && "$elapsed" = 120 ]]; }
     wait_for_socket() {
     """
-    program = stubs + wait + '\n}\nwait_for_socket\n[[ "$elapsed" = 120 ]]'
+    program = stubs + deploy_wait() + '\n}\nwait_for_socket\n[[ "$elapsed" = 120 ]]'
     subprocess.run(["bash", "-ec", program], check=True)
+
+
+def test_deploy_refuses_socket_symlink(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    wait = deploy_wait().replace("/run/say-uncheese/worker.sock", '"$1"')
+    # Model -S following the link. Leave the symlink check to Bash.
+    stubs = 'test() { [[ "$1" = -S && "$2" -ef real.sock ]]; }\nsleep() { :; }\n'
+    program = stubs + "check() {\n" + wait + '\n}\ncheck "$1"'
+    Path("real.sock").touch()
+    Path("link.sock").symlink_to("real.sock")
+    for path, expected in (("real.sock", 0), ("link.sock", 1), ("missing.sock", 1)):
+        result = subprocess.run(["bash", "-ec", program, "check", path], capture_output=True)
+        assert result.returncode == expected, path
+
+
+@pytest.mark.parametrize("address", ["/run/notify", "@notify"])
+def test_ready_after_listen(tmp_path, monkeypatch, address):
+    from services.worker import __main__ as worker
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SAY_UNCHEESE_WORKER_SOCKET", "worker.sock")
+    monkeypatch.setenv("SAY_UNCHEESE_API_UID", "42")
+    monkeypatch.setenv("NOTIFY_SOCKET", address)
+    tx, rx = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    rx.setblocking(False)
+    listening = False
+
+    def listen(sock, backlog):
+        nonlocal listening
+        assert Path("worker.sock").stat().st_mode & 0o777 == 0o660
+        with pytest.raises(BlockingIOError):
+            rx.recv(64)
+        listening = True
+
+    def sendto(sock, data, destination):
+        assert listening
+        assert sock.family == socket.AF_UNIX and sock.type == socket.SOCK_DGRAM
+        assert os.fsencode(destination) == os.fsencode(address.replace("@", "\0"))
+        return tx.send(data)
+
+    def serve(server):
+        assert rx.recv(64) == b"READY=1"
+        with pytest.raises(BlockingIOError):
+            rx.recv(64)
+
+    with (
+        tx,
+        rx,
+        patch.object(socket.socket, "sendto", sendto),
+        patch.object(worker, "build_service"),
+        patch.object(worker.signal, "signal"),
+        patch.object(socket.socket, "bind", lambda sock, path: Path(path).touch()),
+        patch.object(socket.socket, "listen", listen),
+        patch.object(worker.WorkerServer, "serve_forever", serve),
+        patch("services.worker.runtime.stop_workshops"),
+    ):
+        worker.main()
 
 
 def test_build_duration(tmp_path, monkeypatch, capsys):

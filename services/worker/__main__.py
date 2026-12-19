@@ -2,6 +2,7 @@
 
 import os
 import signal
+import socket
 import sys
 import time
 from pathlib import Path
@@ -54,7 +55,18 @@ def build_service():
     return service
 
 
+def _notify_ready(address):
+    if not address:
+        return
+    if address.startswith(b"@"):
+        address = b"\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+        sender.sendto(b"READY=1", address)
+
+
 def main():
+    # Keep the Unix address as raw bytes and out of any child process.
+    notify = os.environb.pop(b"NOTIFY_SOCKET", None)
     path = Path(os.environ["SAY_UNCHEESE_WORKER_SOCKET"])
     uid = int(os.environ["SAY_UNCHEESE_API_UID"])
     # Acquire the workshop lock before replacing any existing socket.
@@ -74,6 +86,7 @@ def main():
                 path.chmod(0o660)
                 server.server_activate()
                 signal.signal(signal.SIGTERM, signal.default_int_handler)
+                _notify_ready(notify)
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:

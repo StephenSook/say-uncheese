@@ -5,6 +5,7 @@ Requires=docker.service
 Wants=say-uncheese-picture.service
 
 [Service]
+Type=notify
 User=uncheese-gw
 Group=uncheese-gw
 # The OpenShell gateway uses the host Docker daemon to run sandboxes.
@@ -17,9 +18,8 @@ LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key
 LoadCredential=picture.env:/etc/say-uncheese/picture.env
 RuntimeDirectory=say-uncheese
 RuntimeDirectoryMode=0750
-# Allow time for teardown recovery, the socket wait and the group change.
+# Allow two minutes for teardown recovery plus time for the group change.
 TimeoutStartSec=150
-ExecStartPost=/bin/bash -ec 'for i in {1..1200}; do if [[ -S /run/say-uncheese/worker.sock ]]; then exit 0; fi; sleep 0.1; done; [[ -S /run/say-uncheese/worker.sock ]]'
 # Only this fixed group change runs as root. The worker stays outside the RPC group.
 ExecStartPost=+/usr/bin/chgrp -h uncheese-rpc /run/say-uncheese /run/say-uncheese/worker.sock
 KillMode=mixed
