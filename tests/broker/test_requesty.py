@@ -154,6 +154,29 @@ def hosted_profile(tmp_path, monkeypatch):
     return profile, marker
 
 
+def test_a_timed_out_turn_is_still_scanned_and_drops_its_output(tmp_path, monkeypatch):
+    profile, marker = hosted_profile(tmp_path, monkeypatch)
+    leak = profile.dir / "state.json"
+
+    def run(args, *, env, timeout, **kwargs):
+        leak.write_text(env["REQUESTY_API_KEY"])
+        raise subprocess.TimeoutExpired(args, timeout, output=marker, stderr=marker)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(op.ProfileError, match="REQUESTY_API_KEY was found") as refused:
+        profile.run("agent", timeout=1)
+    assert marker not in str(refused.value)
+    leak.write_text("{}")
+
+    def quiet(args, *, timeout, **kwargs):
+        raise subprocess.TimeoutExpired(args, timeout, output=marker, stderr=marker)
+
+    monkeypatch.setattr(subprocess, "run", quiet)
+    with pytest.raises(subprocess.TimeoutExpired) as timed_out:
+        profile.run("agent", timeout=1)
+    assert timed_out.value.output is None and timed_out.value.stderr is None
+
+
 def test_the_scan_finds_a_key_split_across_read_chunks(tmp_path, monkeypatch):
     profile, marker = hosted_profile(tmp_path, monkeypatch)
     big = profile.dir / "history.sqlite"

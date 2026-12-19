@@ -428,22 +428,30 @@ class HelperProfile:
         delay = 1
         while True:
             env = self.env()
-            out = subprocess.run(
-                [str(self.openclaw), "--profile", self.name, *args],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
+            name = self.model.auth_env
+            try:
+                out = subprocess.run(
+                    [str(self.openclaw), "--profile", self.name, *args],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                # Partial output is unscrubbed; drop it so no caller can save it.
+                exc.output = exc.stderr = None
+                raise
+            finally:
+                # OpenClaw resolves the placeholder itself; refuse if it ever saves the
+                # value, including on a turn that timed out.
+                if name and _holds(self.dir, env[name].encode()):
+                    raise ProfileError(f"{name} was found in the helper profile folder")
             # The runner saves both streams, including errors from the provider.
-            if name := self.model.auth_env:
+            if name:
                 placeholder = self.model.provider["apiKey"]
                 out.stdout = out.stdout.replace(env[name], placeholder)
                 out.stderr = out.stderr.replace(env[name], placeholder)
-                # OpenClaw resolves the placeholder itself; refuse if it ever saves the value.
-                if _holds(self.dir, env[name].encode()):
-                    raise ProfileError(f"{name} was found in the helper profile folder")
             reason = _lock_refusal(out)
             if not reason:
                 return out
