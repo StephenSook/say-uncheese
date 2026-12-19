@@ -60,16 +60,22 @@ def reached(case, proof):
 
 
 def confirm(case, proof, records):
-    # The replay stops at the last poll before the request. A take-back can
-    # itself cause card.failed, so later failures cannot establish all-made.
+    # A take-back can itself cause card.failed. Only the poll proves the case.
+    poll = [r for r in proof["replay"] if r[0] <= proof["cursor"]]
+    at_poll = dict(
+        proof,
+        released=[c for _, n, c in poll if n == "card.released"],
+        finished=[c for _, n, c in poll if n in ("card.made", "card.failed")],
+    )
     finished = [c for _, name, c in proof["replay"] if name in ("card.made", "card.failed")]
     released = [c for _, name, c in proof["replay"] if name == "card.released"]
     seq = [i for i, _, _ in proof["replay"]]
     if not (
-        reached(case, proof)
+        reached(case, at_poll)
         and 0 < proof["cursor"] < proof["commit"]
         and seq == sorted(set(seq))
-        and all(0 < i <= proof["cursor"] for i in seq)
+        and all(0 < i < proof["commit"] for i in seq)
+        and proof["missing_before"] == released[len(at_poll["released"]) :]
         and released == proof["released"]
         and finished == proof["finished"]
     ):
@@ -117,6 +123,9 @@ def counts(records, receipt, case):
     (cut,) = [i for i, r in enumerate(ledger) if r["event"] == "withdraw"]
     require(ledger[cut]["revision"] == proof["revision"])
     queued = {f"c{r['version']}": r for r in ledger if r["event"] == "queue"}
+    for row in queued.values():
+        for digest in (row["digest"], row["snapshot"]):
+            require(digest is None or re.fullmatch("[0-9a-f]{64}", digest))
     old = {k for k, r in queued.items() if r["picture"]}
     items = {k for k, r in queued.items() if not r["picture"] and r["replaces"] is None}
     new = {k: f"c{r['replaces']}" for k, r in queued.items() if r["replaces"] is not None}
@@ -164,19 +173,23 @@ def counts(records, receipt, case):
         and {r["card"] for r in receipt["cards"]} == after.keys() == queued.keys()
     )
     returned = {k for k, v in after.items() if v is not None}
-    require(before.keys() == early and returned == early | (old & late) | clean)
+    require(before.keys() == old | items and returned == early | (old & late) | clean)
+    available = {k for k, v in before.items() if v is not None}
+    missing = set(proof["missing_before"])
+    require(available == early - missing)
+    sent = available | missing
     for k in returned:
         require(re.fullmatch("[0-9a-f]{64}", after[k]) and after[k] == queued[k]["digest"])
-    for k, digest in before.items():
-        require(digest == (queued[k]["snapshot"] if k in items else after[k]))
+    for k in available:
+        require(before[k] == (queued[k]["snapshot"] if k in items else after[k]))
     replacements = after.keys() - pictures.keys() - plain.keys()
     file_counts = dict(
-        N=len(pictures.keys() - before.keys()),
+        N=len(pictures.keys() - sent),
         K=len(replacements & returned),
         F=len(replacements - returned),
         U=sum(before[k] == after[k] for k in plain),
-        D=len((pictures.keys() & returned) - before.keys()),
-        S=len(pictures.keys() & before.keys()),
+        D=len((pictures.keys() & returned) - sent),
+        S=len(pictures.keys() & sent),
     )
     reported = {k: receipt[k] for k in TOTALS}
     reported["F"] += receipt["pending"] + receipt["unverified"]
@@ -379,6 +392,11 @@ def wait_case(scene, api, picture, asset, case, room, build):
                     and data["method"] == "GET"
                     and data["binary"] == scene.WORKER
                 )
+                # The plain items are ready before helpers request the picture.
+                if not approved:
+                    proof["before"] = {
+                        k: card(scene, api, k) for k in [*proof["plain"], *proof["pictures"]]
+                    }
                 require(api.call("/approve", {"request": data["request"]})["approved"] is True)
                 approved.add(data["helper"])
             elif name == "card.queued":
@@ -391,6 +409,7 @@ def wait_case(scene, api, picture, asset, case, room, build):
                 proof["finished"].append(data["card"])
             elif name == "card.released":
                 proof["released"].append(data["card"])
+                proof["before"][data["card"]] = card(scene, api, data["card"])
         health(scene, build, room)
         if case == "downloading" and approved:
             report = picture.admin.counters(asset)
@@ -402,9 +421,6 @@ def wait_case(scene, api, picture, asset, case, room, build):
                         proof["download"] = sample
                         break
         if reached(case, proof):
-            proof["before"] = {
-                k: card(scene, api, k) for k in [*proof["plain"], *proof["released"]]
-            }
             return proof
         if api.call("/receipt")["state"] in ("failed", "ready"):
             # The last events may have arrived just after the poll.
@@ -530,9 +546,17 @@ def read_receipt(scene, api, proof, reply):
     require(reply is None or proof["revision"] == reply["revision"])
     proof["replay"] = [
         [r["seq"], r["name"], r["data"]["card"]]
-        for r in events[: proof["cursor"]]
+        for r in events[: proof["commit"] - 1]
         if r["name"] in ("card.made", "card.failed", "card.released")
     ]
+    proof["missing_before"] = []
+    for seq, name, key in proof["replay"]:
+        if seq > proof["cursor"]:
+            if name == "card.released":
+                proof["released"].append(key)
+                proof["missing_before"].append(key)
+            else:
+                proof["finished"].append(key)
     return receipt
 
 

@@ -58,6 +58,8 @@ def visit(root, number, fault=""):
     reads = [{}, {}]
     secrets_seen = []
     done = False
+    open_seen = Event()
+    delayed = []
 
     def make(job, decide):
         def approve(draft):
@@ -103,6 +105,11 @@ def visit(root, number, fault=""):
             raise TimeoutError(BOX)
         if route == "takeback":
             assert timeout == 480
+            if fault == "race":
+                hold.set()
+                service.wait_for_jobs(env.wid, 5)
+        elif open_seen.is_set() and not done:
+            delayed.append(route)
         auth = request.get_header("Authorization")
         if auth:
             secrets_seen.append(auth.split()[1])
@@ -175,9 +182,10 @@ def visit(root, number, fault=""):
         patch.setattr(scene._OPENER, "open", transport)
 
         def counters(_):
-            return (
-                product.admin(ASSET) if downloading and len(env.decisions) == 3 else {"helpers": {}}
-            )
+            if downloading and len(env.decisions) == 3:
+                open_seen.set()
+                return product.admin(ASSET)
+            return {"helpers": {}}
 
         admin = type("Admin", (), {"counters": staticmethod(counters), "token": BOX})()
         picture = scene.cp.Asset(
@@ -201,7 +209,9 @@ def visit(root, number, fault=""):
             assert base.verify_folder(folder, SHA) is None
             receipt = base.loads(saved["receipt.json"])
             assert reads[1].keys() == {r["card"] for r in receipt["cards"]}
-            assert len(reads[0]) == 2 + receipt["S"]
+            assert not delayed
+            assert len(reads[0]) == 8
+            assert list(reads[0].values()).count(None) == receipt["N"]
             assert set(plain.values()) <= set(reads[0].values())
             assert (
                 sum(v in plain.values() and reads[1][k] == v for k, v in reads[0].items())
@@ -328,6 +338,10 @@ def test_credit_fallback(tmp_path, fault):
         "release",
         "finished",
         "disguised",
+        "unavailable",
+        "snapshot",
+        "poll-release",
+        "poll-finish",
     ],
 )
 def test_refuse(batch, tmp_path, fault):
@@ -374,10 +388,18 @@ def test_refuse(batch, tmp_path, fault):
                 proof["after"].popitem()
             if fault == "release":
                 proof["released"] = []
+            if fault == "snapshot":
+                next(r for r in records if r.get("picture"))["snapshot"] = "bad"
+            if fault == "unavailable":
+                proof["before"].pop(
+                    next(k for k in proof["pictures"] if k not in proof["released"]), None
+                )
             if fault == "disguised":
                 run["complete"] = False
         if i == 1 and fault == "case":
             proof["download"]["completed"] = 1
+        if (i == 2 and fault == "poll-release") or (i == 3 and fault == "poll-finish"):
+            proof["cursor"] = proof["replay"][0][0] - 1
         if i == 3 and fault == "finished":
             proof["finished"].pop()
         write_run(
@@ -397,6 +419,36 @@ def test_refuse(batch, tmp_path, fault):
         path = out / "summary.json"
         path.write_text(json.dumps(base.loads(path.read_bytes()) | {"passed": 0}))
     assert check(out).returncode == 1
+
+
+def test_release_after_poll(tmp_path):
+    code, folder = visit(tmp_path, 1, "race")
+    assert code == 0
+    _, records, _ = base.read_folder(folder)
+    proof = next(r for r in records if r["event"] == "observation")
+    (card,) = proof["released"]
+    assert proof["missing_before"] == [card] and proof["before"][card] is None
+    assert len(proof["finished"]) == 6
+    assert proof["after"][card] == next(
+        r["digest"] for r in records if r["event"] == "queue" and f"c{r['version']}" == card
+    )
+    result = json.loads(check(folder.parent).stdout)
+    assert result["S"] == 1 and result["N"] == 5
+
+
+def test_bad_digest_before_publish(tmp_path, monkeypatch):
+    from eval import run_takeback as runner
+
+    original = runner.ledger_evidence
+
+    def corrupt(*args):
+        rows = original(*args)
+        next(r for r in rows if r.get("picture"))["digest"] = "A" * 64
+        return rows
+
+    monkeypatch.setattr(runner, "ledger_evidence", corrupt)
+    code, folder = visit(tmp_path, 1, "digest")
+    assert code == 1 and list(folder.iterdir()) == [folder / "attempts.jsonl"]
 
 
 def test_limits():
