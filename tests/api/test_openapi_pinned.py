@@ -25,6 +25,10 @@ def git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(root), *who, *args], check=True, capture_output=True)
 
 
+def pinned_tag(root: Path) -> str:
+    return json.loads((root / "schema" / "VERSION.json").read_text(encoding="utf-8"))["tag"]
+
+
 def test_the_checked_in_schema_matches_its_pin():
     assert problems(REPO, use_git=False) == []
 
@@ -56,7 +60,7 @@ def test_a_tag_that_names_another_schema_fails(tmp_path):
     (root / "schema" / "openapi.json").write_text("{}", encoding="utf-8")
     git(root, "add", "schema")
     git(root, "commit", "-q", "-m", "old schema")
-    git(root, "tag", "api-v1")
+    git(root, "tag", pinned_tag(root))
     shutil.copy(REPO / "schema" / "openapi.json", root / "schema" / "openapi.json")
     [problem] = problems(root)
     assert "already names a different schema" in problem
@@ -67,5 +71,5 @@ def test_a_tag_on_the_same_schema_passes(tmp_path):
     git(root, "init", "-q")
     git(root, "add", "schema")
     git(root, "commit", "-q", "-m", "schema")
-    git(root, "tag", "api-v1")
+    git(root, "tag", pinned_tag(root))
     assert problems(root) == []

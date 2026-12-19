@@ -1138,6 +1138,7 @@
             "type": "string",
             "enum": [
               "access.requested",
+              "card.failed",
               "card.fetching",
               "card.made",
               "card.none_unsent",

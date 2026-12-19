@@ -40,6 +40,7 @@ pub enum Status {
 }
 use Status::*;
 const JSON_LIMIT: u64 = 64 * 1024;
+pub const PLAN_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Status {
     pub fn word(self) -> &'static str {
@@ -527,7 +528,7 @@ fn make_card(
     let intake = config.intake();
     let authority = intake.authority().ok_or(ConfigUnsafe)?.as_str();
     let mut plan = get_plan(
-        Deadline::new(streams.plan, config.timeout()),
+        Deadline::new(streams.plan, config.timeout().min(PLAN_TIMEOUT)),
         authority,
         &sandbox,
         job,

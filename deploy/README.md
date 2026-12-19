@@ -55,3 +55,31 @@ later helpers. A named helper called `other` appears as `id:other`.
 `folded_ids` counts distinct helpers in the combined row. Above 1024 distinct
 overflow IDs, the count is an estimate and `folded_ids_estimated` is true.
 Request and byte totals still count every transfer. A restart clears the counters.
+
+## Infra matrix
+
+Deploy the release first. From your checkout, run either command over IAP.
+The second command also checks the withdrawal guard.
+
+```sh
+bash deploy/run_infra_matrix.sh su-worker
+bash deploy/run_infra_matrix.sh su-worker --with-guard
+```
+
+The worker runs the installed app as `uncheese-gw` with `/opt/say-uncheese/venv`.
+For a local Linux checkout with Docker, OpenShell and `.venv`, replace
+`su-worker` with `local`. The matrix builds the helper image and uses no model.
+
+| Row | What must pass |
+| --- | --- |
+| `pins` | OpenShell matches `versions.lock`. The required security module appears in `/sys/kernel/security/lsm`. Docker and the kernel report their versions. |
+| `gateway` | The gateway starts in the requested mode. |
+| `policy` | The sandbox starts with `policy/helper.base.yaml`. The gateway reports `hard_requirement` for that sandbox. |
+| `control_dir` | The mode of `/var/tmp` is `1777`. |
+| `write_outside` | A write under `/var/tmp` fails with a permission error and leaves no file. |
+| `write_inside` | A write under `/sandbox` succeeds and the same bytes come back. |
+| `bindings` | With `--with-guard`, the startup log names the live guard and reports one binding per manifest selector. |
+| `cleanup` | The gateway deletes the sandbox and stops. No new containers remain. |
+
+Read the rows in the terminal or open `.run/infra-matrix/<UTC stamp>/summary.json`.
+A missing row, unreadable policy or failed evidence copy fails the run.

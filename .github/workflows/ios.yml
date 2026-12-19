@@ -1,0 +1,47 @@
+name: ios
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", "design/**", "scripts/gen_tokens.py", "scripts/pick_ios_simulator.py", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", "design/**", "scripts/gen_tokens.py", "scripts/pick_ios_simulator.py", ".github/workflows/ios.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ios:
+    name: ios (XcodeGen project, unit tests on an iOS simulator)
+    # Standard-size Xcode 27 image; free on public repositories. Never the -xlarge label (billed).
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use Xcode 27.2, the version the app is built with
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app && xcodebuild -version
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+      - name: The Swift tokens match design/tokens.json
+        run: python3 -I scripts/gen_tokens.py --check
+      - name: Generate the project
+        run: xcodegen generate --spec ios/project.yml
+      - name: Run the unit tests on the first available iPhone simulator
+        run: |
+          set -euo pipefail
+          id="$(python3 -I scripts/pick_ios_simulator.py)"
+          echo "simulator $id"
+          xcodebuild test -project ios/SayUncheese.xcodeproj -scheme SayUncheese \
+            -destination "platform=iOS Simulator,id=$id" CODE_SIGNING_ALLOWED=NO > xcodebuild.log 2>&1 || { tail -80 xcodebuild.log; exit 1; }
+          grep -E 'Executed [0-9]+ tests' xcodebuild.log | tail -1
+          n="$(grep -E 'Executed [0-9]+ tests' xcodebuild.log | tail -1 | sed -E 's/.*Executed ([0-9]+) tests.*/\1/')"
+          [ "${n:-0}" -ge 60 ] || { echo "only ${n:-0} tests ran (want at least 60)"; exit 1; }

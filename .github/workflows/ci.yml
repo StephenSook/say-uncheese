@@ -24,27 +24,11 @@ jobs:
       # The gitleaks action scans only the pushed or PR range (a merge push scanned 0 commits),
       # so run the pinned binary over every commit on every ref and floor the count.
       - name: Install gitleaks 8.30.1 (release checksum pinned)
-        run: |
-          set -euo pipefail
-          v=8.30.1
-          sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
-          echo "$sum  $RUNNER_TEMP/gitleaks.tgz" > "$RUNNER_TEMP/gitleaks.sha256"
-          sha256sum -c "$RUNNER_TEMP/gitleaks.sha256"
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" version
+        run: bash scripts/install_gitleaks.sh "$RUNNER_TEMP"
       - name: Scan every commit on every ref, and require the scanned count to match
-        run: |
-          set -euo pipefail
-          want="$(git rev-list --all --no-merges --count)"
-          if ! "$RUNNER_TEMP/gitleaks" git --log-opts="--all" --redact --no-banner --no-color . > "$RUNNER_TEMP/gitleaks.out" 2>&1; then
-            cat "$RUNNER_TEMP/gitleaks.out"; exit 1
-          fi
-          cat "$RUNNER_TEMP/gitleaks.out"
-          got="$(sed -n -E 's/.* ([0-9]+) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.out")"
-          echo "gitleaks scanned ${got:-none} of $want commits"
-          [ "${got:-0}" -ge 1 ] || { echo "gitleaks scanned no commits"; exit 1; }
-          [ "$got" -eq "$want" ] || { echo "gitleaks scanned $got commits, the history has $want"; exit 1; }
+        env:
+          GITLEAKS: ${{ runner.temp }}/gitleaks
+        run: bash scripts/scan_secrets.sh
 
   history:
     name: history (no AI trailers, no private files)
@@ -63,6 +47,40 @@ jobs:
       - name: Every public claim is wired to code, and every public file claims only what is wired
         run: python3 -I scripts/check_claims.py --all-surfaces
 
+  zizmor:
+    name: zizmor (workflow audit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned zizmor
+        run: |
+          pin="$(grep '^zizmor==' requirements-dev.txt)"
+          python -m pip install --disable-pip-version-check "$pin"
+      - name: Audit workflows (online audits read GitHub with the job's read-only token)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity medium .github/workflows/
+
+  public-checklist:
+    name: public checklist (files, links, sizes, licence)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check the public tree
+        run: |
+          python -B -I scripts/public_checklist.py --selftest
+          python -B -I scripts/public_checklist.py
+
   meta:
     name: meta tests (guards prove red, then green)
     runs-on: ubuntu-24.04
@@ -73,20 +91,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install the policy lint's one dependency (pinned in requirements-dev.txt)
-        run: |
-          set -euo pipefail
-          pin="$(grep -i '^pyyaml==' requirements-dev.txt)"
-          [ -n "$pin" ] || { echo "no pyyaml pin in requirements-dev.txt"; exit 1; }
-          python -m pip install --disable-pip-version-check -q "$pin"
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Every action is pinned to a commit and every runner label is fixed
+        run: python -B -m pytest -q tests/meta/test_actions_pinned.py
+      - name: Every environment variable read is documented with a safe example
+        run: bash scripts/check_env.sh
+      - name: make ci-local runs every CI command in order
+        run: python -B scripts/check_ci_mirror.py
       - name: Run every meta test
-        run: |
-          set -euo pipefail
-          n=0
-          for t in tests/meta/test_*.sh; do
-            echo "== $t"; bash "$t"; n=$((n + 1))
-          done
-          [ "$n" -ge 4 ] || { echo "only $n meta tests ran (want at least 4)"; exit 1; }
+        run: bash scripts/run_meta_tests.sh
 
   python:
     name: python (ruff, tests without live)
@@ -106,8 +120,16 @@ jobs:
           ruff format --check .
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
+      - name: Fetch locked crate metadata
+        run: cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
+      - name: Third-party credits match the installed packages and crates
+        run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
         run: python -I scripts/check_live.py --selftest
+      - name: Design tokens match their source and pass contrast
+        run: python -I scripts/gen_tokens.py --check
+      - name: Check the evidence verifier on temporary runs
+        run: python3 -I verify_evidence.py --selftest
 
   caddy:
     name: caddy (public origin routes, real Caddy against a recording upstream)
@@ -128,9 +150,7 @@ jobs:
           python3 -I deploy/tests/caddy_behaviour.py --install-to "$RUNNER_TEMP/caddy-bin"
           echo "$RUNNER_TEMP/caddy-bin" >> "$GITHUB_PATH"
       - name: Adapted routes match the exact allowlist (fails, never skips, without Caddy)
-        env:
-          SAY_UNCHEESE_REQUIRE_CADDY: "1"
-        run: python -m pytest -q deploy/tests/test_caddyfile.py
+        run: SAY_UNCHEESE_REQUIRE_CADDY=1 python -m pytest -q deploy/tests/test_caddyfile.py
 
   rust:
     name: rust (card worker fmt, clippy, tests on Linux)
@@ -204,16 +224,9 @@ jobs:
       - name: Refuse gated paths until evidence/core-scene/GATE.json verifies
         env:
           BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
           EVENT: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" = "pull_request" ]; then
-            if [ "$BASE_REF" != "main" ]; then echo "base is $BASE_REF, not main: gate not applied"; exit 0; fi
-            base="origin/main"
-          else
-            base="HEAD^1"
-          fi
-          python3 -I scripts/check_core_gate.py --base "$base"
+        run: bash scripts/core_gate.sh
 
   pr-body:
     name: pr body (no "Generated with" lines)
@@ -225,7 +238,7 @@ jobs:
           BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          if printf '%s' "$BODY" | grep -i -q -E 'generated with|co-authored-by|🤖'; then
+          if grep -i -q -E 'generated with|co-authored-by|🤖' <<< "$BODY"; then
             echo "Remove the 'Generated with' or co-author line from the PR body."; exit 1
           fi
           echo "PR body OK"

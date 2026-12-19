@@ -1,0 +1,45 @@
+SHELL := /bin/bash
+export PATH := $(CURDIR)/.venv/bin:$(PATH)
+export GITHUB_WORKSPACE := $(CURDIR)
+.PHONY: preflight ci-local guard-tests
+
+# Tool versions match versions.lock.
+preflight:
+	bash scripts/preflight.sh
+
+# Every CI command in the order CI runs it (scripts/check_ci_mirror.py proves this).
+ci-local:
+	bash scripts/scan_secrets.sh
+	bash scripts/check_trailers.sh HEAD
+	bash scripts/check_forbidden_files.sh
+	python3 -I scripts/check_api_version.py
+	python3 -I scripts/check_claims.py --all-surfaces
+	zizmor --min-severity medium .github/workflows/
+	python -B -I scripts/public_checklist.py --selftest
+	python -B -I scripts/public_checklist.py
+	python -B -m pytest -q tests/meta/test_actions_pinned.py
+	bash scripts/check_env.sh
+	python -B scripts/check_ci_mirror.py
+	bash scripts/run_meta_tests.sh
+	ruff check .
+	ruff format --check .
+	python -m pytest -q -m "not live"
+	python -B -I scripts/check_third_party.py --check
+	python -I scripts/check_live.py --selftest
+	python -I scripts/gen_tokens.py --check
+	python3 -I verify_evidence.py --selftest
+	SAY_UNCHEESE_REQUIRE_CADDY=1 python -m pytest -q deploy/tests/test_caddyfile.py
+	cd sandbox/card-worker && rustc --version
+	cd sandbox/card-worker && cargo fmt --check
+	cd sandbox/card-worker && cargo clippy --locked --all-targets --all-features -- -D warnings
+	cd sandbox/card-worker && cargo test --locked --all-features
+	cd sandbox/card-worker && cargo test --locked
+	cd web && npm run check:api
+	cd web && npm run typecheck
+	cd web && npm run test
+	cd web && npm run build
+	cd web && npm run e2e
+	bash scripts/core_gate.sh
+
+guard-tests:
+	python -B -m pytest -q -p no:cacheprovider -m "not live" tests/guard

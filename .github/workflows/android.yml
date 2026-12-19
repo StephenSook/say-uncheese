@@ -1,0 +1,47 @@
+name: android
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**", "design/**", "scripts/gen_tokens.py", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["android/**", "design/**", "scripts/gen_tokens.py", ".github/workflows/android.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: android (unit and Robolectric tests, debug build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: The Kotlin tokens match design/tokens.json
+        run: python3 -I scripts/gen_tokens.py --check
+      - name: Unit tests and the debug APK
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug --console=plain
+          n="$(python3 -I - <<'PY'
+          import glob, re
+          total = 0
+          for f in glob.glob("app/build/test-results/testDebugUnitTest/*.xml"):
+              m = re.search(r'tests="(\d+)"', open(f).read())
+              total += int(m.group(1)) if m else 0
+          print(total)
+          PY
+          )"
+          echo "tests run: $n"
+          [ "$n" -ge 83 ] || { echo "only $n tests ran (want at least 83)"; exit 1; }

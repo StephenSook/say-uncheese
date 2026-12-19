@@ -1,7 +1,7 @@
 import type { Stamp, Tile } from "./flow";
 
 const icons: Record<Stamp, string> = {
-  "Has your photo": "▣", "Rebuilt": "✓", "Not rebuilt yet": "…",
+  "Has your photo": "▣", "Rebuilt": "✓", "Not rebuilt yet": "…", "Not made": "✕",
   "Stopped by OpenShell": "⊘", "Refused": "✕",
   "Not stopped": "▲", "Not refused": "◆", "Not blocked": "■", "Couldn't check": "?",
 };

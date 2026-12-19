@@ -1,0 +1,58 @@
+.sticker-tile { position: relative; }
+.sticker, .sticker-label {
+  position: absolute;
+  inset: 9% 7% auto auto;
+  pointer-events: none;
+  transform: rotate(7deg);
+}
+.sticker {
+  width: min(35%, 7rem);
+  aspect-ratio: 4 / 5;
+  filter: drop-shadow(3px 4px var(--c-ink-chimney));
+}
+.sticker-front, .sticker-fold {
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--c-ink-chimney);
+  background: var(--c-card-snow);
+  border-radius: 3% 1% 4% 2%;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 90% 99%, 77% 100%, 65% 99%,
+    54% 100%, 40% 99%, 28% 100%, 16% 99%, 0 100%);
+}
+.sticker-front::before {
+  content: "";
+  position: absolute;
+  inset: 7% 7% 20%;
+  background: var(--sticker-photo, radial-gradient(circle at 50% 40%, var(--c-pink-candy) 30%,
+    var(--c-blue-frost) 31%)) center / cover;
+  border: 2px solid var(--c-ink-chimney);
+}
+.sticker-fold {
+  display: none;
+  background: linear-gradient(165deg, var(--c-card-snow), var(--c-paper-eggnog) 70%, var(--c-gold-tinsel));
+  transform-origin: top;
+}
+.placing .sticker-front { animation: stick-on var(--t-sticker-on) var(--ease-snap) backwards; }
+.placing .sticker-fold {
+  display: block;
+  animation: curl var(--t-sticker-on) var(--ease-snap) both;
+}
+@keyframes stick-on {
+  from { clip-path: inset(0 0 100%); }
+  to { clip-path: inset(0); }
+}
+@keyframes curl {
+  from { transform: translateY(0) scaleY(-1) skewX(-10deg); clip-path: inset(0); }
+  65% { transform: translateY(65%) scaleY(-1) skewX(-10deg); clip-path: inset(0 0 65%); border-radius: 12%; }
+  to { transform: translateY(100%) scaleY(-1); clip-path: inset(0 0 100%); }
+}
+.peeling { animation: lift-off var(--t-peel-off) var(--ease-dive) both; }
+@keyframes lift-off {
+  32% { transform: perspective(24rem) rotateX(32deg) rotate(-10deg) scale(1.12); }
+  to { transform: translate(60%, -130%) rotate(32deg); opacity: 0; }
+}
+.sticker-label {
+  background: var(--c-paper-eggnog);
+  border: 3px solid var(--c-ink-chimney);
+  padding: .25rem .5rem;
+}

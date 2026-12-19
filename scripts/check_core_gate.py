@@ -5,7 +5,7 @@ The core scene is one uncut run of the take-back through the product route. Unti
 `eval/core_scene.py --verify`, a change that adds or edits a gated path fails.
 
 usage:
-    python3 -I scripts/check_core_gate.py --base <git ref>   # gate the diff <base>...HEAD
+    python3 -I scripts/check_core_gate.py --base <git ref>   # gate the changes to HEAD
     python3 -I scripts/check_core_gate.py                     # report whether the gate is open
     python3 -I scripts/check_core_gate.py --selftest
 """
@@ -19,16 +19,43 @@ from pathlib import Path
 
 GATED = ("web/src/c/", "web/src/base/", "design/", "art/", "ios/", "android/", "crates/")
 GATE = Path("evidence/core-scene/GATE.json")
+VERIFIER = Path("eval/core_scene.py")
+# ci.yml runs this gate. Platform workflows (ios.yml, android.yml) ship with their own code.
+GATE_FILES = {
+    "scripts/core_gate.sh",
+    "scripts/check_core_gate.py",
+    str(VERIFIER),
+    ".github/workflows/ci.yml",
+}
+GATE_DIRS = ("evidence/core-scene/",)
 
 
 def gated(paths: list[str]) -> list[str]:
     return sorted(p for p in paths if p.startswith(GATED))
 
 
-def gate_problem(repo: Path) -> str | None:
+def copy_files(repo: Path, base: str, root: Path, *paths: Path) -> None:
+    """Read regular files by object ID. Never follow links into the checkout."""
+    entries = subprocess.check_output(["git", "ls-tree", "-rz", base, "--", *paths], cwd=repo)
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        mode, _, oid = meta.split()
+        path = root / os.fsdecode(name)
+        if mode not in (b"100644", b"100755") or not path.resolve().is_relative_to(root):
+            raise SystemExit(f"core gate: invalid proof file {name!r}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            subprocess.run(["git", "cat-file", "blob", oid], cwd=repo, stdout=stream, check=True)
+
+
+def gate_problem(repo: Path, base: str | None, root: Path) -> str | None:
     """None when the gate is open, else the reason it is closed."""
+    if base is not None:
+        copy_files(repo, base, root, GATE)
     try:
-        gate = json.loads((repo / GATE).read_text(encoding="utf-8"))
+        gate = json.loads((root / GATE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return f"{GATE} does not exist yet: the core scene has not passed."
     except (OSError, ValueError) as error:
@@ -38,48 +65,64 @@ def gate_problem(repo: Path) -> str | None:
     run = gate.get("run")
     if not isinstance(run, str) or not run or "/" in run or run.startswith("."):
         return f"{GATE} must name its run folder (one folder name under evidence/core-scene/)."
-    folder = repo / GATE.parent / run
+    if base is not None:
+        copy_files(repo, base, root, GATE.parent / run, VERIFIER)
+    folder = root / GATE.parent / run
     if not folder.is_dir():
-        return f"The run folder {folder.relative_to(repo)} named by {GATE} does not exist."
-    verifier = repo / "eval" / "core_scene.py"
+        return f"The run folder {folder.relative_to(root)} named by {GATE} does not exist."
+    verifier = root / VERIFIER
     if not verifier.is_file():
         return "eval/core_scene.py does not exist, so the run cannot be verified."
     checked = subprocess.run(
-        [sys.executable, "-I", str(verifier), "--verify", str(folder)],
-        cwd=repo,
+        [sys.executable, "-B", "-I", str(verifier), "--verify", str(folder)],
+        cwd=root,
         capture_output=True,
         text=True,
         timeout=600,
     )
     if checked.returncode != 0:
         tail = (checked.stderr or checked.stdout).strip().splitlines()[-1:] or ["no output"]
-        return f"eval/core_scene.py --verify failed on {folder.relative_to(repo)}: {tail[0]}"
+        return f"eval/core_scene.py --verify failed on {folder.relative_to(root)}: {tail[0]}"
     return None
 
 
 def changed(repo: Path, base: str) -> list[str]:
+    # A rewritten push can remove paths that were absent at the merge base.
+    span = f"{base}..HEAD" if os.environ.get("EVENT") == "push" else f"{base}...HEAD"
     out = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--name-only", "--no-renames", f"{base}...HEAD"],
+        ["git", "diff", "-z", "--name-only", "--no-renames", span, "--"],
+        cwd=repo,
         capture_output=True,
-        text=True,
     )
     if out.returncode != 0:
-        raise SystemExit(f"git diff against {base} failed: {out.stderr.strip()}")
-    return [line for line in out.stdout.splitlines() if line]
+        raise SystemExit(f"git diff against {base} failed: {os.fsdecode(out.stderr).strip()}")
+    return [os.fsdecode(path) for path in out.stdout.split(b"\0") if path]
 
 
 def check(repo: Path, base: str | None) -> int:
-    problem = gate_problem(repo)
     if base is None:
+        problem = gate_problem(repo, None, repo)
         print("core gate: OPEN" if problem is None else f"core gate: CLOSED. {problem}")
         return 0 if problem is None else 1
     paths = changed(repo, base)
     held = gated(paths)
     print(f"core gate: {len(paths)} changed paths, {len(held)} gated")
-    if held and problem is not None:
+    if not held:
+        return 0
+    controls = [p for p in paths if p in GATE_FILES or p.startswith(GATE_DIRS)]
+    if controls:
+        print("core gate: change gate files and gated paths separately", file=sys.stderr)
+        for path in controls:
+            print(f"  gate file: {path!r}", file=sys.stderr)
+        for path in held:
+            print(f"  gated: {path!r}", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        problem = gate_problem(repo, base, Path(tmp).resolve())
+    if problem is not None:
         print(f"core gate: CLOSED. {problem}", file=sys.stderr)
         for path in held[:20]:
-            print(f"  gated: {path}", file=sys.stderr)
+            print(f"  gated: {path!r}", file=sys.stderr)
         return 1
     return 0
 

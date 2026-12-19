@@ -1,0 +1,102 @@
+package app.sayuncheese.android
+
+import androidx.compose.runtime.*
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.sayuncheese.android.api.Entry
+import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.design.Tokens.Duration as D
+import app.sayuncheese.android.design.WebTiming
+import app.sayuncheese.android.ui.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class ParityComposeTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun tapOffersConfirmButHoldingDoesNotOfferItTwice() {
+        var count = 0
+        compose.setContent { HoldButton { count++ } }
+        val hold = compose.onNodeWithContentDescription(Words.hold.label)
+        hold.performTouchInput { click() }
+        compose.onNodeWithText(Words.hold.confirm).assertIsFocused()
+        hold.performTouchInput { down(center); advanceEventTime(D.holdConfirm.toLong()); up() }
+        compose.onNodeWithText(Words.hold.confirm).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, count) }
+    }
+
+    @Test fun expiryLeavesFocusOnOtherControls() {
+        compose.setContent {
+            androidx.compose.foundation.layout.Column {
+                HoldButton { fail() }
+                Action(Words.wall.cards) {}
+            }
+        }
+        compose.onNodeWithContentDescription(Words.hold.label).performSemanticsAction(SemanticsActions.OnClick)
+        val other = compose.onNodeWithText(Words.wall.cards)
+        other.performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.mainClock.advanceTimeBy(WebTiming.confirmWindow.toLong() + D.press)
+        compose.onNodeWithText(Words.hold.confirm).assertDoesNotExist()
+        other.assertIsFocused()
+    }
+
+    @Test fun reducedMotionDrainsQueueAndSentWins() {
+        var still by mutableStateOf(false)
+        val base = events().take(29).fold(WallState(), WallState::reduce)
+        var state by mutableStateOf(base.reduce(Entry(30, "", "", Event.Rebuilt("c9", "c2"))))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { CompositionLocalProvider(LocalReducedMotion provides still) { WallScreen(state) } }
+        compose.onNodeWithText("c2").assertExists()
+        compose.onNodeWithText("c9").assertDoesNotExist()
+        compose.runOnIdle { still = true }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText("c9").assertExists()
+        compose.runOnIdle { state = state.reduce(Entry(31, "", "", Event.Released("c2", "test"))) }
+        assertEquals("c2", state.tiles.getValue("c2").version)
+        assertEquals(Words.stamp.sent, state.tiles.getValue("c2").word)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("c2").assertExists()
+        compose.onNodeWithText("c9").assertDoesNotExist()
+    }
+
+    @Test fun retryAndReasonBelongToTheFailedTile() {
+        val base = events().take(29).fold(WallState(), WallState::reduce)
+        val state = base.reduce(Entry(30, "", "", Event.NotRebuilt("c9", "c2", "not_ready")))
+        var retries = 0
+        compose.setContent { WallScreen(state, retry = { retries++ }) }
+        compose.onNodeWithText("not ready").assertExists()
+        compose.onNodeWithText(Words.common.retry).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun keyboardInkAndClear() {
+        compose.setContent { DrawScreen {} }
+        val canvas = compose.onNodeWithContentDescription(Words.draw.label)
+        canvas.performSemanticsAction(SemanticsActions.RequestFocus)
+        canvas.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionRight) } }
+        compose.onNodeWithText(Words.app.make).assertExists()
+        compose.onNodeWithText(Words.draw.clear).performScrollTo().performClick()
+        compose.onNodeWithText(Words.app.make).assertDoesNotExist()
+    }
+
+    @Test fun reducedStickerAndDiveFinishWithoutTravel() {
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                WindowDive(cover = { fail() }) {
+                    androidx.compose.foundation.layout.Column {
+                        Heading(Words.draw.label)
+                        Sticker(StickerState.Peeled)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(Words.draw.label).assertIsFocused()
+        compose.onNodeWithText(Words.common.takenBack).assertExists()
+    }
+}

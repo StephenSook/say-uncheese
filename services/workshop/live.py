@@ -1,0 +1,464 @@
+"""Run one visitor's workshop against the guarded OpenShell gateway."""
+
+import fcntl
+import math
+import os
+import re
+import secrets
+import shutil
+import stat
+from collections.abc import Callable
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+from threading import Thread
+from typing import Self
+from wsgiref.simple_server import make_server
+
+import yaml
+
+from services.broker import settle
+from services.broker.gateway import Gateway, GatewayError, default_prefix
+from services.broker.grants import Approver
+from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
+from services.broker.openclaw_profile import (
+    HelperProfile,
+    ModelRoute,
+    ProfileError,
+    ollama_route,
+    requesty_route,
+    route_key,
+)
+from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
+from services.broker.rebuild import rebuild_after
+from services.broker.takeback import GatewayPolicies, HelperBinding, TakeBack, _grants
+from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
+from services.evidence.collector import WORKER
+from services.guard.gen import openshell_pb2 as api
+from services.guard.gen import openshell_pb2_grpc as rpc
+from services.ledger import Ledger
+from services.picture.server import PictureApp
+from services.renderer_py.render import approved_recipe, render
+
+from .config import Config
+from .environment import (
+    AccessRequest,
+    CardOutcome,
+    CardRequest,
+    PartialBoot,
+    RebuildOutcome,
+    TakeBackOutcome,
+    read_rebuilds,
+)
+from .live_facts import LiveFacts
+
+
+@dataclass(frozen=True)
+class OriginPicture:
+    admin: OriginAdmin
+
+    def takeback(self, asset_id: str) -> None:
+        self.admin.takeback(asset_id)
+
+    def purge(self, asset_id: str, *, timeout: float) -> None:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise TimeoutError("No time left for deletion")
+        try:
+            self.admin.purge(asset_id, timeout=timeout)
+        except OriginTimeout:
+            # Only an expired budget before dispatch proves that nothing ran.
+            # Retain the broker's intent so a retry repeats the idempotent POST.
+            raise OriginError("Purge outcome unknown") from None
+
+
+_POLICY = Path(__file__).resolve().parents[2] / "policy"
+
+
+def _port(value, prefix):
+    port = value.removeprefix(prefix)
+    if not value.startswith(prefix) or not port.isdecimal() or not 0 < int(port) <= 65535:
+        raise ValueError(f"Expected {prefix} followed by a port.")
+    return int(port)
+
+
+def _check_cli(cli: Path) -> None:
+    try:
+        info = cli.stat()
+        linked = any(part.is_symlink() for part in (cli, *cli.parents))
+    except OSError:
+        raise ValueError("Set SAY_UNCHEESE_GATEWAY_CLI to an existing executable.") from None
+    if (
+        not cli.is_absolute()
+        or linked
+        or not stat.S_ISREG(info.st_mode)
+        or not os.access(cli, os.X_OK)
+        or info.st_uid not in (0, os.getuid())
+        or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise ValueError(
+            "Set SAY_UNCHEESE_GATEWAY_CLI to an absolute executable file owned by you or root. "
+            "Use a path without symlinks. Remove group and world write access."
+        )
+
+
+def _model_route() -> ModelRoute:
+    route = os.environ.get("SAY_UNCHEESE_MODEL_ROUTE", "ollama")
+    if route == "ollama":
+        return ollama_route(os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"))
+    if route == "requesty":
+        default = "nvidia/nemotron-3-ultra-550b-a55b"
+        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", default)
+        return requesty_route(model or default)
+    raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
+
+
+@dataclass(frozen=True)
+class LiveSettings:
+    config: Config
+    gateway_cli: Path
+    gateway_port: int
+    admin: OriginAdmin
+    background_host: str
+    intake_port: int
+    model_route: ModelRoute
+    image: str
+    helper_count: int
+
+    @classmethod
+    def from_env(cls) -> Self:
+        config = Config.from_env()
+        if config.workshops_max != 1:
+            raise ValueError("A live worker owns one gateway and one intake port.")
+        count = os.environ.get("SAY_UNCHEESE_HELPER_COUNT", "3")
+        if count not in ("1", "2", "3"):
+            raise ValueError("Set SAY_UNCHEESE_HELPER_COUNT to 1, 2 or 3.")
+        background = os.environ.get("SAY_UNCHEESE_BACKGROUND_HOST", "")
+        if background == config.picture_host:
+            raise ValueError("Use separate background and picture hosts.")
+        replace(config, picture_host=background)  # Apply the same public DNS checks.
+        token_env = os.environ.get("SAY_UNCHEESE_PICTURE_TOKEN_ENV", "PICTURE_ADMIN_TOKEN")
+        route = _model_route()
+        if route.auth_env and token_env == route.auth_env:
+            raise ValueError("Set SAY_UNCHEESE_PICTURE_TOKEN_ENV to a separate variable.")
+        try:
+            route_key(route)
+        except ProfileError as error:
+            raise ValueError(f"{error}: the {route.provider_id} route needs it.") from None
+        cli = Path(
+            os.environ.get("SAY_UNCHEESE_GATEWAY_CLI", str(default_prefix() / "bin/openshell"))
+        )
+        # Check explicit paths now. Boot also checks the local default before use.
+        if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
+            _check_cli(cli)
+        return cls(
+            config,
+            cli,
+            _port(
+                os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
+                "https://127.0.0.1:",
+            ),
+            OriginAdmin.from_env(token_env=token_env),
+            background,
+            _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
+            route,
+            os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
+            int(count),
+        )
+
+
+class _DeliveryLedger(Ledger):
+    """Keep only bytes returned by a committed replacement send."""
+
+    def __init__(self, path, delivered):
+        super().__init__(path)
+        self.delivered = delivered
+
+    def send(self, version_id, fence):
+        data = super().send(version_id, fence)
+        self.delivered[version_id] = data
+        return data
+
+
+class LiveEnvironment:
+    def __init__(self, workshop_id: str, path: Path, settings: LiveSettings):
+        self.workshop_id = workshop_id
+        self.path = path
+        self.settings = settings
+        self.host = settings.config.picture_host
+        self.admin = settings.admin
+        self.root = path.parent
+        self.gateway = Gateway(
+            port=settings.gateway_port,
+            prefix=settings.gateway_cli.parent.parent,
+            guard_ledger=path,
+            evidence=self.root / "gateway",
+        )
+        self.gateway.cli = settings.gateway_cli
+        self.intake = IntakeApp(self.root / "intake", socket_timeout=30)
+        self.server = self.thread = None
+        self.base = self.root / "helper.base.yaml"
+        self.boundary = self.root / "no-photo.yaml"
+        self.profiles: dict[str, HelperProfile] = {}
+        self.approver = Approver(
+            self.gateway.channel,
+            sandbox_workspace="default",
+            picture_host=self.host,
+            picture_port=443,
+            worker_binary=WORKER,
+            prover=self.gateway.prefix / "bin/openshell-prover",
+            boundary_base=self.boundary,
+        )
+        self.bindings: dict[str, tuple[str, str]] = {}
+        self.attempts: dict[str, Path] = {}
+        self.versions: dict[str, list[int]] = {}
+        self.failed: set[int] = set()
+        self.delivered: dict[int, bytes] = {}
+
+    def _policies(self):
+        for source, destination in (
+            ("helper.base.yaml", self.base),
+            ("boundary/no-photo.yaml", self.boundary),
+        ):
+            policy = yaml.safe_load((_POLICY / source).read_text())
+            rules = policy["network_policies"]
+            rules["card_intake"]["endpoints"][0]["port"] = self.settings.intake_port
+            if destination == self.boundary:
+                rules["backgrounds"]["endpoints"][0]["host"] = self.settings.background_host
+            destination.write_text(yaml.safe_dump(policy, sort_keys=False))
+
+    def _runner(self, helper, ledger, decide):
+        return HelperRunner(
+            self.profiles[helper],
+            self.gateway,
+            self.intake,
+            ledger,
+            self.approver,
+            self.admin.counters,
+            self.host,
+            self.root / "attempts",
+            decide,
+        )
+
+    def boot(self) -> list[str]:
+        _check_cli(self.gateway.cli)
+        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
+        self._policies()
+        self.gateway.start()
+        self.server = make_server(
+            "127.0.0.1", self.settings.intake_port, self.intake, _ThreadedServer, _QuietHandler
+        )
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        try:
+            with closing(Ledger(self.path)) as ledger:
+                for number in range(1, self.settings.helper_count + 1):
+                    helper = f"helper-{number}"
+                    self.profiles[helper] = HelperProfile(
+                        self.gateway,
+                        self.settings.model_route,
+                        self.settings.image,
+                        self.base,
+                        name=helper,
+                    )
+                    self.profiles[helper].build()
+                    runner = self._runner(helper, ledger, None)
+                    attempt = Attempt(runner.evidence_root, helper)
+                    box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
+                    if any(box == s or node == n for s, n in self.bindings.values()):
+                        raise GatewayError("Warm sessions share a sandbox.")
+                    self.bindings[helper] = (box, node)
+                    self.versions[helper] = []
+        except Exception as exc:
+            if self.bindings:
+                raise PartialBoot(list(self.bindings)) from exc
+            raise
+        return list(self.bindings)
+
+    def make_card(
+        self, job: CardRequest, on_request: Callable[[AccessRequest], Decision]
+    ) -> CardOutcome:
+        def decide(draft):
+            return on_request(
+                AccessRequest(
+                    secrets.token_urlsafe(18),
+                    job.helper,
+                    "GET",
+                    self.host,
+                    draft.path,
+                    WORKER,
+                    draft.shown_sha256,
+                )
+            )
+
+        card = CardJob(
+            f"card-{job.version}",
+            job.helper,
+            f"agent:main:{job.helper}",
+            job.origin_id,
+            job.asset_sha256,
+            job.template,
+        )
+        self.versions[job.helper].append(job.version)
+        fetched = False
+        stamp = secrets.token_hex(12)
+        attempt = self.root / "attempts" / f"{stamp}-{card.job_id}"
+        self.attempts[job.helper] = attempt
+        try:
+            with closing(Ledger(self.path)) as ledger:
+                result = self._runner(job.helper, ledger, decide).make_card(
+                    card, stamp=stamp, prepared=(job.version, *self.bindings[job.helper])
+                )
+            fetched = origin_requests(result.origin, [job.helper]) > result.requests_before
+            if fetched and result.picture_allow_lines and not result.errors:
+                data = Path(result.cards[-1]["path"]).read_bytes()
+                if sha256(data).hexdigest() == result.card_sha256:
+                    return CardOutcome(data, True, None, result.attempt)
+        except Exception:
+            # Keep partial evidence local. The service can still withdraw failed jobs.
+            pass
+        self.failed.add(job.version)
+        return CardOutcome(None, fetched, "card_failed", str(attempt))
+
+    def render_plain(self, template: str) -> bytes:
+        return render(approved_recipe(template))
+
+    def take_back(self, asset_id: str, origin_id: str, helpers: list[str]) -> TakeBackOutcome:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}", origin_id):
+            raise ValueError("Invalid origin id.")
+        if sorted(helpers) != sorted(self.bindings):
+            raise ValueError("Withdrawal must cover every bound helper.")
+        picture = PictureApp(self.settings.config.origin_root)._path(origin_id)
+        try:
+            size = picture.stat().st_size
+        except FileNotFoundError:
+            size = 0  # A repeat can follow a completed purge.
+        bindings = [HelperBinding(h, self.bindings[h][0], self.base) for h in helpers]
+        gw = self.gateway
+        policies = GatewayPolicies(gw)
+        quarantine = settle.for_gateway(gw, policies, _grants, gw.state / "gateway.log")
+        rule = dict(host=self.host, port=443, method="GET", path="/p/" + origin_id)
+        with closing(_DeliveryLedger(self.path, self.delivered)) as ledger:
+            rebuilt = False
+
+            def states(helper):
+                nonlocal rebuilt
+                if not rebuilt:
+                    # TakeBack keeps the revision returned by this withdrawal.
+                    rebuild_after(ledger, asset_id, broker.revision)
+                    for item in read_rebuilds(ledger, asset_id, broker.revision, self.delivered):
+                        if item.card_bytes:
+                            facts.replacements[item.replaces] = item.version
+                    rebuilt = True
+                return {v: ledger.release_state(v) for v in self.versions[helper]}
+
+            facts = LiveFacts(
+                policies,
+                self.admin,
+                origin_id,
+                self.host,
+                size,
+                self.attempts,
+                states,
+                lambda: ledger.revision,
+                withdrawal_revision=lambda: broker.revision,
+                failed=self.failed,
+            )
+            broker = TakeBack(
+                self.workshop_id,
+                ledger,
+                OriginPicture(self.admin),
+                policies,
+                facts,
+                gw.guard_alive,
+                self.root / "takeback",
+                quarantine,
+            )
+            return TakeBackOutcome.from_report(broker.run(asset_id, origin_id, rule, bindings))
+
+    def rebuild(self, asset_id: str, withdrawal_revision: int) -> list[RebuildOutcome]:
+        with closing(Ledger(self.path)) as ledger:
+            return read_rebuilds(ledger, asset_id, withdrawal_revision, self.delivered)
+
+    def _stop_intake(self):
+        if self.server is not None:
+            if self.thread and self.thread.is_alive():
+                self.server.shutdown()
+                self.thread.join(timeout=10)
+                if self.thread.is_alive():
+                    raise GatewayError("Intake did not stop.")
+            self.server.server_close()
+            self.server = None
+
+    def _sandbox_gone(self, name):
+        # A delete can succeed before its reply times out. Check the gateway,
+        # since the OpenClaw registry can still name an old sandbox.
+        query = api.ListSandboxesRequest()
+        query.workspace_scope.workspace = "default"
+        with self.gateway.channel() as channel:
+            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=30)
+        return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
+
+    def _check_gateway_lock(self):
+        # A restarted worker has no process handles. Keep the room reserved
+        # while a previous gateway still holds the ledger's inherited lock.
+        lock = self.path.with_name("gateway.lock")
+        if lock.exists():
+            with lock.open("rb") as probe:
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise GatewayError("Previous gateway is still running.") from None
+
+    def teardown(self) -> dict:
+        errors = []
+        removed = []
+        settings = []
+
+        @contextmanager
+        def attempt(step):
+            try:
+                yield
+            except Exception as exc:
+                errors.append(f"{step} ({type(exc).__name__})")
+
+        with attempt("intake shutdown"):
+            self._stop_intake()
+        gw = self.gateway
+        if gw.state is not None:
+            for profile in self.profiles.values():
+                if profile.dir is None:
+                    continue
+                with attempt("sandbox discovery"):
+                    # Even a failed warm turn can have created a sandbox.
+                    for names in profile.sandboxes().values():
+                        for name in names:
+                            if name not in gw.sandboxes:
+                                gw.sandboxes.append(name)
+            # The registry can keep deleted names. Retry only the pending list.
+            self.profiles.clear()
+            for name in gw.sandboxes.copy():
+                start = len(errors)
+                with attempt(f"sandbox delete {name}"):
+                    gw.run("sandbox", "delete", name, timeout=60)
+                with attempt(f"sandbox verify {name}"):
+                    if not self._sandbox_gone(name):
+                        raise GatewayError("Sandbox removal unconfirmed")
+                    # A lost reply is harmless only after the gateway confirms removal.
+                    del errors[start:]
+                    gw.sandboxes.remove(name)
+                    removed.append(name)
+            # stop() erases the gateway registration and TLS files needed for retries.
+            if not gw.sandboxes:
+                with attempt("gateway stop"):
+                    report = gw.stop()
+                    errors.extend(f"gateway stop ({error})" for error in report["errors"])
+                    settings = report["settings_deleted"]
+        with attempt("gateway lock"):
+            self._check_gateway_lock()
+        if not errors and self.intake.root.exists():
+            with attempt("intake removal"):
+                shutil.rmtree(self.intake.root)
+        if errors:
+            raise GatewayError(", ".join(errors))
+        return dict(sandboxes_deleted=removed, settings_deleted=settings)

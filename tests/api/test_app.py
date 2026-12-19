@@ -342,6 +342,51 @@ def test_cors(app, origin, suffix):
         assert headers.get("Access-Control-Allow-Origin") == (ORIGIN if allowed else None)
 
 
+SECOND = "https://mirror.invalid"
+
+
+def test_two_page_origins(app):
+    from services.api.app import ApiApp
+
+    api = ApiApp(app.service, app.sessions, f"{ORIGIN},{SECOND}")
+    grant = ROOT + "/" + "x" * 16 + "/grant"
+    for origin in (ORIGIN, SECOND):
+        headers, _ = call(
+            api,
+            "OPTIONS",
+            grant,
+            204,
+            HTTP_ORIGIN=origin,
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+        )
+        assert headers["Access-Control-Allow-Origin"] == origin
+        headers, _ = call(api, "GET", "/health", 200, HTTP_ORIGIN=origin)
+        assert headers["Access-Control-Allow-Origin"] == origin
+        assert headers["Vary"] == "Origin"
+    for origin in ("https://foreign.invalid", f"{ORIGIN},{SECOND}", SECOND + "/"):
+        headers, _ = call(api, "OPTIONS", grant, 403, HTTP_ORIGIN=origin)
+        assert not any(k.startswith("Access-Control-") for k in headers)
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "",
+        ",",
+        f"{ORIGIN},",
+        f",{ORIGIN}",
+        f"{ORIGIN},{ORIGIN}",
+        f"{ORIGIN}, {SECOND}",
+        f"{ORIGIN},{SECOND}/",
+    ],
+)
+def test_page_origin_list_is_exact(app, page):
+    from services.api.app import ApiApp
+
+    with pytest.raises(ValueError):
+        ApiApp(app.service, app.sessions, page)
+
+
 def test_preflight_contract(app):
     from services.api.routes import ROUTES
 

@@ -425,6 +425,48 @@ def test_withdraw_after_worker_failure(service, env):
     assert call[3] == HELPERS
 
 
+def test_failed_card_is_visible_and_its_helper_continues(service, env):
+    make = env.make_card
+
+    def fail_first(job, decide):
+        outcome = make(job, decide)
+        if job.version == 1:
+            return replace(outcome, fetched=False, card_bytes=None, error="private detail")
+        return outcome
+
+    env.make_card = fail_first
+    ready(service)
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [r["data"] for r in rows if r["name"] == "card.failed"] == [
+        {"card": "c1", "helper": "helper-1"}
+    ]
+    made = [r["data"]["card"] for r in rows if r["name"] == "card.made"]
+    assert "c1" not in made and "c2" in made
+    assert "private detail" not in json.dumps(rows)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["N"] == sum(receipt[k] for k in ("K", "F", "pending", "unverified"))
+    assert any(row["old_version_id"] == 1 for row in receipt["rows"])
+
+
+def test_receipt_separates_failed_original_from_clean_replacement(service, env):
+    make = env.make_card
+
+    def fail(job, decide):
+        return replace(make(job, decide), card_bytes=None, error="private detail")
+
+    env.make_card = fail
+    ready(service)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    cards = {row["card"]: row["state"] for row in receipt["cards"]}
+    assert receipt["rows"]
+    for row in receipt["rows"]:
+        assert cards[f"c{row['old_version_id']}"] == "failed"
+        assert cards[f"c{row['replacement_version_id']}"] == "rebuilt"
+    assert "private detail" not in json.dumps(receipt)
+
+
 def test_invalid_rebuild_does_not_publish_partial_results(service, env):
     ready(service)
     rebuild = env.rebuild
@@ -504,7 +546,7 @@ def test_factory_failure_releases_directory_and_reservation(service, env):
     service.factory = fail
     with pytest.raises(OSError, match="factory failed"):
         service.create("one", None)
-    assert not list(service.config.evidence_root.iterdir())
+    assert [p.name for p in service.config.evidence_root.iterdir()] == [".worker.lock"]
     service.factory = env.factory
     service.create("one", None)
     assert service.status()["workshops_open"] == 1
@@ -1472,3 +1514,49 @@ def test_take_back_checks_state_under_lock(service, env, monkeypatch):
         monkeypatch.setattr(room, "require", inspect)
         service.take_back("one")
     assert checked.is_set()
+
+
+def test_origin_retirement_failure_still_stops_environment(service, env, monkeypatch):
+    service.create("one", None)
+    asset = service.put_picture("one", PNG)
+    room = service._room("one")
+
+    def fail(*args):
+        raise OSError("origin unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("services.workshop.service._withdraw_origin", fail)
+        with pytest.raises(ExceptionGroup):
+            service.close()
+        assert env.stopped.wait(1)
+        assert room.marker.exists() and "one" in service._rooms
+    wait_for_eviction(service, "one")
+    assert not service.origin._path(asset).exists()
+    assert env.calls.count(("teardown",)) == 1
+
+
+def test_evidence_root_is_exclusive_until_cleanup_ends(service, env, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(service.config.evidence_root, target_is_directory=True)
+    config = replace(service.config, evidence_root=alias)
+
+    def check_busy():
+        with (
+            pytest.raises(ValueError, match="EVIDENCE_ROOT"),
+            closing(Workshops(config, env.factory)),
+        ):
+            pytest.fail("Second worker claimed the evidence root")
+
+    check_busy()
+    finish = Event()
+    env.teardown = lambda: finish.wait(5)
+    service.create("one", None)
+    try:
+        service.close()
+        check_busy()
+    finally:
+        finish.set()
+    service._cleaner.join(3)
+    assert not service._cleaner.is_alive()
+    with closing(Workshops(config, env.factory)) as owner:
+        assert owner.status()["workshops_open"] == 0

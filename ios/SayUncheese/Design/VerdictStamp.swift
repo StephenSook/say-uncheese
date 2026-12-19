@@ -1,0 +1,136 @@
+import SwiftUI
+
+enum Verdict: CaseIterable {
+    case cut, denied, refused, notCut, notDenied, allowed, unchecked, noneOpen, sent, rebuilt, notRebuilt
+    enum Outline { case circle, square, ticket, burst }
+
+    static func press(_ reduced: Bool) -> Double {
+        reduced ? Tokens.ReducedDuration.press : Tokens.Duration.press
+    }
+
+    var word: String {
+        switch self {
+        case .cut: Words.stamp.cut
+        case .denied: Words.stamp.denied
+        case .refused: Words.stamp.refused
+        case .notCut: Words.stamp.not_cut
+        case .notDenied: Words.stamp.not_denied
+        case .allowed: Words.stamp.allowed
+        case .unchecked: Words.stamp.unchecked
+        case .noneOpen: Words.stamp.none_open
+        case .sent: Words.stamp.sent
+        case .rebuilt: Words.stamp.rebuilt
+        case .notRebuilt: Words.stamp.not_rebuilt
+        }
+    }
+
+    var fill: Color {
+        switch self {
+        case .sent, .noneOpen: Ink.blueFrost
+        case .unchecked, .notRebuilt: Ink.goldTinsel
+        case .cut, .denied, .refused, .rebuilt: Ink.greenPine
+        default: Ink.pinkCandy
+        }
+    }
+
+    var shape: Outline {
+        switch self {
+        case .denied, .allowed, .unchecked: .circle
+        case .refused, .sent: .ticket
+        case .notCut, .rebuilt: .burst
+        default: .square
+        }
+    }
+
+    var outline: Path {
+        var path = Path()
+        switch shape {
+        case .circle: path.addEllipse(in: CGRect(x: 2, y: 2, width: 28, height: 28))
+        case .square: path.line([(3,3),(29,2),(30,29),(2,30)])
+        case .ticket:
+            path.line([(2,5),(30,5),(30,12)])
+            path.addQuadCurve(to: CGPoint(x: 30, y: 20), control: CGPoint(x: 23, y: 16))
+            path.addLine(to: CGPoint(x: 30, y: 27))
+            path.addLine(to: CGPoint(x: 2, y: 27))
+            path.addLine(to: CGPoint(x: 2, y: 20))
+            path.addQuadCurve(to: CGPoint(x: 2, y: 12), control: CGPoint(x: 9, y: 16))
+        case .burst:
+            path.line([(16,1),(20,6),(27,5),(26,12),(31,16),(26,20),(27,27),(20,26),
+                       (16,31),(12,26),(5,27),(6,20),(1,16),(6,12),(5,5),(12,6)])
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    var icon: Path {
+        var p = Path()
+        switch self {
+        case .cut: p.line([(9,9),(23,23)]); p.line([(9,23),(23,9)])
+        case .denied: p.line([(8,16),(24,16)])
+        case .refused: p.line([(22,20),(22,14),(11,14)]); p.line([(15,10),(11,14),(15,18)])
+        case .notCut: p.line([(16,10),(16,17)]); p.line([(16,22),(16,21)])
+        case .notDenied: p.line([(8,16),(24,16)]); p.line([(18,10),(24,16),(18,22)])
+        case .allowed:
+            p.line([(10,15),(10,24),(22,24),(22,15),(10,15)])
+            p.line([(13,15),(13,11)])
+            p.addArc(center: CGPoint(x: 17, y: 11), radius: 4,
+                     startAngle: .degrees(180), endAngle: .degrees(360), clockwise: false)
+        case .unchecked:
+            p.addArc(center: CGPoint(x: 16, y: 12), radius: 4,
+                     startAngle: .degrees(-180), endAngle: .degrees(55), clockwise: false)
+            p.addLine(to: CGPoint(x: 16, y: 17))
+            p.addLine(to: CGPoint(x: 16, y: 18))
+            p.line([(16,23),(16,22)])
+        case .noneOpen:
+            p.line([(8,16),(13,16),(15,19),(18,19),(20,16),(24,16)])
+            p.line([(8,16),(8,23),(24,23),(24,16),(21,9),(11,9),(8,16)])
+        case .sent: p.line([(9,11),(23,11),(23,21),(9,21),(9,11)]); p.line([(9,11),(16,17),(23,11)])
+        case .rebuilt: p.line([(9,16),(14,21),(23,11)])
+        case .notRebuilt: p.line([(12,10),(12,22)]); p.line([(20,10),(20,22)])
+        }
+        return p
+    }
+}
+
+extension Path {
+    mutating func line(_ pairs: [(CGFloat, CGFloat)]) {
+        addLines(pairs.map { CGPoint(x: $0.0, y: $0.1) })
+    }
+}
+
+struct VerdictStamp: View {
+    let kind: Verdict
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @ViewState private var landed = false
+
+    init(_ kind: Verdict) { self.kind = kind }
+
+    var body: some View {
+        let edge = kind.shape == .circle
+            ? UnevenRoundedRectangle(cornerRadii: .init(topLeading: 32, bottomLeading: 32,
+                                                        bottomTrailing: 32, topTrailing: 32))
+            : UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 6,
+                                     bottomTrailingRadius: 10, topTrailingRadius: 6)
+        HStack(spacing: 6) {
+            ZStack {
+                kind.outline.fill(Ink.paperEggnog)
+                kind.outline.stroke(style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
+                kind.icon.stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            }.frame(width: 32, height: 32)
+            Text(kind.word).font(.custom("ProtestRiot-Regular", size: 17, relativeTo: .body))
+        }
+        .foregroundStyle(Ink.inkChimney)
+        .padding(.vertical, 6).padding(.leading, 7).padding(.trailing, 11)
+        .background(kind.fill, in: edge)
+        .overlay(edge.strokeBorder(Ink.inkChimney, lineWidth: 3))
+        .rotationEffect(.degrees(-2))
+        .scaleEffect(landed || reduced ? 1 : 1.15)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind.word)
+        .onAppear {
+            withAnimation(reduced ? nil : Tokens.TimingCurve.easeSnap(Verdict.press(reduced))) {
+                landed = true
+            }
+        }
+    }
+}

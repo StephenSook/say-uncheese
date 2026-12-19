@@ -74,3 +74,10 @@ logs/
 # Tool caches
 .playwright-mcp/
 .claude/settings.local.json
+
+# iOS (XcodeGen makes the project from ios/project.yml)
+ios/*.xcodeproj/
+ios/build/
+xcuserdata/
+DerivedData/
+*.xcresult

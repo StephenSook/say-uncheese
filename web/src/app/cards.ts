@@ -1,0 +1,115 @@
+import type { WorkshopEvent } from "../api/events";
+import { createCardWall, wallState, type WallTile } from "../c/card-wall";
+import { createHoldButton } from "../c/hold-button";
+import { reducedMotion } from "../c/motion";
+import { stickerPlan } from "../c/sticker";
+import { words } from "../c/words";
+import type { State } from "../plain/flow";
+import { art } from "./art";
+
+type DesignedTile = Omit<WallTile, "state"> & { state: WallTile["state"] | "not_made" };
+
+function tilesFor(state: State, events: WorkshopEvent[]): DesignedTile[] {
+  const { tiles } = wallState(events);
+  const plan = stickerPlan(events);
+  return state.tiles.map(({ id: current, original, helper, stamps, released, picture }) => {
+    // Keep the view and its sticker keyed to the slot while the card changes.
+    const id = original?.id ?? current;
+    const version = tiles.find(tile => tile.id === id);
+    if (stamps.includes(words.wall.not_made)) {
+      return {
+        id, current, helper: helper ?? id, template: version?.template ?? "", state: "not_made",
+        picture: false, photo: false, sticker: "none", stamps: [],
+      };
+    }
+    const sticker = plan.get(id) ?? "none";
+    const photo = sticker === "placed" || sticker === "kept";
+    const labels: WallTile["stamps"] = photo ? ["photo"] : [];
+    if (version) {
+      if (released) labels.push("sent");
+      else if (version.picture) labels.push(...version.stamps);
+      return { ...version, photo, sticker, stamps: labels };
+    }
+
+    // The flow can still show a card if its queue event lacked a template.
+    const rebuilt = stamps.includes(words.stamp.rebuilt);
+    const failed = stamps.includes(words.stamp.not_rebuilt);
+    const reason = failed && events.filter(({ name, data }) =>
+      name === "card.not_rebuilt" && (data.replaces ?? data.card) === id).at(-1)?.data.reason;
+    const fetching = events.some(e => e.name === "card.fetching" && e.data.card === id);
+    if (stamps.includes(words.stamp.cut)) labels.push("cut");
+    if (stamps.includes(words.stamp.refused)) labels.push("refused");
+    if (released) labels.push("sent");
+    if (rebuilt) labels.push("rebuilt");
+    if (failed) labels.push("not_rebuilt");
+    return {
+      id, current,
+      helper: helper ?? id, template: "", picture: original?.picture ?? picture, photo, sticker, stamps: labels,
+      reason: typeof reason === "string" ? reason.replaceAll("_", " ") : undefined,
+      state: released ? "sent" : rebuilt ? "rebuilt" : failed ? "not_rebuilt" :
+        stamps.includes(words.wall.photo) ? "made" : fetching ? "fetching" : "queued",
+    };
+  });
+}
+
+type Actions = { takeBack(): void; retry(): void; open(): void };
+export function cards(panel: HTMLElement, actions: Actions) {
+  const wall = createCardWall(panel, {
+    art: rebuilt => art(rebuilt ? "filler" : "face"), onRetry: actions.retry,
+  });
+  const row = document.createElement("div");
+  row.className = "actions";
+  const count = document.createElement("output");
+  count.setAttribute("aria-live", "polite");
+  const hold = document.createElement("button");
+  const handle = createHoldButton(hold, { label: words.hold.guide, onConfirm: actions.takeBack });
+  const open = document.createElement("button");
+  open.type = "button";
+  open.textContent = words.receipt.open;
+  open.onclick = actions.open;
+  panel.append(count, row);
+
+  return {
+    hold,
+    show(state: State, events: WorkshopEvent[], event?: WorkshopEvent) {
+      if (!state.ready && !state.tiles.length) {
+        if (!count.textContent) count.textContent = words.draw.making;
+        return;
+      }
+      const tiles = tilesFor(state, events);
+      if (reducedMotion()?.matches) {
+        for (const tile of tiles) if (tile.sticker === "peeled") tile.sticker = "none";
+      }
+      // Use the shared wall's empty slot for a failure, then replace its queue label.
+      wall.show(tiles.map(tile => ({
+        ...tile, state: tile.state === "not_made" ? "queued" : tile.state,
+      })), event);
+      for (const [index, item] of panel.querySelectorAll<HTMLElement>(".card-wall li").entries()) {
+        if (tiles[index]?.state === "not_made") {
+          item.dataset.state = "not_made";
+          const label = document.createElement("span");
+          label.className = "verdict-stamp";
+          label.dataset.stamp = words.wall.not_made;
+          label.textContent = words.wall.not_made;
+          item.querySelector(".card-face > div")?.replaceChildren(label);
+        } else if (item.dataset.state === "not_rebuilt") {
+          // The shared wall leaves the reason beside Retry empty when stickers are enabled.
+          const reason = item.querySelector(".card-stamps + div");
+          if (reason) reason.textContent = tiles[index]?.reason ?? "";
+        }
+      }
+      const rebuilt = tiles.filter(tile => tile.state === "rebuilt").length;
+      count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
+      if (state.ready || state.screen === "takeback") {
+        if (row.contains(hold)) handle.destroy();
+        if (state.ready) row.replaceChildren(open);
+        else row.replaceChildren();
+      } else if (!row.contains(hold)) row.replaceChildren(hold);
+    },
+    destroy() {
+      handle.destroy();
+      open.onclick = null;
+      wall.destroy();
+    },
+  };
+}

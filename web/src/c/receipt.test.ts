@@ -1,0 +1,204 @@
+import { expect, test, vi } from "vitest";
+import { durations } from "../base/tokens.gen";
+import { Api } from "../api/client";
+import { createReceipt, createTakebackWall } from "./receipt";
+import { event, media } from "./test-support";
+
+const base = {
+  N: 12, K: 6, F: 3, pending: 1, unverified: 2, failed: 3, rows: [],
+  cards: [
+    { card: "c1", state: "released" }, { card: "c2", state: "rebuilt" },
+    { card: "c3", state: "not_rebuilt" }, { card_id: "c4", state: "pending" },
+  ],
+  takeback: "incomplete", state: "complete",
+};
+
+test.each(["N", "K", "F", "pending", "unverified"])("require a non-null %s", key => {
+  media(true);
+  for (const value of [undefined, null]) {
+    const root = document.createElement("div");
+    const view = createReceipt(root, {
+      ...base, takeback: "complete", N: 9, pending: 0, unverified: 0, [key]: value,
+    });
+    expect.soft(root.querySelector("h2")?.textContent).toBe("Not finished");
+    view.destroy();
+  }
+});
+
+test.each([
+  ["complete", "Taken back"], ["already_taken_back", "Taken back"],
+  ["no_helpers", "Taken back"], ["incomplete", "Not finished"],
+  ["superseded", "Replaced"], ["<other>", "Unknown"], ["constructor", "Unknown"],
+])("use takeback for %s when counts are settled", (takeback, expected) => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, takeback, N: 9, pending: 0, unverified: 0 });
+  expect(root.querySelector("h2")?.textContent).toBe(expected);
+  expect(root.textContent?.includes("No helper started")).toBe(takeback === "no_helpers");
+  expect(!!root.querySelector("button")).toBe(takeback === "incomplete");
+  if (expected === "Unknown") expect(root.textContent).toContain(takeback);
+  expect(root.querySelector("other")).toBeNull();
+  if (expected !== "Taken back") expect(root.textContent).not.toContain("Taken back");
+  view.destroy();
+});
+
+for (const takeback of ["complete", "already_taken_back", "no_helpers"]) {
+  test.each([[0, 0], [1, 0], [0, 1]])(
+    `offer retry for ${takeback} with N=10, K+F=9, pending=%i and unverified=%i`, (pending, unverified) => {
+      media(true);
+      const root = document.createElement("div");
+      const onRetry = vi.fn();
+      const view = createReceipt(root, { ...base, takeback, N: 10, pending, unverified }, { onRetry });
+      expect.soft(root.querySelector("h2")?.textContent).toBe("Not finished");
+      expect.soft(root.textContent).not.toContain("Taken back");
+      expect.soft(root.textContent?.includes("Counts do not add up")).toBe(pending + unverified === 0);
+      root.querySelector("button")?.click();
+      view.destroy();
+      expect(onRetry).toHaveBeenCalledOnce();
+    },
+  );
+}
+
+test("show final counts without motion and stamp only explicit card outcomes", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, S: 4, U: 77, U_changed: 0, U_unknown: 0, D: 0 });
+  const text = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.textContent);
+  expect(text("dt")).toEqual([
+    "Cards affected", "Rebuilt clean", "Not rebuilt", "Pending", "Unverified",
+    "Already sent", "Other items unchanged", "Released after take-back",
+  ]);
+  expect(text("dd")).toEqual(["12", "6", "3", "1", "2", "4", "77", "0"]);
+  expect(root.textContent).toContain("6 + 3 + 1 + 2 = 12");
+  expect(root.textContent).not.toContain("Other items changed");
+  expect(text("li [data-stamp]")).toEqual(["Sent", "Rebuilt", "Not rebuilt yet"]);
+  expect(root.textContent).toContain("c4");
+  expect(root.querySelector(".landing, .peeling, .rebuild-cover")).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  view.destroy();
+});
+
+test.each([{ F: 2 }, { N: "12" }, { K: -1, F: 13 }, { N: undefined }, { pending: "1" }, { unverified: -2 }])(
+  "replace mismatched or invalid counters with an explicit warning %j", patch => {
+    media();
+    const root = document.createElement("div");
+    const view = createReceipt(root, { ...base, ...patch });
+    expect(root.textContent).toContain("Counts do not add up");
+    expect(root.querySelector("dl")).toBeNull();
+    expect(root.textContent).not.toContain("12");
+    expect(root.textContent).toContain("Sent");
+    view.destroy();
+  },
+);
+
+test("count up and stop immediately on a change to reduced motion", () => {
+  const motion = media();
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, K: 9, pending: 0, unverified: 0 });
+  expect(root.querySelectorAll("dd")).toHaveLength(3);
+  const n = root.querySelector("dd")!;
+  expect(n.textContent).toBe("0");
+  vi.advanceTimersByTime(durations.counterRoll / 2);
+  expect(Number(n.textContent)).toBeGreaterThan(0);
+  expect(Number(n.textContent)).toBeLessThan(base.N);
+  motion.set(true);
+  expect(n.textContent).toBe("12");
+  expect(vi.getTimerCount()).toBe(0);
+  view.destroy();
+});
+
+test("finish all counters, and detach retry and cancel frames on destroy", () => {
+  media();
+  const root = document.createElement("div");
+  const onRetry = vi.fn();
+  const view = createReceipt(root, base, { onRetry });
+  vi.runAllTimers();
+  expect([...root.querySelectorAll("dd")].map(el => el.textContent)).toEqual(["12", "6", "3", "1", "2"]);
+  const retry = root.querySelector("button")!;
+  expect(retry.textContent).toBe("Try again");
+  retry.click();
+  view.destroy();
+  retry.click();
+  expect(onRetry).toHaveBeenCalledOnce();
+  const again = createReceipt(root, base);
+  again.destroy();
+  expect(root.childElementCount).toBe(0);
+});
+
+test("pending and unverified cards count toward the total", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, N: 9, K: 9, F: 0, pending: 0, unverified: 0 });
+  expect(root.textContent).toContain("9 + 0 = 9");
+  expect(root.textContent).not.toContain("Counts do not add up");
+  expect([...root.querySelectorAll("dt")].map(el => el.textContent)).not.toContain("Pending");
+  view.destroy();
+});
+
+test("a zero release after the take-back is shown, never hidden", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, U: 0, D: 0 });
+  const pairs = [...root.querySelectorAll("dl > div")].map(group => group.textContent);
+  expect(pairs).toContain("Released after take-back0");
+  expect(pairs).toContain("Other items unchanged0");
+  view.destroy();
+});
+
+test("changed or unchecked other items are shown when present", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, { ...base, U: 5, U_changed: 1, U_unknown: 2, D: 1 });
+  const pairs = [...root.querySelectorAll("dl > div")].map(group => group.textContent);
+  expect(pairs).toEqual(expect.arrayContaining([
+    "Other items unchanged5", "Other items changed1", "Other items unchecked2", "Released after take-back1",
+  ]));
+  view.destroy();
+});
+
+test("a receipt without the extra totals shows only the card counts", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, base);
+  expect([...root.querySelectorAll("dt")].map(el => el.textContent)).toEqual([
+    "Cards affected", "Rebuilt clean", "Not rebuilt", "Pending", "Unverified",
+  ]);
+  view.destroy();
+});
+
+for (const selector of [".card-receipt", ".card-wall"]) {
+  test.each(["ready", "failed", "done"])("retry from " + selector + " with %s", async state => {
+    media(true);
+    const root = document.createElement("main");
+    const requests: string[] = [];
+    const path = "/v1/workshops/test/";
+    const latest = { ...base, state: "done", takeback: "complete", N: 9, pending: 0, unverified: 0,
+      rows: [{ old_version_id: 1, replacement_version_id: 14 }], cards: [{ card: "c14", state: "rebuilt" }] };
+    const api = new Api({ workshop_id: "test", token: crypto.randomUUID() }, "https://test.invalid", async request => {
+      const url = new URL(request.url);
+      requests.push(request.method + " " + url.pathname + url.search);
+      if (url.pathname.endsWith("/events")) {
+        const fact = { ...event("download.cut", { helper: "helper-1" }, 5), name: "download.not_cut" };
+        const log = [fact, event("receipt.ready", { status: "complete" }, 6)];
+        return new Response(log.map(item => JSON.stringify(item)).join("\n"));
+      }
+      if (request.method === "POST") return Response.json({ status: "complete" });
+      return Response.json(requests.length === 1 && state !== "done" ? { ...base, state } : latest);
+    });
+    const view = createTakebackWall(root, api);
+    view.apply(event("card.queued", { card: "c1", helper: "helper-1", picture: true, template: "foil" }));
+    view.apply(event("takeback.committed", { revision: 2 }, 2));
+    view.apply(event("card.not_rebuilt", { card: "c9", replaces: "c1", reason: "failed" }, 3));
+    view.apply(event("receipt.ready", { status: "incomplete" }, 4));
+    view.show(base);
+    root.querySelector<HTMLButtonElement>(selector + " button")!.click();
+    await vi.waitFor(() => expect(root.querySelector("h2")?.textContent).toBe("Taken back"));
+    const expected = ["GET " + path + "receipt"];
+    if (state !== "done") expected.push("POST " + path + "takeback",
+      "GET " + path + "events?after=4&wait=20", "GET " + path + "receipt");
+    expect(requests).toEqual(expected);
+    if (state !== "done") expect(root.querySelector("[data-stamp=not_cut]")).toBeTruthy();
+    expect(root.querySelector("[data-card=c14]")).toBeTruthy();
+    view.destroy();
+  });
+}

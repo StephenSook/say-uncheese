@@ -1,5 +1,6 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import fcntl
 import json
 import logging
 import os
@@ -73,13 +74,14 @@ def _withdraw_origin(root, origin_id):
 
 
 class _Workshop:
-    def __init__(self, wid, sender, config, path, env, remaining):
+    def __init__(self, wid, sender, config, path, env, remaining, helper_count=3):
         self.wid = wid
         self.sender = sender
         self.config = config
         self.path = path
         self.env = env
         self.remaining = remaining
+        self.expected = sorted(_HELPERS)[:helper_count]
         self.log = EventLog()
         self.state = "new"
         self.changed = Condition()
@@ -98,6 +100,7 @@ class _Workshop:
         self.approved_requests: set[str] = set()
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
+        self.failed: set[int] = set()
         self.released: dict[str, bytes] = {}
         self.made = 0
         self.completed = False
@@ -194,6 +197,7 @@ class _Workshop:
         for job in jobs:
             with self.changed:
                 self.require("granting")
+                self.failed.add(job.version)
             outcome = self.env.make_card(job, partial(self.decide, job.helper))
             with self.changed:
                 self.require("granting")
@@ -206,11 +210,13 @@ class _Workshop:
                     or not outcome.fetched
                     or job.helper not in self.approved
                 ):
+                    self.log.append("card.failed", fields)
                     continue
                 # Serialize the first release. SQLite connections stay on their own thread.
                 with closing(Ledger(self.path)) as ledger:
                     ledger.render(job.version, lambda _, result=outcome: result.card_bytes)
                     ledger.collect(job.version)
+                    self.failed.discard(job.version)
                     self.made += 1
                     self.log.append("card.made", fields)
                     if self.made == 1:
@@ -232,7 +238,7 @@ class _Workshop:
                 self.require("granting")
                 # Keep known helpers for withdrawal even after a partial boot.
                 self.helpers = list(dict.fromkeys(helpers))
-                if sorted(helpers) != sorted(_HELPERS):
+                if sorted(helpers) != self.expected:
                     raise ValueError("Boot must return each workshop helper once.")
                 self.log.append("workshop.ready", {"helpers": self.helpers})
             jobs = self.prepare()
@@ -274,7 +280,8 @@ class _Workshop:
                 missed = dict(card=card, replaces=f"c{item.replaces}", reason=reason)
                 events.append(("card.not_rebuilt", missed))
                 state = dict(state="not_rebuilt", reason=reason)
-            states[item.replaces] = states[item.version] = state
+            states[item.version] = state
+            states[item.replaces] = dict(state="failed") if item.replaces in self.failed else state
         if pairs:
             raise ValueError("Missing replacement outcomes.")
         cards = []
@@ -394,7 +401,12 @@ class _Workshop:
 class Workshops:
     """One process owns the registry. Only the environment talks to the gateway."""
 
-    def __init__(self, config: Config, factory: Callable[[str, Path], Environment]):
+    def __init__(
+        self, config: Config, factory: Callable[[str, Path], Environment], *, helper_count: int = 3
+    ):
+        if type(helper_count) is not int or not 1 <= helper_count <= len(_HELPERS):
+            raise ValueError("Expected one to three helpers.")
+        self.helper_count = helper_count
         self.config = config
         self.factory = factory
         self.origin = PictureApp(config.origin_root)
@@ -404,6 +416,26 @@ class Workshops:
         self._made = self._completed = 0
 
         self._closed = False
+        root = config.evidence_root
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Lock before recovery can remove another worker's pictures. Never unlink
+        # this file, since a new inode would let a second worker take another lock.
+        self._owner = os.open(root / ".worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("SAY_UNCHEESE_EVIDENCE_ROOT already has a worker.") from None
+            self._recover()
+            self._requested = bool(self._rooms)
+            self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
+            self._cleaner.start()
+        except BaseException:
+            os.close(self._owner)
+            raise
+
+    def _recover(self):
+        config = self.config
         # Reopen only for teardown. The record never supplies a filesystem path.
         for marker in config.evidence_root.glob("tmp*/teardown.json"):
             if marker.parent.is_symlink() or marker.is_symlink():
@@ -428,9 +460,6 @@ class Workshops:
             room.expired = room.retired = True
             room.keep_ledger = saved["keep_ledger"]
             self._rooms[wid] = room
-        self._requested = bool(self._rooms)
-        self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
-        self._cleaner.start()
 
     def _wake(self):
         self._requested = True
@@ -489,7 +518,9 @@ class Workshops:
             thread.start()
             room.teardown_thread = thread
             thread.join(timeout=_TEARDOWN_TIMEOUT)
-        if room.teardown_thread.is_alive():
+        # A failed origin removal must not strand the environment. Keep the
+        # marker and room until retirement and environment cleanup both finish.
+        if not room.retired or room.teardown_thread.is_alive():
             return
         if room.keep_ledger:
             room.marker.unlink(missing_ok=True)
@@ -509,6 +540,8 @@ class Workshops:
         while True:
             with self._lock:
                 if self._closed and not self._creating and not self._rooms:
+                    # close() can return before a slow teardown finishes.
+                    os.close(self._owner)
                     return
                 retry = any(room.expired for room in self._rooms.values())
                 self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
@@ -520,8 +553,6 @@ class Workshops:
                 except Exception as exc:
                     _LOG.warning("Workshop retirement failed (%s). Retrying.", type(exc).__name__)
             for room in rooms:
-                if not room.retired:
-                    continue
                 try:
                     self._evict(room)
                 except Exception as exc:
@@ -559,7 +590,6 @@ class Workshops:
         path = None
         try:
             root = self.config.evidence_root
-            root.mkdir(mode=0o700, parents=True, exist_ok=True)
             path = Path(mkdtemp(dir=root)) / "ledger.db"
             Ledger(path).close()
             if remaining is None:
@@ -569,7 +599,9 @@ class Workshops:
                     return deadline - time.monotonic()
 
             env = self.factory(workshop_id, path)
-            room = _Workshop(workshop_id, sender_name, self.config, path, env, remaining)
+            room = _Workshop(
+                workshop_id, sender_name, self.config, path, env, remaining, self.helper_count
+            )
         except BaseException:
             with self._lock:
                 self._creating.remove(workshop_id)

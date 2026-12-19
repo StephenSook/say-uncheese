@@ -25,6 +25,30 @@ def layer(records, name):
     return [r for r in records if r["layer"] == name]
 
 
+def test_optional_intake_requests(attempt):
+    path = attempt / "intake-requests.json"
+    assert not any(row["source"].startswith(path.name) for row in collect(attempt))
+    fields = dict(
+        start_monotonic=1.5,
+        method="GET",
+        kind="plan",
+        job_id="job-1",
+        sandbox_match=True,
+        status=200,
+        duration_ms=0.75,
+    )
+    stamp = datetime.now().astimezone()
+    path.write_text(json.dumps([dict(fields, time=stamp.isoformat(), headers="private")]))
+    (row,) = layer(collect(attempt), "intake")
+    assert row == dict(
+        fields,
+        layer="intake",
+        event="request",
+        source=path.name + ":1",
+        time_ms=int(stamp.timestamp() * 1000),
+    )
+
+
 def test_real_records_and_refusal_sources(attempt):
     records = collect(attempt, attempt / "gateway")
     # Two network actions, one HTTP action and one proposal in OCSF.
@@ -1595,3 +1619,10 @@ def test_preserve_regrant_scope_and_gateway_outcome(attempt):
     assert next(r for r in records if r["event"] == "ledger")["sandbox"] == "box-b"
     assert request["operation"] == guard["method"]
     assert request["status_detail"] == "rejected:permission_denied"
+
+
+def test_summary_retains_private_errors(attempt):
+    errors = ["TimeoutError", "RunError: unable to read the sandbox"]
+    path = attempt / "summary.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": errors}))
+    assert next(r for r in collect(attempt) if r["event"] == "ledger").get("errors") == errors

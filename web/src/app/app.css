@@ -1,0 +1,227 @@
+main:has(.workshop) { max-width: 70rem; }
+.workshop {
+  --edge: 3px solid var(--c-ink-chimney);
+  padding: 0 clamp(.65rem, 3vw, 2rem) 3rem;
+  text-align: center;
+  font-size: 1rem;
+}
+.workshop .pill-bar {
+  position: sticky;
+  top: .45rem;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .55rem;
+  font: 1.6rem/1 "Protest Riot", sans-serif;
+  padding: .3rem 1rem;
+}
+.workshop .pill-bar::before, .workshop .pill-bar::after {
+  content: "";
+  flex: 1;
+  margin-inline: 2%;
+  border-top: 3px dashed var(--c-ink-chimney);
+}
+.workshop h1 {
+  font-size: clamp(2.4rem, 7vw, 5rem);
+  margin: 1.75rem auto;
+  width: fit-content;
+  text-wrap: balance;
+  line-height: 1;
+}
+.workshop .actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+.workshop :is(button, a), .postmark-loader button, button.skip-dive {
+  margin: 0;
+  min-height: 44px;
+  min-width: 44px;
+  background: var(--c-gold-tinsel);
+  color: var(--c-ink-chimney);
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: .85rem .65rem .95rem .7rem;
+  font: 1.4rem/1.2 "Protest Riot", sans-serif;
+  padding: .75rem 1.25rem;
+}
+.workshop :is(button, a):not(:focus-visible),
+.postmark-loader button:not(:focus-visible), button.skip-dive:not(:focus-visible) {
+  box-shadow: 4px 4px var(--c-ink-chimney);
+}
+.workshop button:is(.snow-button, .hold-button):enabled {
+  color: var(--c-ink-chimney);
+  background: var(--c-red-holly);
+  font-size: 1.65rem;
+}
+.workshop .hold-button rect { stroke: var(--c-ink-chimney); }
+.workshop button:enabled:not(.snow-button):hover, .workshop a:hover {
+  background: var(--c-blue-frost);
+}
+.workshop [role="alert"]:empty, .workshop output:empty { display: none; }
+.workshop [role="alert"] { font-weight: 700; }
+.workshop output { display: block; margin: 1.25rem auto; font-size: 1.35rem; }
+
+/* Cut paper illustrations share the same pen width at every size. */
+[data-art] { display: block; margin: 0; pointer-events: none; }
+[data-art] :is(svg, img) { display: block; width: 100%; height: 100%; object-fit: contain; }
+[data-art] svg {
+  fill: none;
+  stroke: var(--c-ink-chimney);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  overflow: visible;
+}
+[data-art] svg * { vector-effect: non-scaling-stroke; stroke-width: 3px; }
+[data-art] .holly { fill: var(--c-red-holly); }
+[data-art] .pine { fill: var(--c-green-pine); }
+[data-art] .snow { fill: var(--c-card-snow); }
+[data-art] .gold { fill: var(--c-gold-tinsel); }
+[data-art] .pink { stroke: var(--c-pink-candy); stroke-width: 5px; }
+[data-art="wordmark"] { width: 2.6rem; height: 2.6rem; rotate: -8deg; }
+
+/* The canvas stays square. Only the paper underneath it tilts. */
+.workshop[data-screen="draw"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  grid-template-areas:
+    "bar bar"
+    "title pad"
+    "studio pad"
+    "studio hint"
+    "studio actions"
+    "error error";
+  align-items: center;
+  gap: 1.3rem 5%;
+  max-width: 62rem;
+  margin: auto;
+}
+.workshop[data-screen="draw"] .panel { display: contents; }
+.workshop[data-screen="draw"] header { grid-area: bar; margin-bottom: clamp(1.25rem, 5vh, 4rem); }
+.workshop[data-screen="draw"] h1 {
+  grid-area: title;
+  align-self: end;
+  margin: 0 auto;
+  font-size: clamp(3.8rem, 7.2vw, 5.75rem);
+  rotate: -4deg;
+}
+.workshop[data-screen="draw"] .actions { grid-area: actions; }
+.workshop[data-screen="draw"] [role="alert"] { grid-area: error; }
+.workshop[data-screen="draw"] .panel p { grid-area: hint; margin: .5rem 0 0; }
+.workshop[data-screen="draw"] button:first-child { background: var(--c-card-snow); }
+.pad {
+  grid-area: pad;
+  position: relative;
+  width: min(100%, 32rem, max(22rem, 59vh));
+  margin: auto;
+  box-sizing: border-box;
+  padding: 1.3rem;
+  isolation: isolate;
+}
+.pad::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  rotate: 1.5deg;
+  background: var(--c-blue-frost);
+  border: var(--edge);
+  border-radius: 1.5rem .85rem 1.35rem 1rem;
+  box-shadow: 7px 7px var(--c-ink-chimney);
+}
+.pad::after {
+  content: "";
+  position: absolute;
+  top: -.5rem;
+  left: 35%;
+  width: 30%;
+  height: 1.5rem;
+  rotate: -3deg;
+  background: var(--c-gold-tinsel);
+  border: var(--edge);
+  pointer-events: none;
+}
+.pad .draw-canvas { width: 100%; }
+.studio {
+  grid-area: studio;
+  align-self: start;
+  position: relative;
+  width: min(100%, 23rem);
+  margin: 0 auto;
+  aspect-ratio: 340 / 225;
+}
+.studio > svg { display: block; width: 100%; }
+.studio [data-art], .workshop-window [data-art] { position: absolute; }
+[data-art="helper"] { left: 20%; bottom: 9%; width: 60%; height: 91%; }
+[data-art="table"] { left: 9%; bottom: 0; width: 82%; height: 17%; }
+
+.workshop .card-wall { margin-block: 1.25rem 2rem; }
+.workshop .card-wall:empty { margin: 0; }
+.workshop .card-wall li { text-align: left; }
+.workshop .card-wall small { font-size: 1rem; font-weight: 700; }
+.workshop .card-face { min-height: 10rem; }
+.workshop .card-face::after { display: none; }
+.workshop .card-face [data-art] {
+  position: absolute;
+  width: 48%;
+  height: 76%;
+  left: 5%;
+  bottom: 4%;
+  z-index: -1;
+}
+.workshop .card-stamps { margin-bottom: .5rem; }
+.workshop .sticker-front::before { border-width: 3px; }
+.workshop .card-receipt small { font-size: 1rem; }
+.workshop .card-receipt h2 {
+  background: var(--c-green-pine);
+  color: var(--c-ink-chimney);
+}
+.workshop .card-receipt > p { font: 1.65rem/1.2 "Protest Riot", sans-serif; }
+.workshop .card-receipt > p:last-child { margin-bottom: 0; }
+
+.workshop-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  background: var(--c-blue-frost);
+}
+.workshop-window {
+  position: relative;
+  width: min(65vw, 54vh, 26rem);
+  aspect-ratio: 1;
+  background: var(--c-paper-eggnog);
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: 50% 50% 1.5rem 1.5rem;
+  box-shadow: 7px 8px var(--c-ink-chimney);
+}
+.workshop-window [data-art="helper"] { height: 70%; bottom: 10%; }
+.workshop-intro .postmark-loader { background: none; gap: 1rem; }
+.workshop-intro .postmark-loader strong { background: var(--c-pink-candy); }
+button.skip-dive { position: fixed; bottom: 5%; right: 5%; z-index: 6; }
+
+@media (max-width: 48rem) {
+  .workshop[data-screen="draw"] {
+    grid-template-columns: minmax(0, 1fr) 22%;
+    grid-template-areas:
+      "bar bar"
+      "title studio"
+      "pad pad"
+      "hint hint"
+      "actions actions"
+      "error error";
+    gap: 1rem .5rem;
+  }
+  .workshop[data-screen="draw"] header { margin-bottom: 0; }
+  .workshop[data-screen="draw"] h1 { font-size: clamp(2rem, 8.5vw, 3rem); align-self: center; rotate: -2deg; }
+  .studio { align-self: center; }
+  .studio > svg { visibility: hidden; }
+  .studio [data-art="helper"] { width: 100%; left: 0; height: 130%; }
+  .studio [data-art="table"] { width: 100%; left: 0; }
+  .pad { padding: 1rem; }
+  .workshop :is(button, a) { padding-inline: .85rem; }
+  .workshop button:is(.snow-button, .hold-button):enabled { font-size: 1.35rem; }
+}
