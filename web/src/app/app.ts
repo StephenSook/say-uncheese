@@ -7,6 +7,7 @@ import { startSmoothScroll } from "../c/smooth-scroll";
 import { words } from "../c/words";
 import { approvals } from "../plain/approval";
 import { advance, initial, receive, type Stamp, type State } from "../plain/flow";
+import { uploader } from "../plain/upload";
 import { WorkshopApi } from "../plain/workshop";
 import { art } from "./art";
 import { cards } from "./cards";
@@ -319,6 +320,8 @@ export function mount(root: HTMLElement) {
     }
   }
 
+  const upload = uploader(api, () => signal.throwIfAborted());
+
   async function make() {
     if (!draw || signal.aborted || state.screen !== "draw") return;
     const content = [...panel.children];
@@ -327,9 +330,7 @@ export function mount(root: HTMLElement) {
     try {
       const png = await draw.exportPng();
       if (signal.aborted) return;
-      if (!api.workshop) await api.open();
-      if (signal.aborted) return;
-      await api.putPicture(png);
+      await upload(png);
       if (signal.aborted) return;
       save();
       photo = URL.createObjectURL(png);

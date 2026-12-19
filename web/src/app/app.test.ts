@@ -1,3 +1,5 @@
+import { Blob as NodeBlob } from "node:buffer";
+import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { durations } from "../base/tokens.gen";
 import { advance, initial } from "../plain/flow";
@@ -416,6 +418,9 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
 });
 
 async function drawingSession() {
+  vi.stubGlobal("Blob", NodeBlob);
+  vi.stubGlobal("crypto", webcrypto);
+  const digest = vi.spyOn(webcrypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
   const { Api, ApiError } = await import("../api/client");
   const png = await import("../api/png");
   const picture = new Blob(["drawing"], { type: "image/png" });
@@ -426,10 +431,10 @@ async function drawingSession() {
   });
   const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
   const grant = vi.spyOn(Api.prototype, "grant").mockResolvedValue({});
-  vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
+  const events = vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
   vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:drawing");
   await visit();
-  return { ApiError, draw, picture, open, put, grant };
+  return { Api, ApiError, draw, picture, open, put, grant, events, digest };
 }
 
 test("busy workshop updates the estimate silently and uploads the original drawing once", async () => {
@@ -489,24 +494,51 @@ test.each([[503, "offline"], [409, "busy"]] as const)(
   },
 );
 
-test("upload the canvas, recover from a failed grant and replay the recorded workshop", async () => {
-  const { Api, ApiError } = await import("../api/client");
-  const png = await import("../api/png");
-  const picture = new Blob([], { type: "image/png" });
-  vi.spyOn(png, "canvasPng").mockResolvedValue(picture);
-  vi.spyOn(png, "preparePng").mockResolvedValue(picture);
-  vi.spyOn(Api.prototype, "open").mockImplementation(async function (this: InstanceType<typeof Api>) {
-    return this.workshop = workshop;
+test("a changed drawing lets go of the previous workshop before waiting", async () => {
+  const { Api, ApiError, draw, open, put, grant, digest } = await drawingSession();
+  put.mockRejectedValueOnce(new ApiError(0, "network", "Try again."));
+  button("Make cards").click();
+  await tick();
+  expect(open).toHaveBeenCalledOnce();
+  const changed = new Blob(["changed"], { type: "image/png" });
+  draw.mockResolvedValue(changed);
+  digest.mockResolvedValue(new Uint8Array(32).fill(1).buffer);
+  let released = false;
+  open.mockImplementationOnce(async function (this: InstanceType<typeof Api>) {
+    released = this.workshop === undefined;
+    throw new ApiError(503, "busy", "Wait here.");
   });
-  const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
-  const grant = vi.spyOn(Api.prototype, "grant").mockRejectedValueOnce(new ApiError(503, "busy", "Try again"))
-    .mockResolvedValue({});
+  button("Make cards").click();
+  await tick();
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(released).toBe(true);
+  expect(put).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(put.mock.calls[1]![0]).toBe(changed);
+  expect(grant).toHaveBeenCalledOnce();
+});
+
+test("retry the same drawing after a lost reply only with proof of upload", async () => {
+  const { Api, ApiError, open, put, grant } = await drawingSession();
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "picture" });
+  put.mockRejectedValueOnce(new ApiError(0, "network", "Try again."))
+    .mockRejectedValueOnce(new ApiError(409, "wrong_state", "Check the step."));
+  button("Make cards").click();
+  await tick();
+  button("Make cards").click();
+  await tick();
+  expect(open).toHaveBeenCalledOnce();
+  expect(receipt).toHaveBeenCalledOnce();
+  expect(grant).toHaveBeenCalledOnce();
+});
+
+test("upload the canvas, recover from a failed grant and replay the recorded workshop", async () => {
+  const { ApiError, picture, put, grant, events } = await drawingSession();
+  grant.mockRejectedValueOnce(new ApiError(503, "busy", "Try again"));
   // From android/app/src/test/resources/fixtures/events.ndjson (API export f9e6b2b), with sample request IDs and paths.
   const log = (await import("./scripted.ndjson?raw")).default;
-  vi.spyOn(Api.prototype, "events").mockResolvedValueOnce(new ReadableStream())
+  events.mockResolvedValueOnce(new ReadableStream())
     .mockResolvedValueOnce(new Response(log).body!);
-  vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:drawing");
-  await visit();
   button("Make cards").click();
   await tick();
   expect(root.querySelector('[role=alert]')?.textContent).toContain("Try again");

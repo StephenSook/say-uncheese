@@ -1,5 +1,6 @@
 import { ApiError, type Workshop } from "../api/client";
 import { follow } from "../api/events";
+import { preparePng } from "../api/png";
 import { words } from "../c/words";
 import { approvals } from "./approval";
 import { wall } from "./cards";
@@ -219,7 +220,8 @@ export function mount(root: HTMLElement) {
       state = advance(state, "upload");
       panel.replaceChildren(uploading());
       try {
-        await upload(await exportPng());
+        const png = await preparePng(await exportPng());
+        await upload(png);
         save();
         if (!page.signal.aborted) await grant();
       } catch (error) {
