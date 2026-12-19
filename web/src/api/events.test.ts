@@ -250,6 +250,16 @@ test("abort an open reader", async () => {
   expect(onEvent).toHaveBeenCalledOnce();
 });
 
+test("accept the times the server writes and reject impossible calendar dates", () => {
+  // The first two were written by Python's datetime.now(UTC).isoformat(), as the server does.
+  for (const time of ["2026-12-19T01:04:55.492657+00:00", "2026-12-19T01:04:55+00:00", "2028-02-29T12:00:00Z", "2026-12-18T12:00:00-05:30"]) {
+    expect(parseEvent(line(1, { time }))?.seq, time).toBe(1);
+  }
+  for (const time of ["2027-02-29T12:00:00Z", "2026-04-31T12:00:00Z", "2026-12-00T12:00:00Z"]) {
+    expect(parseEvent(line(1, { time })), time).toBeUndefined();
+  }
+});
+
 test("reject events outside the contract", () => {
   expect(parseEvent(line(1))?.seq).toBe(1);
   for (const bad of [{ seq: 0 }, { seq: 2.5 }, { name: "unknown" }, { data: [] },
