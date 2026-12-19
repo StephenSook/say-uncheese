@@ -363,15 +363,26 @@ class LiveEnvironment:
         self.proxy_thread.start()
 
     def boot(self) -> list[str]:
-        _check_cli(self.gateway.cli)
-        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
-        self._policies()
-        self.gateway.start()
+        step = "openshell cli"
         try:
+            _check_cli(self.gateway.cli)
+            step = "model key"
+            route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
+            step = "policies"
+            self._policies()
+            step = "gateway start"
+            self.gateway.start()
+        except Exception as exc:
+            exc.boot_step = step
+            raise
+        try:
+            step = "listeners"
             self._start_listeners()
+            step = "ledger"
             with closing(Ledger(self.path)) as ledger:
                 for number in range(1, self.settings.helper_count + 1):
                     helper = f"helper-{number}"
+                    step = f"profile {helper}"
                     self.profiles[helper] = HelperProfile(
                         self.gateway,
                         self.settings.model_route,
@@ -383,6 +394,7 @@ class LiveEnvironment:
                     self.profiles[helper].build()
                     runner = self._runner(helper, ledger, None)
                     attempt = Attempt(runner.evidence_root, helper)
+                    step = f"warm {helper}"
                     box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
                         raise GatewayError("Warm sessions share a sandbox.")
@@ -390,6 +402,8 @@ class LiveEnvironment:
                     self.versions[helper] = []
             return list(self.bindings)
         except BaseException as exc:
+            if isinstance(exc, Exception):
+                exc.boot_step = step
             if self.bindings:
                 # Keep the gateway and bound helpers available for withdrawal.
                 for error in self._stop_listeners():
