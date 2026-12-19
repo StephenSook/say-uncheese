@@ -48,8 +48,8 @@ def visit(root, number, fault=""):
     broken = fault in ("rebuild", "pending", "unverified")
     if broken or fault == "incomplete":
         env.status = "incomplete"
-    if fault == "superseded":
-        env.status = fault
+    if fault in ("superseded", "early-stop"):
+        env.status = "superseded"
     config = Config(work / "origin", HOST, work / "rooms", approval_timeout=5)
     hold = Event()
     downloading = number == 1 and fault != "missed"
@@ -82,6 +82,9 @@ def visit(root, number, fault=""):
             ),
         ]
         now = datetime.now(UTC).isoformat()
+        if fault == "early-stop":
+            # The broker can find no remaining rules before pushing any policy.
+            events = [events[0], dict(event="takeback.superseded")]
         if fault == "closed":
             product.cut["before"] = product.cut["before"] | {"completed": 1}
         env.events = [row | dict(time=now) for row in events]
@@ -290,9 +293,9 @@ def test_failed_attempt(tmp_path, fault, reason):
     totals = json.loads(check(folder.parent).stdout)
     assert (totals["attempts"], totals["passed"]) == (1, 0)
 
-    if fault == "build":
+    if fault in ("build", "closed"):
         assert totals["uncounted"] == 0 and totals["N"] == 6
-        assert totals["stopped"] == reason
+        assert totals["stopped"] == (reason if code == 2 else None)
         return
     assert totals["uncounted"] == 1
     assert totals["stopped"] == (reason if code == 2 else None)
@@ -322,6 +325,15 @@ def test_failed_rebuild_counts(tmp_path, fault):
         D=0,
         S=0,
     )
+
+
+def test_superseded_before_policy_push(tmp_path):
+    code, folder = visit(tmp_path, 1, "early-stop")
+    assert code == 1
+    assert base.loads((folder / "attempts.jsonl").read_bytes())["reason"] == "not-complete"
+    assert base.verify_folder(folder, SHA) == "missing"
+    totals = json.loads(check(folder.parent).stdout)
+    assert totals["N"] == 6 and totals["passed"] == totals["uncounted"] == 0
 
 
 def test_ready_after_failure(tmp_path):

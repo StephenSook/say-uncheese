@@ -59,7 +59,7 @@ def reached(case, proof):
     return len(proof["finished"]) == 6 and set(proof["finished"]) == proof["pictures"].keys()
 
 
-def confirm(case, proof, records):
+def confirm(case, proof):
     # A take-back can itself cause card.failed. Only the poll proves the case.
     poll = [r for r in proof["replay"] if r[0] <= proof["cursor"]]
     at_poll = dict(
@@ -80,17 +80,18 @@ def confirm(case, proof, records):
         and finished == proof["finished"]
     ):
         raise Missed
-    if case == "downloading":
-        seen = proof["download"]
-        if not any(
-            r["event"] == "download.cut"
-            and r["helper"] == seen["helper"]
-            and opened(r)
-            and r["size"] == seen["size"]
-            and r["bytes_sent"] >= seen["bytes_sent"]
-            for r in records
-        ):
-            raise Missed
+
+
+def cut_seen(records):
+    seen = next(r["download"] for r in records if r["event"] == "observation")
+    return seen is None or any(
+        r["event"] == "download.cut"
+        and r["helper"] == seen["helper"]
+        and opened(r)
+        and r["size"] == seen["size"]
+        and r["bytes_sent"] >= seen["bytes_sent"]
+        for r in records
+    )
 
 
 def card_id(value):
@@ -106,7 +107,7 @@ def counts(records, receipt, case):
     require(len(plain) == 2 and set(plain.values()) == PLAIN)
     require(not pictures.keys() & plain.keys())
     require(set(proof["finished"]) <= pictures.keys())
-    confirm(case, proof, records)
+    confirm(case, proof)
     (commit,) = [
         r for r in records if r["layer"] == "broker" and r["event"] == "takeback.committed"
     ]
@@ -197,10 +198,31 @@ def counts(records, receipt, case):
     return file_counts
 
 
-def failure(receipt, values):
+def failure(receipt, values, records):
     if receipt["takeback"] != "complete" or values["F"]:
         return "not-complete"
+    if not cut_seen(records):
+        return "case-not-reached"
     return "late-release" if values["D"] else None
+
+
+def checked_folder(folder, build):
+    run, records, data = base.read_folder(folder)
+    receipt = base.loads(data["receipt.json"])
+    problem = base.verify_folder(folder, build)
+    if problem:
+        # A superseded withdrawal can end before the first policy push.
+        # Keep the failed visit without claiming that a policy loaded.
+        require(problem == "missing" and not run["complete"])
+        require(receipt["takeback"] in ("incomplete", "superseded"))
+        require(not any(r["layer"] == "openshell_policy" for r in records))
+        retired = [r["version"] for r in records if r["event"] == "supersede"]
+        require(sorted(retired) == sorted(r["old_version_id"] for r in receipt["rows"]))
+        base.check_inputs(run, build, ROOT)
+        base.check_controls(base.loads(data["controls.json"]))
+        base.check_counts(receipt, False)
+        base.check_attempts(data["attempts.jsonl"], run)
+    return run, records, receipt
 
 
 def totals(root):
@@ -260,12 +282,10 @@ def totals(root):
                 continue
         else:
             require(reason is None)
-        require(base.verify_folder(folder, result["build"]) is None)
-        run, records, data = base.read_folder(folder)
+        run, records, receipt = checked_folder(folder, result["build"])
         require(run["complete"] == passed and run["scenario"] == row["scenario"])
-        receipt = base.loads(data["receipt.json"])
         values = counts(records, receipt, case)
-        require(reason in STOP or reason == failure(receipt, values))
+        require(reason in STOP or reason == failure(receipt, values, records))
         result["passed"] += passed
         for key in TOTALS:
             result[key] += values[key]
@@ -614,7 +634,7 @@ def visit(scene, work, attempt, api, picture, background):
     ]
     values = counts(records, receipt, attempt["case"])
     checks = scene.controls(work, digest)
-    reason = failure(receipt, values)
+    reason = failure(receipt, values, records)
     try:
         health(scene, build, room)
     except Halt as error:
@@ -636,7 +656,7 @@ def visit(scene, work, attempt, api, picture, background):
             attempts=[attempt | outcome],
             inputs={p: sha256((ROOT / p).read_bytes()).hexdigest() for p in base.INPUTS},
         )
-        require(base.verify_folder(folder, build) is None)
+        checked_folder(folder, build)
         private = [
             api.wid,
             api.token,

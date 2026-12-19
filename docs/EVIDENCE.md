@@ -209,7 +209,11 @@ stream through withdrawal establishes which cards went out. A release after
 the poll appears in `missing_before`. Its later file must match the ledger.
 
 Incomplete and superseded visits fail with reason `not-complete` and keep
-their counts. The experiment adds pending and unverified replacements to
+their counts. A stop before the policy loads can leave the general verifier
+reporting `missing`. The take-back checker still compares files, ledger and
+receipt for that failure. It requires a verified policy load for every pass.
+
+The experiment adds pending and unverified replacements to
 the receipt's F. A log alone adds one to `uncounted`. The six totals are
 null if no visit has counts. Both commands show attempts, passes, uncounted
 visits, totals, build and the stop reason, which is null without a stop.
