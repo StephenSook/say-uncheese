@@ -49,14 +49,14 @@ private class Drawing {
     private val saved = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
     private val points = mutableListOf<Offset>()
     var cursor by mutableStateOf(Offset(256f, 256f))
-    var hint by mutableStateOf(Words.draw.guide)
+    var hint by mutableStateOf<String?>(null)
 
     init { clear() }
 
     fun clear() {
         canvas.drawColor(P.cardSnow.toArgb())
         cursor = Offset(256f, 256f)
-        hint = Words.draw.guide
+        hint = null
         points.clear()
         strokes = 0
     }
@@ -150,7 +150,10 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
         val shape = RoundedCornerShape(8.dp, 13.dp, 6.dp, 10.dp)
         Canvas(
             Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).border(3.dp, P.inkChimney, shape)
-                .semantics { contentDescription = Words.draw.label }
+                .semantics {
+                    contentDescription = Words.draw.label
+                    stateDescription = Words.draw.guide
+                }
                 .onKeyEvent {
                     if (busy || it.type != KeyEventType.KeyDown) return@onKeyEvent false
                     val delta = when (it.key) {
@@ -182,9 +185,11 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
             else drawRect(P.cardSnow)
         }
         // Keep the changing server estimate outside the live region.
-        Text(if (busy && error != null) Words.draw.busy else drawing.hint,
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            fontFamily = Fonts.body, color = P.inkChimney)
+        val notice = if (busy && error != null) Words.draw.busy else drawing.hint
+        if (notice != null) {
+            Text(notice, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                fontFamily = Fonts.body, color = P.inkChimney)
+        }
         if (busy) {
             Label(error ?: Words.loader.loading)
         } else {

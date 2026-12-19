@@ -3,6 +3,7 @@ package app.sayuncheese.android
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.sayuncheese.android.api.Entry
@@ -108,11 +109,21 @@ class ParityComposeTest {
     @Test fun keyboardInkAndClear() {
         compose.setContent { DrawScreen {} }
         val canvas = compose.onNodeWithContentDescription(Words.draw.label)
+        val guide = compose.onNodeWithText(Words.draw.guide, substring = true)
+        guide.assertDoesNotExist()
+        val spoken = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, Words.draw.guide)
+        canvas.assert(spoken)
         canvas.performSemanticsAction(SemanticsActions.RequestFocus)
+        guide.assertDoesNotExist()
         canvas.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionRight) } }
+        guide.assertExists()
         compose.onNodeWithText(Words.app.make).assertExists()
         compose.onNodeWithText(Words.draw.clear).performScrollTo().performClick()
         compose.onNodeWithText(Words.app.make).assertDoesNotExist()
+        canvas.performScrollTo().performTouchInput { click() }
+        compose.onNodeWithText(Words.app.make).assertExists()
+        guide.assertDoesNotExist()
+        canvas.assert(spoken)
     }
 
     @Test fun reducedStickerAndDiveFinishWithoutTravel() {
