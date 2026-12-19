@@ -2,7 +2,9 @@
 
 import json
 import os
+import select
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -28,7 +30,7 @@ def git(root, *args, data=None):
 
 
 @pytest.fixture
-def release(tmp_path):
+def release_env(tmp_path):
     origin = tmp_path / "origin"
     repo = tmp_path / "repo"
     tools = tmp_path / "bin"
@@ -66,23 +68,28 @@ def release(tmp_path):
         "VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT": "99",
         "INHERITED": "unexpected",
     }
-    calls = tools / "calls"
-    calls.touch()
+    (tools / "calls").touch()
+    return env
+
+
+@pytest.fixture
+def release(tmp_path, release_env):
+    tools = tmp_path / "bin"
 
     def run(case="normal", *args):
         (tools / "case").write_text(case)
         if case == "relative":
-            env["TMPDIR"] = ".."
+            release_env["TMPDIR"] = ".."
         result = subprocess.run(
             ["bash", "scripts/deploy_front.sh", *args],
-            cwd=repo,
-            env=env,
+            cwd=tmp_path / "repo",
+            env=release_env,
             text=True,
             capture_output=True,
             timeout=30,
             umask=0o022,
         )
-        return result, calls.read_text()
+        return result, (tools / "calls").read_text()
 
     return run
 
@@ -181,6 +188,59 @@ def assert_lock_refusal(result, calls, lock):
     assert str(lock) in result.stderr
     directory = shlex.quote(str(lock))
     assert f"rm -f -- {directory}/pid && rmdir -- {directory}" in result.stderr
+
+
+@pytest.mark.parametrize("together", [False, True], ids=["held", "race"])
+def test_concurrent_releases(release_env, tmp_path, together):
+    # Pause the owner at fetch, after taking the lock and before any host call.
+    tools = tmp_path / "bin"
+    (tools / "case").write_text("normal")
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    wrapper = gate / "git"
+    git_bin = shutil.which("git", path=release_env["PATH"])
+    assert git_bin
+    wrapper.write_text(
+        '#!/bin/bash\nif [ "$1" = fetch ]; then echo ready; read -r go || exit 1; fi\n'
+        f'exec {shlex.quote(git_bin)} "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    release_env["PATH"] = f"{gate}:{release_env['PATH']}"
+    lock = tmp_path / LOCK
+
+    def start():
+        return subprocess.Popen(
+            ["bash", "-c", "read -r start && exec bash scripts/deploy_front.sh"],
+            cwd=tmp_path / "repo",
+            env=release_env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    with start() as first, start() as second:
+        first.stdin.write("start\n")
+        first.stdin.flush()
+        if not together:
+            assert select.select([first.stdout], [], [], 10)[0]
+            assert first.stdout.readline() == "ready\n"
+        second.stdin.write("start\n")
+        second.stdin.flush()
+        ready, _, _ = select.select([first.stderr, second.stderr], [], [], 10)
+        assert len(ready) == 1
+        loser, owner = (first, second) if ready[0] is first.stderr else (second, first)
+        _, error = loser.communicate(timeout=10)
+        assert loser.returncode != 0 and str(lock) in error
+        assert f"owner PID {owner.pid}" in error
+        assert (lock / "pid").read_text() == str(owner.pid)
+        assert not (tools / "calls").read_text()
+        _, error = owner.communicate("go\n", timeout=30)
+        assert owner.returncode == 0, error
+    calls = (tools / "calls").read_text()
+    for host in ("vercel", "netlify"):
+        assert calls.count(f"{host} --version") == calls.count(f"{host} deploy") == 1
+    assert not lock.exists()
 
 
 def test_held_lock(release, tmp_path):
