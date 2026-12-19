@@ -27,7 +27,7 @@ extension APIClient {
                 return try await create()
             } catch let error as APIError where error.status == 503 && error.error == "busy" {
                 try Task.checkCancellation()
-                notice(error.fix ?? Words.draw.busy)
+                notice(Words.native.waiting(error.fix))
                 if !waiting { announce(Words.draw.busy) }
                 waiting = true
                 try await sleep(.seconds(10))

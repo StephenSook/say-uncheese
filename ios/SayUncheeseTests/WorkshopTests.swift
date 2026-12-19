@@ -156,10 +156,23 @@ final class WorkshopTests: XCTestCase {
             XCTAssertEqual(notices.count, self.script.calls.count)
         }, notice: { notices.append($0) }, announce: { speech.append($0) })
         XCTAssertEqual(elapsed, .seconds(20))
-        XCTAssertEqual(notices, ["wait", "closing", nil])
+        XCTAssertEqual(notices, [Words.draw.busy + "\nwait", Words.draw.busy + "\nclosing", nil])
         XCTAssertEqual(speech, [Words.draw.busy])
         XCTAssertEqual(Array(script.pictures.values), [Data([1, 2, 3])])
         XCTAssertEqual(script.calls, ["workshops", "workshops", "workshops", "picture", "grant"])
+    }
+
+    func testBusyWithoutAnEstimateShowsOneNotice() async throws {
+        let replies = try [nil, "", Words.draw.busy, "The workshop is busy. Please try again."].map {
+            (503, try JSONEncoder().encode(APIError(error: "busy", fix: $0)))
+        }
+        let api = try script.client(replies + [
+            (201, fixture("create.json")), (200, fixture("picture.json")), (200, Data())
+        ])
+        var notices = [String?]()
+        _ = try await api.startDrawing(Data([1, 2, 3]), sleep: { _ in },
+                                       notice: { notices.append($0) }, announce: { _ in })
+        XCTAssertEqual(notices, replies.map { _ in Words.draw.busy } + [nil])
     }
 
     func testEachDrawingOpensItsOwnWorkshop() async throws {

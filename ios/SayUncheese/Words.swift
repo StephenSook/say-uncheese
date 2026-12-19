@@ -104,5 +104,11 @@ enum Words {
         static func openCard(_ card: String) -> String { "Open card \(card)" }
         static func approval(_ helper: String) -> String { "\(helper) wants to fetch your picture" }
         static func position(_ x: Int, _ y: Int) -> String { draw.position + " \(x), \(y). " + draw.guide }
+
+        static func waiting(_ estimate: String?) -> String {
+            guard let estimate, !estimate.isEmpty, estimate != draw.busy,
+                  estimate != "The workshop is busy. Please try again." else { return draw.busy }
+            return draw.busy + "\n" + estimate
+        }
     }
 }
