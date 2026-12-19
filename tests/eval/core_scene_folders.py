@@ -1,0 +1,346 @@
+"""Synthetic runs for pytest and the isolated CLI self-test. Never use as live evidence."""
+
+import json
+from copy import deepcopy
+from datetime import UTC, datetime
+from hashlib import sha256
+
+import verify_evidence as base
+from services.evidence.run_folder import write_run
+
+PAIR = base.ROOT / "evidence/os04/20261218T195350Z/pair.json"
+FIXTURES = base.ROOT / "tests/evidence/fixtures"
+CASES = {
+    "valid": None,
+    "earlier-pair": None,
+    "precise": None,
+    "replacement": None,
+    "missing": "facts",
+    "other-helper": "facts",
+    "other-sandbox": "facts",
+    "unsupported": "facts",
+    "incomplete": "facts",
+    "late-load": "order",
+    "tie": "order",
+    "early-fetch": "order",
+    "early-card": "order",
+    "early-native-denial": "order",
+    "late-background": "order",
+    "later-load": "order",
+    "picture.purging": "cleanup",
+    "picture.purged": "cleanup",
+    "sandbox.destroyed": "cleanup",
+    "origin.deleted": "cleanup",
+    "folder.deleted": "cleanup",
+    "untimed-delete": "cleanup",
+    "changed-node": "cut",
+    "stopped": "cut",
+    "full-helper": "cut",
+    "full-origin": "cut",
+    "origin-first": "cut",
+    "no-closure": "cut",
+    "wrong-generation": "cut",
+    "wrong-submission": "cut",
+    "short-background": "cut",
+    "same-host": "cut",
+    "rose": "denial",
+    "unjoined": "denial",
+    "other-operation": "denial",
+    "old-closure": "denial",
+    "stale-message": "denial",
+    "unrelated-binding": "denial",
+    "wrong-path": "denial",
+    "failed-release": "release",
+    "other-card": "release",
+    "boolean-version": "release",
+    "no-control": "control",
+    "other-build": "control",
+    "pushed": "control",
+    "short-control": "control",
+    "short-helper": "control",
+    "no-helper-counts": "control",
+    "other-picture": "control",
+    "no-attempts": "folder",
+    "missing-current": "folder",
+    "failed-current": "attempts",
+    "tampered": "folder",
+}
+
+
+def refusal(sandbox, host, summary, revision, stamp):
+    decision = json.loads((FIXTURES / "gateway/decisions.jsonl").read_bytes())
+    request = json.loads((FIXTURES / "gateway/gateway-ocsf.jsonl").read_bytes())
+    gateway = dict(
+        layer="gateway",
+        event="request",
+        source="gateway-ocsf.jsonl:1",
+        time_ms=stamp + 1,
+        request_id=request["metadata"]["correlation_uid"],
+        status=request["status"],
+        status_detail=request["status_detail"],
+        operation=request["api"]["operation"],
+    )
+    decision.update(
+        layer="guard",
+        event="deny",
+        source="decisions.jsonl:1",
+        time_ms=stamp,
+        time=datetime.fromtimestamp(stamp / 1000, UTC).isoformat(),
+        matched_rule_id=f"p-{revision}",
+        ledger_revision=revision,
+        joined=True,
+        gateway_status=gateway["status"],
+        gateway_ocsf_source=gateway["source"],
+        request_id=gateway["request_id"],
+        gateway_source="gateway.log:1",
+        join_rule="decision_id",
+        gateway_join_rule="correlation_uid",
+        refused_by="guard",
+    )
+    return dict(
+        sandbox=sandbox,
+        host=host,
+        since_ms=stamp - 1,
+        guard=decision,
+        gateway=gateway,
+        bindings=[summary],
+        sandbox_missing=True,
+        reason="guard omitted sandbox",
+    )
+
+
+def plant(folder, case="valid"):
+    """Rebuild the chain and manifest so each planted defect reaches its own check."""
+    inputs = {k: sha256((base.ROOT / k).read_bytes()).hexdigest() for k in base.INPUTS}
+    seed = folder.with_name(folder.name + "-seed")
+    base.example(seed, inputs, "valid")
+    run, ledger, data = base.read_folder(seed)
+    receipt = base.loads(data["receipt.json"])
+    row = receipt["rows"][0]
+    old, new = row["old_version_id"], row["replacement_version_id"]
+    revision = row["withdrawal_revision"]
+    source = (
+        base.ROOT / "evidence/os04/20261218T194134Z/pair.json" if case == "earlier-pair" else PAIR
+    )
+    pair = base.loads(source.read_bytes())
+    push, withheld = pair["push"], pair["withhold"]
+    helper, sandbox = push["helper_id"], push["sandbox"]
+    cut = push["cut"]["evidence"]
+    host, size = cut["host"], cut["size"]
+    # Synthetic helper measurements. OS04 only saved origin counts for the picture.
+    control = dict(
+        name="cut-pair",
+        observed=True,
+        expected=True,
+        passed=True,
+        evidence=pair,
+        build=run["build"],
+        helper_bytes=dict(push=size // 4, withhold=size),
+    )
+    job = base.loads((FIXTURES / "job.json").read_bytes())
+    job.update(
+        layer="app",
+        event="job",
+        source="job.json",
+        time_ms=None,
+        helper_id=helper,
+        job_id=push["job_id"],
+    )
+    other = job | dict(job_id=withheld["job_id"], helper_id=withheld["helper_id"])
+    summary = dict(
+        layer="app",
+        event="ledger",
+        source="summary.json",
+        time_ms=None,
+        sandbox=sandbox,
+        job_id=job["job_id"],
+        ledger_version=old,
+        errors=[],
+    )
+    load = cut["load"]
+    start = load["time_ms"]
+    saved = int(push["background_fetch"]["ended"] * 1000) + 1
+    deny = dict(
+        layer="openshell_network",
+        event="deny",
+        source="sandbox-logs.txt:1",
+        origin="sandbox",
+        host=host,
+        time_ms=saved + 1,
+        port=443,
+        process="/usr/local/libexec/say-uncheese/card-worker",
+        pid=177,
+    )
+    fetch = dict(
+        helper_id=helper,
+        host=host,
+        path=job["picture_path"],
+        load=load,
+        deny=deny,
+        before=cut["before"],
+        after=deepcopy(cut["after"]),
+    )
+    grant = refusal(sandbox, host, summary, revision, saved + 2)
+
+    def event(name, time_ms, **fields):
+        return dict(
+            layer="broker",
+            event=name,
+            source="events.jsonl",
+            revision=revision,
+            time_ms=time_ms,
+            workshop="fixture",
+            asset=job["asset_sha256"],
+            **fields,
+        )
+
+    commit = event("takeback.committed", start - 2, bindings={helper: sandbox})
+    loaded = event("policy.loaded", start + 1, helper=helper)
+    download = event("download.cut", saved, helper=helper, evidence=cut)
+    denied = event("fetch.denied", saved + 4, helper=helper, evidence=fetch)
+    refused = event("regrant.refused", saved + 5, helper=helper, evidence=grant)
+    card = event(
+        "card.rebuilt",
+        saved + 6,
+        helper=helper,
+        evidence=dict(states={old: "rebuilt"}, already_sent=[]),
+    )
+    cleanup = event("picture.purged", saved + 9)
+    # The broker and ledger use different streams. Deliberately shuffle broker rows.
+    records = [
+        *ledger[1:],
+        job,
+        other,
+        summary,
+        commit,
+        load,
+        loaded,
+        cleanup,
+        card,
+        denied,
+        download,
+        refused,
+    ]
+    attempt = base.loads(data["attempts.jsonl"]) | {"run_id": folder.name}
+    attempts = [attempt | dict(run_id="prior", outcome="fail"), attempt]
+
+    if case == "precise":
+        refused["time_ms"] = denied["time_ms"]
+        for index, item in enumerate((denied, refused)):
+            stamp = datetime.fromtimestamp(item["time_ms"] / 1000, UTC)
+            item["time"] = stamp.replace(microsecond=stamp.microsecond + index).isoformat()
+    elif case in ("replacement", "boolean-version"):
+        summary["errors"] = ["no card"]
+        card.update(
+            event="card.replacement_verified",
+            evidence=dict(
+                failed_originals=[True if case == "boolean-version" else old],
+                verified_replacements=[new],
+            ),
+        )
+    elif case == "missing":
+        records.remove(refused)
+    elif case == "other-helper":
+        card["helper"] = "another"
+    elif case == "other-sandbox":
+        grant["sandbox"] = "another"
+    elif case == "unsupported":
+        denied["unsupported"] = True
+    elif case == "late-load":
+        loaded["time_ms"] = saved + 1
+    elif case == "tie":
+        refused["time_ms"] = card["time_ms"]
+    elif case == "early-fetch":
+        denied["time_ms"] = saved - 1
+    elif case == "early-card":
+        card["time_ms"] = saved + 3
+    elif case == "early-native-denial":
+        deny["time_ms"] = start
+    elif case == "late-background":
+        push["background_fetch"]["ended"] += 1
+    elif case == "later-load":
+        records.append(load | dict(helper_id=helper, time_ms=saved, sandbox_time_ms=saved))
+    elif case in (
+        "picture.purging",
+        "picture.purged",
+        "sandbox.destroyed",
+        "origin.deleted",
+        "folder.deleted",
+    ):
+        cleanup.update(event=case, time_ms=saved + 5)
+    elif case == "untimed-delete":
+        cleanup["time_ms"] = None
+    elif case == "changed-node":
+        push["nodename_after"] = "another"
+    elif case == "stopped":
+        push["sandbox_phase_after"] = "Stopped"
+    elif case == "full-helper":
+        control["helper_bytes"]["push"] = size
+    elif case == "full-origin":
+        cut["after"]["bytes_sent"] = push["picture_after"]["bytes_sent"] = size
+    elif case == "origin-first":
+        cut["after"]["closed_first"] = push["picture_after"]["closed_first"] = "server"
+    elif case == "no-closure":
+        del cut["deny"]
+    elif case == "wrong-generation":
+        cut["deny"]["current_generation"] = cut["deny"]["captured_generation"]
+    elif case == "wrong-submission":
+        push["push_output"]["submitted"][1] = "bad"
+    elif case == "short-background":
+        push["background_fetch"]["bytes"] -= 1
+    elif case == "same-host":
+        push["background_fetch"]["url"] = f"https://{host}/b/example"
+    elif case == "rose":
+        fetch["after"]["requests"] += 1
+    elif case == "unjoined":
+        grant["guard"]["joined"] = False
+    elif case == "other-operation":
+        grant["gateway"]["request_id"] = "another"
+    elif case == "old-closure":
+        fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
+    elif case == "stale-message":
+        deny["message"] = cut["deny"]["message"]
+    elif case == "unrelated-binding":
+        grant["bindings"].append(summary | {"job_id": "different"})
+    elif case == "wrong-path":
+        fetch["path"] = "/p/other"
+    elif case == "failed-release":
+        row.update(status="failed", release_check=False)
+        receipt.update(K=0, F=1, failed=1)
+    elif case == "other-card":
+        card["evidence"]["states"] = {new: "rebuilt"}
+    elif case == "no-control":
+        del pair["withhold"]
+    elif case == "other-build":
+        control["build"] = "b" * 40
+    elif case == "pushed":
+        withheld["pushed_version"] = push["pushed_version"]
+    elif case == "short-control":
+        withheld["picture_after"]["bytes_sent"] -= 1
+    elif case == "short-helper":
+        control["helper_bytes"]["withhold"] -= 1
+    elif case == "no-helper-counts":
+        del control["helper_bytes"]
+    elif case == "other-picture":
+        other["asset_sha256"] = "0" * 64
+    elif case == "missing-current":
+        attempts.pop()
+    elif case == "failed-current":
+        attempt["outcome"] = "fail"
+    write_run(
+        folder,
+        build=run["build"],
+        scenario=run["scenario"],
+        started_at=run["started_at"],
+        finished_at=run["finished_at"],
+        complete=case != "incomplete",
+        records=records,
+        receipt=receipt,
+        controls=[*base.loads(data["controls.json"]), control],
+        attempts=attempts,
+        inputs=inputs,
+    )
+    if case == "no-attempts":
+        (folder / "attempts.jsonl").unlink()
+    if case == "tampered":
+        (folder / "receipt.json").write_bytes(b"{}")
