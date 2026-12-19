@@ -71,8 +71,12 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
   if (Object.hasOwn(actions, name)) {
     const stamp = actions[name as keyof typeof actions];
     if (!state.committed || typeof helper !== "string") return next;
+    const mine = state.tiles.filter(t => t.helper === helper && !t.released);
+    // A helper works on one card at a time. If its last card failed, the download belongs to that card.
+    const last = mine.filter(t => t.stamps.includes("Not made") || t.stamps.includes("Has your photo")).at(-1);
+    const stopped = name.startsWith("download.") && last?.stamps.includes("Not made") ? last : undefined;
     next.tiles = state.tiles.map(tile =>
-      tile.helper === helper && tile.picture && !tile.released ? add(tile, stamp) : tile);
+      (stopped ? tile === stopped : mine.includes(tile) && tile.picture) ? add(tile, stamp) : tile);
     return next;
   }
 

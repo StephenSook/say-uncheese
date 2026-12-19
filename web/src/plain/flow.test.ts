@@ -75,6 +75,18 @@ test.each([
   }
 });
 
+test("put a stopped download on the card that its helper never finished", () => {
+  let state = send(cards, "card.made", { card: "c1", helper });
+  state = send(state, "card.queued", { card: "c2", helper, template: "foil", picture: true });
+  state = send(state, "card.queued", { card: "c3", helper, template: "post", picture: true });
+  state = send(state, "card.failed", { card: "c2", helper });
+  state = send(state, "takeback.committed", { revision: 1 });
+  state = send(send(state, "download.cut", { helper }), "regrant.refused", { helper });
+  expect(state.tiles.map(t => t.stamps)).toEqual([
+    ["Has your photo", "Refused"], ["Not made", "Stopped by OpenShell"], ["Refused"],
+  ]);
+});
+
 test.each([
   { card: "c9", replaces: "c2", reason: "failed" },
   { card: "c2", reason: "failed" },
