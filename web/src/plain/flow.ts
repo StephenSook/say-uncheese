@@ -68,6 +68,13 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     next.pending = state.pending?.filter(p => p.request !== request);
     return next;
   }
+  if (name === "policy.loaded" && state.committed) {
+    // A new policy makes this helper's earlier facts old. The facts that still hold follow it.
+    const facts: string[] = Object.values(actions);
+    next.tiles = state.tiles.map(tile => tile.helper !== helper || tile.stamps.includes("Rebuilt") ? tile
+      : { ...tile, stamps: tile.stamps.filter(s => !facts.includes(s)) });
+    return next;
+  }
   if (Object.hasOwn(actions, name)) {
     const stamp = actions[name as keyof typeof actions];
     if (!state.committed || typeof helper !== "string") return next;

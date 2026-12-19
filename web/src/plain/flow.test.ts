@@ -70,7 +70,7 @@ test.each([
   expect(state.tiles.map(t => t.stamps)).toEqual([
     ["Has your photo"], ["Has your photo", stamp], ["Has your photo"],
   ]);
-  for (const fact of ["download.none_open", "card.none_unsent", "fetch.denied", "policy.loaded"] as const) {
+  for (const fact of ["download.none_open", "card.none_unsent", "fetch.denied"] as const) {
     expect(send(state, fact, { helper }).tiles).toEqual(state.tiles);
   }
 });
@@ -85,6 +85,17 @@ test("put a stopped download on the card that its helper never finished", () => 
   expect(state.tiles.map(t => t.stamps)).toEqual([
     ["Has your photo", "Refused"], ["Not made", "Stopped by OpenShell"], ["Refused"],
   ]);
+});
+
+test("drop a helper's facts when its policy loads again", () => {
+  let state = send(cards, "card.made", { card: "c1", helper });
+  state = send(state, "card.made", { card: "c2", helper: "helper-2" });
+  state = send(send(state, "takeback.committed", { revision: 1 }), "policy.loaded", { helper });
+  state = send(send(state, "download.cut", { helper }), "regrant.refused", { helper: "helper-2" });
+  state = send(state, "policy.loaded", { helper });
+  expect(state.tiles.map(t => t.stamps)).toEqual([["Has your photo"], ["Has your photo", "Refused"]]);
+  state = send(state, "download.not_cut", { helper });
+  expect(state.tiles[0]?.stamps).toEqual(["Has your photo", "Not stopped"]);
 });
 
 test.each([
