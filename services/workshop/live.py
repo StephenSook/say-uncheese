@@ -22,7 +22,14 @@ from services.broker import settle
 from services.broker.gateway import Gateway, GatewayError, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
-from services.broker.openclaw_profile import HelperProfile, ModelRoute, ollama_route, requesty_route
+from services.broker.openclaw_profile import (
+    HelperProfile,
+    ModelRoute,
+    ProfileError,
+    ollama_route,
+    requesty_route,
+    route_key,
+)
 from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
 from services.broker.rebuild import rebuild_after
 from services.broker.takeback import GatewayPolicies, HelperBinding, TakeBack, _grants
@@ -134,6 +141,10 @@ class LiveSettings:
         route = _model_route()
         if route.auth_env and token_env == route.auth_env:
             raise ValueError("Set SAY_UNCHEESE_PICTURE_TOKEN_ENV to a separate variable.")
+        try:
+            route_key(route)
+        except ProfileError as error:
+            raise ValueError(f"{error}: the {route.provider_id} route needs it.") from None
         cli = Path(
             os.environ.get("SAY_UNCHEESE_GATEWAY_CLI", str(default_prefix() / "bin/openshell"))
         )
@@ -231,6 +242,7 @@ class LiveEnvironment:
 
     def boot(self) -> list[str]:
         _check_cli(self.gateway.cli)
+        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
         self._policies()
         self.gateway.start()
         self.server = make_server(

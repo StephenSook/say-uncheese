@@ -347,6 +347,19 @@ def _holds(root: Path, secret: bytes) -> bool:
     return False
 
 
+def route_key(route: ModelRoute) -> str | None:
+    """The hosted route's key from the environment, or None for a route without one.
+
+    A missing or blank key raises before any process starts.
+    """
+    if not (name := route.auth_env):
+        return None
+    value = os.environ.get(name)
+    if not value or not value.strip():
+        raise ProfileError(f"Missing {name}")
+    return value
+
+
 @dataclass
 class HelperProfile:
     gateway: Gateway
@@ -360,11 +373,8 @@ class HelperProfile:
 
     def env(self) -> dict[str, str]:
         env = self.gateway.env()
-        if name := self.model.auth_env:
-            value = os.environ.get(name)
-            if not value or not value.strip():
-                raise ProfileError(f"Missing {name}")
-            env[name] = value
+        if (value := route_key(self.model)) is not None:
+            env[self.model.auth_env] = value
         return env
 
     def build(self) -> Path:
