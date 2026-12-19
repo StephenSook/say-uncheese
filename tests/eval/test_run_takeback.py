@@ -58,6 +58,7 @@ def visit(root, number, fault=""):
     reads = [{}, {}]
     secrets_seen = []
     done = False
+    creations = []
     open_seen = Event()
     delayed = []
 
@@ -101,6 +102,12 @@ def visit(root, number, fault=""):
         url = urlsplit(request.full_url)
         route = url.path.split("/")[-1]
         body = request.data or b""
+        if route == "workshops":
+            creations.append((work / "attempt.json").exists())
+            if fault == "closing" and len(creations) == 1:
+                raise HTTPError(request.full_url, 503, BOX, {}, BytesIO())
+        if route == "picture" and fault == "killed":
+            raise KeyboardInterrupt
         if fault == "timeout" and route == "takeback":
             raise TimeoutError(BOX)
         if route == "takeback":
@@ -178,7 +185,7 @@ def visit(root, number, fault=""):
         patch.setattr(
             scene, "installed_release", lambda: SHA if not done or fault != "build" else "b" * 40
         )
-        patch.setattr(scene, "services_active", lambda: fault != "down")
+        patch.setattr(scene, "services_active", lambda: fault != "down" or not hasattr(env, "wid"))
         patch.setattr(scene._OPENER, "open", transport)
 
         def counters(_):
@@ -194,8 +201,16 @@ def visit(root, number, fault=""):
         patch.setattr(
             scene, "assets", lambda _: (picture, replace(picture, asset_id="other-asset"))
         )
+        if fault == "closing":
+            patch.setattr(runner.time, "sleep", lambda _: None)
         try:
+            if fault == "killed":
+                with pytest.raises(KeyboardInterrupt):
+                    runner.run(work, work.name, number)
+                return None, work
             code = runner.run(work, work.name, number)
+            if fault == "closing":
+                assert creations == [False, False]
         finally:
             hold.set()
         folder = work / "public" / work.name
@@ -467,6 +482,50 @@ def test_lost_release(tmp_path):
     code, folder = visit(tmp_path, 2, "lost")
     assert code == 1
     assert base.loads((folder / "attempts.jsonl").read_bytes())["reason"] == "case-not-reached"
+
+
+def test_closing_workshop(tmp_path):
+    code, folder = visit(tmp_path, 1, "closing")
+    assert code == 0 and check(folder.parent).returncode == 0
+
+
+def test_creation_deadline(tmp_path, monkeypatch, capsys):
+    from eval import run_takeback as runner
+
+    tries = []
+    monkeypatch.setattr(scene, "installed_release", lambda: SHA)
+    monkeypatch.setattr(scene, "services_active", lambda: True)
+    monkeypatch.setattr(scene, "assets", lambda _: (type("Asset", (), {"host": HOST}), None))
+
+    def closing_room(host):
+        tries.append(host)
+        raise HTTPError(host, 503, BOX, {}, BytesIO())
+
+    def sleep(seconds):
+        assert seconds > 0
+        raise TimeoutError
+
+    monkeypatch.setattr(scene, "Visitor", closing_room)
+    monkeypatch.setattr(runner.time, "sleep", sleep)
+    assert runner.run(tmp_path, stamp(), 1) != 0
+    assert tries == [HOST]
+    assert not (tmp_path / "attempt.json").exists()
+    assert not list(tmp_path.glob("public/*"))
+    assert "10 minutes" in capsys.readouterr().err
+
+
+def test_recover_interrupted(tmp_path):
+    _, work = visit(tmp_path, 1, "killed")
+    assert (work / "attempt.json").is_file()
+    cmd = [sys.executable, "-I", "-B", str(SCRIPT), "recover", str(work), work.name, "1"]
+    assert subprocess.run(cmd, capture_output=True).returncode == 0
+    folder = work / "public" / work.name
+    row = base.loads((folder / "attempts.jsonl").read_bytes())
+    assert row == base.loads((work / "attempt.json").read_bytes()) | dict(
+        outcome="fail", reason="interrupted"
+    )
+    assert json.loads(check(folder.parent).stdout)["uncounted"] == 1
+    assert subprocess.run(cmd, capture_output=True).returncode != 0
 
 
 def test_idle_wait(monkeypatch):

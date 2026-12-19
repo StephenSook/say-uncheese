@@ -242,7 +242,14 @@ def totals(root):
                 or (
                     row["outcome"] == "fail"
                     and reason
-                    in STOP | {"case-not-reached", "visit-failed", "late-release", "not-complete"}
+                    in STOP
+                    | {
+                        "case-not-reached",
+                        "visit-failed",
+                        "interrupted",
+                        "late-release",
+                        "not-complete",
+                    }
                 )
             )
             if reason in STOP:
@@ -560,11 +567,23 @@ def read_receipt(scene, api, proof, reply):
     return receipt
 
 
-def visit(scene, work, attempt):
+def create_workshop(scene, host, build):
+    # An expired room can still hold the workshop slot during cleanup.
+    with limit(600):
+        while True:
+            health(scene, build)
+            try:
+                return scene.Visitor(host)
+            except HTTPError as error:
+                error.close()
+                if error.code != 503:
+                    raise
+            time.sleep(5)
+
+
+def visit(scene, work, attempt, api, picture, background):
     from services.evidence.run_folder import write_run
 
-    picture, background = scene.assets(work)
-    api = scene.Visitor(picture.host)
     asset = api.call("/picture", png=scene.drawing())["asset_id"]
     digest = picture.data_sha256
     root = Path(os.environ["SAY_UNCHEESE_EVIDENCE_ROOT"])
@@ -634,6 +653,38 @@ def visit(scene, work, attempt):
     return 2 if reason in STOP else int(not passed)
 
 
+def log_failure(work, attempt, reason):
+    from services.evidence.run_folder import _publish
+
+    outcome = "timeout" if reason == "timeout" else "fail"
+    with TemporaryDirectory(dir=work) as tmp:
+        path = Path(tmp) / "attempts.jsonl"
+        path.write_text(json.dumps(dict(attempt, outcome=outcome, reason=reason)) + "\n")
+        _publish(Path(tmp), work / "public" / attempt["run_id"])
+
+
+def recover(work, stamp, number):
+    order = cases()
+    require(STAMP.fullmatch(stamp) and 1 <= number <= len(order))
+    row = base.loads((work / "attempt.json").read_bytes())
+    require(base.BUILD.fullmatch(row["build"]))
+    base.utc(row["started_at"])
+    case = order[number - 1]
+    require(
+        row
+        == dict(
+            run_id=stamp,
+            number=number,
+            case=case,
+            scenario="takeback-" + case,
+            started_at=row["started_at"],
+            build=row["build"],
+        )
+    )
+    log_failure(work, row, "interrupted")
+    return 0
+
+
 def run(work, stamp, number):
     from eval import run_core_scene as scene
 
@@ -642,24 +693,32 @@ def run(work, stamp, number):
     case = order[number - 1]
     folder = work / "public" / stamp
     folder.parent.mkdir(exist_ok=True)
-    if folder.exists() or folder.is_symlink():
+    marker = work / "attempt.json"
+    if folder.exists() or folder.is_symlink() or marker.exists():
         return 2
+    try:
+        build = scene.installed_release()
+        picture, background = scene.assets(work)
+        api = create_workshop(scene, picture.host, build)
+    except TimeoutError:
+        print("Workshop unavailable within 10 minutes. No visit started.", file=sys.stderr)
+        return 3
+    except Exception:
+        print("Could not create a workshop. No visit started.", file=sys.stderr)
+        return 3
     attempt = dict(
+        build=build,
         run_id=stamp,
         number=number,
         case=case,
         scenario="takeback-" + case,
         started_at=datetime.now(UTC).isoformat(),
     )
+    start = work / "attempt.tmp"
+    start.write_text(json.dumps(attempt))
+    start.rename(marker)
     try:
-        attempt["build"] = scene.installed_release()
-        with (work / "attempt.json").open("x") as start:
-            json.dump(attempt, start)
-    except FileExistsError:
-        return 2
-    try:
-        health(scene, attempt["build"])
-        return visit(scene, work, attempt)
+        return visit(scene, work, attempt, api, picture, background)
     except Halt as error:
         reason = str(error)
     except Missed:
@@ -668,10 +727,7 @@ def run(work, stamp, number):
         reason = "timeout"
     except Exception:
         reason = "visit-failed"
-    attempt.update(reason=reason, outcome="timeout" if reason == "timeout" else "fail")
-    folder.mkdir()
-    with (folder / "attempts.jsonl").open("x") as log:
-        print(json.dumps(attempt), file=log)
+    log_failure(work, attempt, reason)
     return 2 if reason in STOP else 1
 
 
@@ -680,14 +736,16 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", nargs="?", type=Path, const=DEFAULT)
     mode.add_argument("--summary", action="store_true")
-    mode.add_argument("action", nargs="?", choices=["run"])
+    mode.add_argument("action", nargs="?", choices=["run", "recover"])
     parser.add_argument("work", nargs="?", type=Path)
     parser.add_argument("stamp", nargs="?")
     parser.add_argument("number", nargs="?", type=int)
     args = parser.parse_args()
     if args.action:
         if args.number is None:
-            parser.error("run needs work, stamp and number")
+            parser.error("need work, stamp and number")
+        if args.action == "recover":
+            return recover(args.work, args.stamp, args.number)
         return run(args.work, args.stamp, args.number)
     return report(args.check or DEFAULT, args.summary)
 
