@@ -1036,17 +1036,10 @@ def test_concurrent_tries_are_private(hosted, upstream):
     for conn in conns[:2]:
         conn.connect.side_effect = lambda: both.wait(timeout=3)
     with ThreadPoolExecutor(2) as pool:
-        results = list(
-            pool.map(
-                lambda name: chat(hosted, json.dumps({"model": name}).encode())[0],
-                ["first", "client-choice"],
-            )
-        )
+        results = list(pool.map(lambda _: chat(hosted)[0], range(2)))
     assert results == [200, 200]
-    log = hosted.record.read_text()
-    assert "client-choice" not in log
-    rows = [json.loads(line)["tries"] for line in log.splitlines()]
-    assert sorted(t[0]["model"] for t in rows) == ["first", "other"]
+    rows = [json.loads(line)["tries"] for line in hosted.record.read_text().splitlines()]
+    assert [[a["model"] for a in t] for t in rows] == [["first", "second"]] * 2
     assert sorted([a["status"] for a in t] for t in rows) == [[400, 200], [402, 200]]
 
 
@@ -1069,9 +1062,6 @@ def test_switch_only_for_chat_object_with_string_model(hosted, upstream):
     calls = [
         ("GET", CHAT, BODY),
         ("POST", "/chat", BODY),
-        ("POST", CHAT, b'[{"model":"first"}]'),
-        ("POST", CHAT, b'{"model":3}'),
-        ("POST", CHAT, b'{"nested":{"model":"first"}}'),
     ]
     conns = replies(upstream, *([429] * len(calls)), 400, 200)
     for method, path, body in calls:
@@ -1080,6 +1070,29 @@ def test_switch_only_for_chat_object_with_string_model(hosted, upstream):
     escaped = b'{"m\\u006fdel":"first","model2":"first"}'
     assert chat(hosted, escaped)[0] == 200
     assert conns[-1].request.call_args.kwargs["body"] == escaped.replace(b"first", b"second", 1)
+
+
+@pytest.mark.parametrize("fallbacks", [("second",), ()])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"model":"client-choice"}',
+        b'{"model":"First"}',
+        b'{"model":"first","model":"client-choice"}',
+        b'{"model":"client-choice","model":"first"}',
+        b'[{"model":"first"}]',
+        b'{"model":3}',
+        b'{"nested":{"model":"first"}}',
+        b"",
+    ],
+)
+def test_only_a_configured_model_reaches_the_host(hosted, upstream, body, fallbacks):
+    # Every request spends the host's credit, so the caller does not choose the model.
+    hosted.fallbacks = fallbacks
+    assert_refused(hosted, upstream, body, "model", PATH_INFO=CHAT)
+    row = json.loads(hosted.record.read_text())
+    assert row["verdict"] == "model" and row["tries"] == []
+    assert "client-choice" not in json.dumps(row)
 
 
 def test_unwritable_record_stops_fallback(hosted, upstream, tmp_path):

@@ -54,6 +54,7 @@ _FIX = {
     "hex": "Remove long runs of hex digits.",
     "picture_digest": "Remove the picture digest.",
     "not_json": "Send a JSON body or leave it empty.",
+    "model": "Name one model that this host is set up to use.",
     "too_large": "Send a smaller body.",
     "invalid_length": "Send the complete body with a valid Content-Length.",
     "auth_missing": "Set a valid upstream credential on the host.",
@@ -317,6 +318,7 @@ class _Chat:
     start: int
     end: int
     encoding: str
+    repeated: bool = False
 
     def with_model(self, model):
         updated = self.text[: self.start] + json.dumps(model) + self.text[self.end :]
@@ -336,6 +338,7 @@ def _chat(body):
         return None
     decoder = json.JSONDecoder()
     chat = None
+    seen = False
     while text[pos] != "}":
         pos = space.match(text, pos + 1).end()
         if text[pos] == "}":
@@ -345,7 +348,10 @@ def _chat(body):
         start = space.match(text, colon + 1).end()
         value, end = decoder.raw_decode(text, start)
         if key == "model":
-            chat = _Chat(value, text, start, end, encoding) if isinstance(value, str) else None
+            chat = None
+            if isinstance(value, str):
+                chat = _Chat(value, text, start, end, encoding, repeated=seen)
+            seen = True
         pos = space.match(text, end).end()
     return chat
 
@@ -444,6 +450,8 @@ class ModelProxy:
                 rule = "digests_unavailable"
             else:
                 rule = _inspect(body, digests)
+        if not rule and method == "POST" and path == "/chat/completions":
+            rule = self._refuse_model(body)
         headers = _request_headers(environ, self.auth_env)
         if not rule and self.auth_env is not None:
             value = os.environ.get(self.auth_env, "").strip()
@@ -486,6 +494,15 @@ class ModelProxy:
             response, reply_headers = reply
             start_response(f"{response.status} {response.reason}", reply_headers)
             return _Stream(response, resources.pop_all())
+
+    def _refuse_model(self, body):
+        """The host pays for each request, so the caller may name only a configured model."""
+        if self.primary_model is None:
+            return None
+        chat = _chat(body) if body else None
+        if chat and not chat.repeated and chat.model in (self.primary_model, *self.fallbacks):
+            return None
+        return "model"
 
     def _order(self, requested):
         models = dict.fromkeys((requested, *self.fallbacks))

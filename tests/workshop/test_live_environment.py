@@ -1375,7 +1375,10 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
             body = b""
             if method == "POST":
                 headers["HTTP_X_WORKSHOP_HELPER"] = provider["headers"]["X-Workshop-Helper"]
-                body = b'{"messages":[{"role":"user","content":"fixture text"}]}'
+                # OpenClaw names the model by its id in the written profile.
+                (model,) = provider["models"]
+                message = {"role": "user", "content": "fixture text"}
+                body = json.dumps({"model": model["id"], "messages": [message]}).encode()
             status, _, _ = send(app, body, REQUEST_METHOD=method, PATH_INFO=path, **headers)
             assert status == 200
             call = upstream.return_value.request.call_args
