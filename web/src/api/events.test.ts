@@ -199,7 +199,24 @@ test("reconnect half a second after a clean poll, however long the workshop was 
   await result;
   const gaps = calls.slice(1).map((time, i) => time - calls[i]!);
   expect(gaps.length).toBeGreaterThanOrEqual(19);
-  expect(Math.max(...gaps)).toBe(500);
+  expect(new Set(gaps)).toEqual(new Set([500]));
+});
+
+test("signal a stall exactly once through a long outage", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  let polls = 0;
+  const api = new Api(session, "http://localhost", async () => {
+    polls++;
+    throw new Error("offline");
+  });
+  const onStall = vi.fn();
+  const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent: vi.fn() });
+  await vi.advanceTimersByTimeAsync(60000);
+  stop.abort();
+  await result;
+  expect(polls).toBeGreaterThanOrEqual(8);
+  expect(onStall.mock.calls).toEqual([[true]]);
 });
 
 test("cap retry delays and cancel a pending backoff", async () => {
