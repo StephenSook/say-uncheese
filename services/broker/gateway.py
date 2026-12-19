@@ -22,6 +22,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -141,6 +142,25 @@ def network_mode() -> str:
     # loopback (OpenShell: ControlSupervisorStartFailed). Docker Desktop on macOS
     # reaches the host through its bridge.
     return "host" if platform.system() == "Linux" else "bridge"
+
+
+def _remove_tree(root: Path) -> None:
+    """Remove a state tree that may hold read-only copies of the release.
+
+    deploy.sh installs the release read-only and copytree keeps those modes, so a
+    helper profile can hold r-x folders that rmtree cannot empty. Give the owner
+    write access on real directories first; never follow a link out of the tree.
+    """
+    for top, dirs, _files in os.walk(root, followlinks=False):
+        for name in dirs:
+            path = os.path.join(top, name)
+            info = os.lstat(path)
+            if stat.S_ISDIR(info.st_mode) and not info.st_mode & stat.S_IWUSR:
+                os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
+        info = os.lstat(top)
+        if stat.S_ISDIR(info.st_mode) and not info.st_mode & stat.S_IWUSR:
+            os.chmod(top, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
+    shutil.rmtree(root)
 
 
 @dataclass
@@ -632,7 +652,7 @@ class Gateway:
                     self._decisions = None
                     with attempt("remove gateway state"):
                         if self.state.exists():
-                            shutil.rmtree(self.state)
+                            _remove_tree(self.state)
                         if self.state.exists():
                             raise OSError("gateway state still exists")
                         report["state_removed"] = True

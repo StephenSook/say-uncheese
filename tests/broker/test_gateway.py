@@ -180,6 +180,27 @@ def test_failed_state_removal_is_reported_and_can_be_retried(gateway, monkeypatc
     assert not state.exists()
 
 
+def test_read_only_profile_copies_are_removed_with_the_state(gateway, tmp_path):
+    # deploy.sh installs the release read-only and copytree keeps those modes, so a
+    # helper profile inside the state holds r-x skill folders (su-worker, MD02 2026-12-19).
+    gateway.start()
+    state = gateway.state
+    skills = state / "home" / ".openclaw-helper-1" / "workspace" / "skills" / "make-card"
+    skills.mkdir(parents=True)
+    (skills / "SKILL.md").write_text("skill\n")
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o500)
+    (skills / "link").symlink_to(outside)
+    (skills / "SKILL.md").chmod(0o444)
+    skills.chmod(0o555)
+    skills.parent.chmod(0o555)
+    report = gateway.stop()
+    assert report["errors"] == [] and report["state_removed"] is True
+    assert not state.exists()
+    # The cleanup never follows a link out of the state.
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+
+
 def test_failed_settings_read_is_not_proof_of_removal(gateway):
     gateway.start()
     subprocess.run.side_effect = [DEFAULT] * len(GATEWAY_SETTINGS) + [result(1)]
