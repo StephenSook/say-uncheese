@@ -129,11 +129,14 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   const list = document.createElement("ul");
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {
+    // The wall keeps a replacement in its first card's place, so the receipt does too.
+    const replacements = new Set(Array.isArray(receipt.rows)
+      ? receipt.rows.map(row => "c" + row?.replacement_version_id) : []);
     for (const card of receipt.cards) {
       const id = card?.card ?? card?.card_id;
-      if (typeof id !== "string" || !id) continue;
+      if (typeof id !== "string" || !id || replacements.has(id)) continue;
       const row = document.createElement("li");
-      row.textContent = id;
+      row.textContent = words.wall.card + " " + (list.childElementCount + 1);
       const kind = verdict(card.state);
       if (kind) {
         const stamp = createStamp(kind);

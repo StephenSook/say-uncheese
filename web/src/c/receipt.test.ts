@@ -72,9 +72,31 @@ test("show final counts without motion and stamp only explicit card outcomes", (
   expect(root.textContent).toContain("6 + 3 + 1 + 2 = 12");
   expect(root.textContent).not.toContain("Other items changed");
   expect(text("li [data-stamp]")).toEqual(["Sent (demo)", "Rebuilt", "Not rebuilt yet"]);
-  expect(root.textContent).toContain("c4");
+  const rows = [...root.querySelectorAll("li")].map(el => el.firstChild?.textContent);
+  expect(rows).toEqual(["Card 1", "Card 2", "Card 3", "Card 4"]);
   expect(root.querySelector(".landing, .peeling, .rebuild-cover")).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
+  view.destroy();
+});
+
+test("list each card of the wall once, without its replacement", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, {
+    ...base, N: 2, K: 1, F: 1, pending: 0, unverified: 0, takeback: "complete",
+    rows: [
+      { old_version_id: 2, replacement_version_id: 4, status: "passed" },
+      { old_version_id: 3, replacement_version_id: 5, status: "failed" },
+    ],
+    cards: [
+      { card: "c1", state: "already_sent" }, { card: "c2", state: "rebuilt" },
+      { card: "c3", state: "not_rebuilt" }, { card: "c4", state: "rebuilt" },
+      { card: "c5", state: "not_rebuilt" },
+    ],
+  });
+  expect([...root.querySelectorAll("li")].map(el => el.textContent)).toEqual([
+    "Card 1Sent (demo)", "Card 2Rebuilt", "Card 3Not rebuilt yet",
+  ]);
   view.destroy();
 });
 
