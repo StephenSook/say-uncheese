@@ -212,3 +212,11 @@ test("put a stopped download on the card that its helper never finished", () => 
   // An earlier failure says nothing about a download that is open now.
   expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], ["cut"]]);
 });
+
+test("drop a helper's facts when its policy loads again", () => {
+  const log = [first, queue("c2", 2, other), back, event("policy.loaded", { helper }, 7),
+    event("download.cut", { helper }, 8), event("regrant.refused", { helper: other }, 9),
+    event("policy.loaded", { helper }, 10)];
+  expect(wallState(log).tiles.map(t => t.stamps)).toEqual([[], ["refused"]]);
+  expect(wallState([...log, event("download.not_cut", { helper }, 11)]).tiles[0]!.stamps).toEqual(["not_cut"]);
+});

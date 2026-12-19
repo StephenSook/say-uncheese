@@ -85,6 +85,8 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
         none.clear();
         finished = false;
       }
+      // A second policy makes the helper's earlier facts old.
+      if (name === "policy.loaded") helpers.delete(helper);
       if (name === "card.none_unsent") none.add(helper);
       const fact = facts.get(name);
       if (fact) {
