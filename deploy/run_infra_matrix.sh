@@ -68,7 +68,7 @@ main() {
   sudo systemd-run --wait --pipe --collect "${properties[@]}" \
     --setenv="OPENSHELL_PREFIX=$prefix" -- \
     "$python" -B -m eval.infra_matrix --out "$out" "$@" >/dev/null || status=$?
-  sudo -u "$user" tar -C "$out" -cf - . | tar -C "$stage" -xf -
+  sudo -u "$user" tar -C "$out" -cf - . | { tar -C "$stage" -xf - && cat >/dev/null; }
   exit "$status"
 }
 main "$@" </dev/null

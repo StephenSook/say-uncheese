@@ -26,6 +26,12 @@ if Path(sys.argv[0]).name == "sudo":
         args = args[2:]
         with (vm / "as-gateway").open("a") as log:
             print(*args, file=log)
+    if args[0] == "tar" and "-cf" in args:
+        # More padding than any pipe holds, so a reader that stops at the end marker fails here.
+        code = subprocess.run(args).returncode
+        sys.stdout.buffer.write(bytes(1 << 20))
+        sys.stdout.flush()
+        sys.exit(code)
     os.execvp(args[0], args)
 
 with (vm / "calls").open("a") as log:

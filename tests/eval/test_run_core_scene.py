@@ -487,6 +487,10 @@ sudo() {
     case "$1" in
       */python)
         if [[ $* == *unlink* ]]; then cat >/dev/null; else echo background; fi ;;
+      tar)
+        "$@" || return
+        # More padding than any pipe holds, so a reader that stops at the end marker fails here.
+        if [[ $* == *" -cf "* ]]; then head -c 1048576 /dev/zero; fi ;;
       *) "$@" ;;
     esac
 }
