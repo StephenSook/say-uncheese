@@ -47,11 +47,11 @@ def _busy(error=None):
         seconds = error.retry_after
         duration = f"{seconds} second" + ("" if seconds == 1 else "s")
         message = {
-            "idle": "Someone else is making cards. If they have left, "
-            f"their turn ends in about {duration}.",
-            "session": f"Someone else is making cards. Their session ends in at most {duration}.",
-            "cleanup": f"The last workshop is closing. Check again in at most {duration}.",
-            "starting": f"Another workshop is starting. Check again in at most {duration}.",
+            "idle": "The workshop is in use. If it stays idle, "
+            f"you can try again in about {duration}.",
+            "session": f"The workshop is in use. This session ends in at most {duration}.",
+            "cleanup": f"The last workshop is closing. Check again in about {duration}.",
+            "starting": f"Another workshop is starting. Check again in about {duration}.",
         }[error.reason]
     return _error(503, "busy", message, (("Retry-After", str(seconds)),))
 
