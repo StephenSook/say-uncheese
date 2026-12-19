@@ -4,7 +4,7 @@ struct EventStream: Sendable {
     let api: APIClient
     let workshop: Workshop
 
-    enum Action { case follow, card, receipt, recover }
+    enum Action { case follow, hold, card, receipt, recover }
 
     enum Failure: Error { case receipt, takeback, broken }
 
@@ -16,7 +16,9 @@ struct EventStream: Sendable {
         }
         if action != .follow {
             let current = try await read()
-            guard action != .recover, current.state == "ready" || current.state == "failed" else {
+            // A hold can follow a busy reply before the helpers started.
+            let makingCards = action == .hold && current.state == "granting"
+            guard action != .recover, makingCards || current.state == "ready" || current.state == "failed" else {
                 return current
             }
             try Task.checkCancellation()

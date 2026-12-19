@@ -33,6 +33,19 @@ struct WallView: View {
                 case nil:
                     if wall.tiles.isEmpty && receipt == nil { Text(Words.loader.loading) }
                 }
+                // Keep the hold reachable while a helper waits for an answer.
+                if receipt == nil, let request = wall.requests.first(where: { !decided.contains($0.id) }) {
+                    ApprovalPrompt(request: request) { allow in
+                        if allow {
+                            let answer = try await api.approve(request.id, in: workshop)
+                            guard answer.approved else { throw URLError(.badServerResponse) }
+                        }
+                        // There is no deny route. Declining leaves this draft unapproved.
+                        decided.insert(request.id)
+                    }
+                    .id(request.id)
+                    .disabled(sending)
+                }
                 CardWall(wall: wall, sweeps: sweeps, retry: { retry(.card) }, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
                 }
@@ -71,21 +84,6 @@ struct WallView: View {
         .accessibilityHidden(opened != nil)
         .overlay {
             if let opened { CardDetail(card: opened) { self.opened = nil } }
-        }
-        .sheet(item: Binding(
-            get: { wall.requests.first { !decided.contains($0.id) } },
-            set: { _ in }
-        )) { request in
-            ApprovalSheet(request: request) { allow in
-                if allow {
-                    let answer = try await api.approve(request.id, in: workshop)
-                    guard answer.approved else { throw URLError(.badServerResponse) }
-                }
-                // There is no deny route. Declining leaves this draft unapproved.
-                decided.insert(request.id)
-            }
-            .interactiveDismissDisabled()
-            .presentationDetents([.medium, .large])
         }
         .task(id: attempt) {
             let request = action
@@ -140,7 +138,7 @@ struct WallView: View {
     private func withdraw() {
         guard !sending else { return }
         if failure == .takeback {
-            retry(.receipt)
+            retry(.hold)
             return
         }
         sending = true
@@ -155,29 +153,20 @@ struct WallView: View {
     }
 }
 
-private struct ApprovalSheet: View {
+private struct ApprovalPrompt: View {
     let request: AccessRequest
     let choose: (Bool) async throws -> Void
     @ViewState private var busy = false
     @ViewState private var failed = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Text(Words.native.approval(request.helper))
-                    .font(.display).accessibilityAddTraits(.isHeader)
-                if failed { Text(Words.native.approvalFailed) }
-                Button(Words.native.allow) { decide(true) }
-                Button(Words.native.decline) { decide(false) }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(24)
-            .disabled(busy)
+        VStack(spacing: 20) {
+            Text(Words.native.approval(request.helper)).accessibilityAddTraits(.isHeader)
+            if failed { Text(Words.native.approvalFailed) }
+            Button(Words.native.allow) { decide(true) }
+            Button(Words.native.decline) { decide(false) }
         }
-        .font(.script)
-        .foregroundStyle(Ink.inkChimney)
-        .background(Ink.paperEggnog)
-        .buttonStyle(SnowButton())
+        .disabled(busy)
     }
 
     private func decide(_ allow: Bool) {

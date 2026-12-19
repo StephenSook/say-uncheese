@@ -105,6 +105,33 @@ final class WorkshopTests: XCTestCase {
         XCTAssertTrue(script.calls.isEmpty)
     }
 
+    func testHoldAfterBusyCanWithdrawTheFirstQueuedCardWhileGranting() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let api = try script.client([
+            busy, (200, Data(#"{"state":"granting"}"#.utf8)), (200, fixture("takeback.json")),
+            (200, testEvent(3, "receipt.ready", ["status": "complete"])), (200, fixture("receipt-done.json"))
+        ])
+        do {
+            _ = try await api.takeback(room)
+            XCTFail()
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 503)
+        }
+
+        var wall = WallState()
+        for event in try events().prefix(2) { wall.apply(event) }
+        XCTAssertEqual(wall.tiles.map(\.state), [.queued])
+        var hold = HoldState()
+        hold.begin()
+        var action: EventStream.Action?
+        hold.advance(elapsed: Tokens.Duration.holdConfirm, haptic: {}, confirm: { action = .hold })
+        let stream = EventStream(api: api, workshop: room)
+        let result = try await stream.load(XCTUnwrap(action), after: wall.lastSeq) { wall.apply($0) }
+        XCTAssertEqual(script.calls, ["takeback", "receipt", "takeback", "events", "receipt"])
+        XCTAssertEqual(wall.receiptStatus, "complete")
+        XCTAssertEqual(result.state, "done")
+    }
+
     func testDoneEndsCheckIns() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let api = try script.client([(200, fixture("receipt-done.json"))])
