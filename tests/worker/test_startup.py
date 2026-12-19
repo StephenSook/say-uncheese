@@ -2,6 +2,7 @@
 
 import os
 import secrets
+import socket
 from pathlib import Path
 from unittest.mock import patch
 
@@ -71,10 +72,58 @@ def test_worker_only_credential(tmp_path, monkeypatch, capsys):
         pytest.fail("Worker printed its credential")
 
 
-def test_worker_sets_socket_mode_and_cleans_up(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing", ["stale", "symlink"])
+def test_worker_replaces_socket_path(tmp_path, monkeypatch, existing):
+    from services.worker import __main__ as worker
+
+    monkeypatch.chdir(tmp_path)
+    path = Path("worker.sock")
+    target = Path("target")
+    if existing == "stale":
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        assert path.is_socket()
+    else:
+        target.write_bytes(b"untouched")
+        target.chmod(0o600)
+        path.symlink_to(target)
+    monkeypatch.setenv("SAY_UNCHEESE_WORKER_SOCKET", str(path))
+    monkeypatch.setenv("SAY_UNCHEESE_API_UID", "42")
+
+    def serve(server):
+        assert path.is_socket() and not path.is_symlink()
+        # A connect succeeds only on a listening socket (SO_ACCEPTCONN is Linux-only for AF_UNIX).
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(path))
+
+    with (
+        patch.object(worker, "build_service"),
+        patch.object(worker.signal, "signal"),
+        patch.object(worker.WorkerServer, "serve_forever", serve),
+        patch("services.worker.runtime.stop_workshops"),
+    ):
+        worker.main()
+    assert not os.path.lexists(path)
+    if existing == "symlink":
+        assert target.read_bytes() == b"untouched"
+        assert target.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("existing", ["absent", "stale", "symlink"])
+def test_worker_sets_socket_mode_and_cleans_up(tmp_path, monkeypatch, existing):
     from services.worker import __main__ as worker
 
     path = tmp_path / "worker.sock"
+    if existing == "stale":
+        path.touch()
+        monkeypatch.setattr(Path, "is_socket", lambda self: self == path)
+    elif existing == "symlink":
+        path.symlink_to(tmp_path / "missing")
+
+    def bind():
+        assert not os.path.lexists(path)
+        path.touch()
+
     monkeypatch.setenv("SAY_UNCHEESE_WORKER_SOCKET", str(path))
     monkeypatch.setenv("SAY_UNCHEESE_API_UID", "42")
     with (
@@ -84,7 +133,7 @@ def test_worker_sets_socket_mode_and_cleans_up(tmp_path, monkeypatch):
         patch("services.worker.runtime.stop_workshops") as stop,
     ):
         server = factory.return_value.__enter__.return_value
-        server.server_bind.side_effect = path.touch
+        server.server_bind.side_effect = bind
         modes = []
         server.serve_forever.side_effect = lambda: modes.append(path.stat().st_mode & 0o777)
         worker.main()

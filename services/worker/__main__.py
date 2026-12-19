@@ -60,7 +60,7 @@ def main():
 
     try:
         with WorkerServer(str(path), service, uid, bind_and_activate=False) as server:
-            if path.is_socket():
+            if path.is_symlink() or path.is_socket():
                 path.unlink()
             server.server_bind()
             try:
