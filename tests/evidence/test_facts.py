@@ -241,6 +241,16 @@ def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
     assert "routine" not in result.evidence["gap"]
 
 
+@pytest.mark.parametrize("end", [STALE, DENY, ROUTINE[0]])
+def test_two_records_in_one_line_prove_nothing(tmp_path, end):
+    # The first record would be read and the second one lost.
+    params = CUT | {"before": DONE, "after": DONE}
+    assert facts.cut(attempt(tmp_path, LOAD + end), **params).status == "not_cut"
+    result = facts.cut(attempt(tmp_path, LOAD, OTHER_LOAD + end), **params)
+    assert result.status == "not_cut"
+    assert result.evidence["gap"]["gap"] == "joined_records"
+
+
 @pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window"])
 def test_a_join_gap_keeps_its_line_and_hides_nothing(tmp_path, reason):
     # The line was read and kept as its own record. Only its tool call is unknown.

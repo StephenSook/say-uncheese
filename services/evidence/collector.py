@@ -672,6 +672,8 @@ def _structured(source, obj):
 
 
 def _sandbox(source, line):
+    if line.count("[OCSF") > 1:
+        raise _Invalid("joined_records")
     match = _LOG.fullmatch(line)
     if not match:
         raise _Invalid("unparsed_log")
