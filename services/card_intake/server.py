@@ -10,8 +10,11 @@ import json
 import os
 import re
 import sys
+import time
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from tempfile import TemporaryDirectory
@@ -78,6 +81,11 @@ class IntakeApp:
         self.slots = BoundedSemaphore(2)
         self.lock = Lock()
         self.jobs: dict[str, _Job] = {}
+        self._requests = deque(maxlen=500)
+
+    def requests(self, job_id: str | None) -> list[dict]:
+        with self.lock:
+            return [row.copy() for row in self._requests if row["job_id"] == job_id]
 
     def register(
         self,
@@ -216,27 +224,55 @@ class IntakeApp:
         )
 
     def __call__(self, environ, start_response):
+        started = time.monotonic()
+        row = dict(
+            start_monotonic=started,
+            time=datetime.now(UTC).isoformat(),
+            method=environ.get("REQUEST_METHOD"),
+            kind="other",
+            job_id=None,
+            sandbox_match=None,
+            status=500,
+        )
+
+        def respond(status, headers):
+            result = start_response(status, headers)
+            row["status"] = int(status.split()[0])
+            return result
+
         try:
-            return self._dispatch(environ, start_response)
+            return self._dispatch(environ, respond, row)
         except Exception as exc:
             print(type(exc).__name__, file=sys.stderr)
             return _response(
                 start_response, "500 Internal Server Error", {"error": "internal error"}
             )
+        finally:
+            row["duration_ms"] = (time.monotonic() - started) * 1000
+            with self.lock:
+                self._requests.append(row)
 
-    def _dispatch(self, environ, start_response):
+    def _dispatch(self, environ, start_response, row):
         match = re.fullmatch(r"/intake/([^/]+)(/plan)?", environ["PATH_INFO"])
         if not match:
             return _response(start_response, "404 Not Found")
         job_id, plan = match.groups()
-        if environ["REQUEST_METHOD"] != ("GET" if plan else "POST"):
-            return _response(start_response, "405 Method Not Allowed")
-        if not plan and not _JOB.fullmatch(job_id):
-            return _error(start_response, "job_id", "Use a registered job id.")
+        row["kind"] = "plan" if plan else "card"
+        valid_id = _JOB.fullmatch(job_id)
+        if valid_id:
+            row["job_id"] = job_id
         with self.lock:
             job = self.jobs.get(job_id)
         sandbox = environ.get("HTTP_X_SANDBOX_ID", "")
-        if job is None or not sandbox.isascii() or not hmac.compare_digest(sandbox, job.sandbox_id):
+        matched = (
+            job is not None and sandbox.isascii() and hmac.compare_digest(sandbox, job.sandbox_id)
+        )
+        row["sandbox_match"] = matched if job is not None else None
+        if environ["REQUEST_METHOD"] != ("GET" if plan else "POST"):
+            return _response(start_response, "405 Method Not Allowed")
+        if not plan and not valid_id:
+            return _error(start_response, "job_id", "Use a registered job id.")
+        if not matched:
             return _response(start_response, "404 Not Found")
         if plan:
             data = {"job_id": job_id, "helper_id": job.helper_id, "picture_path": job.picture_path}

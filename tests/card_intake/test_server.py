@@ -6,6 +6,7 @@ import socket
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from hashlib import sha256
 from http.client import HTTPResponse
 from io import BytesIO
@@ -92,6 +93,54 @@ def test_duplicate_job_cannot_replace_plan(tmp_path):
     with pytest.raises(ValueError):
         app.register(JOB, "other", None, ["foil-v1"], sandbox_id=SANDBOX)
     assert request(app, "GET", PATH + "/plan", 200)["helper_id"] == HELPER
+
+
+def test_request_log(app):
+    start = time.monotonic()
+    request(app, "GET", PATH + "/plan", 200)
+    request(app, "POST", PATH, 404, b"private", HTTP_X_SANDBOX_ID="wrong")
+    request(app, "GET", "/intake/unknown/plan", 404)
+    request(app, "GET", "/other", 404)
+    rows = app.requests(JOB)
+    assert [(r["method"], r["kind"], r["sandbox_match"], r["status"]) for r in rows] == [
+        ("GET", "plan", True, 200),
+        ("POST", "card", False, 404),
+    ]
+    for row in rows:
+        assert set(row) == {
+            "method",
+            "kind",
+            "job_id",
+            "sandbox_match",
+            "status",
+            "start_monotonic",
+            "time",
+            "duration_ms",
+        }
+        assert row["job_id"] == JOB
+        assert start <= row["start_monotonic"] <= time.monotonic()
+        assert datetime.fromisoformat(row["time"]).tzinfo == UTC
+        assert row["duration_ms"] >= 0
+    assert app.requests("unknown")[0]["sandbox_match"] is None
+    assert app.requests(None)[0]["kind"] == "other"
+    rows[0]["status"] = 0
+    assert app.requests(JOB)[0]["status"] == 200
+
+
+def test_request_log_keeps_latest_across_jobs(app):
+    request(app, "GET", PATH, 405)
+    for _ in range(499):
+        request(app, "GET", PATH + "/plan", 200)
+    request(app, "GET", "/intake/unknown/plan", 404)
+    assert [row["status"] for row in app.requests(JOB)] == [200] * 499
+    assert len(app.requests("unknown")) == 1
+
+
+def test_request_log_on_response_exception(app):
+    env = {"PATH_INFO": PATH + "/plan", "REQUEST_METHOD": "GET", "HTTP_X_SANDBOX_ID": SANDBOX}
+    with pytest.raises(OSError):
+        app(env, Mock(side_effect=OSError))
+    assert [row["status"] for row in app.requests(JOB)] == [500]
 
 
 def test_routes(tmp_path):
@@ -409,6 +458,7 @@ def test_internal_error(app, capsys):
     with patch.object(server, "render", side_effect=RuntimeError("private detail")):
         assert post(app, status=500) == {"error": "internal error"}
     assert capsys.readouterr().err.strip() == "RuntimeError"
+    assert [row["status"] for row in app.requests(JOB)] == [500]
 
 
 def test_interrupted_upload(app):

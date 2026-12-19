@@ -469,6 +469,7 @@ class HelperRunner:
         version, sandbox, node = binding
         cards = self.intake.cards(job.job_id)
         attempt.save("intake-cards.json", cards)
+        attempt.save("intake-requests.json", self.intake.requests(job.job_id))
         fetched = any(c.get("photo_sha256") for c in cards)
         logs, settle = self.settled_logs(sandbox, job.picture_path, wait=fetched)
         attempt.save("log-settle.json", settle)
