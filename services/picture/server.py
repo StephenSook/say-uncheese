@@ -240,9 +240,10 @@ class Origin:
                 data = json.dumps(report).encode()
                 return _response(start_response, "200 OK", data, "application/json")
             with marker.open("ab") as file:
+                # The marker refuses requests from here on. Count now, before a sync can fail.
+                if asset_id not in self.closed:
+                    self.closed[asset_id] = self.counts[asset_id].report()
                 os.fsync(file.fileno())
-            if asset_id not in self.closed:
-                self.closed[asset_id] = self.counts[asset_id].report()
             if action == "purge":
                 path.unlink(missing_ok=True)
             directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)

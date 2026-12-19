@@ -1,5 +1,7 @@
+import os
 import re
 import secrets
+from unittest.mock import Mock
 
 import pytest
 
@@ -129,6 +131,22 @@ def test_the_origin_keeps_the_counts_from_the_first_take_back(tmp_path, admin):
     report = counters(app, admin)
     assert report["helpers"]["helper-a"] == completed(1, 2)
     assert report["at_takeback"] == closed
+
+
+def test_a_failed_disk_sync_does_not_move_the_counts_of_the_take_back(tmp_path, admin, monkeypatch):
+    app = PictureApp(tmp_path, chunk_size=1)
+    app.put(ASSET, b"ab")
+    stream = paused_download(app, f"/p/{ASSET}", helper="helper-a")
+    assert next(stream) == b"a"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    # The marker already refuses new requests, so this is the moment that counts.
+    request(app, f"/p/{ASSET}", 410, helper="helper-b")
+    assert list(stream) == [b"b"]
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 0
 
 
 def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
