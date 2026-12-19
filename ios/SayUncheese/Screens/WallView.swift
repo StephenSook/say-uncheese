@@ -11,7 +11,7 @@ struct WallView: View {
     @ViewState private var failure: EventStream.Failure?
     @ViewState private var action = EventStream.Action.follow
     @ViewState private var attempt = 0
-    @ViewState private var receipt: ReceiptSummary?
+    @Binding var receipt: ReceiptSummary?
     @ViewState private var sending = false
 
     var body: some View {

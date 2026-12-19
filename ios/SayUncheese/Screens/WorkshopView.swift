@@ -3,18 +3,22 @@ import SwiftUI
 struct WorkshopView: View {
     let api: APIClient
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
     @ViewState private var loading = true
     @SceneStorage("su.intro.seen") private var seen = false
     @ViewState private var skip = false
     @ViewState private var workshop: Workshop?
+    @ViewState private var openRoom: Workshop?
+    @ViewState private var receipt: ReceiptSummary?
     @ViewState private var notice: String?
 
     var body: some View {
-        Group {
+        let checkIn = WorkshopCheckIn(openRoom, foreground: phase == .active, receiptVisible: receipt != nil)
+        ZStack {
             if loading {
                 PostmarkLoader(ready: { loading = false }, skip: { skip = true; loading = false })
             } else if let workshop {
-                WallView(api: api, workshop: workshop)
+                WallView(api: api, workshop: workshop, receipt: $receipt)
             } else {
                 WindowDive(target: skip || seen && !started ? .zero : nil) {
                     IntroView()
@@ -27,13 +31,19 @@ struct WorkshopView: View {
             }
         }
         .transaction { if reduced { $0.disablesAnimations = true } }
+        .task(id: checkIn.id) {
+            guard checkIn.id != nil else { return }
+            await checkIn.run(api: api)
+            if !Task.isCancelled { openRoom = nil }
+        }
     }
 
     @ViewState private var started = false
 
     private var drawing: some View {
         DrawView(notice: notice) { png in
-            workshop = try await api.startDrawing(png, notice: { notice = $0 }) {
+            defer { if workshop == nil { openRoom = nil } }
+            workshop = try await api.startDrawing(png, opened: { openRoom = $0 }, notice: { notice = $0 }) {
                 AccessibilityNotification.Announcement($0).post()
             }
         }

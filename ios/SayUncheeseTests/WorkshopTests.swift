@@ -67,6 +67,54 @@ final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
 
+    func testCheckInOnlyWhileForegroundWithAnOpenWorkshopAndNoReceipt() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let api = try script.client([busy, (200, fixture("receipt-ready.json")), (401, Data())])
+        for inactive in [
+            WorkshopCheckIn(room, foreground: false, receiptVisible: false),
+            WorkshopCheckIn(nil, foreground: true, receiptVisible: false),
+            WorkshopCheckIn(room, foreground: true, receiptVisible: true)
+        ] {
+            XCTAssertNil(inactive.id)
+            await inactive.run(api: api) { _ in XCTFail(); throw CancellationError() }
+        }
+        XCTAssertTrue(script.calls.isEmpty)
+
+        let active = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        XCTAssertEqual(active.id, room.workshop_id)
+        let start = ContinuousClock.now
+        var ticks = 0
+        await active.run(api: api, start: start) { deadline in
+            XCTAssertEqual(self.script.calls.count, ticks)
+            ticks += 1
+            guard ticks <= 3 else { XCTFail(); throw CancellationError() }
+            XCTAssertEqual(start.duration(to: deadline), .seconds(ticks * 45))
+        }
+        XCTAssertEqual(script.calls, ["receipt", "receipt", "receipt"])
+    }
+
+    func testCancelledCheckInDoesNotReadAfterWaking() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let api = script.client([])
+        let active = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        await Task {
+            await active.run(api: api) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }.value
+        XCTAssertTrue(script.calls.isEmpty)
+    }
+
+    func testDoneEndsCheckIns() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let api = try script.client([(200, fixture("receipt-done.json"))])
+        let active = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        await active.run(api: api) { _ in
+            guard self.script.calls.isEmpty else { XCTFail(); throw CancellationError() }
+        }
+        XCTAssertEqual(script.calls, ["receipt"])
+    }
+
     func testBusyOnlyRetriesCreationAndAnnouncesOnce() async throws {
         let api = try script.client([
             busy, (503, Data(#"{"error":"busy","fix":"closing"}"#.utf8)),
