@@ -244,14 +244,21 @@ def _unread(row):
     """A sandbox log line that nobody could read, so it could hide a transfer.
 
     A routine line cannot describe a transfer. The two join gaps name a line that was read
-    and kept as its own record; only its tool call is unknown.
+    and kept as its own record; only its tool call is unknown. A duplicate repeats a line
+    that was kept.
     """
     return (
         row["event"] == "gap"
         and row["source"].partition(":")[0] == "sandbox-logs.txt"
         and row.get("routine") is not True
-        and row["gap"] not in ("overlapping_calls", "mirror_outside_window")
+        and row["gap"] not in ("overlapping_calls", "mirror_outside_window", "duplicate_log")
     )
+
+
+def _log_gap(records):
+    """The first unread sandbox line. No verdict is confirmed beside one."""
+    gap = next((row for row in records if _unread(row)), None)
+    return gap and {"gap": gap, "reason": "sandbox log gap"}
 
 
 def _valid_bytes(row, size):
@@ -278,6 +285,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     if open_before:
         closures = [r for r in closures if _first(r) > _last(load) and _last(r) < end]
     deny = closures[0] if closures else None
+    gap = _log_gap(records)
     if len(closures) == 1:
         evidence["deny"] = deny
     elif closures:
@@ -293,9 +301,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     elif open_before > 1:
         reason = "ordering unproven for more than one open download"
     elif open_before == 0:
-        for row in records:
-            if _unread(row):
-                return Fact("not_cut", evidence | {"gap": row, "reason": "sandbox log gap"})
+        if gap:
+            return Fact("not_cut", evidence | gap)
         if deny:
             reason = "closure conflicts with idle counters"
         elif before != after:
@@ -317,6 +324,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
         reason = "the origin closed a download"
     elif client != 1:
         reason = "a download is still open"
+    elif gap:
+        return Fact("not_cut", evidence | gap)
     else:
         return Fact("cut", evidence)
     return Fact("not_cut", evidence | {"reason": reason})
@@ -347,6 +356,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})
     if "deny" in evidence:
+        if gap := _log_gap(records):
+            return Fact("could_not_check", evidence | gap)
         return Fact("denied", evidence)
     return Fact("could_not_check", evidence | {"reason": "no matching fetch after load"})
 

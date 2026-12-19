@@ -254,6 +254,23 @@ def test_two_records_in_one_line_prove_nothing(tmp_path, end):
     assert result.evidence["gap"]["gap"] == "joined_records"
 
 
+@pytest.mark.parametrize("lost", ["bad line", ALLOW + STALE, OTHER_LOAD + DENY])
+def test_a_line_nobody_could_read_stops_every_confirmation(tmp_path, lost):
+    # The lost line could hold an allowed fetch, a later load or a second closure.
+    assert facts.cut(attempt(tmp_path, LOAD, STALE), **CUT).status == "cut"
+    cut = facts.cut(attempt(tmp_path, LOAD, STALE, lost), **CUT)
+    assert (cut.status, cut.evidence["reason"]) == ("not_cut", "sandbox log gap")
+    assert facts.fetch(attempt(tmp_path, LOAD, DENY), **FETCH).status == "denied"
+    fetch = facts.fetch(attempt(tmp_path, LOAD, DENY, lost), **FETCH)
+    assert (fetch.status, fetch.evidence["reason"]) == ("could_not_check", "sandbox log gap")
+    assert fetch.evidence["gap"]["source"].startswith("sandbox-logs.txt")
+
+
+def test_an_allowed_fetch_is_reported_beside_an_unread_line(tmp_path):
+    records = attempt(tmp_path, LOAD, ALLOW, "bad line")
+    assert facts.fetch(records, **FETCH).status == "not_denied"
+
+
 @pytest.mark.parametrize("name", ["tunnel", "stale", "generation", "connection"])
 def test_a_picture_host_may_use_any_name(tmp_path, name):
     lines = [line.replace("pictures.example", f"pictures.{name}.example") for line in ROUTINE]
@@ -262,7 +279,7 @@ def test_a_picture_host_may_use_any_name(tmp_path, name):
     assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
 
 
-@pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window"])
+@pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window", "duplicate_log"])
 def test_a_join_gap_keeps_its_line_and_hides_nothing(tmp_path, reason):
     # The line was read and kept as its own record. Only its tool call is unknown.
     params = CUT | {"before": DONE, "after": DONE}
