@@ -1,0 +1,177 @@
+"""Exercise the worker and API together without starting a gateway."""
+
+import json
+import socket
+import struct
+from unittest.mock import Mock
+
+import pytest
+
+from services.api.events import EventLog
+from services.api.images import MAX_BYTES
+from services.api.service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
+
+
+def connect(server):
+    client, peer = socket.socketpair()
+    client.settimeout(2)
+    if server.verify_request(peer, ""):
+        server.process_request(peer, "")
+    else:
+        server.shutdown_request(peer)
+    return client
+
+
+@pytest.fixture
+def rpc(monkeypatch):
+    from services.api import remote
+    from services.worker.server import WorkerServer
+
+    service = Mock(spec=WorkshopService)
+    service.create.return_value = None
+    service.status.return_value = {"open": 1}
+    with WorkerServer("rpc", service, 42, peer_uid=lambda _: 42, bind_and_activate=False) as server:
+        monkeypatch.setattr(remote, "_connect", lambda _: connect(server))
+        yield remote.RemoteWorkshops("rpc"), service, server
+
+
+def test_round_trip(rpc):
+    remote, service, _ = rpc
+    remote.create("room", " sender ", remaining=lambda: 60)
+    remaining = service.create.call_args.kwargs["remaining"]
+    assert 0 < remaining() <= 60
+    service.create.assert_called_once_with("room", " sender ", remaining=remaining)
+    service.put_picture.return_value = "asset"
+    png = b"\x89PNG\r\n\x00\xff"
+    assert remote.put_picture("room", png) == "asset"
+    service.put_picture.assert_called_once_with("room", png)
+    for op, args in [
+        ("grant", ("room",)),
+        ("approve", ("room", "draft")),
+        ("take_back", ("room",)),
+        ("receipt", ("room",)),
+        ("status", ()),
+        ("numbers", ()),
+    ]:
+        method = getattr(service, op)
+        method.return_value = {"result": op}
+        assert getattr(remote, op)(*args) == {"result": op}
+        method.assert_called_once_with(*args)
+    service.card.return_value = png
+    assert remote.card("room", "c1") == png
+    service.card.assert_called_once_with("room", "c1")
+    service.card.return_value = None
+    assert remote.card("room", "c2") is None
+    log = EventLog()
+    for number in range(3):
+        log.append("card.made", {"n": number})
+    service.events.return_value = log
+    assert list(remote.events("room").stream(1, 0, clock=lambda: 0)) == list(log.stream(1, 0))
+    assert list(remote.events("room").stream(3, 0)) == []
+    service.events.assert_called_with("room")
+
+
+@pytest.mark.parametrize("error", [WrongState, UnknownCard, UnknownRequest, Busy, ValueError])
+def test_public_errors(rpc, error):
+    remote, service, _ = rpc
+    service.status.side_effect = error("private detail")
+    with pytest.raises(error) as caught:
+        remote.status()
+    assert "private detail" not in str(caught.value)
+
+
+def raw(server, request):
+    with connect(server) as sock:
+        sock.sendall(request)
+        if request.endswith(b"short"):
+            sock.shutdown(socket.SHUT_WR)
+        with sock.makefile("rb") as stream:
+            return stream.read()
+
+
+def test_internal_error(rpc, capsys):
+    remote, service, server = rpc
+    service.status.side_effect = RuntimeError("private detail")
+    assert json.loads(raw(server, b'{"op":"status","args":{}}\n')) == {
+        "error": {"type": "Internal"}
+    }
+    with pytest.raises(RuntimeError, match="Internal"):
+        remote.status()
+    assert "private detail" not in capsys.readouterr().err
+
+
+def test_frames(rpc):
+    _, service, server = rpc
+    service.card.return_value = b"\xff\n"
+    reply = raw(server, b'{"op":"card","args":{"workshop_id":"room","card_id":"id"}}\n')
+    line, data = reply.split(b"\n", 1)
+    assert json.loads(line) == {"ok": True}
+    assert data == struct.pack("!I", 2) + b"\xff\n"
+    service.put_picture.return_value = "asset"
+    reply = raw(server, UPLOAD + struct.pack("!I", 2) + b"\xff\n")
+    assert json.loads(reply) == {"ok": "asset"}
+    service.put_picture.assert_called_once_with("room", b"\xff\n")
+
+
+UPLOAD = b'{"op":"put_picture","args":{"workshop_id":"room"}}\n'
+
+
+@pytest.mark.parametrize(
+    "request_bytes",
+    [
+        b'{"op":"status","args":{}}' + b" " * 65536 + b"\n",
+        UPLOAD + struct.pack("!I", MAX_BYTES + 1),
+        UPLOAD + struct.pack("!I", 8) + b"short",
+        b'{"op":"close","args":{}}\n',
+        b'{"op":"close","op":"status","args":{}}\n',
+        b'{"op":"status","args":{"workshop_id":null}}\n',
+        b'{"op":"status","args":{"unexpected":true}}\n',
+        b'{"op":"create","args":{"workshop_id":"room","sender_name":null,"expires_in":NaN}}\n',
+    ],
+    ids=["line", "frame", "short", "op", "duplicate", "null", "args", "expiry"],
+)
+def test_refuse_invalid_input(rpc, request_bytes):
+    _, service, server = rpc
+    assert json.loads(raw(server, request_bytes))["error"]["type"] == "ValueError"
+    assert not service.mock_calls
+
+
+def test_refuse_bad_peer(rpc):
+    remote, service, server = rpc
+    server.peer_uid = lambda _: 41
+    with pytest.raises(Busy):
+        remote.status()
+    assert not service.mock_calls
+
+
+def test_read_timeout(rpc):
+    _, service, server = rpc
+    server.read_timeout = 0.05
+    with connect(server) as sock:
+        sock.sendall(b"{")
+        assert json.loads(sock.recv(4096))["error"]["type"] == "Internal"
+    assert not service.mock_calls
+
+
+def test_dead_socket():
+    from services.api.remote import RemoteWorkshops
+
+    remote = RemoteWorkshops("/dev/null/absent")
+    with pytest.raises(Busy):
+        remote.numbers()
+    with pytest.raises(Busy):
+        remote.events("room").stream(0, 0)
+
+
+def test_error_before_stream_headers(rpc):
+    remote, service, _ = rpc
+    service.events.side_effect = WrongState
+    with pytest.raises(WrongState):
+        remote.events("room").stream(0, 0)
+
+
+def test_unknown_error():
+    from services.api.remote import decode_reply
+
+    with pytest.raises(ValueError):
+        decode_reply(b'{"error":{"type":"Other","message":"private detail"}}\n')
