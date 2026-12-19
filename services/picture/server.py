@@ -48,6 +48,8 @@ class _Counts:
     closed_client: int = 0
     closed_server: int = 0
     closed_first: str = "none"
+    # When the last broken download ended, on this computer's clock. 0 means never.
+    closed_ms: int = 0
 
 
 class _Helpers:
@@ -131,6 +133,8 @@ class _Download:
             raise
 
     def close(self, reason="client"):
+        # Read the clock first. Waiting for the lock must not move the end past a policy load.
+        ended = time.time_ns() // 1_000_000
         with self.origin.lock:
             if self.offset < len(self.data):
                 if reason == "client":
@@ -139,6 +143,7 @@ class _Download:
                     self.counts.closed_server += 1
                 if self.counts.closed_first == "none":
                     self.counts.closed_first = reason
+                self.counts.closed_ms = ended
             self.data = b""
             self.offset = 0
 
@@ -239,10 +244,19 @@ class Origin:
                 }
                 data = json.dumps(report).encode()
                 return _response(start_response, "200 OK", data, "application/json")
-            with marker.open("ab") as file:
-                # The marker refuses requests from here on. Count now, before a sync can fail.
-                if asset_id not in self.closed:
-                    self.closed[asset_id] = self.counts[asset_id].report()
+            # The marker refuses requests. Keep the counts before it exists, so that no failure
+            # can leave a closed picture without them. The lock keeps the two together.
+            first = asset_id not in self.closed
+            if first:
+                self.closed[asset_id] = self.counts[asset_id].report()
+            try:
+                file = marker.open("ab")
+            except OSError:
+                # Still open, so a later take-back must count again.
+                if first and not marker.exists():
+                    del self.closed[asset_id]
+                raise
+            with file:
                 os.fsync(file.fileno())
             if action == "purge":
                 path.unlink(missing_ok=True)

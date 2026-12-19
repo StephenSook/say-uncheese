@@ -22,12 +22,9 @@ _ENTRY_COUNT = 100_000
 
 # Lines that every sandbox writes and that cannot describe a picture transfer. They stay
 # gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
-# The first check stops a line that talks about a connection ending or holds a second
-# record. It reads whole words, because a host name may contain any of them.
 _ROUTINE = re.compile(
     r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] "
-    r"(?!.+(?i:\[OCSF|NET:|HTTP:"
-    r"|(?<![\w.-])(?:connection|generation|stale|tunnel)(?![\w-]|\.\w)))(?:"
+    r"(?:"
     r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
     r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
     r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
@@ -37,6 +34,26 @@ _ROUTINE = re.compile(
     r"|PROC:(?:LAUNCH|TERMINATE) .*"
     r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
 )
+
+
+# A routine start must not carry a connection's end or a second record past the reader. A
+# host name may hold any of these words, but only these three sentences name a host.
+_HOST = r"[\w-]+(?:\.[\w-]+)+"
+_NAMED = re.compile(
+    rf"(?:CONFIG:[A-Z]+ \[INFO\] Policy DNS (?:mapped (?={_HOST} resolved=)"
+    rf"|staged unapproved name (?={_HOST} synthetic=))"
+    rf"|NET:REFUSE \[MED\] DENIED (?={_HOST} \[reason:)){_HOST}"
+)
+_ENDING = re.compile(r"(?i)\[OCSF|connection|generation|stale|tunnel|(?:NET|HTTP):[A-Z]")
+
+
+def _routine(line):
+    if not _ROUTINE.fullmatch(line):
+        return False
+    text = line.partition("[ocsf] ")[2]
+    named = _NAMED.match(text)
+    # Position 1 skips the record's own "NET:" marker.
+    return not _ENDING.search(text, named.end() if named else 1)
 
 
 class _Invalid(ValueError):
@@ -111,7 +128,7 @@ def _parse(source, data, parser, *, text=False):
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
     gap = _gap(source, reason)
-    if parser is _sandbox and isinstance(data, str) and _ROUTINE.fullmatch(data):
+    if parser is _sandbox and isinstance(data, str) and _routine(data):
         gap["routine"] = True
     if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
         # A loose decode may only block a window. Never publish its fields.

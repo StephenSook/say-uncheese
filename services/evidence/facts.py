@@ -16,6 +16,10 @@ _COUNTS = ("requests", "bytes_sent", "completed", *_CLOSES)
 _WRITES = ("UpdateConfig", "ApproveDraftChunk", "ApproveAllDraftChunks")
 
 
+# Every picture host is served on this port. Another port is another service.
+_PORT = 443
+
+
 def open_count(row):
     return row["requests"] - row["completed"] - row["closed_client"] - row["closed_server"]
 
@@ -232,6 +236,7 @@ def _stale(row):
         row.get("stale") is True
         and _closure_message(row)
         and row.get("origin") == "sandbox"
+        and row.get("port") == _PORT
         and not row.get("process")
         and row.get("pid") is None
         and type(captured) is int
@@ -324,6 +329,9 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
         reason = "the origin closed a download"
     elif client != 1:
         reason = "a download is still open"
+    elif type(after.get("closed_ms")) is not int or after["closed_ms"] <= _last(load):
+        # It ended by itself. The stale denial was about another connection of this helper.
+        reason = "the download did not end under the new policy"
     elif gap:
         return Fact("not_cut", evidence | gap)
     else:
@@ -351,7 +359,12 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
                 "not_denied", evidence | {"allow": row, "reason": "OpenShell allowed access"}
             )
         # A denial under a later policy says nothing about the withdrawal's load.
-        if row["event"] == "deny" and "unjoined_reason" not in row and _last(row) < end:
+        if (
+            row["event"] == "deny"
+            and row.get("port") == _PORT
+            and "unjoined_reason" not in row
+            and _last(row) < end
+        ):
             evidence["deny"] = row
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})

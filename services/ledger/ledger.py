@@ -261,13 +261,10 @@ class Ledger:
             if prior[0] == "withdraw":
                 withdrawn_rules.add(self.db, asset_id, prior[1], rules)
                 return TakeBackResult(prior[1], [], [])
+            # Every item without a picture must come through unchanged, whatever its design.
             controls = self.db.execute(
                 """SELECT v.id,v.digest FROM versions v
-                   WHERE v.card IN (
-                       SELECT used.card FROM versions used
-                       JOIN dependencies d ON d.version=used.id WHERE d.asset=?
-                   ) AND NOT EXISTS (SELECT 1 FROM dependencies WHERE version=v.id)""",
-                (asset_id,),
+                   WHERE NOT EXISTS (SELECT 1 FROM dependencies WHERE version=v.id)"""
             ).fetchall()
             rev = self._change(asset_id, "withdraw")
             self.db.executemany(

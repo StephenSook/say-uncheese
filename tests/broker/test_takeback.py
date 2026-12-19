@@ -183,6 +183,25 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     assert [e["event"] for e in saved] == ev
 
 
+def test_each_step_is_reported_once_it_is_saved_and_a_bad_listener_stops_nothing(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, _, _ = make(tmp_path, ledger, hs)
+    heard = []
+
+    def listen(row):
+        saved = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+        heard.append((row["event"], json.loads(saved[-1])["event"], len(saved)))
+        row.get("bindings", {}).clear()
+        row.clear()
+        raise RuntimeError("the page went away")
+
+    run.on_event = listen
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert heard == [(name, name, i) for i, name in enumerate(names(report), 1)]
+    assert report.events[0]["bindings"] == {h.helper_id: h.sandbox for h in hs}
+
+
 def test_the_ledger_commit_also_arms_the_guard(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, _, _ = make(tmp_path, ledger, hs)

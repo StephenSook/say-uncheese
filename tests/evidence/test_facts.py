@@ -24,7 +24,13 @@ LEGACY = json.loads((FIXTURES / "origin-counters.json").read_text())["helpers"][
 DONE = LEGACY | {"closed_client": 0, "closed_server": 0}
 SIZE = DONE["bytes_sent"] // DONE["requests"]
 OPEN = DONE | {"completed": DONE["completed"] - 1, "bytes_sent": DONE["bytes_sent"] - 2}
-SHORT = OPEN | {"closed_first": "client", "closed_client": 1, "bytes_sent": OPEN["bytes_sent"] + 1}
+LOAD_MS = int(LOAD[1:].partition("]")[0].replace(".", ""))
+SHORT = OPEN | {
+    "closed_first": "client",
+    "closed_client": 1,
+    "closed_ms": LOAD_MS + 1,
+    "bytes_sent": OPEN["bytes_sent"] + 1,
+}
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
 TARGET = dict(helper_id=HELPER, host=HOST, loaded_hash=HASH, prior_load_ms=0)
 CUT = dict(**TARGET, size=SIZE, before=OPEN, after=SHORT)
@@ -50,9 +56,6 @@ def test_cut_keeps_both_records_and_rows(tmp_path):
     assert result.evidence["deny"] == records[2]
     assert result.evidence["before"] == OPEN and result.evidence["after"] == SHORT
     assert facts.cut(records, **(CUT | {"helper_id": "helper-b"})).status == "not_cut"
-
-
-LOAD_MS = int(LOAD[1:].partition("]")[0].replace(".", ""))
 
 
 @pytest.mark.parametrize(
@@ -237,6 +240,15 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
         f"CONFIG:READY [INFO] connection closed for {HOST}:443",
         "PROC:TERMINATE [INFO] Tunnel closed",
         f"SSH:OPEN [INFO] ALLOWED NET:CLOSE [INFO] {HOST}:443",
+        f"PROC:TERMINATE [INFO] ...tunnel closed for {HOST}:443",
+        f"PROC:TERMINATE [INFO] tunnel-closed for {HOST}:443",
+        f"PROC:TERMINATE [INFO] tunnel_closed:{HOST}:443",
+        f"CONFIG:READY [INFO] {HOST}:443.tunnel closed",
+        f"SSH:OPEN [INFO] ALLOWED net:close [INFO] {HOST}:443",
+        f"PROC:LAUNCH [INFO] x_NET:CLOSE [INFO] {HOST}:443",
+        "PROC:TERMINATE [INFO] DENIED tunnel-closed [reason:done]",
+        "PROC:TERMINATE [INFO] DENIED tunnel.closed [reason:done]",
+        "CONFIG:READY [INFO] Policy DNS mapped connection-closed synthetic=1",
     ],
 )
 def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
@@ -244,6 +256,22 @@ def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
     result = facts.cut(attempt(tmp_path, LOAD, line), **(CUT | {"before": DONE, "after": DONE}))
     assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
     assert "routine" not in result.evidence["gap"]
+
+
+@pytest.mark.parametrize("closed_ms", [None, 0, LOAD_MS - 1, LOAD_MS, True, str(LOAD_MS + 1)])
+def test_a_download_that_ended_before_the_load_was_not_cut_by_it(tmp_path, closed_ms):
+    # Another connection of the same helper can still be open and get the stale denial.
+    after = SHORT | {"closed_ms": closed_ms}
+    result = facts.cut(attempt(tmp_path, LOAD, STALE), **(CUT | {"after": after}))
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "the download did not end under the new policy"
+
+
+def test_another_port_proves_nothing_about_the_picture(tmp_path):
+    assert HOST + ":443" in STALE and HOST + ":443" in DENY
+    stale, deny = (line.replace(":443", ":8443") for line in (STALE, DENY))
+    assert facts.cut(attempt(tmp_path, LOAD, stale), **CUT).status == "not_cut"
+    assert facts.fetch(attempt(tmp_path, LOAD, deny), **FETCH).status == "could_not_check"
 
 
 @pytest.mark.parametrize("end", [STALE, DENY, ROUTINE[0]])
@@ -273,10 +301,12 @@ def test_an_allowed_fetch_is_reported_beside_an_unread_line(tmp_path):
     assert facts.fetch(records, **FETCH).status == "not_denied"
 
 
-@pytest.mark.parametrize("name", ["tunnel", "stale", "generation", "connection"])
-def test_a_picture_host_may_use_any_name(tmp_path, name):
-    lines = [line.replace("pictures.example", f"pictures.{name}.example") for line in ROUTINE]
-    assert lines != ROUTINE
+@pytest.mark.parametrize(
+    "host", ["pictures.tunnel.example", "stale.example", "my-connection.example.net", "a.http.net"]
+)
+def test_a_picture_host_may_use_any_name(tmp_path, host):
+    lines = [line.replace(HOST, host) for line in ROUTINE]
+    assert sum(host in line for line in lines) == 2
     params = CUT | {"before": DONE, "after": DONE}
     assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
 
