@@ -199,6 +199,47 @@ def test_none_open_requires_complete_sandbox_log(tmp_path, lines):
     assert result.evidence["gap"]["gap"] == "unparsed_log"
 
 
+ROUTINE = (FIXTURES / "sandbox-routine.txt").read_text().splitlines()
+
+
+def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
+    # Every real sandbox writes these lines, so counting them as holes meant that a
+    # take-back with no open download could never be confirmed (rehearsal, 2026-12-19).
+    params = CUT | {"before": DONE, "after": DONE}
+    records = attempt(tmp_path, *ROUTINE, LOAD)
+    skipped = [r for r in records if r["event"] == "gap" and r["source"].startswith("sandbox")]
+    assert len(skipped) == len(ROUTINE) and all(r["routine"] is True for r in skipped)
+    assert facts.cut(records, **params).status == "none_open"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"NET:OPEN [INFO] ALLOWED {HOST}:443",
+        "NET:OPEN [INFO] 203.0.113.9:443",
+        "NET:OPEN [INFO] 127.0.0.1:17691 -> 203.0.113.9:443",
+        f"NET:REFUSE [MED] DENIED {HOST} [reason:other]",
+        "NET:CLOSE [INFO] 127.0.0.1:17691",
+        "HTTP:GET [INFO] ALLOWED GET",
+        "CONFIG:LOADED",
+        "CONFIG:FAILED [HIGH] Policy reload failed",
+        "EVENT [INFO] tunnel closed",
+        "FILE:OPEN [INFO] /sandbox/picture.png",
+    ],
+)
+def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
+    line = LOAD.partition("[ocsf] ")[0] + "[ocsf] " + text
+    result = facts.cut(attempt(tmp_path, LOAD, line), **(CUT | {"before": DONE, "after": DONE}))
+    assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
+    assert "routine" not in result.evidence["gap"]
+
+
+def test_routine_lines_count_only_from_the_sandbox(tmp_path):
+    params = CUT | {"before": DONE, "after": DONE}
+    line = ROUTINE[0].replace("[sandbox]", "[gateway]")
+    assert facts.cut(attempt(tmp_path, LOAD, line), **params).status == "not_cut"
+
+
 def test_none_open_checks_past_next_load(tmp_path):
     params = CUT | {"before": SHORT, "after": SHORT}
     later = at(OTHER_LOAD, LOAD_MS + 1)

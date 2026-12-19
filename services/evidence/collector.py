@@ -20,6 +20,19 @@ _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
 
+# Lines that every sandbox writes and that cannot describe a picture transfer. They stay
+# gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
+_ROUTINE = re.compile(
+    r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] (?:"
+    r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
+    r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
+    r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
+    r"|NET:REFUSE \[MED\] DENIED [\w.-]+ \[reason:policy_dns_ineligible\]"
+    r"|PROC:(?:LAUNCH|TERMINATE) .*"
+    r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
+)
+
+
 class _Invalid(ValueError):
     """A safe reason to publish for an unreadable record."""
 
@@ -92,6 +105,8 @@ def _parse(source, data, parser, *, text=False):
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
     gap = _gap(source, reason)
+    if parser is _sandbox and isinstance(data, str) and _ROUTINE.fullmatch(data):
+        gap["routine"] = True
     if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
         # A loose decode may only block a window. Never publish its fields.
         try:

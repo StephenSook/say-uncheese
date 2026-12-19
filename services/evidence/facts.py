@@ -240,6 +240,20 @@ def _stale(row):
     )
 
 
+def _unread(row):
+    """A sandbox log line that nobody could read, so it could hide a transfer.
+
+    A routine line cannot describe a transfer. The two join gaps name a line that was read
+    and kept as its own record; only its tool call is unknown.
+    """
+    return (
+        row["event"] == "gap"
+        and row["source"].partition(":")[0] == "sandbox-logs.txt"
+        and row.get("routine") is not True
+        and row["gap"] not in ("overlapping_calls", "mirror_outside_window")
+    )
+
+
 def _valid_bytes(row, size):
     complete = row["completed"] * size
     unfinished = row["requests"] - row["completed"]
@@ -280,7 +294,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
         reason = "ordering unproven for more than one open download"
     elif open_before == 0:
         for row in records:
-            if row["event"] == "gap" and row["source"].partition(":")[0] == "sandbox-logs.txt":
+            if _unread(row):
                 return Fact("not_cut", evidence | {"gap": row, "reason": "sandbox log gap"})
         if deny:
             reason = "closure conflicts with idle counters"
