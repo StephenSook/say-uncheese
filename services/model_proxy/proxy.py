@@ -15,7 +15,7 @@ import os
 import re
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -307,7 +307,22 @@ class ModelProxy:
         self.max_body = max_body
         self.picture_digests = picture_digests
 
-    def _append(self, method, path, length, body, verdict):
+        self._attempts: dict[str, Path] = {}
+
+    @contextmanager
+    def record_attempt(self, helper: str, record: Path):
+        """Keep simultaneous helpers separate. Only the broker supplies file paths."""
+        with self.lock:
+            if helper in self._attempts:
+                raise ValueError("This helper already has a turn in progress.")
+            self._attempts[helper] = record
+        try:
+            yield
+        finally:
+            with self.lock:
+                del self._attempts[helper]
+
+    def _append(self, method, path, length, body, verdict, attempt):
         row = {
             "time": time.time(),
             "build_id": self.build_id,
@@ -319,16 +334,23 @@ class ModelProxy:
             "verdict": verdict,
         }
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+        line = json.dumps(row) + "\n"
         with self.lock:
             self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fd = os.open(self.record, flags, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as log:
-                os.fchmod(fd, 0o600)
-                log.write(json.dumps(row) + "\n")
+            for target in (self.record, attempt):
+                if target is None:
+                    continue
+                fd = os.open(target, flags, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as log:
+                    os.fchmod(fd, 0o600)
+                    log.write(line)
 
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
         environ = environ.get("model_proxy.request", environ)
+        # Pin the same destination for a late upstream error. Never forward the tag.
+        with self.lock:
+            attempt = self._attempts.get(environ.get("HTTP_X_WORKSHOP_HELPER"))
         method = environ.get("REQUEST_METHOD")
         path = _checked_path(environ)
         if method not in {"GET", "POST", "HEAD"}:
@@ -357,7 +379,7 @@ class ModelProxy:
         if not rule and any(not re.fullmatch(r"[ -~]{1,256}", v) for v in headers.values()):
             rule = "header"
         try:
-            self._append(method, path, length, body, rule or "pass")
+            self._append(method, path, length, body, rule or "pass", attempt)
         except OSError:
             return _refuse(start_response, "record_unavailable")
         if rule:
@@ -368,7 +390,7 @@ class ModelProxy:
             return self._forward(method, target, headers, body, start_response)
         except (OSError, HTTPException):
             try:
-                self._append(method, path, length, body, "upstream_error")
+                self._append(method, path, length, body, "upstream_error", attempt)
             except OSError:
                 return _refuse(start_response, "record_unavailable")
             return _error(

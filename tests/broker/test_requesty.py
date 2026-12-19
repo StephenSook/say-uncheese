@@ -210,3 +210,12 @@ def test_the_scan_skips_links_and_sockets_but_not_unreadable_folders(tmp_path, m
         hidden.chmod(0o700)
     assert str(refused.value) == op._SCAN_FAILED
     assert refused.value.__suppress_context__
+
+
+def test_live_profile_tags_requests_for_its_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", uuid4().hex)
+    profile = make_profile(tmp_path, proxy_port=18192, name="helper-2")
+    profile.model = op.requesty_route(MODEL)
+    cfg = json.loads((profile.build() / "openclaw.json").read_text())
+    provider = cfg["models"]["providers"]["requesty"]
+    assert provider["headers"] == {"X-Workshop-Helper": "helper-2"}

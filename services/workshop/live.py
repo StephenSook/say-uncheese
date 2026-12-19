@@ -281,6 +281,7 @@ class LiveEnvironment:
             self.host,
             self.root / "attempts",
             decide,
+            model_proxy=self.proxy,
         )
 
     def boot(self) -> list[str]:

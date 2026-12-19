@@ -421,6 +421,8 @@ class HelperProfile:
             # ModelProxy owns the upstream path, including Requesty's /v1.
             port = self.proxy_port or DEFAULT_PROXY_PORT
             provider = provider | {"baseUrl": f"http://127.0.0.1:{port}"}
+        if self.proxy_port is not None:
+            provider["headers"] = {"X-Workshop-Helper": self.name}
         cfg["models"] = {"providers": {self.model.provider_id: provider}}
         check(cfg)
 

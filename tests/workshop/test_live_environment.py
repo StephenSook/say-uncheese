@@ -995,3 +995,60 @@ def test_workshop_model_proxy(stack, monkeypatch, tmp_path):
     assert not env.proxy_thread.is_alive()
     stack.proxy_server.shutdown.assert_called_once()
     stack.proxy_server.server_close.assert_called_once()
+
+
+def test_proxy_rows_follow_warm_and_failed_card_attempts(stack, monkeypatch):
+    from tests.model_proxy.test_proxy import request as send
+
+    env = stack.env
+    env.proxy.connect = Mock(side_effect=AssertionError("refusal reached upstream"))
+    turn = HelperProfile.agent_turn
+
+    def refused(profile, session, message, timeout):
+        path = "/api/show" if "uname" in message else "/api/chat"
+        status, _, _ = send(
+            env.proxy,
+            json.dumps({"prompt": DIGEST}).encode(),
+            PATH_INFO=path,
+            HTTP_X_WORKSHOP_HELPER=profile.name,
+        )
+        assert status == 400
+        if path == "/api/chat":
+            raise TimeoutError
+        return turn(profile, session, message, timeout)
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", refused)
+    try:
+        env.boot()
+        result = env.make_card(queue(stack), lambda _: Decision(False, "test"))
+        assert result.error
+        (warm,) = (env.root / "attempts").glob("*-helper-1")
+        rows = []
+        for folder in (warm, Path(result.attempt)):
+            data = (folder / "model-requests.jsonl").read_text()
+            assert DIGEST not in data and "prompt" not in data
+            rows.append(json.loads(data))
+        assert [row["path"] for row in rows] == ["/api/show", "/api/chat"]
+        assert all(row["verdict"] == "picture_digest" for row in rows)
+        assert rows == list(map(json.loads, env.proxy.record.read_text().splitlines()))
+    finally:
+        env.teardown()
+
+
+def test_proxy_records_only_the_named_helper_during_overlap(stack, tmp_path):
+    from tests.model_proxy.test_proxy import request as send
+
+    proxy = stack.env.proxy
+    first, second = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    with proxy.record_attempt("helper-1", first), proxy.record_attempt("helper-2", second):
+        for helper in ("helper-1", "helper-2", "../unknown"):
+            status, _, _ = send(
+                proxy,
+                b'{"images":["blocked"]}',
+                PATH_INFO="/api/chat",
+                HTTP_X_WORKSHOP_HELPER=helper,
+            )
+            assert status == 400
+    a, b, _ = map(json.loads, proxy.record.read_text().splitlines())
+    assert json.loads(first.read_text()) == a
+    assert json.loads(second.read_text()) == b
