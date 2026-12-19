@@ -10,6 +10,7 @@ import pytest
 from services.api.events import EventLog
 from services.api.images import MAX_BYTES
 from services.api.service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
+from services.renderer_py.verify import MAX_FILE
 
 
 def connect(server):
@@ -98,6 +99,41 @@ def test_internal_error(rpc, capsys):
     with pytest.raises(RuntimeError, match="Internal"):
         remote.status()
     assert "private detail" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", [3 * 1024 * 1024, MAX_FILE])
+def test_large_card(rpc, size):
+    remote, service, _ = rpc
+    card = bytes(range(256)) * (size // 256)
+    assert len(card) == size
+    service.card.return_value = card
+    assert remote.card("room", "id") == card
+
+
+def test_worker_refuses_oversized_card(rpc):
+    remote, service, _ = rpc
+    service.card.return_value = bytes(MAX_FILE + 1)
+    with pytest.raises(ValueError, match="Workshop request failed"):
+        remote.card("room", "id")
+
+
+def test_api_refuses_oversized_card_header(monkeypatch):
+    from services.api import remote
+
+    client, peer = socket.socketpair()
+    with client, peer:
+        monkeypatch.setattr(remote, "_connect", lambda _: client)
+        peer.sendall(b'{"ok":true}\n' + struct.pack("!I", MAX_FILE + 1))
+        peer.shutdown(socket.SHUT_WR)
+        with pytest.raises(ValueError, match="Frame too long"):
+            remote.RemoteWorkshops("rpc").card("room", "id")
+
+
+def test_api_refuses_oversized_upload(rpc):
+    remote, service, _ = rpc
+    with pytest.raises(ValueError, match="Frame too long"):
+        remote.put_picture("room", bytes(MAX_BYTES + 1))
+    service.put_picture.assert_not_called()
 
 
 def test_frames(rpc):

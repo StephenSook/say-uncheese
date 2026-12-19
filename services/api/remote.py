@@ -5,7 +5,7 @@ import socket
 import time
 from contextlib import contextmanager
 
-from services.worker.protocol import ERRORS, encode, frame, read_frame, read_line
+from services.worker.protocol import ERRORS, MAX_CARD_BYTES, encode, frame, read_frame, read_line
 
 from .service import Busy
 
@@ -90,7 +90,7 @@ class RemoteWorkshops:
             if op == "card" and result is not None:
                 if result is not True:
                     raise ValueError("Expected a card frame.")
-                return read_frame(reader)
+                return read_frame(reader, limit=MAX_CARD_BYTES)
             return result
 
     def create(self, workshop_id, sender_name, *, remaining=None):

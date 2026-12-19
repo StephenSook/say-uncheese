@@ -9,7 +9,7 @@ import time
 from contextlib import suppress
 from threading import BoundedSemaphore
 
-from .protocol import ERRORS, MAX_LINE, encode, frame, read_frame, read_line
+from .protocol import ERRORS, MAX_CARD_BYTES, MAX_LINE, encode, frame, read_frame, read_line
 
 
 def linux_uid(sock):
@@ -63,7 +63,7 @@ def _dispatch(service, reader, send):
     elif op == "card" and args.keys() == {"card_id"} and isinstance(args["card_id"], str):
         data = service.card(wid, args["card_id"])
         if data is not None:
-            send(encode({"ok": True}) + frame(data))
+            send(encode({"ok": True}) + frame(data, limit=MAX_CARD_BYTES))
             return
         result = None
     elif op == "approve" and args.keys() == {"request_id"} and isinstance(args["request_id"], str):

@@ -5,7 +5,9 @@ import struct
 
 from services.api.images import MAX_BYTES
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.renderer_py.verify import MAX_FILE
 
+MAX_CARD_BYTES = MAX_FILE
 MAX_LINE = 64 * 1024
 ERRORS = {cls.__name__: cls for cls in (Busy, UnknownCard, UnknownRequest, WrongState, ValueError)}
 
@@ -24,18 +26,18 @@ def read_line(reader):
     return line
 
 
-def frame(data):
-    if len(data) > MAX_BYTES:
+def frame(data, *, limit=MAX_BYTES):
+    if len(data) > limit:
         raise ValueError("Frame too long.")
     return struct.pack("!I", len(data)) + data
 
 
-def read_frame(reader):
+def read_frame(reader, *, limit=MAX_BYTES):
     header = reader.read(4)
     if len(header) != 4:
         raise ValueError("Missing frame length.")
     size = int.from_bytes(header, "big")
-    if size > MAX_BYTES:
+    if size > limit:
         raise ValueError("Frame too long.")
     data = reader.read(size)
     if len(data) != size:
