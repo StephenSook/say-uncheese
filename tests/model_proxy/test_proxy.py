@@ -967,7 +967,8 @@ def test_retry_only_temporary_failures_and_return_last_answer(hosted, upstream):
         b"reply 425",
     )
     assert models(conns) == ["first", "second", "third", "fourth", "first", "third"]
-    hosted.pause.assert_called_once_with(2)
+    # Every thread shares this clock. Count only the proxy's own pause.
+    assert [c.args for c in hosted.pause.call_args_list].count((2,)) == 1
     for conn in conns:
         conn.close.assert_called_once()
     row = json.loads(hosted.record.read_text())
@@ -980,7 +981,8 @@ def test_only_one_extra_pass(hosted, upstream, status):
     conns = replies(upstream, status, status, status, status)
     answer = chat(hosted)[0]
     assert upstream.call_count == 4
-    hosted.pause.assert_called_once_with(2)
+    # Every thread shares this clock. Count only the proxy's own pause.
+    assert [c.args for c in hosted.pause.call_args_list].count((2,)) == 1
     row = json.loads(hosted.record.read_text())
     if isinstance(status, int):
         assert answer == status and row["verdict"] == "pass"

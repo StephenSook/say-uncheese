@@ -1507,4 +1507,5 @@ def test_warm_journal_uses_last_request_only(stack, monkeypatch, last):
     assert first["tries"] == [{"model": "first", "status": 200}]
     assert second["tries"][1]["model"] == "second"
     if last is ConnectionRefusedError:
-        pause.assert_called_once_with(2)
+        # Every thread shares this clock. Count only the proxy's own pause.
+        assert [c.args for c in pause.call_args_list].count((2,)) == 1
