@@ -60,14 +60,14 @@ def test_only_hosted_profile_gets_requesty_key(tmp_path, monkeypatch):
         pytest.fail("Hosted profile changed the gateway environment")
 
 
-@pytest.mark.parametrize("empty", [False, True])
-def test_requesty_requires_key(tmp_path, monkeypatch, capsys, empty):
+@pytest.mark.parametrize("value", [None, "", " \t\n"])
+def test_requesty_requires_key(tmp_path, monkeypatch, capsys, value):
     profile = make_profile(tmp_path)
     profile.model = op.requesty_route(MODEL)
     monkeypatch.setenv("OTHER_PRIVATE_SETTING", uuid4().hex)
     monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
-    if empty:
-        monkeypatch.setenv("REQUESTY_API_KEY", "")
+    if value is not None:
+        monkeypatch.setenv("REQUESTY_API_KEY", value)
     with pytest.raises(op.ProfileError, match="^Missing REQUESTY_API_KEY$"):
         profile.env()
     if any(capsys.readouterr()):

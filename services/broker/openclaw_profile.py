@@ -331,7 +331,7 @@ class HelperProfile:
         env = self.gateway.env()
         if name := self.model.auth_env:
             value = os.environ.get(name)
-            if not value:
+            if not value or not value.strip():
                 raise ProfileError(f"Missing {name}")
             env[name] = value
         return env
