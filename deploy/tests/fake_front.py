@@ -190,7 +190,19 @@ def cli(tool, args):
             print("{}")
             return
         if tool == "vercel":
-            print("https://new.vercel.app")
+            # Vercel CLI 68.9.0 prints this JSON object on stdout when stdout is not a TTY
+            # (captured from a real preview deploy on 2026-12-19); the human lines go to stderr.
+            receipt = {
+                "status": "ok",
+                "deployment": {
+                    "id": "dpl_new",
+                    "url": "https://new.vercel.app",
+                    "readyState": "READY",
+                    "target": "production",
+                },
+                "message": "Deployment new.vercel.app ready.",
+            }
+            print(json.dumps(receipt, indent=2))
             sys.exit(int(CASE == "failed-vercel"))
         print('{"deploy_id":"n-new"}' if "--json" in args else "Published")
         sys.exit(int(CASE in {"late-failure", "lost-site"}))
