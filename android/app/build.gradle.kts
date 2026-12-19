@@ -9,9 +9,11 @@ plugins {
 val apiBaseUrl: String =
     providers.gradleProperty("uncheese.apiBaseUrl").orNull ?: "https://say-uncheese.invalid"
 
-// The launcher needs the title before Kotlin runs.
+// The launcher needs the title before Kotlin runs. Read it from `object app` only: other
+// objects (the receipt) have their own `title`.
 val words = file("src/main/java/app/sayuncheese/android/ui/Words.kt").readText()
-val appTitle = Regex("""const val title = "([^"]+)"""").findAll(words).single().groupValues[1]
+val appTitle = Regex("""object app \{[^}]*?const val title = "([^"]+)"""")
+    .findAll(words).single().groupValues[1]
 
 android {
     namespace = "app.sayuncheese.android"
