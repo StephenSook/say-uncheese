@@ -288,7 +288,9 @@ current_id() {
 
 rollback() {
   if [ "$1" = Vercel ]; then
-    (cd "$stage" && cli vercel rollback "$2" --yes --scope "$team") >/dev/null
+    # Promote, never `vercel rollback`: a rollback turns off Vercel's auto-assignment of
+    # production domains, and only a later promote turns it back on.
+    (cd "$stage" && cli vercel promote "$2" --yes --scope "$team") >/dev/null
   else
     cli netlify api restoreSiteDeploy \
       --data "{\"site_id\":\"$site_id\",\"deploy_id\":\"$2\"}" >/dev/null
@@ -296,7 +298,7 @@ rollback() {
 }
 
 restore() {
-  local host=$1 prior=$2 ours=$3 current reason="" note="" outcome
+  local host=$1 prior=$2 ours=$3 current reason="" note="" outcome unchanged=no
   if ! current=$(current_id "$host"); then
     current=unknown
     reason="cannot confirm current deployment"
@@ -306,6 +308,9 @@ restore() {
     reason="publish not attempted"
   elif [ -z "$prior" ]; then
     reason="no prior deployment"
+  elif [ -z "$reason" ] && [ "$current" = "$prior" ]; then
+    # A staged deploy that was never promoted leaves production where it was.
+    unchanged=yes
   elif [ -z "$ours" ]; then
     reason="cannot identify this run's deployment"
   elif [ "$prior" = "$ours" ]; then
@@ -324,7 +329,9 @@ restore() {
     fi
   fi
   outcome="restored and verified"
-  if [ -n "$reason" ]; then
+  if [ "$unchanged" = yes ]; then
+    outcome="unchanged"
+  elif [ -n "$reason" ]; then
     outcome="not restored ($reason)"
   fi
   echo "deploy_front: $host $outcome$note before=${prior:-none} created=${ours:-unknown} now=${current:-none}"
@@ -348,7 +355,9 @@ new_netlify=""
 trap finish EXIT
 if [ "$target" != netlify ]; then
   status=0
-  (cd "$stage" && cli vercel deploy --prebuilt --prod --yes --scope "$team") \
+  # Stage the production deployment without moving the domains, then promote exactly it.
+  # This also works when an earlier rollback turned off Vercel's auto-assignment.
+  (cd "$stage" && cli vercel deploy --prebuilt --prod --skip-domain --yes --scope "$team") \
     >"$work/Vercel.receipt" || status=$?
   # The pinned CLI prints one JSON object on stdout when stdout is not a TTY.
   url=$(python3 -B -I - "$work/Vercel.receipt" <<'PY' || true
@@ -368,6 +377,8 @@ PY
     || fail "expected a unique Vercel deployment URL"
   new_vercel=$(inspect_vercel "$url")
   [ "$status" = 0 ] || exit "$status"
+  (cd "$stage" && cli vercel promote "$url" --yes --scope "$team") >/dev/null
+  [ "$(current_id Vercel)" = "$new_vercel" ] || fail "Vercel production did not move to this release"
 fi
 if [ "$target" != vercel ]; then
   status=0
