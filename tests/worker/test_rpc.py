@@ -100,7 +100,27 @@ def test_internal_error(rpc, capsys):
     }
     with pytest.raises(RuntimeError, match="Internal"):
         remote.status()
-    assert "private detail" not in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "private detail" not in err
+    assert err.splitlines() == ["status RuntimeError"] * 2
+
+
+def test_log_omits_untrusted_fields(rpc, capsys):
+    remote, service, server = rpc
+    service.card.side_effect = UnknownCard("private marker")
+    with pytest.raises(UnknownCard):
+        remote.card("private room", "private id")
+    raw(server, b'{"op":"private marker","args":{}}\n')
+    assert capsys.readouterr().err.splitlines() == ["card UnknownCard", "request ValueError"]
+
+
+def test_connection_error_log(rpc, capsys):
+    _, _, server = rpc
+    try:
+        raise OSError("private marker")
+    except OSError:
+        server.handle_error(None, "private path")
+    assert capsys.readouterr().err == "connection OSError\n"
 
 
 @pytest.mark.parametrize("size", [3 * 1024 * 1024, MAX_FILE])
@@ -182,13 +202,14 @@ def test_refuse_bad_peer(rpc):
     assert not service.mock_calls
 
 
-def test_peer_lookup_failure(rpc):
+def test_peer_lookup_failure(rpc, capsys):
     _, _, server = rpc
     server.peer_uid = Mock(side_effect=OSError)
     client, peer = socket.socketpair()
     with client, peer:
         assert server.verify_request(peer, "") is False
         server.peer_uid.assert_called_once_with(peer)
+    assert capsys.readouterr().err == "peer_uid OSError\n"
 
 
 def test_linux_uid():

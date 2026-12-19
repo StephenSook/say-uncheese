@@ -5,6 +5,7 @@ import math
 import socket
 import socketserver
 import struct
+import sys
 import time
 from contextlib import suppress
 from threading import BoundedSemaphore
@@ -31,11 +32,33 @@ def _unique(pairs):
     return values
 
 
-def _dispatch(service, reader, send):
+def _log_failure(op, exc):
+    sys.stderr.write(f"{op} {type(exc).__name__}\n")
+
+
+def _read_request(reader):
     request = json.loads(read_line(reader), object_pairs_hook=_unique)
     if not isinstance(request, dict) or request.keys() != {"op", "args"}:
         raise ValueError
     op, args = request["op"], request["args"]
+    # Only known operation names may reach the log.
+    if op not in (
+        "status",
+        "numbers",
+        "create",
+        "put_picture",
+        "card",
+        "approve",
+        "events",
+        "grant",
+        "take_back",
+        "receipt",
+    ):
+        raise ValueError
+    return op, args
+
+
+def _dispatch(service, op, args, reader, send):
     if not isinstance(args, dict):
         raise ValueError
     if op in ("status", "numbers") and not args:
@@ -87,11 +110,14 @@ def _dispatch(service, reader, send):
 class _Handler(socketserver.BaseRequestHandler):
     def handle(self):
         sock = self.request
+        op = "request"
         try:
             sock.settimeout(self.server.read_timeout)
             with sock.makefile("rb") as reader:
-                _dispatch(self.server.service, reader, sock.sendall)
+                op, args = _read_request(reader)
+                _dispatch(self.server.service, op, args, reader, sock.sendall)
         except Exception as exc:
+            _log_failure(op, exc)
             # Even known exception messages may contain private input.
             error = {"type": "Internal"}
             if type(exc) in ERRORS.values():
@@ -114,7 +140,8 @@ class WorkerServer(socketserver.ThreadingUnixStreamServer):
     def verify_request(self, request, client_address):
         try:
             return self.peer_uid(request) == self.api_uid
-        except Exception:
+        except Exception as exc:
+            _log_failure("peer_uid", exc)
             return False
 
     def process_request(self, request, client_address):
@@ -135,4 +162,4 @@ class WorkerServer(socketserver.ThreadingUnixStreamServer):
 
     def handle_error(self, request, client_address):
         # Never let socketserver print a traceback for a failed connection.
-        pass
+        _log_failure("connection", sys.exception())
