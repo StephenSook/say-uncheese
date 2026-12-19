@@ -28,7 +28,7 @@ After publication, start a workshop from each host and from the DEV preview.
 
 Run releases from the same account on one machine. The lock at `$HOME/.cache/say-uncheese/front.lock` covers all temporary directories. The script clears a dead owner's lock. If the PID file is missing or empty, another run can start only after the folder is over 60 seconds old. Use the printed cleanup command only after confirming that no release is active.
 
-The script checks HEAD against `FETCH_HEAD` and exports that commit with `git archive`. It checks CLI versions and generated files. Both npm commands use a private throwaway `HOME` and `npm_config_cache`. They also receive `PATH`, `VITE_SAY_UNCHEESE_API_ORIGIN` from the config and `SAY_UNCHEESE_BUILD_SHA`. The approval timeout uses the build default.
+The script checks HEAD against `FETCH_HEAD` and exports that commit with `git archive`. It checks CLI versions and generated files. Build isolation gives only `HOME` and the npm cache (`npm_config_cache`) private temporary paths and is not a sandbox. Each npm command also receives `PATH`, `VITE_SAY_UNCHEESE_API_ORIGIN` from the config and `SAY_UNCHEESE_BUILD_SHA`. The approval timeout uses the build default.
 
 The script checks the Netlify site name and ID on every lookup. Before publishing, it reads Netlify's `published_deploy.id` and inspects the Vercel production alias. For a mirror publish it counts ready production deploys in the current UTC month. It reads pages of 100 until a short page or a record before this month. A failed page stops publication. The cap is 12 production deploys per UTC calendar month.
 

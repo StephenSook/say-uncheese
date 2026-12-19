@@ -223,6 +223,7 @@ def test_deploy_guide_matches_the_hosts():
     for key in ("vercel_project", "vercel_team", "vercel_url", "netlify_site", "netlify_url"):
         assert config[key] in guide
     assert f"{config['monthly_cap']} production deploys" in guide
+    assert "only `HOME` and the npm cache" in guide and "not a sandbox" in guide
     # Releases use the CLIs already signed in on the owner's machine. No deploy token exists.
     for name in ("NETLIFY_AUTH_TOKEN", "VERCEL_TOKEN"):
         assert name not in guide
