@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Event, current_thread
 
-from services.broker.takeback import HelperBinding, TakeBack
+from services.broker.takeback import STARTS, HelperBinding, TakeBack
 from services.ledger import Ledger
 from services.renderer_py.render import render
 from services.workshop.environment import (
@@ -71,13 +71,17 @@ class RecordingEnvironment:
         self.calls.append(("plain", template))
         return self.plain[template]
 
-    def take_back(self, asset_id, origin_id, helpers):
+    def take_back(self, asset_id, origin_id, helpers, on_event=lambda row: None):
         TakeBack._check_helpers([HelperBinding(h, h, self.path) for h in helpers])
         self.calls.append(("take_back", asset_id, origin_id, helpers))
         with closing(Ledger(self.path)) as ledger:
             withdrawal = ledger.take_back(asset_id)
         scope = dict(workshop=self.wid, revision=withdrawal.revision, asset=asset_id)
         events = [scope | row for row in self.events]
+        # The broker reports only what this run adds, never the attempts that it read back.
+        starts = [i for i, row in enumerate(events) if row["event"] in STARTS]
+        for row in events[max(starts, default=0) :]:
+            on_event(row)
         return TakeBackOutcome(withdrawal.revision, self.status, events)
 
     def rebuild(self, asset_id, withdrawal_revision):

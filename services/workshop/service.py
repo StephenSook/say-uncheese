@@ -65,7 +65,9 @@ _RETRY_DELAY = 0.5
 _TAKEBACK_WAIT = 2.0
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
-_HELPER_EVENTS = {
+# What a helper's tile can show while the take-back runs.
+_HELPER_STEPS = {
+    "policy.loaded",
     "download.cut",
     "download.none_open",
     "download.not_cut",
@@ -75,7 +77,6 @@ _HELPER_EVENTS = {
     "regrant.could_not_check",
     "fetch.denied",
     "regrant.refused",
-    "card.none_unsent",
 }
 
 
@@ -150,6 +151,7 @@ class _Workshop:
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
         self.plain: dict[int, str] = {}  # The template of each item without the picture.
+        self.shown: dict[tuple[str, str | None], str] = {}  # The last take-back step of each kind.
         self.failed: set[int] = set()
         self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
@@ -383,6 +385,22 @@ class _Workshop:
             cards.append(dict(card=f"c{version}", **state))
         return accounting, releases, events, cards
 
+    def show(self, row):
+        """Show a step of the running take-back once, as soon as the broker has saved it."""
+        name, helper = row["event"], row.get("helper")
+        if row.get("asset") != self.digest or row.get("workshop") != self.wid:
+            return
+        if name == "takeback.committed":
+            data = {"revision": row["revision"]}
+        elif helper in self.helpers and name in _HELPER_STEPS and not row.get("unsupported"):
+            data = {"helper": helper}
+        else:
+            return
+        kind = name.partition(".")[0], helper
+        if self.shown.get(kind) != name:
+            self.shown[kind] = name
+            self.log.append(name, data)
+
     def publish(self, outcome, accounting):
         rows = [
             row
@@ -391,18 +409,12 @@ class _Workshop:
             and row.get("asset") == self.digest
             and row.get("workshop") == self.wid
         ]
-        for row in current_progress(rows):
-            if row["event"] == "takeback.committed":
-                self.log.append("takeback.committed", {"revision": outcome.revision})
-            elif row.get("helper") in self.helpers:
-                self.log.append("policy.loaded", {"helper": row["helper"]})
         sent = {r["version_id"] for r in accounting["S_rows"]}
-        for row in current_facts(rows, self.helpers):
-            name, helper = row["event"], row["helper"]
-            if name == "card.none_unsent" and self.picture_versions.get(helper, set()) - sent:
-                continue
-            if name in _HELPER_EVENTS:
-                self.log.append(name, {"helper": helper})
+        for row in current_progress(rows) + current_facts(rows, self.helpers):
+            if row["event"] != "card.none_unsent":
+                self.show(row)
+            elif not self.picture_versions.get(row["helper"], set()) - sent:
+                self.log.append("card.none_unsent", {"helper": row["helper"]})
 
     def remove_origin(self):
         # Each room has one immutable origin ID. Close admission before unlinking.
@@ -462,6 +474,8 @@ class _Workshop:
             midrun = self.state == "granting"
             fallback = "failed" if midrun else self.state
             self.state = "taking_back"
+            # A retry shows its own steps again. The page hears about the withdrawal once.
+            self.shown = {k: v for k, v in self.shown.items() if v == "takeback.committed"}
             if midrun:
                 # Account for each stopped card now, even if its helper outlives the wait.
                 for version, helper in self.in_flight.items():
@@ -471,7 +485,9 @@ class _Workshop:
         try:
             if not self.helpers:
                 return self.withdraw_without_helpers()
-            outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
+            outcome = self.env.take_back(
+                self.digest, self.origin_id, self.helpers.copy(), self.show
+            )
             if outcome.status not in ("complete", "incomplete", "superseded", "already_taken_back"):
                 raise ValueError("Unknown take-back status.")
             outcomes = self.env.rebuild(self.digest, outcome.revision)
@@ -483,8 +499,8 @@ class _Workshop:
                 completed = outcome.status in ("complete", "already_taken_back")
                 if completed:
                     # Keep the proof of this take-back even if the process stops before
-                    # retire. Saved before anything is published, so a failed save
-                    # publishes nothing.
+                    # retire. Saved before the rebuilt cards and the receipt are published,
+                    # so a failed save publishes neither.
                     self.save_teardown(keep=True)
                 self.publish(outcome, accounting)
             if midrun:
