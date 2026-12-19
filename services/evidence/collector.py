@@ -22,10 +22,12 @@ _ENTRY_COUNT = 100_000
 
 # Lines that every sandbox writes and that cannot describe a picture transfer. They stay
 # gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
-# The first check stops a line that talks about a connection ending or holds two records.
+# The first check stops a line that talks about a connection ending or holds a second
+# record. It reads whole words, because a host name may contain any of them.
 _ROUTINE = re.compile(
     r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] "
-    r"(?!.*(?:\[OCSF|tunnel|generation|stale))(?:"
+    r"(?!.+(?i:\[OCSF|NET:|HTTP:"
+    r"|(?<![\w.-])(?:connection|generation|stale|tunnel)(?![\w-]|\.\w)))(?:"
     r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
     r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
     r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"

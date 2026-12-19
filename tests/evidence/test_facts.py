@@ -232,6 +232,9 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
         "SSH:OPEN [INFO] ALLOWED " + DENY,
         "PROC:TERMINATE [INFO] tunnel closed",
         "SSH:FAIL [LOW] generation 2",
+        f"CONFIG:READY [INFO] connection closed for {HOST}:443",
+        "PROC:TERMINATE [INFO] Tunnel closed",
+        f"SSH:OPEN [INFO] ALLOWED NET:CLOSE [INFO] {HOST}:443",
     ],
 )
 def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
@@ -249,6 +252,14 @@ def test_two_records_in_one_line_prove_nothing(tmp_path, end):
     result = facts.cut(attempt(tmp_path, LOAD, OTHER_LOAD + end), **params)
     assert result.status == "not_cut"
     assert result.evidence["gap"]["gap"] == "joined_records"
+
+
+@pytest.mark.parametrize("name", ["tunnel", "stale", "generation", "connection"])
+def test_a_picture_host_may_use_any_name(tmp_path, name):
+    lines = [line.replace("pictures.example", f"pictures.{name}.example") for line in ROUTINE]
+    assert lines != ROUTINE
+    params = CUT | {"before": DONE, "after": DONE}
+    assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
 
 
 @pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window"])
