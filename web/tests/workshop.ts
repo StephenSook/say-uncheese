@@ -4,7 +4,7 @@ export function stamp(page: Page, text: string) {
   return page.locator('[data-stamp="' + text + '"]');
 }
 
-export async function makeCards(page: Page) {
+export async function startCards(page: Page) {
   await page.goto("/");
   const canvas = page.getByLabel("Draw your face");
   await expect(canvas).toBeVisible();
@@ -17,6 +17,10 @@ export async function makeCards(page: Page) {
     await page.mouse.up();
   }
   await page.getByRole("button", { name: "Make cards" }).click();
+}
+
+export async function makeCards(page: Page) {
+  await startCards(page);
   await expect(page.getByRole("group")).toHaveCount(3);
   await expect(stamp(page, "Has your photo")).toHaveCount(0);
   for (const n of [1, 2, 3]) {
