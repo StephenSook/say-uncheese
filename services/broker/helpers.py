@@ -20,7 +20,9 @@ gateway logs, origin counters), never from the helper's reply.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -312,6 +314,38 @@ class CardResult:
     origin: dict
     errors: list[str] = field(default_factory=list)
     requests_before: int = 0
+    picture_bytes_received: int | None = None
+    picture_bytes_declared: int | None = None
+
+
+# Run inside the sandbox. Only read a small regular file, never a link or pipe.
+_CLEAR_STATE = """
+import pathlib, sys
+pathlib.Path(sys.argv[1]).unlink(missing_ok=True)
+"""
+_READ_STATE = """
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+info = os.fstat(fd)
+if stat.S_ISREG(info.st_mode) and info.st_size <= 128:
+    sys.stdout.buffer.write(os.read(fd, 128))
+"""
+
+
+def _picture_counts(text: str | None) -> tuple[int | None, int | None]:
+    try:
+        row = json.loads(text or "")
+        received, declared = row["picture_bytes_received"], row["picture_bytes_declared"]
+    except (ValueError, TypeError, KeyError):
+        return None, None
+    if (
+        type(received) is int
+        and type(declared) is int
+        and declared > 0
+        and 0 <= received <= declared + 1
+    ):
+        return received, declared
+    return None, None
 
 
 @dataclass
@@ -401,6 +435,32 @@ class HelperRunner:
         self.ledger.render(version, lambda _inputs: data)
         return self.ledger.version_digest(version) == card["card_sha256"]
 
+    def _worker_state(self, sandbox: str, job: CardJob, *, clear: bool = False) -> str | None:
+        """Use OpenClaw's workspace mirror. Scripted profiles have only the sandbox."""
+        name = f"say-uncheese-{job.job_id}.json"
+        profile_dir = getattr(self.profile, "dir", None)
+        try:
+            if profile_dir is not None:
+                workspace = profile_dir / "workspace"
+                if workspace.is_symlink():
+                    return None
+                path = workspace / name
+                if clear:
+                    path.unlink(missing_ok=True)
+                    return ""
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as file:
+                    info = os.fstat(fd)
+                    if stat.S_ISREG(info.st_mode) and info.st_size <= 128:
+                        return file.read(128).decode()
+                    return None
+            script = _CLEAR_STATE if clear else _READ_STATE
+            path = f"/sandbox/workspace/{name}"
+            out = self.gateway.exec(sandbox, "python3", "-I", "-B", "-c", script, path, timeout=10)
+        except (OSError, subprocess.SubprocessError, GatewayError, UnicodeError):
+            return None
+        return out.stdout if out.returncode == 0 else None
+
     def make_card(
         self,
         job: CardJob,
@@ -414,6 +474,7 @@ class HelperRunner:
         turn = {}
         watcher = None
         binding = None
+        cleared = False
         before = 0
         errors = []
         try:
@@ -435,6 +496,8 @@ class HelperRunner:
             ):
                 raise RunError("The workshop job or its sandbox changed.")
             self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
+            # Never attribute a previous attempt's file to a turn that read no body.
+            cleared = self._worker_state(sandbox, job, clear=True) is not None
             watcher = ApprovalWatcher(
                 self.approver,
                 sandbox,
@@ -456,8 +519,11 @@ class HelperRunner:
             errors.append(_failure(exc))
             raise
         finally:
-            attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path})
-            summary = dict(job_id=job.job_id, errors=errors)
+            state = self._worker_state(sandbox, job) if cleared else None
+            received, declared = _picture_counts(state)
+            counts = dict(picture_bytes_received=received, picture_bytes_declared=declared)
+            attempt.save("job.json", asdict(job) | {"picture_path": job.picture_path} | counts)
+            summary = dict(job_id=job.job_id, errors=errors, **counts)
             try:
                 if binding is not None:
                     self.save_transcript(attempt, warm_turn, turn)
@@ -465,6 +531,8 @@ class HelperRunner:
                         attempt, job, binding, turn, watcher, errors, render=prepared is None
                     )
                     result.requests_before = before
+                    result.picture_bytes_received = received
+                    result.picture_bytes_declared = declared
                     summary = asdict(result)
             except Exception as exc:
                 errors.append(_failure(exc))

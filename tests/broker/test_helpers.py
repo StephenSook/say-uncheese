@@ -1,6 +1,7 @@
 import json
 import stat
 import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
@@ -201,6 +202,8 @@ class FakeGateway:
         self.sandboxes = []
 
     def exec(self, name, *cmd, timeout=120.0):
+        if cmd[0] == "python3":
+            return done(rc=1)
         assert cmd == ("uname", "-n")
         return done(self.node + "\n")
 
@@ -260,6 +263,45 @@ def ledger(tmp_path):
     with closing(Ledger(tmp_path / "ledger.sqlite")) as db:
         db.grant(PICTURE_SHA)
         yield db
+
+
+@pytest.mark.parametrize("mirrored", [True, False])
+@pytest.mark.parametrize(
+    "count,expected", [(3, (3, 10)), (0, (0, 10)), (None, (None, None)), (True, (None, None))]
+)
+def test_picture_counts_come_from_this_attempts_worker(tmp_path, ledger, mirrored, count, expected):
+    fixture = Path(__file__).parents[2] / "sandbox/card-worker/tests/picture-state.json"
+    state = tmp_path / "workspace/say-uncheese-card-a-1.json"
+    state.parent.mkdir()
+    state.write_bytes(fixture.read_bytes())  # A previous attempt must not count.
+
+    class LocalGateway(FakeGateway):
+        def exec(self, name, *cmd, timeout=120.0):
+            if cmd[0] != "python3":
+                return super().exec(name, *cmd, timeout=timeout)
+            assert not mirrored
+            assert name == "sb-1" and cmd[-1] == f"/sandbox/workspace/{state.name}"
+            return subprocess.run(
+                [sys.executable, *cmd[1:-1], state], text=True, capture_output=True, timeout=timeout
+            )
+
+    def card_turn():
+        if count is not None:
+            data = fixture.read_bytes()
+            if count != 3:
+                data = json.dumps(json.loads(data) | {"picture_bytes_received": count}).encode()
+            state.write_bytes(data)
+        return reply("CUT")
+
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), FakeIntake(tmp_path), LocalGateway())
+    if mirrored:
+        r.profile.dir = tmp_path
+    r.counters = lambda _: {"helpers": {"helper-a": {"bytes_sent": 8}}}
+    result = r.make_card(job())
+    assert (result.picture_bytes_received, result.picture_bytes_declared) == expected
+    for filename in ("job.json", "summary.json"):
+        saved = json.loads((Path(result.attempt) / filename).read_text())
+        assert (saved["picture_bytes_received"], saved["picture_bytes_declared"]) == expected
 
 
 def test_make_card_records_the_intake_card_in_the_ledger(tmp_path, ledger):

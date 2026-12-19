@@ -50,6 +50,10 @@ impl Settings {
         settings
     }
 
+    pub fn receipt(&self) -> PathBuf {
+        self.path.with_extension("receipt")
+    }
+
     pub fn set_ca_dir_mode(&self, mode: u32) {
         let dir = self.picture_ca.parent().unwrap();
         fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
@@ -58,6 +62,9 @@ impl Settings {
 
 impl Drop for Settings {
     fn drop(&mut self) {
+        if self.receipt().exists() {
+            fs::remove_file(self.receipt()).unwrap();
+        }
         self.set_ca_dir_mode(0o755);
         fs::remove_file(&self.picture_ca).unwrap();
         fs::remove_dir(self.picture_ca.parent().unwrap()).unwrap();
