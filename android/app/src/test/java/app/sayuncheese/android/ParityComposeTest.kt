@@ -7,9 +7,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.sayuncheese.android.api.Entry
 import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.api.Receipt
 import app.sayuncheese.android.design.Tokens.Duration as D
 import app.sayuncheese.android.design.WebTiming
 import app.sayuncheese.android.ui.*
+import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -19,6 +21,25 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ParityComposeTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun receiptNumbersOnlyTheCardsOnTheWall() {
+        var receipt by mutableStateOf(Json.decodeFromString<Receipt>("""{
+            "state":"done", "rows":[{"replacement_version_id":9}],
+            "cards":[{"card":"c4","state":"rebuilt"},{"card":"c9","state":"not_rebuilt"},
+                     {"card":"c7","state":"already_sent"}]
+        }"""))
+        compose.setContent { ReceiptScreen(receipt, false, null, {}, {}) }
+        compose.onNodeWithText("Card 1").assertExists()
+        compose.onNodeWithText("Card 2").assertExists()
+        compose.onNodeWithText("Card 3").assertDoesNotExist()
+        compose.onNodeWithText("c4").assertDoesNotExist()
+        compose.onNodeWithText(Words.stamp.rebuilt).assertExists()
+        compose.onNodeWithText(Words.stamp.sent).assertExists()
+        compose.onNodeWithText(Words.stamp.not_rebuilt).assertDoesNotExist()
+        compose.runOnIdle { receipt = receipt.copy(rows = emptyList()) }
+        compose.onNodeWithText("Card 3").assertExists()
+        compose.onNodeWithText(Words.stamp.not_rebuilt).assertExists()
+    }
 
     @Test fun tapOffersConfirmButHoldingDoesNotOfferItTwice() {
         var count = 0
