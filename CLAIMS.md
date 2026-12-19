@@ -31,7 +31,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C16 | PLANNED | Each visitor is isolated | `services/api/session.py`, `services/broker/sessions.py` | | |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
 | C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/live.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/live.py::nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
-| C19 | PLANNED | Third-party code and services are credited | `THIRD-PARTY.md` | | |
+| C19 | WIRED | Third-party code and services are credited | `THIRD-PARTY.md`, `scripts/check_third_party.py` | `THIRD-PARTY.md::How we credit it` | `tests/meta/test_third_party.py` |
 | C20 | PLANNED | Tool versions are pinned | `versions.lock` | | |
 | C21 | PLANNED | Landlock blocks writes outside the work folder | `tests/live/test_landlock_control.py` | | |
 | C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
