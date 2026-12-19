@@ -85,10 +85,12 @@ def test_full_workshop(service, env, tmp_path):
     origin = picture["asset_id"]
     assert re.fullmatch("[A-Za-z0-9_-]{32}", origin)
     assert PictureApp(tmp_path)._path(origin).read_bytes() == PNG
+    # Before the grant there is nothing to take back from; during it, take-back is allowed
+    # (tests/workshop/test_midrun.py covers that path).
+    post("/takeback", 409)
     post("/grant")
     requests = drafts(service.events(wid))
     assert not env.decisions
-    post("/takeback", 409)
     assert post("/approve", 404, request="unknown1")["error"] == "request"
     for request in requests:
         assert post("/approve", request=request) == {"approved": True}

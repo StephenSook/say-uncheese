@@ -1,0 +1,202 @@
+"""Stop card work at the same boundaries a visitor can reach."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from threading import Event
+
+import pytest
+
+from services.api.service import UnknownCard, WrongState
+from services.ledger import Ledger
+from services.workshop.config import Config
+from services.workshop.service import Workshops
+from tests.api.test_images import PNG
+from tests.picture.wsgi import paused_download
+from tests.workshop.doubles import RecordingEnvironment
+from tests.workshop.test_service import DIGEST, HELPERS, PLAIN, start
+
+
+@pytest.fixture
+def workshop_pair(tmp_path):
+    config = Config(tmp_path, "picture.example.org", tmp_path / "evidence")
+    env = RecordingEnvironment(HELPERS[:1], b"card", PLAIN, [{"event": "takeback.committed"}])
+    with closing(Workshops(config, env.factory, helper_count=1)) as service:
+        yield service, env
+
+
+def events(service):
+    return [json.loads(line) for line in service.events("one").stream(0, 0)]
+
+
+def test_take_back_during_download(workshop_pair, caplog):
+    service, env = workshop_pair
+    service.origin.chunk_size = len(PNG) // 2
+    downloading, resume, returned = Event(), Event(), Event()
+    make = env.make_card
+
+    def download(job, decide):
+        outcome = make(job, decide)
+        chunks = paused_download(service.origin, f"/p/{job.origin_id}", job.helper)
+        first = next(chunks)
+        downloading.set()
+        assert resume.wait(5)
+        assert first + b"".join(chunks) == PNG
+        returned.set()
+        return outcome
+
+    env.make_card = download
+    start(service, "one")
+    room = service._room("one")
+    for line in room.log.stream(0, 3):
+        row = json.loads(line)
+        if row["name"] == "access.requested":
+            service.approve("one", row["data"]["request"])
+            break
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            assert downloading.wait(3)
+            [job] = [call[1] for call in env.calls if call[0] == "make"]
+            card = f"c{job.version}"
+            take_back = pool.submit(service.take_back, "one")
+            for line in room.log.stream(0, 3):
+                if json.loads(line)["name"] == "takeback.committed":
+                    break
+            else:
+                take_back.result(timeout=1)
+                pytest.fail("No commitment while the download was open")
+            assert service.receipt("one")["state"] == "taking_back"
+            assert not take_back.done()
+            with pytest.raises(WrongState):
+                service.take_back("one")
+        finally:
+            resume.set()
+        assert take_back.result(timeout=3)["status"] == "complete"
+    assert returned.is_set() and not room.worker.is_alive()
+    assert service.receipt("one")["state"] == "done"
+    assert "failed" not in caplog.text.lower()
+    with pytest.raises(UnknownCard):
+        service.card("one", card)
+    with closing(Ledger(env.path)) as ledger:
+        assert ledger.version_digest(job.version) is None
+        assert ledger.sent_versions(DIGEST) == []
+        [replacement] = [
+            row["replacement_version_id"]
+            for row in service.receipt("one")["rows"]
+            if row["old_version_id"] == job.version
+        ]
+        assert not ledger.manifest(replacement)
+        assert service.card("one", f"c{replacement}")
+    rows = events(service)
+    assert [r["name"] for r in rows if r["data"].get("card") == card] == [
+        "card.queued",
+        "card.failed",
+    ]
+    assert rows[-1]["name"] == "receipt.ready"
+    assert not any(r["name"] in {"card.made", "card.released"} for r in rows)
+
+
+def test_take_back_waits_for_boot(workshop_pair, monkeypatch):
+    service, env = workshop_pair
+    waiting, resume = Event(), Event()
+    boot = env.boot
+
+    def paused_boot():
+        assert resume.wait(5)
+        return boot()
+
+    env.boot = paused_boot
+    start(service, "one")
+    room = service._room("one")
+    wait = room.changed.wait
+
+    def observe_wait(timeout=None):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(room.changed, "wait", observe_wait)
+    with ThreadPoolExecutor(1) as pool:
+        take_back = pool.submit(service.take_back, "one")
+        try:
+            assert waiting.wait(1)
+            assert not take_back.done()
+            assert service.receipt("one")["state"] == "granting"
+        finally:
+            resume.set()
+        assert take_back.result(timeout=3)["status"] == "complete"
+    assert [c[-1] for c in env.calls if c[0] == "take_back"] == [env.helpers]
+    assert service.receipt("one")["state"] == "done"
+    assert not room.worker.is_alive()
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded", "error"])
+def test_interrupted_take_back_never_resumes_granting(workshop_pair, status):
+    service, env = workshop_pair
+    rendering, resume = Event(), Event()
+    render, withdraw = env.render_plain, env.take_back
+
+    def paused_render(template):
+        rendering.set()
+        assert resume.wait(5)
+        return render(template)
+
+    def interrupt(*args):
+        resume.set()
+        service.wait_for_jobs("one", 2)
+        assert service.receipt("one")["state"] == "taking_back"
+        if status == "error":
+            raise OSError("interrupted")
+        return withdraw(*args)
+
+    env.render_plain = paused_render
+    env.take_back = interrupt
+    env.status = status
+    start(service, "one")
+    try:
+        assert rendering.wait(3)
+        if status == "error":
+            with pytest.raises(OSError, match="interrupted"):
+                service.take_back("one")
+        else:
+            assert service.take_back("one")["status"] == status
+    finally:
+        resume.set()
+    assert service.receipt("one")["state"] == "failed"
+    [plain] = [
+        row["data"]["card"]
+        for row in events(service)
+        if row["name"] == "card.queued" and not row["data"]["picture"]
+    ]
+    with pytest.raises(UnknownCard):
+        service.card("one", plain)
+    assert not any(c[0] == "make" for c in env.calls)
+    env.take_back, env.status = withdraw, "complete"
+    assert service.take_back("one")["status"] == "complete"
+
+
+def test_worker_outliving_the_wait_cannot_change_the_receipt(workshop_pair, monkeypatch):
+    service, env = workshop_pair
+    monkeypatch.setattr("services.workshop.service._TAKEBACK_WAIT", 0.05, raising=False)
+    started, resume = Event(), Event()
+    make = env.make_card
+
+    def late_draft(job, decide):
+        started.set()
+        assert resume.wait(5)
+        return make(job, decide)
+
+    env.make_card = late_draft
+    start(service, "one")
+    try:
+        assert started.wait(3)
+        assert service.take_back("one")["status"] == "complete"
+        assert service._room("one").worker.is_alive()
+        before = events(service)
+        assert before[-1]["name"] == "receipt.ready"
+        assert sum(row["name"] == "card.failed" for row in before) == 1
+    finally:
+        resume.set()
+    service.wait_for_jobs("one", 3)
+    assert not env.decisions[HELPERS[0]].approve
+    assert service.receipt("one")["state"] == "done"
+    assert events(service) == before
