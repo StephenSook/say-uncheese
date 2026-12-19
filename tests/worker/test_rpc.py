@@ -40,6 +40,13 @@ def rpc(monkeypatch):
         yield remote.RemoteWorkshops("rpc"), service, server
 
 
+def test_every_api_request_can_hold_its_room_and_do_its_work(rpc):
+    from services.api.app import _ThreadedServer
+
+    with _ThreadedServer(("127.0.0.1", 0), None, bind_and_activate=False) as api:
+        assert rpc[2].slots._value >= 2 * api._slots._value > 0
+
+
 def test_round_trip(rpc):
     remote, service, _ = rpc
     remote.create("room", " sender ", remaining=lambda: 60)

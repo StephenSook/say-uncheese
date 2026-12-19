@@ -152,7 +152,9 @@ class WorkerServer(socketserver.ThreadingUnixStreamServer):
         self.service = service
         self.api_uid = api_uid
         self.peer_uid = peer_uid
-        self.slots = BoundedSemaphore(64)
+        # The API serves 64 requests at once. Each can hold its room open on one
+        # connection while it does its work on another.
+        self.slots = BoundedSemaphore(128)
         super().__init__(path, _Handler, bind_and_activate=bind_and_activate)
 
     def verify_request(self, request, client_address):
