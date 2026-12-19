@@ -6,11 +6,13 @@ private final class Script: @unchecked Sendable {
     private let lock = NSLock()
     private var replies = [(Int, Data)]()
     private var requests = [String]()
+    private var uploads = [String: Data]()
 
     func client(_ responses: [(Int, Data)]) -> APIClient {
         lock.withLock {
             replies = responses
             requests = []
+            uploads = [:]
         }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [WorkshopStub.self]
@@ -19,6 +21,7 @@ private final class Script: @unchecked Sendable {
     }
 
     var calls: [String] { lock.withLock { requests } }
+    var pictures: [String: Data] { lock.withLock { uploads } }
 
     func next(_ request: URLRequest) throws -> (Int, Data) {
         try lock.withLock {
@@ -31,7 +34,7 @@ private final class Script: @unchecked Sendable {
                 var bytes = [UInt8](repeating: 0, count: 4)
                 let count = stream.read(&bytes, maxLength: bytes.count)
                 XCTAssertEqual(count, 3)
-                XCTAssertEqual(bytes.prefix(3), [1, 2, 3])
+                uploads[url.deletingLastPathComponent().lastPathComponent] = Data(bytes.prefix(max(0, count)))
             }
             guard !replies.isEmpty else { throw URLError(.badServerResponse) }
             return replies.removeFirst()
@@ -80,7 +83,23 @@ final class WorkshopTests: XCTestCase {
         XCTAssertEqual(elapsed, .seconds(20))
         XCTAssertEqual(notices, ["wait", "closing", nil])
         XCTAssertEqual(speech, [Words.draw.busy])
+        XCTAssertEqual(Array(script.pictures.values), [Data([1, 2, 3])])
         XCTAssertEqual(script.calls, ["workshops", "workshops", "workshops", "picture", "grant"])
+    }
+
+    func testEachDrawingOpensItsOwnWorkshop() async throws {
+        let first = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let second = Workshop(workshop_id: UUID().uuidString, token: UUID().uuidString)
+        let api = try script.client([first, second].flatMap { room in
+            [(201, try JSONEncoder().encode(room)), (200, try fixture("picture.json")), (200, Data())]
+        })
+        let drawings = [Data([1, 2, 3]), Data([4, 5, 6])]
+        for png in drawings {
+            _ = try await api.startDrawing(png, sleep: { _ in XCTFail() },
+                                           notice: { _ in XCTFail() }, announce: { _ in XCTFail() })
+        }
+        XCTAssertEqual(script.calls, ["workshops", "picture", "grant", "workshops", "picture", "grant"])
+        XCTAssertEqual(script.pictures, [first.workshop_id: drawings[0], second.workshop_id: drawings[1]])
     }
 
     func testCancellationStopsBusyRetry() async throws {
