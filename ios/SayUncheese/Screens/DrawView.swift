@@ -79,7 +79,8 @@ struct Drawing {
 }
 
 struct DrawView: View {
-    let submit: (Data) async throws -> Void
+    var notice: String? = nil
+    let submit: @MainActor (Data) async throws -> Void
     @ViewState private var drawing = Drawing()
     @ViewState private var active = false
     @ViewState private var busy = false
@@ -130,14 +131,11 @@ struct DrawView: View {
                     HStack { tools }
                     VStack { tools }
                 }
+                if let notice { Text(notice) }
                 if failed { Text(Words.native.startFailed) }
                 Button(busy ? Words.loader.loading : failed ? Words.common.retry : Words.native.make) {
+                    failed = false
                     busy = true
-                    Task {
-                        defer { busy = false }
-                        guard let png = drawing.png() else { failed = true; return }
-                        do { try await submit(png) } catch { failed = true }
-                    }
                 }
                 .buttonStyle(SnowButton(icicles: true))
                 .disabled(drawing.strokes.isEmpty)
@@ -145,6 +143,13 @@ struct DrawView: View {
             .disabled(busy)
             .padding(24)
             .frame(maxWidth: .infinity)
+        }
+        .task(id: busy) {
+            guard busy else { return }
+            defer { busy = false }
+            guard let png = drawing.png() else { failed = true; return }
+            do { try await submit(png) }
+            catch { if !Task.isCancelled { failed = true } }
         }
     }
 

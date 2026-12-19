@@ -7,6 +7,7 @@ struct WorkshopView: View {
     @SceneStorage("su.intro.seen") private var seen = false
     @ViewState private var skip = false
     @ViewState private var workshop: Workshop?
+    @ViewState private var notice: String?
 
     var body: some View {
         Group {
@@ -31,11 +32,10 @@ struct WorkshopView: View {
     @ViewState private var started = false
 
     private var drawing: some View {
-        DrawView { png in
-            let session = try await api.create()
-            _ = try await api.picture(png, in: session)
-            try await api.grant(session)
-            workshop = session
+        DrawView(notice: notice) { png in
+            workshop = try await api.startDrawing(png, notice: { notice = $0 }) {
+                AccessibilityNotification.Announcement($0).post()
+            }
         }
     }
 }
