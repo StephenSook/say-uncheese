@@ -178,6 +178,37 @@ def test_the_origin_records_when_a_download_broke(tmp_path, admin, monkeypatch):
     assert counters(app, admin)["helpers"]["helper-a"]["closed_ms"] == 1_797_714_002_970
 
 
+class FullOnce(dict):
+    full = True
+
+    def __setitem__(self, key, value):
+        if self.full:
+            self.full = False
+            raise MemoryError
+        super().__setitem__(key, value)
+
+
+def test_counts_that_cannot_be_kept_leave_the_origin_open(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"ab")
+    app.closed = FullOnce()
+    with pytest.raises(MemoryError):
+        request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    request(app, f"/p/{ASSET}", helper="helper-a")
+
+
+def test_a_marker_that_cannot_be_made_keeps_no_counts(tmp_path, admin, monkeypatch):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"ab")
+    with monkeypatch.context() as patch:
+        patch.setattr(type(tmp_path), "open", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 1
+
+
 def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"abc")

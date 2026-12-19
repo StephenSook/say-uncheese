@@ -242,11 +242,19 @@ class Origin:
                 }
                 data = json.dumps(report).encode()
                 return _response(start_response, "200 OK", data, "application/json")
-            # The marker refuses requests. Count before it exists, so that no failure can
-            # leave a closed picture without its counts. The lock keeps the two together.
-            closed = self.closed.get(asset_id) or self.counts[asset_id].report()
-            with marker.open("ab") as file:
-                self.closed[asset_id] = closed
+            # The marker refuses requests. Keep the counts before it exists, so that no failure
+            # can leave a closed picture without them. The lock keeps the two together.
+            first = asset_id not in self.closed
+            if first:
+                self.closed[asset_id] = self.counts[asset_id].report()
+            try:
+                file = marker.open("ab")
+            except OSError:
+                # Still open, so a later take-back must count again.
+                if first and not marker.exists():
+                    del self.closed[asset_id]
+                raise
+            with file:
                 os.fsync(file.fileno())
             if action == "purge":
                 path.unlink(missing_ok=True)
