@@ -14,7 +14,8 @@ function readWithdrawn(path) {
 }
 
 // Walk JSON without recursion. Sort object keys as strings, keep array order,
-// and compare the original strings before JSON escaping.
+// and compare the original strings before JSON escaping. Like JSON, leave out an
+// object key whose value is undefined and write an undefined array item as null.
 function inspect(params, matches) {
   const hash = createHash("sha256");
   const stack = [];
@@ -24,14 +25,15 @@ function inspect(params, matches) {
   function visit(value) {
     if (value === null || typeof value !== "object") {
       if (typeof value === "string" && matches(value)) blocked = true;
-      hash.update(JSON.stringify(value));
+      hash.update(JSON.stringify(value) ?? "null");
       return;
     }
     if (active.has(value)) throw new Error("Circular parameters.");
     active.add(value);
     const array = Array.isArray(value);
     hash.update(array ? "[" : "{");
-    stack.push({ value, keys: array ? null : Object.keys(value).sort(), index: 0 });
+    const set = array ? null : Object.keys(value).filter(key => value[key] !== undefined).sort();
+    stack.push({ value, keys: set, index: 0 });
   }
 
   visit(params);

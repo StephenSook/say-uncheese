@@ -45,6 +45,20 @@ beforeEach(async () => {
 
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+it("treats an unset parameter the way JSON does", () => {
+  // The host passes a tool's optional parameters as undefined. Refusing those
+  // would stop every ordinary call that leaves one out.
+  state([picture]);
+  expect(before({ ...event, params: { command: "ls", workdir: undefined, list: [undefined] } }, ctx))
+    .toBeUndefined();
+  expect(before({ ...event, params: { command: "ls", list: [null] } }, ctx)).toBeUndefined();
+  const [unset, plain] = records();
+  expect(unset.decision).toBe("allowed");
+  expect(unset.params_sha256).toBe(plain.params_sha256);
+  expect(before({ ...event, params: { workdir: undefined, command: "cat " + picture } }, ctx))
+    .toEqual({ block: true, blockReason: reason });
+});
+
 it("loads a strict manifest and accepts only distinct absolute paths", () => {
   const pkg = json(new URL("../package.json", import.meta.url));
   expect(pkg.openclaw.extensions).toEqual(["./index.js"]);
