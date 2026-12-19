@@ -166,7 +166,9 @@ class Canary:
         with self.measure("ready", granted):
             self.wait_ready()
         with self.measure("takeback"):
-            self.call("/takeback", b"{}")
+            # A later try can still complete the receipt, but a visitor needs the first to work.
+            if self.call("/takeback", b"{}").get("status") != "complete":
+                raise Failure("take-back not complete")
             while self.receipt().get("takeback") != "complete":
                 sleep(min(1, self.remaining()))
         return "PASS"

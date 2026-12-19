@@ -35,6 +35,7 @@ class Site:
         ]
         self.taking_back = False
         self.pending = 1
+        self.status = "complete"
         self.error = None
 
     def sleep(self, seconds):
@@ -106,7 +107,7 @@ class Site:
                 body = {"state": self.boot, "detail": self.asset}
         elif route == "/takeback":
             self.taking_back = True
-            body = {"status": "complete"}
+            body = {"status": self.status}
         else:
             pytest.fail("Unexpected request")
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -247,6 +248,15 @@ def test_only_the_takeback_may_use_the_whole_deadline(site, run):
     for route, wait in zip(site.routes, site.waits, strict=True):
         waits[route] = max(wait, waits.get(route, 0))
     assert waits.pop("/takeback") > 800 and set(waits.values()) == {120}
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded", None])
+def test_a_take_back_that_needs_a_second_try_fails(site, run, status):
+    # The receipt can turn complete after a later try. The visitor saw the first answer.
+    site.status = status
+    lines, _ = run("FAIL", 1)
+    assert lines[-1] == "FAIL takeback: take-back not complete"
+    assert site.routes[-1] == "/takeback"
 
 
 def test_takeback_deadline_includes_receipt_polls(site, run):
