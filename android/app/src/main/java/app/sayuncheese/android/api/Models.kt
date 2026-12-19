@@ -42,13 +42,18 @@ import java.time.OffsetDateTime
     val U_candidates: List<JsonElement> = emptyList(),
     val U_rows: List<JsonObject> = emptyList(),
 ) {
-    internal fun replacements(): Map<String, String> {
-        fun id(field: JsonElement?): String? {
-            if (field !is JsonPrimitive || field.isString) return null
-            val number = field.content.toLongOrNull() ?: return null
-            return if (number > 0) "c$number" else null
-        }
+    private fun id(field: JsonElement?): String? {
+        if (field !is JsonPrimitive || field.isString) return null
+        val number = field.content.toLongOrNull() ?: return null
+        return if (number > 0) "c$number" else null
+    }
 
+    internal fun wallCards(): List<Card> {
+        val replacements = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
+        return cards.filter { it.card.isNotBlank() && it.card !in replacements }
+    }
+
+    internal fun replacements(): Map<String, String> {
         val pairs = rows.map { id(it["old_version_id"]) to id(it["replacement_version_id"]) }
         val uses = pairs.flatMap { listOfNotNull(it.first, it.second) }.groupingBy { it }.eachCount()
         return buildMap {

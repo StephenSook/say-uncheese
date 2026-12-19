@@ -44,7 +44,7 @@ object Words {
     object approve {
         const val allow = "Allow"
         const val deny = "Don't allow"
-        fun question(helper: String) = "Allow $helper to use your drawing?"
+        fun question(helper: String) = "$helper wants to fetch your picture"
     }
     object receipt {
         const val title = "Receipt"

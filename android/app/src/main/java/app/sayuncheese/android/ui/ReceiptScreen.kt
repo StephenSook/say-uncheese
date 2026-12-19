@@ -84,14 +84,13 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
             if (data.takeback == "no_helpers") Label(Words.receipt.guide)
             if (summary.headline == Words.receipt.unknown) data.takeback?.let { Label(it) }
             if (data.takeback == null) summary.guide?.let { Label(it) } else Counters(summary)
-            for (card in data.cards) {
-                if (card.card.isBlank()) continue
+            for ((index, card) in data.wallCards().withIndex()) {
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).drawBehind {
                     val dash = 6.dp.toPx()
                     drawLine(P.inkChimney, Offset.Zero, Offset(size.width, 0f), 2.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
                 }.padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Label(card.card)
+                    Label("${Words.wall.card} ${index + 1}")
                     Stamp(cardVerdict(card.state))
                 }
             }

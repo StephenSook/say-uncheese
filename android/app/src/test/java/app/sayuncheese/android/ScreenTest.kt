@@ -2,19 +2,17 @@ package app.sayuncheese.android
 
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.unit.dp
 import app.sayuncheese.android.api.Entry
 import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.ui.*
 import java.nio.ByteBuffer
 import org.junit.Assert.*
@@ -94,6 +92,41 @@ class ScreenComposeTest {
 
     @Config(qualifiers = "w320dp-h640dp")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun eachRequestFitsAndAnswersItsOwnHelperAtLargeText() {
+        val state = wall(events().take(12))
+        val answers = mutableListOf<Pair<String, Boolean>>()
+        compose.setContent {
+            val large = Density(LocalDensity.current.density, fontScale = 2f)
+            CompositionLocalProvider(LocalDensity provides large, LocalReducedMotion provides true) {
+                WallScreen(state, decide = { id, yes -> answers.add(id to yes) })
+            }
+        }
+        val allow = compose.onAllNodesWithText(Words.approve.allow).assertCountEquals(3)
+        val deny = compose.onAllNodesWithText(Words.approve.deny).assertCountEquals(3)
+        val questions = state.requests.values.map { compose.onNodeWithText("${it.helper} wants to fetch your picture") }
+        val strips = questions.map { it.onParent().getUnclippedBoundsInRoot() }
+        for ((first, next) in strips.zipWithNext()) assertTrue(next.top - first.bottom >= 10.dp)
+        for ((i, question) in questions.withIndex()) {
+            val ask = question.getUnclippedBoundsInRoot()
+            val yes = allow[i].getUnclippedBoundsInRoot()
+            val no = deny[i].getUnclippedBoundsInRoot()
+            assertTrue(ask.bottom <= yes.top)
+            assertTrue(no.top - yes.bottom >= 10.dp || no.left - yes.right >= 10.dp)
+            assertTextFits(question)
+            for ((button, color) in listOf(allow[i] to P.goldTinsel, deny[i] to P.cardSnow)) {
+                assertTextFits(button)
+                val pixels = button.assertHeightIsAtLeast(44.dp).captureToImage().toPixelMap()
+                assertEquals(color, pixels[pixels.width / 2, pixels.height / 8])
+            }
+        }
+        deny[1].performScrollTo().performClick()
+        allow[0].performScrollTo().performClick()
+        val ids = state.requests.keys.toList()
+        assertEquals(listOf(ids[1] to false, ids[0] to true), answers)
+    }
+
+    @Config(qualifiers = "w320dp-h640dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun demoStampFitsWithLargeText() {
         val state = wall()
         compose.setContent {
@@ -102,12 +135,16 @@ class ScreenComposeTest {
                 WallScreen(state)
             }
         }
+        assertTextFits(compose.onNodeWithText("Sent (demo)"))
+    }
+
+    private fun assertTextFits(node: SemanticsNodeInteraction) {
         val layouts = mutableListOf<TextLayoutResult>()
-        compose.onNodeWithText("Sent (demo)").performScrollTo().assertIsDisplayed()
+        node.performScrollTo().assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
         // Compose can measure the paragraph at the available width. Check the laid out text.
-        assertEquals(Words.stamp.sent.length, layout.getLineEnd(layout.lineCount - 1))
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1))
         for (line in 0 until layout.lineCount) {
             assertFalse(layout.isLineEllipsized(line))
             assertTrue(layout.getLineLeft(line) >= 0 && layout.getLineRight(line) <= layout.size.width)
