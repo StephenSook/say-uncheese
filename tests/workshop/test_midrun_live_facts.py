@@ -24,6 +24,7 @@ def pending(live, monkeypatch):
     live.row.update(OPEN)
     live.logs.append(at(LOAD, LOAD_MS - 10))
     live.facts.settle_seconds = 0.25
+    live.facts.turn_wait_seconds = 10.0  # the fake clock never really sleeps
     clock = SimpleNamespace(elapsed=0, finish=False, finish_at=0.0)
 
     def sleep(seconds):
