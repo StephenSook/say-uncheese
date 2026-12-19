@@ -561,7 +561,7 @@ class LiveEnvironment:
                 states,
                 lambda: ledger.revision,
                 withdrawal_revision=lambda: broker.revision,
-                origin_run=self.origin_runs.get(origin_id),
+                origin_runs=self.origin_runs,
                 failed=self.failed,
                 core_scene_background=self.core_scene_background,
             )

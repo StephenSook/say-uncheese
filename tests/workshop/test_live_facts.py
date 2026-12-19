@@ -116,7 +116,7 @@ def live(tmp_path, monkeypatch):
         lambda helper: case.states,
         revision=lambda: 2,
         withdrawal_revision=lambda: 2,
-        origin_run=RUN,
+        origin_runs={JOB["asset_id"]: RUN},
         settle_seconds=0,
         # Missing records here fail at once; the bounded wait has its own tests.
         turn_wait_seconds=0,
@@ -224,7 +224,7 @@ def test_a_missing_row_that_could_be_folded_proves_nothing(live, folded):
 @pytest.mark.parametrize("run", ["b" * 32, None])
 def test_a_restarted_origin_proves_nothing(live, known, run):
     # The new process has no counts, which looks the same as a helper it never served.
-    live.facts.origin_run = known
+    live.facts.origin_runs[JOB["asset_id"]] = known
     live.admin.counters.side_effect = lambda _: report({}, run)
     push(live)
     live.logs.append(DENY)

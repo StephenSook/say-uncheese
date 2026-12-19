@@ -56,8 +56,10 @@ class LiveFacts:
     states: Callable[[str], dict[int, str]]
     revision: Callable[[], int]
     withdrawal_revision: Callable[[], int]
-    # The run of the picture origin that the first card saw. None confirms nothing.
-    origin_run: str | None = None
+    # The first run of each picture origin that anyone saw, shared with the cards. Every
+    # card reads the origin before it may ask. So a picture with no run here was never
+    # served, and the first read after the take-back may set it.
+    origin_runs: dict[str, str | None] = field(default_factory=dict)
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
@@ -124,7 +126,8 @@ class LiveFacts:
 
     def _report(self):
         report = self.admin.counters(self.origin_id)
-        if not self.origin_run or report.get("run") != self.origin_run:
+        run = report.get("run")
+        if not run or self.origin_runs.setdefault(self.origin_id, run) != run:
             raise ValueError("The picture origin restarted")
         return report
 

@@ -406,15 +406,48 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
     env.teardown()
 
 
-def test_an_origin_restart_after_a_card_stops_a_complete_receipt(stack):
+@pytest.mark.parametrize("moment", ["during the card", "between two cards", "after the card"])
+def test_an_origin_restart_stops_a_complete_receipt(stack, moment):
     env = stack.env
     helpers = env.boot()
-    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+
+    def decide(_):
+        if moment == "during the card":
+            stack.origin_run = "b" * 32
+        return Decision(True, "test-fixture:yes")
+
+    assert env.make_card(queue(stack), decide).card_bytes
     stack.origin_run = "b" * 32
+    if moment == "between two cards":
+        env.make_card(queue(stack, "foil-v1"), decide)
     out = env.take_back(DIGEST, ASSET, helpers)
     names = [row["event"] for row in out.events]
     assert out.status == "incomplete" and "download.none_open" not in names
     assert "picture.purged" not in names
+    env.teardown()
+
+
+def test_a_take_back_before_the_first_read_can_still_complete(stack):
+    # The first card may be working while the visitor already takes the picture back.
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    env.origin_runs.clear()
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    env.teardown()
+
+
+def test_a_take_back_goes_on_when_the_origin_cannot_be_read(stack, monkeypatch):
+    from services.broker.origin import OriginError
+
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    env.origin_runs.clear()
+    monkeypatch.setattr(OriginAdmin, "counters", Mock(side_effect=OriginError("no reply")))
+    out = env.take_back(DIGEST, ASSET, helpers)
+    assert out.status == "incomplete"
+    assert "policy.loaded" in [row["event"] for row in out.events]
     env.teardown()
 
 
