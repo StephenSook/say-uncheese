@@ -29,8 +29,11 @@ def events(service):
     return [json.loads(line) for line in service.events("one").stream(0, 0)]
 
 
-def test_take_back_during_download(workshop_pair, caplog):
+def test_take_back_during_download(workshop_pair, caplog, monkeypatch):
     service, env = workshop_pair
+    # A long wait makes a join that holds the workshop lock show up as a stall: the
+    # returning helper needs that lock, so the take-back must end as soon as it returns.
+    monkeypatch.setattr("services.workshop.service._TAKEBACK_WAIT", 10.0)
     service.origin.chunk_size = len(PNG) // 2
     downloading, resume, returned = Event(), Event(), Event()
     make = env.make_card
@@ -71,7 +74,7 @@ def test_take_back_during_download(workshop_pair, caplog):
                 service.take_back("one")
         finally:
             resume.set()
-        assert take_back.result(timeout=3)["status"] == "complete"
+        assert take_back.result(timeout=2)["status"] == "complete"
     assert returned.is_set() and not room.worker.is_alive()
     assert service.receipt("one")["state"] == "done"
     assert "failed" not in caplog.text.lower()
