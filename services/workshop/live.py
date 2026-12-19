@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import json
+import logging
 import math
 import os
 import re
@@ -70,6 +71,8 @@ from .environment import (
 )
 from .live_facts import LiveFacts
 
+_LOG = logging.getLogger(__name__)
+
 
 @dataclass(frozen=True)
 class OriginPicture:
@@ -87,6 +90,26 @@ class OriginPicture:
             # Only an expired budget before dispatch proves that nothing ran.
             # Retain the broker's intent so a retry repeats the idempotent POST.
             raise OriginError("Purge outcome unknown") from None
+
+
+@dataclass(frozen=True)
+class _ToldPicture(OriginPicture):
+    """Close the origin, then tell each helper's plugin which path was taken back."""
+
+    profiles: dict[str, HelperProfile]
+    revision: Callable[[], int]
+
+    def takeback(self, asset_id: str) -> None:
+        super().takeback(asset_id)
+        for helper, profile in self.profiles.items():
+            try:
+                profile.withdraw(self.revision(), ["/p/" + asset_id])
+            except Exception as exc:  # noqa: BLE001 - OpenShell is the boundary, not the plugin
+                _LOG.warning(
+                    "Helper plugin not told about the withdrawal (%s, %s).",
+                    helper,
+                    type(exc).__name__,
+                )
 
 
 _POLICY = Path(__file__).resolve().parents[2] / "policy"
@@ -667,7 +690,7 @@ class LiveEnvironment:
             broker = TakeBack(
                 self.workshop_id,
                 ledger,
-                OriginPicture(self.admin),
+                _ToldPicture(self.admin, self.profiles, lambda: broker.revision),
                 policies,
                 facts,
                 gw.guard_alive,

@@ -489,6 +489,41 @@ def test_take_back_can_end_the_turn_of_the_helper_it_checks(stack, monkeypatch):
     env.teardown()
 
 
+def test_take_back_tells_every_helper_plugin_after_the_origin_closes(stack, monkeypatch):
+    env = stack.env
+    helpers = env.boot()
+    order = []
+    close = OriginAdmin.takeback
+    monkeypatch.setattr(
+        OriginAdmin, "takeback", lambda self, asset: order.append("origin") or close(self, asset)
+    )
+    monkeypatch.setattr(
+        HelperProfile,
+        "withdraw",
+        lambda self, revision, paths: order.append((self.name, revision, paths)),
+    )
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    out = env.take_back(DIGEST, ASSET, helpers)
+    names = [env.profiles[helper].name for helper in helpers]
+    assert order == ["origin", *((name, out.revision, ["/p/" + ASSET]) for name in names)]
+    assert out.status == "complete"
+    env.teardown()
+
+
+@pytest.mark.parametrize("error", [ProfileError("private detail"), OSError("private detail")])
+def test_a_plugin_that_cannot_be_told_never_stops_the_take_back(stack, monkeypatch, caplog, error):
+    # OpenShell is the boundary. The plugin is a second check, so its failure is only logged.
+    env = stack.env
+    helpers = env.boot()
+    monkeypatch.setattr(HelperProfile, "withdraw", Mock(side_effect=error))
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    lines = [record.getMessage() for record in caplog.records]
+    expected = f"Helper plugin not told about the withdrawal ({HELPER}, {type(error).__name__})."
+    assert lines.count(expected) == 1 and "private detail" not in caplog.text
+    env.teardown()
+
+
 @pytest.mark.parametrize("step", ["denial", "rebuild"])
 def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
     env = stack.env
