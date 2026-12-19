@@ -419,6 +419,7 @@ class HelperProfile:
         provider = self.model.provider
         if self.proxy_port is not None or self.model.auth_env:
             # ModelProxy owns the upstream path, including Requesty's /v1.
+            # Hosted profiles default to the local proxy port to keep the key on the host.
             port = self.proxy_port or DEFAULT_PROXY_PORT
             provider = provider | {"baseUrl": f"http://127.0.0.1:{port}"}
         if self.proxy_port is not None:
