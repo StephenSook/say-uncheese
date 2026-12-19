@@ -133,6 +133,8 @@ class _Download:
             raise
 
     def close(self, reason="client"):
+        # Read the clock first. Waiting for the lock must not move the end past a policy load.
+        ended = time.time_ns() // 1_000_000
         with self.origin.lock:
             if self.offset < len(self.data):
                 if reason == "client":
@@ -141,7 +143,7 @@ class _Download:
                     self.counts.closed_server += 1
                 if self.counts.closed_first == "none":
                     self.counts.closed_first = reason
-                self.counts.closed_ms = time.time_ns() // 1_000_000
+                self.counts.closed_ms = ended
             self.data = b""
             self.offset = 0
 

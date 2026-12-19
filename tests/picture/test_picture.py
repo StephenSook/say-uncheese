@@ -209,6 +209,30 @@ def test_a_marker_that_cannot_be_made_keeps_no_counts(tmp_path, admin, monkeypat
     assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 1
 
 
+def test_waiting_for_the_lock_does_not_move_the_end_of_a_download(tmp_path, admin, monkeypatch):
+    clock = {"ms": 1_797_714_002_000}
+    monkeypatch.setattr("services.picture.server.time.time_ns", lambda: clock["ms"] * 1_000_000)
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"ab")
+
+    class SlowLock:
+        def __enter__(self):
+            clock["ms"] += 50
+
+        def __exit__(self, *_):
+            pass
+
+    app.lock = SlowLock()
+
+    def write(chunk):
+        clock["ms"] = 1_797_714_002_970
+        raise BrokenPipeError
+
+    with pytest.raises(BrokenPipeError):
+        request(app, f"/p/{ASSET}", helper="helper-a", write=write)
+    assert counters(app, admin)["helpers"]["helper-a"]["closed_ms"] == 1_797_714_002_970
+
+
 def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"abc")
