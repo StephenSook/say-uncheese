@@ -45,10 +45,11 @@ def check_words(source):
             value = take(r'"([^"\\\r\n]*)"\s*,')[1]
             if BANNED.search(value):
                 raise ValueError(f"{screen}.{name}: banned text")
-            if name == "guide":
+            if name in ("guide", "busy"):
                 if not 1 <= len(value) <= 90:
-                    raise ValueError(f"{screen}: guide must have 1 to 90 characters")
-            elif not 1 <= len(value.split()) <= 3:
+                    raise ValueError(f"{screen}.{name}: guide must have 1 to 90 characters")
+            # A card here is never really mailed, so "(demo)" may follow any label.
+            elif not 1 <= len(value.removesuffix(" (demo)").split()) <= 3:
                 raise ValueError(f"{screen}.{name}: label must have 1 to 3 words")
         if not fields:
             raise ValueError(f"empty screen {screen}")

@@ -30,6 +30,9 @@ def test_components_pass():
     "entry, inline, error",
     [
         ('long: "One two three four",', "", "label"),
+        ('long: "One two three four (demo)",', "", "label"),
+        ('long: "One two three (test)",', "", "label"),
+        ('busy: "' + "a" * 91 + '",', "", "guide"),
         ('guide: "Again.",', "", "duplicate"),
         ('guideMore: "A\\u2014B",', "", "parse"),
         ('dash: "A\u2014B",', "", "banned"),
