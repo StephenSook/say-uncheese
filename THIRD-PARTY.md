@@ -185,6 +185,7 @@ Service entries describe intended use.
 | tr46 | 6.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | type-fest | 4.41.0 | npm (web/package-lock.json) | (MIT OR CC0-1.0) | Keep the licence and notices. |
 | typescript | 5.9.3 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
+| typing-extensions | 4.16.0 | PyPI (requirements-dev.txt) | PSF-2.0 | Keep the licence and notices. |
 | typing-extensions | 4.16.0 | PyPI (requirements-worker.txt) | PSF-2.0 | Keep the licence and notices. |
 | undici-types | 6.21.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | unicode-ident | 1.0.27 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | (MIT OR Apache-2.0) AND Unicode-3.0 | Keep the licence and notices. |
