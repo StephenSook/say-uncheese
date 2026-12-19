@@ -37,6 +37,7 @@ from services.ledger import Ledger
 from services.model_proxy import ModelProxy
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
+from services.workshop import live as live_module
 from services.workshop.environment import CardRequest, PartialBoot
 from services.workshop.live import LiveEnvironment, LiveSettings
 from services.workshop.live_facts import LiveFacts
@@ -298,6 +299,7 @@ def stack(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Approver, "approve", approve)
     case.env = LiveEnvironment("room", path, settings)
+    case.env.sandbox_removal_wait = 0.0  # fake gateways answer at once
     yield case
     for file in path.parent.rglob("*"):
         if file.suffix in {".json", ".jsonl", ".txt", ".log"}:
@@ -756,6 +758,40 @@ def test_teardown_verifies_deletion_and_retains_both_errors(stack, monkeypatch, 
         assert gw.sandboxes == ["box-helper-1"]
     assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
     assert gw.state is None
+
+
+def test_teardown_waits_for_an_asynchronous_sandbox_removal(stack, monkeypatch):
+    # su-worker, MD02 on a29699d: right after "sandbox delete" the gateway still listed
+    # the sandbox, teardown never stopped the gateway, and its port blocked the next boot.
+    env = stack.env
+    env.boot()
+    env.sandbox_removal_wait = 30.0
+    answers = iter([False, False, True])
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(env, "_sandbox_gone", lambda name: next(answers))
+    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    report = env.teardown()
+    assert report["sandboxes_deleted"] == ["box-helper-1"]
+    assert env.gateway.state is None
+    assert 0 < clock.now < 30
+
+
+def test_teardown_gives_up_on_removal_at_the_deadline(stack, monkeypatch):
+    env = stack.env
+    env.boot()
+    env.sandbox_removal_wait = 5.0
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    with monkeypatch.context() as patch:
+        patch.setattr(env, "_sandbox_gone", lambda name: False)
+        with pytest.raises(GatewayError, match="verify box-helper-1"):
+            env.teardown()
+    assert 5 <= clock.now < 6
+    assert env.gateway.sandboxes == ["box-helper-1"]
+    assert env.gateway.state is not None
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
 
 
 def test_teardown_counts_a_lost_delete_reply_only_when_sandbox_is_gone(stack, tmp_path):

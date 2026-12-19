@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import time
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -222,6 +223,10 @@ class _DeliveryLedger(Ledger):
 
 
 class LiveEnvironment:
+    # OpenShell may answer a delete with DELETION_OUTCOME_ACCEPTED while the
+    # gateway record still exists; its proto says to watch until it disappears.
+    sandbox_removal_wait = 90.0
+
     def __init__(self, workshop_id: str, path: Path, settings: LiveSettings):
         self.workshop_id = workshop_id
         self.path = path
@@ -531,6 +536,14 @@ class LiveEnvironment:
             page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=30)
         return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
 
+    def _wait_sandbox_gone(self, name):
+        deadline = time.monotonic() + self.sandbox_removal_wait
+        while not self._sandbox_gone(name):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(1.0)
+        return True
+
     def _check_gateway_lock(self):
         # A restarted worker has no process handles. Keep the room reserved
         # while a previous gateway still holds the ledger's inherited lock.
@@ -586,7 +599,7 @@ class LiveEnvironment:
                 with attempt(f"sandbox delete {name}"):
                     gw.run("sandbox", "delete", name, timeout=60)
                 with attempt(f"sandbox verify {name}"):
-                    if not self._sandbox_gone(name):
+                    if not self._wait_sandbox_gone(name):
                         raise GatewayError("Sandbox removal unconfirmed")
                     # A lost reply is harmless only after the gateway confirms removal.
                     del errors[start:]
