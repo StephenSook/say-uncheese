@@ -267,17 +267,51 @@ fi
 
 api_uid=$(id -u "$API_USER")
 [[ "$api_uid" =~ ^[0-9]+$ && "$VM_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
-# Use a staged extension or the copy bundled with the pinned CLI.
+# Pinned OpenShell plugin. OpenClaw 2026.12.14 does not bundle it. Fetch the npm tarball,
+# refuse it unless its integrity, name and version match the pin, install its dependencies
+# without package scripts, link its openclaw peer to the pinned host, then swap the folder
+# in whole. A matching .pin skips the network on re-runs.
+OPENSHELL_PLUGIN="@openclaw/openshell-sandbox"
+OPENSHELL_PLUGIN_VERSION="2026.12.14"
+OPENSHELL_PLUGIN_INTEGRITY="sha512-jbHvSg335fkzJg8BNENC5Bd3p3OUd5Fybs25H/iroVb23u0M2W3ah2c7e0EqrAFjH9vB6flG31PGj5YtOwrraw=="
 install -d -o root -g root -m 0755 "$PREFIX/extensions"
 plugin=$PREFIX/extensions/openshell
-bundled=$PREFIX/openclaw/lib/node_modules/openclaw/dist/extensions/openshell
-if [ ! -e "$plugin" ] && [ -f "$bundled/package.json" ]; then
-  ln -s "$bundled" "$plugin"
+pin="$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION $OPENSHELL_PLUGIN_INTEGRITY"
+if [ "$(cat "$plugin/.pin" 2>/dev/null || true)" != "$pin" ]; then
+  (
+    umask 022
+    stage=$(mktemp -d "$PREFIX/extensions/.openshell.XXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    refuse() { echo "provision: OpenShell plugin $1" >&2; exit 1; }
+    # Keep npm's cache out of the operator's home: provisioning runs as root.
+    export npm_config_cache="$stage/.npm"
+    cd "$stage"
+    PATH="$PREFIX/node/bin:$PATH" npm pack --json --pack-destination "$stage" \
+      "$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION" > pack.json
+    [ "$(jq -r '.[0].integrity' pack.json)" = "$OPENSHELL_PLUGIN_INTEGRITY" ] ||
+      refuse "tarball integrity does not match the pin"
+    tarball=$(jq -r '.[0].filename' pack.json)
+    [[ "$tarball" =~ ^[A-Za-z0-9._-]+\.tgz$ ]] || refuse "tarball name is unexpected"
+    mkdir new
+    tar -xzf "$tarball" -C new --strip-components=1 --no-same-owner
+    [ "$(jq -r '.name + "@" + .version' new/package.json)" = \
+      "$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION" ] ||
+      refuse "package is not $OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION"
+    (cd new && PATH="$PREFIX/node/bin:$PATH" npm install --omit=dev --legacy-peer-deps \
+      --ignore-scripts --no-audit --no-fund)
+    mkdir -p new/node_modules
+    ln -s "$PREFIX/openclaw/lib/node_modules/openclaw" new/node_modules/openclaw
+    printf '%s\n' "$pin" > new/.pin
+    if [ -e "$plugin" ] || [ -L "$plugin" ]; then
+      mv "$plugin" old
+    fi
+    if ! mv new "$plugin"; then
+      [ ! -e old ] || mv old "$plugin"
+      refuse "could not replace $plugin"
+    fi
+  )
 fi
-if [ ! -f "$plugin/package.json" ]; then
-  echo "provision: install the OpenShell plugin at $plugin before starting workshops" >&2
-  exit 1
-fi
+[ -f "$plugin/package.json" ] || { echo "provision: missing the OpenShell plugin at $plugin" >&2; exit 1; }
 systemctl start docker
 sudo -u "$GW_USER" docker build -t say-uncheese-sandbox:live \
   --build-arg "PICTURE_HOST=pictures.$VM_HOST" \
