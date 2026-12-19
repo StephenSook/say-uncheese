@@ -118,3 +118,27 @@ def test_requesty_key_stays_out_of_profile_and_attempt(tmp_path, monkeypatch):
     assert "${REQUESTY_API_KEY}" in (attempt / "transcript.jsonl").read_text()
     turn = json.loads((attempt / "turn-card.json").read_text())
     assert turn["reply"] == turn["stderr"] == "${REQUESTY_API_KEY}"
+
+
+def test_hosted_turn_refuses_a_key_written_to_the_profile(tmp_path, monkeypatch):
+    marker = uuid4().hex
+    monkeypatch.setenv("REQUESTY_API_KEY", marker)
+    profile = make_profile(tmp_path)
+    profile.model = op.requesty_route(MODEL)
+    profile.build()
+    leak = profile.dir / "agents" / "main" / "models.json"
+
+    def run(args, *, env, **kwargs):
+        leak.parent.mkdir(parents=True, exist_ok=True)
+        leak.write_text(json.dumps({"apiKey": env["REQUESTY_API_KEY"]}))
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(op.ProfileError) as refused:
+        profile.run("agent", "--message", "hi")
+    assert marker not in str(refused.value)
+    assert "REQUESTY_API_KEY" in str(refused.value)
+    leak.write_text("{}")
+    clean = subprocess.CompletedProcess(["openclaw"], 0, "{}", "")
+    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: clean)
+    assert profile.run("agent", "--message", "hi") is clean

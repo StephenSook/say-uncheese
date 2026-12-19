@@ -303,6 +303,19 @@ def _lock_refusal(out) -> str | None:
     return None
 
 
+def _holds(root: Path, secret: bytes) -> bool:
+    """Search every regular file under root for secret, without following links.
+
+    A file that cannot be read raises, so an unreadable copy never passes as clean.
+    """
+    for path in root.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if secret in path.read_bytes():
+            return True
+    return False
+
+
 @dataclass
 class HelperProfile:
     gateway: Gateway
@@ -397,6 +410,9 @@ class HelperProfile:
                 placeholder = self.model.provider["apiKey"]
                 out.stdout = out.stdout.replace(env[name], placeholder)
                 out.stderr = out.stderr.replace(env[name], placeholder)
+                # OpenClaw resolves the placeholder itself; refuse if it ever saves the value.
+                if _holds(self.dir, env[name].encode()):
+                    raise ProfileError(f"{name} was found in the helper profile folder")
             reason = _lock_refusal(out)
             if not reason:
                 return out
