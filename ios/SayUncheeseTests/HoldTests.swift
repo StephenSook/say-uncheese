@@ -58,7 +58,7 @@ final class HoldTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(complete.share).contains("Pending"))
         XCTAssertEqual(complete.counts.map(\.label), [
             "Cards affected", "Rebuilt clean", "Not rebuilt",
-            "Already sent", "Other items unchanged", "Released after take-back",
+            "Already sent (demo)", "Other items unchanged", "Released after take-back (demo)",
         ])
         // The ledger rule: K + F + pending + unverified = N.
         receipt.N = 8

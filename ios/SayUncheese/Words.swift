@@ -21,7 +21,7 @@ enum Words {
         static let allowed = "Let back in"
         static let unchecked = "Not checked"
         static let none_open = "Nothing open"
-        static let sent = "Sent"
+        static let sent = "Sent (demo)"
         static let rebuilt = "Rebuilt"
         static let not_rebuilt = "Not rebuilt yet"
     }
@@ -37,7 +37,7 @@ enum Words {
         static let open = "Open receipt"
         static let card = "Open card"
         static let rebuilt = "rebuilt"
-        static let already_sent = "already sent"
+        static let already_sent = "already sent (demo)"
         static let guide = "No helper started"
         static let incomplete = "Not finished"
         static let superseded = "Replaced"
@@ -47,11 +47,11 @@ enum Words {
         static let F = "Not rebuilt"
         static let pending = "Pending"
         static let unverified = "Unverified"
-        static let S = "Already sent"
+        static let S = "Already sent (demo)"
         static let U = "Other items unchanged"
         static let U_changed = "Other items changed"
         static let U_unknown = "Other items unchecked"
-        static let D = "Released after take-back"
+        static let D = "Released after take-back (demo)"
         static let plus = "+"
         static let equals = "="
     }
@@ -64,6 +64,7 @@ enum Words {
     }
 
     enum draw {
+        static let busy = "Workshop busy. Checking every 10 seconds."
         static let make = "Make cards"
         static let making = "Making cards..."
         static let label = "Draw your face"

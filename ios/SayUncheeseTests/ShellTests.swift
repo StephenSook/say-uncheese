@@ -19,7 +19,7 @@ final class ShellTests: XCTestCase {
             Words.hold.label, Words.hold.confirm, Words.receipt.incomplete, Words.receipt.superseded,
             Words.receipt.unknown, Words.receipt.N, Words.receipt.K, Words.receipt.F,
             Words.receipt.pending, Words.receipt.unverified, Words.receipt.plus, Words.receipt.equals,
-            Words.receipt.S, Words.receipt.U, Words.receipt.U_changed, Words.receipt.U_unknown, Words.receipt.D,
+            Words.receipt.S, Words.receipt.U, Words.receipt.U_changed, Words.receipt.U_unknown,
             Words.loader.loading, Words.loader.ready, Words.loader.skip, Words.draw.label,
             Words.draw.clear, Words.draw.position, Words.common.takenBack, Words.common.retry
         ]
@@ -27,6 +27,8 @@ final class ShellTests: XCTestCase {
             XCTAssertTrue((1...3).contains(label.split(separator: " ").count), label)
         }
         XCTAssertEqual(Words.receipt.guide, "No helper started")
+        XCTAssertEqual(Words.receipt.D, "Released after take-back (demo)")
+        XCTAssertEqual(Words.draw.busy, "Workshop busy. Checking every 10 seconds.")
         XCTAssertEqual(Words.loader.guide, "Still loading. Skip?")
         XCTAssertEqual(Words.draw.guide, "Use the arrow keys to move. Hold Shift to draw.")
         XCTAssertEqual(Words.common.guide, "Counts do not add up")
