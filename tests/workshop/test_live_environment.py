@@ -1052,3 +1052,104 @@ def test_proxy_records_only_the_named_helper_during_overlap(stack, tmp_path):
     a, b, _ = map(json.loads, proxy.record.read_text().splitlines())
     assert json.loads(first.read_text()) == a
     assert json.loads(second.read_text()) == b
+
+
+@pytest.mark.parametrize(
+    "route, paths",
+    [
+        ("requesty", [("GET", "/models"), ("POST", "/chat/completions")]),
+        ("ollama", [("GET", "/api/tags"), ("POST", "/api/show"), ("POST", "/api/chat")]),
+    ],
+)
+def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths):
+    from functools import partial
+
+    from services.workshop import live
+    from tests.model_proxy.test_proxy import request as send
+
+    marker = secrets.token_hex()
+    monkeypatch.setenv("REQUESTY_API_KEY", marker)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "18342")
+    worker = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    extensions = tmp_path / "extensions"
+    (extensions / "openshell").mkdir(parents=True)
+    cli = tmp_path / "fake-cli"
+    cli.touch()
+    for method in ("build", "agent_turn"):
+        monkeypatch.setattr(HelperProfile, method, stack.profile_methods[method])
+    monkeypatch.setattr(
+        live, "HelperProfile", partial(HelperProfile, extensions=extensions, openclaw=cli)
+    )
+    upstream = Mock()
+    response = upstream.return_value.getresponse.return_value
+    response.status, response.reason = 200, "OK"
+    response.getheaders.return_value = []
+    response.read1.return_value = b""
+    run = subprocess.run
+
+    def turn(args, *, env, **kwargs):
+        if args[0] != str(cli):
+            return run(args, env=env, **kwargs)
+        if "REQUESTY_API_KEY" in env or marker in env.values():
+            pytest.fail("A host setting reached the child")
+        profile = worker.profiles[HELPER]
+        cfg = json.loads((profile.dir / "openclaw.json").read_text())
+        provider = cfg["models"]["providers"][route]
+        assert provider["baseUrl"] == "http://127.0.0.1:18342"
+        host, port, app, *_ = stack.listen.call_args.args
+        assert provider["baseUrl"] == f"http://{host}:{port}"
+        app.connect = upstream
+        headers = {}
+        if route == "requesty":
+            assert provider["apiKey"] == "host-model-proxy"
+            headers["HTTP_AUTHORIZATION"] = "Bearer " + provider["apiKey"]
+        for method, path in paths:
+            # A discovery request may lack the provider's custom headers.
+            body = b""
+            if method == "POST":
+                headers["HTTP_X_WORKSHOP_HELPER"] = provider["headers"]["X-Workshop-Helper"]
+                body = b'{"messages":[{"role":"user","content":"fixture text"}]}'
+            status, _, _ = send(app, body, REQUEST_METHOD=method, PATH_INFO=path, **headers)
+            assert status == 200
+            call = upstream.return_value.request.call_args
+            target = "/v1" + path if route == "requesty" else path
+            assert call.args == (method, target) and call.kwargs["body"] == body
+            sent = call.kwargs["headers"]
+            assert "X-Workshop-Helper" not in sent
+            if route == "requesty":
+                if sent.get("Authorization") != "Bearer " + marker:
+                    pytest.fail("Wrong upstream credential")
+                if provider["apiKey"] in str(sent):
+                    pytest.fail("Proxy literal reached upstream")
+            print(method, path, "->", target)
+        stack.boxes[args[args.index("--session-key") + 1]] = ["box-" + HELPER]
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", turn)
+    try:
+        assert worker.boot() == [HELPER]
+        assert upstream.call_count == len(paths)
+        expected = ("router.requesty.ai", None) if route == "requesty" else ("127.0.0.1", 11434)
+        assert upstream.call_args.args == expected
+        (attempt,) = (worker.root / "attempts").glob("*-helper-1")
+        data = (attempt / "model-requests.jsonl").read_text()
+        if marker in data or "fixture text" in data or "host-model-proxy" in data:
+            pytest.fail("Request content in verdict log")
+        rows = list(map(json.loads, data.splitlines()))
+        assert [(r["method"], r["path"]) for r in rows] == paths
+        assert all(r["verdict"] == "pass" for r in rows)
+        assert data == worker.proxy.record.read_text()
+        path = paths[-1][1]
+        body = json.dumps({"content": DIGEST}).encode()
+        status, _, reply = send(worker.proxy, body, PATH_INFO=path)
+        assert status == 400 and json.loads(reply)["rule"] == "picture_digest"
+        worker.path = tmp_path / "missing.db"
+        status, _, reply = send(worker.proxy, b"{}", PATH_INFO=path)
+        assert status == 503 and json.loads(reply)["rule"] == "digests_unavailable"
+        assert not worker.path.exists()
+        worker.path = stack.path
+        assert upstream.call_count == len(paths)
+        assert (attempt / "model-requests.jsonl").read_text() == data
+    finally:
+        worker.teardown()

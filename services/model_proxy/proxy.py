@@ -306,7 +306,6 @@ class ModelProxy:
         self.auth_env = auth_env
         self.max_body = max_body
         self.picture_digests = picture_digests
-
         self._attempts: dict[str, Path] = {}
 
     @contextmanager
@@ -350,7 +349,11 @@ class ModelProxy:
         environ = environ.get("model_proxy.request", environ)
         # Pin the same destination for a late upstream error. Never forward the tag.
         with self.lock:
-            attempt = self._attempts.get(environ.get("HTTP_X_WORKSHOP_HELPER"))
+            helper = environ.get("HTTP_X_WORKSHOP_HELPER")
+            attempt = self._attempts.get(helper)
+            # Discovery can omit provider headers. Never guess between overlapping turns.
+            if helper is None and len(self._attempts) == 1:
+                attempt = next(iter(self._attempts.values()))
         method = environ.get("REQUEST_METHOD")
         path = _checked_path(environ)
         if method not in {"GET", "POST", "HEAD"}:
