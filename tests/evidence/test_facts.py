@@ -237,6 +237,10 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
         f"CONFIG:READY [INFO] connection closed for {HOST}:443",
         "PROC:TERMINATE [INFO] Tunnel closed",
         f"SSH:OPEN [INFO] ALLOWED NET:CLOSE [INFO] {HOST}:443",
+        f"PROC:TERMINATE [INFO] ...tunnel closed for {HOST}:443",
+        f"PROC:TERMINATE [INFO] tunnel-closed for {HOST}:443",
+        f"PROC:TERMINATE [INFO] tunnel_closed:{HOST}:443",
+        f"CONFIG:READY [INFO] {HOST}:443.tunnel closed",
     ],
 )
 def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
@@ -273,10 +277,12 @@ def test_an_allowed_fetch_is_reported_beside_an_unread_line(tmp_path):
     assert facts.fetch(records, **FETCH).status == "not_denied"
 
 
-@pytest.mark.parametrize("name", ["tunnel", "stale", "generation", "connection"])
-def test_a_picture_host_may_use_any_name(tmp_path, name):
-    lines = [line.replace("pictures.example", f"pictures.{name}.example") for line in ROUTINE]
-    assert lines != ROUTINE
+@pytest.mark.parametrize(
+    "host", ["pictures.tunnel.example", "stale.example", "my-connection.example.net", "a.http.net"]
+)
+def test_a_picture_host_may_use_any_name(tmp_path, host):
+    lines = [line.replace(HOST, host) for line in ROUTINE]
+    assert sum(host in line for line in lines) == 2
     params = CUT | {"before": DONE, "after": DONE}
     assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
 

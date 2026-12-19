@@ -22,12 +22,9 @@ _ENTRY_COUNT = 100_000
 
 # Lines that every sandbox writes and that cannot describe a picture transfer. They stay
 # gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
-# The first check stops a line that talks about a connection ending or holds a second
-# record. It reads whole words, because a host name may contain any of them.
 _ROUTINE = re.compile(
     r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] "
-    r"(?!.+(?i:\[OCSF|NET:|HTTP:"
-    r"|(?<![\w.-])(?:connection|generation|stale|tunnel)(?![\w-]|\.\w)))(?:"
+    r"(?:"
     r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
     r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
     r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
@@ -37,6 +34,20 @@ _ROUTINE = re.compile(
     r"|PROC:(?:LAUNCH|TERMINATE) .*"
     r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
 )
+
+
+# A routine start must not carry a connection's end or a second record past the reader. A
+# host name may hold any of these words, so the three sentences that name one are cut first.
+_NAMES = re.compile(
+    r"(?:Policy DNS (?:mapped|staged unapproved name)|DENIED) [\w.-]+ "
+    r"(?=resolved=|synthetic=|\[reason:)"
+)
+_ENDING = re.compile(r"(?i:\[OCSF|connection|generation|stale|tunnel)|(?<=.)\b(?:NET|HTTP):[A-Z]")
+
+
+def _routine(line):
+    text = line.partition("[ocsf] ")[2]
+    return bool(_ROUTINE.fullmatch(line)) and not _ENDING.search(_NAMES.sub("", text))
 
 
 class _Invalid(ValueError):
@@ -111,7 +122,7 @@ def _parse(source, data, parser, *, text=False):
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
     gap = _gap(source, reason)
-    if parser is _sandbox and isinstance(data, str) and _ROUTINE.fullmatch(data):
+    if parser is _sandbox and isinstance(data, str) and _routine(data):
         gap["routine"] = True
     if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
         # A loose decode may only block a window. Never publish its fields.
