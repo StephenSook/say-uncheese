@@ -176,17 +176,28 @@ class LiveSettings:
         port = os.environ.get("SAY_UNCHEESE_MODEL_PROXY_PORT", str(DEFAULT_PROXY_PORT))
         if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
             raise ValueError("Set SAY_UNCHEESE_MODEL_PROXY_PORT to a port from 1 to 65535.")
+        proxy_port = int(port)
+        gateway_port = _port(
+            os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
+            "https://127.0.0.1:",
+        )
+        intake_port = _port(
+            os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"
+        )
+        for other, setting in (
+            (gateway_port, "SAY_UNCHEESE_GATEWAY_ENDPOINT"),
+            (intake_port, "SAY_UNCHEESE_INTAKE_BIND"),
+        ):
+            if proxy_port == other:
+                raise ValueError(f"SAY_UNCHEESE_MODEL_PROXY_PORT and {setting} both use {other}.")
         return cls(
             config,
             cli,
-            _port(
-                os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
-                "https://127.0.0.1:",
-            ),
+            gateway_port,
             OriginAdmin.from_env(token_env=token_env),
             background,
-            _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
-            int(port),
+            intake_port,
+            proxy_port,
             _build_id(config),
             route,
             os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),

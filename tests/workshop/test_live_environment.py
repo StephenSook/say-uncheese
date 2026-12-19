@@ -1034,6 +1034,22 @@ def test_invalid_model_proxy_port(stack, monkeypatch, value):
         LiveSettings.from_env()
 
 
+@pytest.mark.parametrize(
+    "setting, prefix",
+    [
+        ("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:"),
+        ("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:"),
+    ],
+)
+def test_model_proxy_port_conflict(stack, monkeypatch, setting, prefix):
+    monkeypatch.setenv(setting, prefix + "8192")
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "08192")
+    with pytest.raises(ValueError) as error:
+        LiveSettings.from_env()
+    assert "SAY_UNCHEESE_MODEL_PROXY_PORT" in str(error.value)
+    assert setting in str(error.value)
+
+
 def test_workshop_model_proxy(stack, monkeypatch, tmp_path):
     release = tmp_path / "RELEASE"
     release.write_text("a" * 40 + "\n")
