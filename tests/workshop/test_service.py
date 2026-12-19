@@ -425,6 +425,30 @@ def test_withdraw_after_worker_failure(service, env):
     assert call[3] == HELPERS
 
 
+def test_failed_card_is_visible_and_its_helper_continues(service, env):
+    make = env.make_card
+
+    def fail_first(job, decide):
+        outcome = make(job, decide)
+        if job.version == 1:
+            return replace(outcome, fetched=False, card_bytes=None, error="private detail")
+        return outcome
+
+    env.make_card = fail_first
+    ready(service)
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [r["data"] for r in rows if r["name"] == "card.failed"] == [
+        {"card": "c1", "helper": "helper-1"}
+    ]
+    made = [r["data"]["card"] for r in rows if r["name"] == "card.made"]
+    assert "c1" not in made and "c2" in made
+    assert "private detail" not in json.dumps(rows)
+    service.take_back("one")
+    receipt = service.receipt("one")
+    assert receipt["N"] == sum(receipt[k] for k in ("K", "F", "pending", "unverified"))
+    assert any(row["old_version_id"] == 1 for row in receipt["rows"])
+
+
 def test_receipt_separates_failed_original_from_clean_replacement(service, env):
     make = env.make_card
 

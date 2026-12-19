@@ -231,7 +231,7 @@ export interface components {
         Event: {
             seq: number;
             /** @enum {string} */
-            name: "access.requested" | "card.fetching" | "card.made" | "card.none_unsent" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "download.none_open" | "download.not_cut" | "fetch.could_not_check" | "fetch.denied" | "fetch.not_denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.allowed" | "regrant.could_not_check" | "regrant.refused" | "takeback.committed" | "workshop.ready";
+            name: "access.requested" | "card.failed" | "card.fetching" | "card.made" | "card.none_unsent" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "download.none_open" | "download.not_cut" | "fetch.could_not_check" | "fetch.denied" | "fetch.not_denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.allowed" | "regrant.could_not_check" | "regrant.refused" | "takeback.committed" | "workshop.ready";
             /**
              * Format: date-time
              * @description UTC event time.

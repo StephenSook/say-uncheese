@@ -210,6 +210,7 @@ class _Workshop:
                     or not outcome.fetched
                     or job.helper not in self.approved
                 ):
+                    self.log.append("card.failed", fields)
                     continue
                 # Serialize the first release. SQLite connections stay on their own thread.
                 with closing(Ledger(self.path)) as ledger:

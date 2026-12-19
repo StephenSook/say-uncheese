@@ -9,6 +9,10 @@ const line = (seq: number, fields = {}) =>
 
 afterEach(() => { vi.useRealTimers(); });
 
+test("recognize card.failed", () => {
+  expect(parseEvent(line(1, { name: "card.failed" }))?.name).toBe("card.failed");
+});
+
 test("read split UTF-8 and recover a torn line, duplicates and gaps from the last event", async () => {
   vi.useFakeTimers();
   const bytes = new TextEncoder().encode(line(1) + line(2).slice(0, 5));

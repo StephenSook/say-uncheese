@@ -6,7 +6,7 @@ export type WorkshopEvent = Omit<WireEvent, "data"> & { data: Record<string, unk
 
 const names = {
   "workshop.ready": true, "grant.loaded": true, "card.queued": true,
-  "card.fetching": true, "card.made": true, "card.released": true,
+  "card.fetching": true, "card.made": true, "card.failed": true, "card.released": true,
   "takeback.committed": true, "policy.loaded": true, "download.cut": true,
   "fetch.denied": true, "regrant.refused": true, "card.rebuilt": true,
   "card.not_rebuilt": true, "receipt.ready": true, "download.none_open": true,

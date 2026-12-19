@@ -66,6 +66,7 @@ Read one JSON object per line from `GET /v1/workshops/{id}/events`. Use
 | `card.queued` | `{card: ID, helper: ID, template: string, picture: bool}` |
 | `card.fetching` | `{card: ID, helper: ID}` |
 | `card.made` | `{card: ID, helper: ID}` |
+| `card.failed` | `{card: ID, helper: ID}` |
 | `card.released` | `{card: ID, recipient: "mock-recipient"}` |
 | `takeback.committed` | `{revision: integer}` |
 | `policy.loaded` | `{helper: ID}` |
@@ -86,7 +87,8 @@ Read one JSON object per line from `GET /v1/workshops/{id}/events`. Use
 Card IDs are `c` followed by the ledger version number. Helpers are
 `helper-1`, `helper-2` and `helper-3`. The request names one draft.
 `grant.loaded` records the visitor's decision. A later `card.fetching`
-reports a fetch the helper completed. A rebuilt card gets a new ID. `card.rebuilt`
+reports a fetch the helper completed. `card.failed` means the helper did not
+make that card. Keep its place for take-back. A rebuilt card gets a new ID. `card.rebuilt`
 and `card.not_rebuilt` both name the original card in `replaces`.
 Events exclude picture bytes, picture hashes, tokens and sender names.
 
