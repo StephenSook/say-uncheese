@@ -32,7 +32,7 @@ object Words {
         const val allowed = "Let back in"
         const val unchecked = "Not checked"
         const val none_open = "Nothing open"
-        const val sent = "Sent"
+        const val sent = "Sent (demo)"
         const val rebuilt = "Rebuilt"
         const val not_rebuilt = "Not rebuilt yet"
     }
@@ -51,7 +51,7 @@ object Words {
         const val open = "Open receipt"
         const val card = "Open card"
         const val rebuilt = "rebuilt"
-        const val already_sent = "already sent"
+        const val already_sent = "already sent (demo)"
         const val guide = "No helper started"
         const val incomplete = "Not finished"
         const val superseded = "Replaced"
@@ -61,11 +61,11 @@ object Words {
         const val F = "Not rebuilt"
         const val pending = "Pending"
         const val unverified = "Unverified"
-        const val S = "Already sent"
+        const val S = "Already sent (demo)"
         const val U = "Other items unchanged"
         const val U_changed = "Other items changed"
         const val U_unknown = "Other items unchecked"
-        const val D = "Released after take-back"
+        const val D = "Released after take-back (demo)"
         const val plus = "+"
         const val equals = "="
     }
@@ -76,6 +76,7 @@ object Words {
         const val skip = "Skip"
     }
     object draw {
+        const val busy = "Workshop busy. Checking every 10 seconds."
         const val make = "Make cards"
         const val making = "Making cards..."
         const val label = "Draw your face"

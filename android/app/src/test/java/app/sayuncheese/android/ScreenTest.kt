@@ -1,6 +1,12 @@
 package app.sayuncheese.android
 
 import android.graphics.BitmapFactory
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +22,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 private fun wall(entries: List<Entry> = events()) = entries.fold(WallState(), WallState::reduce)
 
@@ -23,7 +31,7 @@ class ScreenTest {
     @Test fun followsFixture() {
         val state = wall()
         assertEquals(8, state.tiles.size)
-        assertEquals("Sent", state.tiles.getValue("c1").word)
+        assertEquals("Sent (demo)", state.tiles.getValue("c1").word)
         assertEquals(5, state.tiles.values.count { it.word == "Rebuilt" })
         assertEquals("c9", state.tiles.getValue("c2").version)
         assertEquals("Queued", state.tiles.getValue("c7").word)
@@ -55,7 +63,7 @@ class ScreenTest {
         for (state in listOf(before.next(sent).next(commit), before.next(commit).next(sent),
             before.next(commit).next(rebuild).next(sent))) {
             val tile = state.next(rebuild).next(Event.NotRebuilt("c10", "c1", "late")).tiles.getValue("c1")
-            assertEquals("Sent", tile.word)
+            assertEquals("Sent (demo)", tile.word)
             assertEquals("c1", tile.version)
         }
     }
@@ -84,10 +92,33 @@ class ScreenTest {
 class ScreenComposeTest {
     @get:Rule val compose = createComposeRule()
 
+    @Config(qualifiers = "w320dp-h640dp")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun demoStampFitsWithLargeText() {
+        val state = wall()
+        compose.setContent {
+            val large = Density(LocalDensity.current.density, fontScale = 2f)
+            CompositionLocalProvider(LocalDensity provides large, LocalReducedMotion provides true) {
+                WallScreen(state)
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("Sent (demo)").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        // Compose can measure the paragraph at the available width. Check the laid out text.
+        assertEquals(Words.stamp.sent.length, layout.getLineEnd(layout.lineCount - 1))
+        for (line in 0 until layout.lineCount) {
+            assertFalse(layout.isLineEllipsized(line))
+            assertTrue(layout.getLineLeft(line) >= 0 && layout.getLineRight(line) <= layout.size.width)
+            assertTrue(layout.getLineBottom(line) <= layout.size.height)
+        }
+    }
+
     @Test fun showsTheActualWall() {
         val state = wall()
         compose.setContent { WallScreen(state) }
-        compose.onNodeWithText("Sent").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sent (demo)").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText("Rebuilt")[0].performScrollTo().assertIsDisplayed()
     }
 

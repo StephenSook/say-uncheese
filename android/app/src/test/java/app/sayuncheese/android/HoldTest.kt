@@ -21,11 +21,11 @@ class HoldTest {
         val wall = events().fold(WallState(), WallState::reduce)
         val result = wall.withReceipt(done)
         assertEquals(wall.tiles.keys, result.tiles.keys)
-        assertEquals("Sent", result.tiles.getValue("c7").word)
-        assertEquals("Sent", result.tiles.getValue("c1").word)
+        assertEquals("Sent (demo)", result.tiles.getValue("c7").word)
+        assertEquals("Sent (demo)", result.tiles.getValue("c1").word)
         assertEquals("c9", result.tiles.getValue("c2").version)
         val conflict = done.copy(cards = listOf(app.sayuncheese.android.api.Card("c1", "rebuilt")))
-        assertEquals("Sent", result.withReceipt(conflict).tiles.getValue("c1").word)
+        assertEquals("Sent (demo)", result.withReceipt(conflict).tiles.getValue("c1").word)
     }
 
     @Test fun earlyReleaseCancels() {
@@ -76,11 +76,12 @@ class HoldTest {
 
     @Test fun zeroControlsStayAndShareUsesOnlyVisibleNumbers() {
         val result = Summary(done)
-        assertEquals(listOf("Cards affected", "Rebuilt clean", "Not rebuilt", "Already sent",
-            "Other items unchanged", "Released after take-back"), result.counts!!.keys.toList())
+        assertEquals("already sent (demo)", Words.receipt.already_sent)
+        assertEquals(listOf("Cards affected", "Rebuilt clean", "Not rebuilt", "Already sent (demo)",
+            "Other items unchanged", "Released after take-back (demo)"), result.counts!!.keys.toList())
         val shared = checkNotNull(result.share)
         assertTrue(shared.contains("Other items unchanged 0"))
-        assertTrue(shared.contains("Released after take-back 0"))
+        assertTrue(shared.contains("Released after take-back (demo) 0"))
         assertFalse(shared.contains(done.senderName!!))
         val extra = Summary(done.copy(K = JsonPrimitive(3), pending = JsonPrimitive(1),
             unverified = JsonPrimitive(1), U_changed = JsonPrimitive(1), U_unknown = JsonPrimitive(1)))
