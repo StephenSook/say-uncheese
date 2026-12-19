@@ -3,10 +3,50 @@
 import os
 import secrets
 import socket
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+
+
+def test_worker_recovery_wait():
+    unit = (DEPLOY / "systemd/say-uncheese-worker.service").read_text()
+    post = next(line for line in unit.splitlines() if line.startswith("ExecStartPost=/bin/bash"))
+    assert "{1..1200}" in post and "sleep 0.1" in post
+    timeout = next(line for line in unit.splitlines() if line.startswith("TimeoutStartSec="))
+    assert int(timeout.partition("=")[2]) > 120
+
+
+def test_deploy_socket_wait():
+    script = (DEPLOY / "deploy.sh").read_text()
+    wait = script.split("systemctl restart say-uncheese-worker.service || return 1\n")[1]
+    wait = wait.split("systemctl restart say-uncheese-api.service")[0]
+    # Only execute the wait loop. Simulate a socket appearing at the deadline.
+    stubs = """
+    elapsed=0
+    sleep() { elapsed=$((elapsed + $1)); }
+    test() { [[ "$1" = -S && "$elapsed" = 120 ]]; }
+    wait_for_socket() {
+    """
+    program = stubs + wait + '\n}\nwait_for_socket\n[[ "$elapsed" = 120 ]]'
+    subprocess.run(["bash", "-ec", program], check=True)
+
+
+def test_build_duration(tmp_path, monkeypatch, capsys):
+    from services.worker import __main__ as worker
+
+    monkeypatch.setenv("SAY_UNCHEESE_WORKER_SOCKET", str(tmp_path / "worker.sock"))
+    monkeypatch.setenv("SAY_UNCHEESE_API_UID", "42")
+    with (
+        patch("time.monotonic", side_effect=[10.0, 52.25]),
+        patch.object(worker, "build_service", side_effect=RuntimeError("private marker")),
+        pytest.raises(RuntimeError),
+    ):
+        worker.main()
+    assert capsys.readouterr().err == "build_service 42.250s\n"
 
 
 @pytest.mark.parametrize("blank", [False, True])

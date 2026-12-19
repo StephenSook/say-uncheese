@@ -2,6 +2,8 @@
 
 import os
 import signal
+import sys
+import time
 from pathlib import Path
 
 from services.picture.server import PictureApp
@@ -55,7 +57,12 @@ def build_service():
 def main():
     path = Path(os.environ["SAY_UNCHEESE_WORKER_SOCKET"])
     uid = int(os.environ["SAY_UNCHEESE_API_UID"])
-    service = build_service()
+    # Acquire the workshop lock before replacing any existing socket.
+    started = time.monotonic()
+    try:
+        service = build_service()
+    finally:
+        print(f"build_service {time.monotonic() - started:.3f}s", file=sys.stderr)
     from .runtime import stop_workshops
 
     try:

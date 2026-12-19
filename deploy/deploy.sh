@@ -69,9 +69,9 @@ restart_workshop() {
   local attempt url="http://127.0.0.1:8080/status.json"
   workshop_started=yes
   systemctl restart say-uncheese-worker.service || return 1
-  for attempt in {1..30}; do
+  for attempt in {0..120}; do
     if test -S /run/say-uncheese/worker.sock; then break; fi
-    if [ "$attempt" = 30 ]; then
+    if [ "$attempt" = 120 ]; then
       echo "worker: worker.sock did not appear" >&2
       return 1
     fi
