@@ -1625,19 +1625,26 @@ def test_idle_visitor_keeps_the_slot_while_nobody_asks(service, idle):
     assert ask(service)
 
 
-def test_idle_release_ends_only_the_longest_idle(service, idle):
+def test_idle_release_ends_only_the_longest_idle(service, env, idle):
+    finish = Event()
+    env.teardown = lambda: finish.wait(5)
     service.config = replace(service.config, workshops_max=3)
     for now, wid in enumerate(("one", "two", "three")):
         idle[0] = now
         service.create(wid, None)
+    idle[0] = 3
+    assert service.receipt("one")  # The oldest workshop is not the one that is idle longest.
     idle[0] = 500
-    for _ in range(2):
-        with pytest.raises(Busy):
-            service.create("asker", None)
-        assert service.status()["workshops_open"] == 2
-    wait_for_eviction(service, "one")
+    try:
+        for _ in range(2):
+            with pytest.raises(Busy):
+                service.create("asker", None)
+            assert service.status()["workshops_open"] == 2
+    finally:
+        finish.set()
+    wait_for_eviction(service, "two")
     service.create("asker", None)
-    assert service.receipt("two") and service.receipt("three")
+    assert service.receipt("one") and service.receipt("three")
 
 
 def test_idle_finished_slot_keeps_proof(service, env, idle):
@@ -1664,10 +1671,11 @@ def test_idle_poll_lasts_until_last_stream_closes(service, idle):
         idle[0] = 150
         assert ask(service)
         first.close()
+        # The second poll carried the last event. It still holds the workshop, and its end
+        # gives the visitor the full idle time.
+        service._rooms["one"].state = "ready"
         idle[0] = 300
         assert ask(service)
-        # This poll carried the last event. Its end still gives the visitor the full idle time.
-        service._rooms["one"].state = "ready"
     idle[0] = 419
     assert ask(service)
     idle[0] = 420
