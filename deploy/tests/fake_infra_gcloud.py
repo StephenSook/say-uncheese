@@ -41,12 +41,19 @@ assert command[3].startswith("/tmp/su-infra-")
 command[3] = str(vm / Path(command[3]).name)
 script = sys.stdin.read().replace("/opt/say-uncheese", str(vm / "prefix"))
 stubs = """
+mkdir() {
+    if [[ "${FAKE_STDIN_READER:-}" == mkdir ]]; then cat >> "$FAKE_VM/stdin"; fi
+    command mkdir "$@"
+}
 sudo() {
     [[ "$1" == -u && "$2" == uncheese-gw ]] || exit 2
     shift 2
+    if [[ "${FAKE_STDIN_READER:-}" == sudo ]]; then cat >> "$FAKE_VM/stdin"; fi
     echo "$*" >> "$FAKE_VM/as-gateway"
     "$@"
 }
 """
+# Leave a line for the EXIT trap to swallow if it inherits the script input.
+script += "\n# end of remote input\n"
 result = subprocess.run(command, cwd=vm, input=stubs + script, text=True)
 sys.exit(result.returncode)

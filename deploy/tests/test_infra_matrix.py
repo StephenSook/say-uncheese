@@ -318,7 +318,7 @@ if [ "$PWD" != "$FAKE_VM" ]; then
 fi
 echo "$*" > "$FAKE_VM/ran"
 # A child that reads stdin must not swallow the rest of the remote script.
-if [ -n "${FAKE_READS_STDIN:-}" ]; then cat > /dev/null; fi
+if [[ "${FAKE_STDIN_READER:-}" == python ]]; then cat >> "$FAKE_VM/stdin"; fi
 mkdir -p "$5"
 cp "$FAKE_VM/report" "$5/summary.json"
 echo proof > "$5/extra"
@@ -423,8 +423,12 @@ def test_venv_lock_names_are_normalized(tmp_path, provision_venv):
     assert len((tmp_path / "installs").read_text().splitlines()) == 1
 
 
-def test_wrapper_remote_survives_a_stdin_reader(wrapper, tmp_path):
-    result = wrapper("test-worker", FAKE_READS_STDIN="1")
-    assert result.returncode == 0, result.stderr
+@pytest.mark.parametrize("reader", ["mkdir", "sudo", "python"])
+@pytest.mark.parametrize("code", [0, 17])
+def test_wrapper_remote_survives_a_stdin_reader(wrapper, tmp_path, reader, code):
+    result = wrapper("test-worker", code=code, FAKE_STDIN_READER=reader)
+    assert (tmp_path / "stdin").read_bytes() == b""
+    assert result.returncode == code, result.stderr
+    assert "rm -rf -- " in (tmp_path / "as-gateway").read_text()
     [summary] = (tmp_path / ".run/infra-matrix").glob("*/summary.json")
     assert summary.read_bytes() == (tmp_path / "report").read_bytes()
