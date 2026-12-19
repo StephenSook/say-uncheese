@@ -15,7 +15,7 @@ import os
 import re
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
@@ -245,9 +245,27 @@ def _request_headers(environ, auth_env):
 def _open_record(path: Path):
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
     fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as log:
+    with os.fdopen(fd, "ab", buffering=0) as log:
         os.fchmod(fd, 0o600)
         yield log
+
+
+def _write_records(paths, row):
+    """Under the write lock, check access or append one row to every file."""
+    with ExitStack() as copies, ExitStack() as rollback:
+        with ExitStack() as files:
+            logs = [files.enter_context(_open_record(path)) for path in paths]
+            if row is None:
+                return
+            line = (json.dumps(row) + "\n").encode()
+            for log in logs:
+                # Keep each file available for rollback even if close fails.
+                fd = os.dup(log.fileno())
+                copies.callback(os.close, fd)
+                rollback.callback(os.ftruncate, fd, os.fstat(fd).st_size)
+                if log.write(line) != len(line):
+                    raise OSError("Incomplete model request record.")
+        rollback.pop_all()
 
 
 def clean_record(record: Path, build_id: str) -> bool:
@@ -337,30 +355,20 @@ class ModelProxy:
             with self.lock:
                 del self._attempts[helper]
 
-    def _append(self, method, path, length, body, verdict, attempt):
-        row = {
-            "time": time.time(),
-            "build_id": self.build_id,
-            "method": method,
-            "path": path,
-            "body_bytes": length,
-            # A body refused before a complete read has no known digest.
-            "body_sha256": sha256(body).hexdigest() if body is not None else None,
-            "verdict": verdict,
-        }
-        line = json.dumps(row) + "\n"
+    def _record(self, row, attempt, verdict):
+        """Check access before forwarding. Only append a final verdict."""
         with self.lock:
-            self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with _open_record(self.record) as workshop:
-                if attempt is not None and self._attempts.get(attempt.helper) is attempt:
-                    try:
-                        with _open_record(attempt.record) as log:
-                            log.write(line)
-                    except OSError:
-                        row["verdict"] = "record_unavailable"
-                        workshop.write(json.dumps(row) + "\n")
-                        raise
-                workshop.write(line)
+            paths = [self.record]
+            if attempt is not None and self._attempts.get(attempt.helper) is attempt:
+                paths.insert(0, attempt.record)
+            try:
+                self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _write_records(paths, row | {"verdict": verdict} if verdict else None)
+            except OSError:
+                verdict = "record_unavailable"
+                with suppress(OSError):
+                    _write_records([self.record], row | {"verdict": verdict})
+            return verdict
 
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
@@ -396,40 +404,50 @@ class ModelProxy:
                 headers["Authorization"] = f"Bearer {value}"
         if not rule and any(not re.fullmatch(r"[ -~]{1,256}", v) for v in headers.values()):
             rule = "header"
-        try:
-            self._append(method, path, length, body, rule or "pass", attempt)
-        except OSError:
-            return _refuse(start_response, "record_unavailable")
+        row = {
+            "time": time.time(),
+            "build_id": self.build_id,
+            "method": method,
+            "path": path,
+            "body_bytes": length,
+            # A body refused before a complete read has no known digest.
+            "body_sha256": sha256(body).hexdigest() if body is not None else None,
+        }
+        rule = self._record(row, attempt, rule)
         if rule:
             return _refuse(start_response, rule)
         target = self.prefix + path
         assert target.startswith(self.prefix + "/")
-        try:
-            return self._forward(method, target, headers, body, start_response)
-        except (OSError, HTTPException):
-            try:
-                self._append(method, path, length, body, "upstream_error", attempt)
-            except OSError:
-                return _refuse(start_response, "record_unavailable")
-            return _error(
-                start_response,
-                "502 Bad Gateway",
-                "upstream unavailable",
-                None,
-                "Retry in a few seconds.",
-            )
-
-    def _forward(self, method, target, headers, body, start_response):
         with ExitStack() as resources:
-            conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
-            resources.enter_context(closing(conn))
-            conn.connect()
-            conn.sock.settimeout(self.read_timeout)
-            conn.request(method, target, body=body, headers=headers)
-            response = resources.enter_context(closing(conn.getresponse()))
-            status = f"{response.status} {response.reason}"
-            start_response(status, _end_to_end(response.getheaders()))
+            try:
+                response = self._forward(method, target, headers, body, resources)
+                status = f"{response.status} {response.reason}"
+                reply_headers = _end_to_end(response.getheaders())
+            except (OSError, HTTPException):
+                verdict = "upstream_error"
+            else:
+                verdict = "pass"
+            verdict = self._record(row, attempt, verdict)
+            if verdict == "record_unavailable":
+                return _refuse(start_response, verdict)
+            if verdict == "upstream_error":
+                return _error(
+                    start_response,
+                    "502 Bad Gateway",
+                    "upstream unavailable",
+                    None,
+                    "Retry in a few seconds.",
+                )
+            start_response(status, reply_headers)
             return _Stream(response, resources.pop_all())
+
+    def _forward(self, method, target, headers, body, resources):
+        conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
+        resources.enter_context(closing(conn))
+        conn.connect()
+        conn.sock.settimeout(self.read_timeout)
+        conn.request(method, target, body=body, headers=headers)
+        return resources.enter_context(closing(conn.getresponse()))
 
     def serve(self, host, port):
         with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:

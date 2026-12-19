@@ -6,7 +6,7 @@ import secrets
 import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from io import BytesIO
@@ -690,6 +690,48 @@ def test_handler_keeps_upstream_error_private(app, upstream, capsys):
     assert reply.startswith(b"HTTP/1.0 502 ")
 
 
+@pytest.mark.parametrize(
+    "failure", ["attempt_after_connect_error", "workshop_after_success", "workshop_close"]
+)
+def test_late_record_failure_gives_one_refusal(app, upstream, tmp_path, monkeypatch, failure):
+    from services.model_proxy import clean_record, proxy
+
+    attempt = tmp_path / "attempt.jsonl"
+    conn = upstream.return_value
+    if failure == "attempt_after_connect_error":
+        conn.connect.side_effect = ConnectionRefusedError
+        broken = attempt
+    else:
+        broken = app.record
+    open_record = proxy._open_record
+    failure_hook = Mock(side_effect=OSError)
+
+    @contextmanager
+    def fail_once(path):
+        fail = conn.connect.called and path == broken and not failure_hook.called
+        with open_record(path) as log:
+            if fail and failure != "workshop_close":
+                log.write = failure_hook
+            yield log
+        if fail and failure == "workshop_close":
+            failure_hook()
+
+    monkeypatch.setattr(proxy, "_open_record", fail_once)
+    with app.record_attempt("helper", attempt):
+        status, _, data = request(app, b"{}", HTTP_X_WORKSHOP_HELPER="helper")
+    assert status == 503
+    assert json.loads(data)["rule"] == "record_unavailable"
+    failure_hook.assert_called_once()
+    conn.close.assert_called_once()
+    if broken == app.record:
+        conn.getresponse.return_value.close.assert_called_once()
+        conn.getresponse.return_value.read1.assert_not_called()
+    rows = [json.loads(line) for line in app.record.read_text().splitlines()]
+    assert [row["verdict"] for row in rows] == ["record_unavailable"]
+    assert not clean_record(app.record, app.build_id)
+    assert not attempt.read_bytes()
+
+
 @pytest.mark.parametrize("stage", ["connect", "tls", "request", "status"])
 def test_upstream_failure(app, upstream, stage):
     from ssl import SSLError
@@ -718,11 +760,12 @@ def test_upstream_failure(app, upstream, stage):
     }
     conn.close.assert_called_once()
     rows = [json.loads(line) for line in app.record.read_text().splitlines()]
-    assert [row["verdict"] for row in rows] == ["pass", "upstream_error"]
+    assert [row["verdict"] for row in rows] == ["upstream_error"]
+    assert not clean_record(app.record, app.build_id)
+    conn.connect.side_effect = conn.request.side_effect = conn.getresponse.side_effect = None
+    assert request(app, b"{}")[0] == 200
     assert clean_record(app.record, app.build_id)
     assert request(app, b"invalid")[0] == 400
-    assert not clean_record(app.record, app.build_id)
-    app.record.write_text(json.dumps(rows[-1]) + "\n")
     assert not clean_record(app.record, app.build_id)
 
 
