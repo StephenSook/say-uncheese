@@ -62,6 +62,11 @@ fun WallScreen(
         if (error != null) Label(error, P.textBerry)
         if (busy || (!streamBroken && state.tiles.isEmpty())) Label(Words.loader.loading)
         controls()
+        if (!busy && !streamBroken) {
+            for (access in state.requests.values) key(access.request) {
+                RequestStrip(access.helper) { decide(access.request, it) }
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxWidth().semantics { contentDescription = Words.wall.cards }) {
             val tiles = state.tiles.values.toList()
             val columns = if (maxWidth >= 567.dp && tiles.size > 1) 2 else 1
@@ -91,13 +96,6 @@ fun WallScreen(
             })
             // This effect runs after Compose applies the description to the live region.
             LaunchedEffect(batch) { if (batch.isNotEmpty()) onPublished(batch) }
-        }
-    }
-    if (!busy && !streamBroken) state.requests.values.firstOrNull()?.let { access ->
-        key(access.request) {
-            Choice(Words.approve.question(access.helper), Words.approve.allow, Words.approve.deny) {
-                decide(access.request, it)
-            }
         }
     }
 }

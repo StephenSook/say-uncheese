@@ -7,13 +7,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import app.sayuncheese.android.design.Tokens.Palette as P
 
 internal val corners = RoundedCornerShape(14.dp, 11.dp, 15.dp, 10.dp)
@@ -53,16 +53,23 @@ internal fun Action(label: String, fill: Color = P.inkChimney, onClick: () -> Un
 }
 
 @Composable
-internal fun Choice(question: String, yes: String, no: String, decide: (Boolean) -> Unit) {
-    Dialog(onDismissRequest = { decide(false) }) {
-        Column(
-            Modifier.background(P.cardSnow, corners).border(3.dp, P.inkChimney, corners)
-                .verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Label(question)
-            Action(yes, P.goldTinsel) { decide(true) }
-            Action(no) { decide(false) }
+internal fun RequestStrip(helper: String, decide: (Boolean) -> Unit) {
+    val gap = Arrangement.spacedBy(12.dp)
+    Column(Modifier.fillMaxWidth().background(P.cardSnow, corners).border(3.dp, P.inkChimney, corners)
+        .semantics { isTraversalGroup = true }.padding(16.dp), verticalArrangement = gap) {
+        Label(Words.approve.question(helper))
+        FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
+            RequestButton(Words.approve.allow, P.goldTinsel) { decide(true) }
+            RequestButton(Words.approve.deny, P.cardSnow) { decide(false) }
         }
+    }
+}
+
+@Composable
+private fun RequestButton(label: String, fill: Color, onClick: () -> Unit) {
+    Box(Modifier.clip(corners).background(fill).border(3.dp, P.inkChimney, corners)
+        .clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(16.dp, 10.dp),
+        contentAlignment = Alignment.Center) {
+        Label(label)
     }
 }
