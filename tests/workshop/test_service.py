@@ -120,6 +120,10 @@ def test_full_workshop(service, env, tmp_path):
     assert receipt["S"] == 1 and receipt["D"] == 0
     # The envelope and the tag never held the picture. The receipt counts both as unchanged.
     assert receipt["U"] == 2 and receipt["U_changed"] == receipt["U_unknown"] == 0
+    assert [c for c in receipt["cards"] if "template" in c] == [
+        dict(card="c7", template="envelope-v1", state="unchanged"),
+        dict(card="c8", template="tag-v1", state="unchanged"),
+    ]
     assert ("take_back", DIGEST, origin, HELPERS) in env.calls
     assert service.numbers()["takebacks_completed"] == 1
     assert service.card(wid, f"c{sent}") == env.picture

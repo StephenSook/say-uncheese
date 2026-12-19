@@ -33,6 +33,9 @@ The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 
 After take-back, the receipt adds the ledger counts and rows, a `cards` list
 with each version's `card` and `state`, and the broker's `takeback` status.
+The envelope and the tag never use the picture. In the list, each has its
+`template` and the state `unchanged`, `changed` or `unknown`, from a comparison
+of its digest before and after the take-back. `U` counts the unchanged ones.
 `receipt.ready` gives the same status. Only `complete` and `already_taken_back`
 confirm completion. Show `incomplete` or `superseded` as reported. `no_helpers`
 means no helper started (boot or worker start failed): the picture was withdrawn
@@ -41,7 +44,8 @@ and its origin removed, so no helper fact applies. The room stays `failed` and
 
 `/status.json` reports `workshops_open`. `/numbers.json` also reports
 `cards_made` and `takebacks_completed` since process start. Only picture cards
-count as made. The ledger releases the plain items for download separately.
+count as made. The ledger releases the envelope and the tag for download
+separately, without a `card.made` event: no helper makes them.
 Only the first picture card goes to the mock recipient (`card.released`).
 
 ## Approve a helper

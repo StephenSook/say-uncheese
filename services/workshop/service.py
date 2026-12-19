@@ -149,6 +149,7 @@ class _Workshop:
         self.approved_requests: set[str] = set()
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
+        self.plain: dict[int, str] = {}  # The template of each item without the picture.
         self.failed: set[int] = set()
         self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
@@ -219,6 +220,8 @@ class _Workshop:
         self.versions.append(version)
         if picture:
             self.picture_versions.setdefault(helper, set()).add(version)
+        else:
+            self.plain[version] = template
         self.log.append(
             "card.queued",
             dict(card=f"c{version}", helper=helper, template=template, picture=picture),
@@ -370,6 +373,10 @@ class _Workshop:
             states[item.replaces] = dict(state="failed") if item.replaces in self.failed else state
         if pairs:
             raise ValueError("Missing replacement outcomes.")
+        for row in accounting["U_rows"]:
+            version = row["version_id"]
+            if version in self.plain:
+                states[version] = dict(template=self.plain[version], state=row["status"])
         cards = []
         for version in self.versions + [r["replacement_version_id"] for r in accounting["rows"]]:
             state = states.get(version) or dict(state=ledger.card_state(version))
