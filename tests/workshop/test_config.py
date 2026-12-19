@@ -76,3 +76,18 @@ def test_protected_trees_are_off_limits(settings, monkeypatch, field, protected,
     monkeypatch.setenv("SAY_UNCHEESE_" + field, str(value[layout]))
     with pytest.raises(ValueError, match=field):
         Config.from_env()
+
+
+def test_idle_seconds(settings, monkeypatch):
+    monkeypatch.delenv("SAY_UNCHEESE_IDLE_SECONDS", raising=False)
+    assert Config.from_env().idle_seconds == 120
+    for seconds in (60, 1800):
+        monkeypatch.setenv("SAY_UNCHEESE_IDLE_SECONDS", str(seconds))
+        assert Config.from_env().idle_seconds == seconds
+
+
+@pytest.mark.parametrize("value", ["", "59", "1801", "60.1", "1_20", "bad"])
+def test_invalid_idle_seconds(settings, monkeypatch, value):
+    monkeypatch.setenv("SAY_UNCHEESE_IDLE_SECONDS", value)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_IDLE_SECONDS"):
+        Config.from_env()

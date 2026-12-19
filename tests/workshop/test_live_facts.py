@@ -39,6 +39,14 @@ INITIAL = at(LOAD, LOAD_MS - 100).replace(
     "Policy reloaded successfully", "Acknowledged initial policy revision"
 )
 
+RUN = "a" * 32
+
+
+def report(helpers, run=RUN, at_takeback=None, **fields):
+    """The origin's counts now and at the take-back, which are the same unless given."""
+    counts = {"helpers": helpers, "folded_ids": 0} | fields
+    return {"run": run, "at_takeback": at_takeback or counts} | counts
+
 
 def test_push_keeps_only_the_latest_matching_submission():
     gateway = MagicMock()
@@ -94,7 +102,7 @@ def live(tmp_path, monkeypatch):
     gateway.run.side_effect = run
     gateway.exec.return_value = CompletedProcess([], 1, "NO_ACCESS", "")
     admin = MagicMock()
-    admin.counters.side_effect = lambda asset: {"helpers": {HELPER: case.row}}
+    admin.counters.side_effect = lambda asset: report({HELPER: case.row})
     case.admin = admin
     policies = GatewayPolicies(gateway)
     case.policies = policies
@@ -108,6 +116,7 @@ def live(tmp_path, monkeypatch):
         lambda helper: case.states,
         revision=lambda: 2,
         withdrawal_revision=lambda: 2,
+        origin_runs={JOB["asset_id"]: RUN},
         settle_seconds=0,
         # Missing records here fail at once; the bounded wait has its own tests.
         turn_wait_seconds=0,
@@ -183,6 +192,112 @@ def test_idle_and_denied_are_independent_of_the_guard(live):
     assert live.admin.counters.call_count == 3
 
 
+NEVER = {name: 0 for name in DONE} | {"closed_first": "none", "closed_ms": 0}
+
+
+@pytest.mark.parametrize("allowed", [0, 1])
+def test_a_helper_the_origin_never_served_had_nothing_open(live, allowed):
+    # An approved helper can ask after the take-back. OpenShell still allows the request
+    # until its policy loads, the origin answers "gone", and no counter row ever exists.
+    live.admin.counters.side_effect = lambda _: report({})
+    (live.facts.attempts[HELPER] / "log-settle.json").write_text(
+        json.dumps({"allow_lines": allowed})
+    )
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "none_open"
+    assert cut.evidence["before"] == cut.evidence["after"] == NEVER
+    live.logs.append(DENY)
+    assert [seen.status for seen in live.facts.denial(HELP)] == ["denied", "refused"]
+
+
+@pytest.mark.parametrize("folded", [2, False, None])
+def test_a_missing_row_that_could_be_folded_proves_nothing(live, folded):
+    live.admin.counters.side_effect = lambda _: report({}, folded_ids=folded)
+    push(live)
+    live.logs.append(DENY)
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
+
+
+@pytest.mark.parametrize("known", [RUN, None])
+@pytest.mark.parametrize("run", ["b" * 32, None])
+def test_a_restarted_origin_proves_nothing(live, known, run):
+    # The new process has no counts, which looks the same as a helper it never served.
+    live.facts.origin_runs[JOB["asset_id"]] = known
+    live.admin.counters.side_effect = lambda _: report({}, run)
+    push(live)
+    live.logs.append(DENY)
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
+
+
+def test_a_download_that_finished_after_the_take_back_is_not_called_idle(live):
+    # It ended before the first count under the old policy, so both later counts look idle.
+    closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
+    live.admin.counters.side_effect = lambda _: report({HELPER: DONE}, at_takeback=closed)
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "not_cut"
+    assert cut.evidence["reason"] == "a download finished after the take-back"
+    assert cut.evidence["at_takeback"] == OPEN and cut.evidence["before"] == DONE
+
+
+@pytest.mark.parametrize("closed_by", ["client", "server"])
+def test_a_download_that_broke_before_the_new_policy_is_not_called_idle(live, closed_by):
+    # It was open at the take-back, and nothing shows that OpenShell is what stopped it.
+    ended = OPEN | {"closed_" + closed_by: 1, "closed_first": closed_by}
+    closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
+    live.admin.counters.side_effect = lambda _: report({HELPER: ended}, at_takeback=closed)
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "not_cut"
+    assert cut.evidence["reason"] == "a download ended before the new policy loaded"
+
+
+def test_a_retry_after_a_proven_cut_can_still_call_the_helper_idle(live):
+    closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
+    live.row.update(OPEN)
+    live.admin.counters.side_effect = lambda _: report({HELPER: live.row}, at_takeback=closed)
+    push(live)
+    live.row.update(SHORT)
+    live.logs.append(STALE)
+    assert live.facts.cut(HELP).status == "cut"
+    # The retry starts from fresh logs and policies, and keeps only the proven cuts.
+    live.logs[:] = [INITIAL]
+    live.policies.submitted.clear()
+    push(live)
+    assert live.facts.cut(HELP).status == "none_open"
+
+
+def test_counts_without_a_take_back_confirm_nothing(live):
+    live.admin.counters.side_effect = lambda _: report({HELPER: DONE}) | {"at_takeback": None}
+    push(live)
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
+def test_an_origin_that_restarts_during_the_push_proves_nothing(live):
+    live.admin.counters.side_effect = lambda _: report({})
+    push(live)
+    live.admin.counters.side_effect = lambda _: report({}, "b" * 32)
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
+def test_a_download_that_starts_during_the_push_is_not_called_idle(live):
+    live.admin.counters.side_effect = lambda _: report({})
+    push(live)
+    live.admin.counters.side_effect = lambda _: report({HELPER: DONE})
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
+@pytest.mark.parametrize("bad", [-1, True, "0", None])
+def test_a_helper_never_served_still_needs_a_settled_count(live, bad):
+    live.admin.counters.side_effect = lambda _: report({})
+    (live.facts.attempts[HELPER] / "log-settle.json").write_text(json.dumps({"allow_lines": bad}))
+    push(live)
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
 @pytest.mark.parametrize(
     "missing", ["initial", "before", "after", "logs", "hash", "ambiguous", "job"]
 )
@@ -193,7 +308,7 @@ def test_incomplete_evidence_cannot_pass(live, missing):
         live.admin.counters.side_effect = OSError
     push(live)
     if missing == "before":
-        live.admin.counters.side_effect = lambda _: {"helpers": {HELPER: DONE}}
+        live.admin.counters.side_effect = lambda _: report({HELPER: DONE})
     if missing == "after":
         live.row = None
     if missing == "logs":

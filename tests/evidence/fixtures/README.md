@@ -16,11 +16,15 @@ from the original checked-in excerpts. The raw run is not part of this fixture.
 | ocsf-events.json | 16, 52, 101, 154, 193, 217, 239, 276, 285, 286, 291, 299 |
 | sandbox-approval.txt | 1 |
 | sandbox-logs.txt | 1-4, 6-7 |
+| sandbox-routine.txt | 16-17 (picture host only) |
 | transcript.jsonl | 5 |
 
 All other lines are verbatim, including all of `gateway/`, `intake-cards.json`,
 `origin-counters.json` and `summary.json`. Tests rename `gateway.log.txt` to
 `gateway.log` in a temporary copy.
+
+`sandbox-routine.txt` has one line of each routine kind that a live sandbox wrote on
+2026-12-19 (OpenShell 0.1.12). It comes from a different run than the other files.
 
 The mirror test adds the sandbox approval from capture line 309 separately.
 It has the same host and asset substitutions as the proposal.

@@ -110,6 +110,16 @@ def test_skill_explains_results():
         assert word in guide
 
 
+@pytest.mark.parametrize("word", ["PICTURE_GONE", "CUT"])
+def test_skill_ends_the_job_when_the_picture_is_taken_back(word):
+    # A live helper read "rebuild once the plan has no picture", looked for a plan for three
+    # minutes, and asked for the photo again (rehearsal, 2026-12-19). The host rebuilds.
+    guide = (SKILL / "SKILL.md").read_text()
+    (row,) = [line for line in guide.splitlines() if line.startswith(f"| {word} |")]
+    assert "Final." in row and "Reply with this word" in row and "run nothing else" in row
+    assert "Rebuild with" not in guide and "The host rebuilds the card" in guide
+
+
 @pytest.mark.parametrize("second", ["CARD_READY", "NO_PLAN", "NO_ACCESS", "INTAKE_FAILED"])
 def test_retry_no_plan_once(main, monkeypatch, capsys, second):
     calls = []

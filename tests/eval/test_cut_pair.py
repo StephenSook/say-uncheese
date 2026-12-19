@@ -1,13 +1,14 @@
 """OS04 harness logic that runs without a gateway: what makes an arm pass or fail."""
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from eval import run_cut_pair as cp
+from services.picture.server import _Counts
 
 REPO = Path(__file__).resolve().parents[2]
 SIZE, BG = 120_000, 200_000
@@ -18,8 +19,13 @@ BG_OK |= {"ended": 3.0}
 
 def row(**kw):
     base = {"requests": 1, "bytes_sent": 0, "completed": 0, "closed_client": 0,
-            "closed_server": 0, "closed_first": "none"}  # fmt: skip
+            "closed_server": 0, "closed_ms": 0, "closed_first": "none"}  # fmt: skip
     return base | kw
+
+
+def test_a_row_keeps_every_field_that_the_origin_counts():
+    assert set(cp.ROW) == {field.name for field in fields(_Counts)}
+    assert row() == cp.EMPTY | {"requests": 1}
 
 
 def record(arm="push", **kw):

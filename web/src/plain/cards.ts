@@ -20,7 +20,7 @@ export function wall() {
         list.append(item);
       }
       item.setAttribute("data-card", tile.id);
-      const title = "Card " + (index + 1) + " (" + tile.id + ")" + (tile.released ? " Sent" : "");
+      const title = "Card " + (index + 1) + " (" + tile.id + ")" + (tile.released ? " Sent (demo)" : "");
       if (item.firstChild!.textContent !== title) item.firstChild!.textContent = title;
       for (const child of Array.from(item.children)) {
         if (!tile.stamps.some(s => s === child.getAttribute("data-stamp"))) child.remove();

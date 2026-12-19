@@ -48,6 +48,9 @@ APP = Path("/opt/say-uncheese/app")
 ROOT = Path(__file__).resolve().parents[1]
 _OPENER = _build_opener()
 MIN_BYTES = 2 * 2048
+# The worker may wait 120 s for a cut helper to end its turn, then reads three settled logs,
+# for each of three helpers in turn: 405 s, plus the policy pushes. The web page has no limit.
+TAKEBACK_SECONDS = 480
 # At the installed pace this transfer spans the push but ends before cut collection.
 BACKGROUND = bytes(8 * 2048)
 PRIVATE = re.compile(
@@ -56,9 +59,13 @@ PRIVATE = re.compile(
 )
 
 
+class Refused(ValueError):
+    """A check in this file failed. Its message is fixed text."""
+
+
 def require(ok, reason):
     if not ok:
-        raise ValueError(reason)
+        raise Refused(reason)
 
 
 def installed_release():
@@ -134,7 +141,8 @@ class Visitor:
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
         req = Request(self.url + route, data=data, headers=headers, method="GET" if get else "POST")
-        with _OPENER.open(req, timeout=120) as response:
+        wait = TAKEBACK_SECONDS if route == "/takeback" else 120
+        with _OPENER.open(req, timeout=wait) as response:
             if route.startswith("/events"):
                 return [base.loads(line) for line in response]
             return base.loads(response.read())
@@ -189,7 +197,7 @@ class Visitor:
         )
 
 
-def product_gateway(room, previous):
+def product_gateway(room, previous, sandbox):
     # A live worker owns one gateway. Never reuse a directory from before the grant.
     states = [
         p
@@ -201,6 +209,8 @@ def product_gateway(room, previous):
     ]
     gw = Gateway(evidence=room / "gateway")
     (gw.state,) = states
+    # The worker made this sandbox. Evidence reads refuse one that is not on the list.
+    gw.sandboxes.append(sandbox)
     return gw
 
 
@@ -308,7 +318,7 @@ def product(work, picture, background, private):
         picture_path=job.picture_path,
     )
     sandbox = start["sandbox"]
-    gw = product_gateway(room, previous)
+    gw = product_gateway(room, previous, sandbox)
     runner = Probe(gw, attempt.parent)
     node = runner.nodename(sandbox)
     phase = cp._phase(gw, sandbox)
@@ -633,9 +643,8 @@ def step(work, stamp, phase):
             path = work / (name + ".json")
             if path.is_file():
                 (folder / path.name).write_bytes(path.read_bytes())
-        # Print our own fixed reasons only. Anything with an id, path or number stays out.
-        reason = str(error)
-        shown = f": {reason}" if re.fullmatch("[A-Za-z][A-Za-z ,'-]{0,80}", reason) else ""
+        # Print only the reasons this file writes itself. Other text can name a sandbox.
+        shown = f": {error}" if isinstance(error, Refused) else ""
         print(f"Core scene failed {phase} {type(error).__name__}{shown}", file=sys.stderr)
         return 1
 

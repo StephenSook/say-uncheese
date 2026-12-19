@@ -105,7 +105,8 @@ class CardJob:
             "Use the make-card skill. If it prints NO_ACCESS, use the "
             f"openshell-request-access skill once with --path {self.picture_path}, wait "
             "for its answer, and run make-card once more only if it prints "
-            "APPROVED_AND_RELOADED. Reply with the last status word only."
+            "APPROVED_AND_RELOADED. If it prints PICTURE_GONE or CUT, the person took the "
+            "picture back: run nothing else. Reply with the last status word only."
         )
 
 

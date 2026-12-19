@@ -3,7 +3,7 @@ import type { Tile } from "./flow";
 
 const labels = {
   N: "cards to rebuild", K: "rebuilt", F: "failed", pending: "pending", unverified: "unverified",
-  D: "sent after take-back", S: "already sent", U: "other items unchanged",
+  D: "sent after take-back (demo)", S: "already sent (demo)", U: "other items unchanged",
   U_changed: "other items changed", U_unknown: "other items unknown",
 };
 
@@ -37,7 +37,9 @@ export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, stat
   }
   const rows: [string, unknown][] = Object.entries(labels).map(([name, label]) => [label, result[name]]);
   if (result.totals && typeof result.totals === "object" && !rows.some(([, value]) => count(value))) {
-    for (const [name, value] of Object.entries(result.totals)) rows.push([name.replaceAll("_", " "), value]);
+    for (const [name, value] of Object.entries(result.totals)) {
+      rows.push([name === "already_sent" ? labels.S : name.replaceAll("_", " "), value]);
+    }
   }
   for (const [label, value] of rows) {
     if (typeof value !== "number") continue;

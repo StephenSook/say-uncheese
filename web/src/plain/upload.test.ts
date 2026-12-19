@@ -12,6 +12,7 @@ let stop: () => void;
 
 afterEach(() => {
   stop();
+  vi.useRealTimers();
   sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -115,3 +116,76 @@ test.each([["new", "Draw your face"], ["failed", "Your cards"]])(
     expect(root.textContent).toContain(title);
   },
 );
+
+function busy() {
+  vi.useFakeTimers();
+  const { open, grant } = start();
+  vi.spyOn(webcrypto.subtle, "digest").mockResolvedValue(new ArrayBuffer(32));
+  const put = vi.spyOn(Api.prototype, "putPicture").mockResolvedValue({ asset_id: "drawing" });
+  const message = "The workshop is in use. If it stays idle, you can try again in about 65 seconds.";
+  open.mockRejectedValueOnce(new ApiError(503, "busy", message))
+    .mockRejectedValueOnce(new ApiError(503, "busy", message.replace("65", "55")));
+  root.querySelectorAll("button")[1]!.click();
+  return { open, grant, put, message };
+}
+
+test("announce busy once and start with the same drawing when a slot opens", async () => {
+  const { open, grant, put, message } = busy();
+  await vi.advanceTimersByTimeAsync(0);
+  const notice = root.querySelector('[role="status"]')!;
+  expect(root.textContent).toContain(message);
+  expect(notice.textContent).toContain("10 seconds");
+  const changed = vi.fn();
+  const observer = new MutationObserver(changed);
+  observer.observe(notice, { childList: true, characterData: true, subtree: true });
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(open).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(put).not.toHaveBeenCalled();
+  expect(root.contains(notice)).toBe(true);
+  expect(changed).not.toHaveBeenCalled();
+  expect(root.textContent).toContain(message.replace("65", "55"));
+  observer.disconnect();
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(open).toHaveBeenCalledTimes(3);
+  expect(png.canvasPng).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+  const drawn = await vi.mocked(png.canvasPng).mock.results[0]!.value;
+  expect(put.mock.calls[0]).toContain(drawn);
+  expect(grant).toHaveBeenCalledOnce();
+  expect(root.textContent).toContain("Your cards");
+  expect(root.textContent).not.toContain(message);
+});
+
+test("let go of the old workshop while a new drawing waits for a free one", async () => {
+  vi.useFakeTimers();
+  const { open } = start();
+  vi.spyOn(webcrypto.subtle, "digest").mockResolvedValueOnce(new Uint8Array(32).buffer)
+    .mockResolvedValue(new Uint8Array(32).fill(1).buffer);
+  vi.spyOn(Api.prototype, "putPicture").mockRejectedValue(new ApiError(0, "network", "Try again."));
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "new" });
+  const press = async () => {
+    [...root.querySelectorAll("button")].find(b => b.textContent === "Make cards")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await press();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(receipt).toHaveBeenCalledOnce();
+  open.mockRejectedValue(new ApiError(503, "busy", "The workshop is in use."));
+  await press();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(root.textContent).toContain("The workshop is in use.");
+  expect(receipt).toHaveBeenCalledOnce();
+});
+
+test("stop a busy retry when the page closes", async () => {
+  const { open, put } = busy();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(vi.getTimerCount()).toBe(2); // the retry and the check-in
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(open).toHaveBeenCalledOnce();
+  expect(put).not.toHaveBeenCalled();
+});

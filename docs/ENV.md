@@ -62,7 +62,9 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_GATEWAY_CLI` | Workshop operator (absolute path to the openshell CLI) | no | $OPENSHELL_PREFIX/bin/openshell |
 | `SAY_UNCHEESE_GATEWAY_ENDPOINT` | Workshop operator (loopback gateway URL) | no | https://127.0.0.1:17691 |
 | `SAY_UNCHEESE_HELPER_COUNT` | Workshop operator (1, 2 or 3) | no | 3 |
+| `SAY_UNCHEESE_HOSTED_FALLBACKS` | Workshop operator (hosted route only, up to 5 comma-separated IDs, 1 to 200 printable characters each without spaces, empty disables fallback) | no | nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,nvidia/nemotron-3.5-lightning-30b-a3b |
 | `SAY_UNCHEESE_HOSTED_MODEL` | Workshop operator (empty uses the default) | no | nvidia/nemotron-3-ultra-550b-a55b |
+| `SAY_UNCHEESE_IDLE_SECONDS` | Workshop operator (whole seconds from 60 to 1800, longer than the page's 45 second check-in. A workshop with no request for this long gives up its slot when another visitor asks for one) | no | 120 |
 | `SAY_UNCHEESE_INTAKE_BIND` | Workshop operator (loopback intake address) | no | 127.0.0.1:8091 |
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
 | `SAY_UNCHEESE_LIVE_DIAG` | Live tester (folder that receives the evidence of a failed live take-back) | no | empty |

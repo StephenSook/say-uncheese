@@ -40,6 +40,15 @@ def _missing(status, error):
 
 
 _TURN_POLL = 0.25
+_NEVER_SERVED = dict(
+    requests=0,
+    bytes_sent=0,
+    completed=0,
+    closed_client=0,
+    closed_server=0,
+    closed_first="none",
+    closed_ms=0,
+)
 
 
 @dataclass
@@ -53,13 +62,20 @@ class LiveFacts:
     states: Callable[[str], dict[int, str]]
     revision: Callable[[], int]
     withdrawal_revision: Callable[[], int]
+    # The first run of each picture origin that anyone saw, shared with the cards. Every
+    # card reads the origin before it may ask. So a picture with no run here was never
+    # served, and the first read after the take-back may set it.
+    origin_runs: dict[str, str | None] = field(default_factory=dict)
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
+    # Helpers with a proven cut of this picture, kept for a retry of the take-back.
+    cuts: set[str] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
     core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
+    _closed: dict[str, dict] = field(default_factory=dict, init=False)
 
     @property
     def gateway(self):
@@ -116,15 +132,29 @@ class LiveFacts:
             raise ValueError("Missing picture job")
         return records
 
-    def _row(self, helper):
-        return dict(self.admin.counters(self.origin_id)["helpers"][helper.helper_id])
+    def _report(self):
+        report = self.admin.counters(self.origin_id)
+        run = report.get("run")
+        if not run or self.origin_runs.setdefault(self.origin_id, run) != run:
+            raise ValueError("The picture origin restarted")
+        return report
+
+    def _row(self, helper, report):
+        row = report["helpers"].get(helper.helper_id)
+        # The origin makes a row for the first picture request it serves. No row means no
+        # request, unless it folded some names together and could have hidden this one.
+        if row is None and type(report["folded_ids"]) is int and report["folded_ids"] == 0:
+            return dict(_NEVER_SERVED)
+        return dict(row)
 
     def before_push(self, helper: HelperBinding) -> None:
         if helper.sandbox in self.policies.submitted:
             return
         self._before.pop(helper.sandbox, None)
         try:
-            before = self._row(helper)
+            report = self._report()
+            before = self._row(helper, report)
+            self._closed[helper.sandbox] = self._row(helper, report["at_takeback"])
             with self._sandbox_snapshot(helper) as root:
                 records = collect(root)
             prior = facts.latest_load_ms(records, helper.helper_id)
@@ -155,7 +185,7 @@ class LiveFacts:
             loaded_hash=matches[0],
             prior_load_ms=prior,
             before=before,
-            after=self._row(helper),
+            after=self._row(helper, self._report()),
         )
 
     def cut(self, helper: HelperBinding) -> Observation:
@@ -175,13 +205,30 @@ class LiveFacts:
                 waited += _TURN_POLL
             records = self._records(helper)
             picture = self._picture(helper, records)
-            # Idle counters alone cannot establish a download after a failed turn.
+            # Served counters need their allow line in the settled log. A helper that was never
+            # served needs none, only a log that was read.
             (count,) = [row.get("allow_lines") for row in records if row["event"] == "log_settle"]
-            if not picture["before"]["requests"] or type(count) is not int or count <= 0:
-                return Observation("not_cut", {"reason": "no picture download recorded"})
+            least = 1 if picture["before"]["requests"] else 0
+            if type(count) is not int or count < least:
+                return Observation("not_cut", {"reason": "no settled picture log"})
+            # The origin stops serving before the new policy loads. A download that ends in
+            # between was neither cut nor absent, and the helper now has the whole picture.
+            closed = self._closed[helper.sandbox]
+            reason = None
+            if picture["before"]["completed"] != closed["completed"]:
+                reason = "a download finished after the take-back"
+            elif (
+                facts.open_count(picture["before"]) != facts.open_count(closed)
+                and helper.helper_id not in self.cuts
+            ):
+                reason = "a download ended before the new policy loaded"
+            if reason:
+                return Observation("not_cut", picture | dict(reason=reason, at_takeback=closed))
             result = facts.cut(records, size=self.size, **picture)
             if self.core_scene_background:
                 result.evidence["core_scene_background"] = True
+            if result.status == "cut":
+                self.cuts.add(helper.helper_id)
             return _observed(result)
         except Exception as error:
             return _missing("not_cut", error)

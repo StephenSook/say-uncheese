@@ -1587,3 +1587,319 @@ def test_evidence_root_is_exclusive_until_cleanup_ends(service, env, tmp_path):
     assert not service._cleaner.is_alive()
     with closing(Workshops(config, env.factory)) as owner:
         assert owner.status()["workshops_open"] == 0
+
+
+@pytest.fixture
+def idle(service):
+    now = [0.0]
+    service.clock = lambda: now[0]
+    return now
+
+
+def ask(service):
+    """Ask for the only slot, and say whether the holder kept it."""
+    with pytest.raises(Busy):
+        service.create("asker", None)
+    return service.status()["workshops_open"] == 1
+
+
+def test_idle_slot_removes_picture_and_ledger(service, env, idle):
+    service.create("one", None)
+    picture = service.origin._path(service.put_picture("one", PNG))
+    ledger = env.path
+    assert picture.is_file() and ledger.is_file()
+    idle[0] = 119
+    assert ask(service)
+    idle[0] = 120
+    assert not ask(service)
+    wait_for_eviction(service, "one")
+    assert not picture.exists() and not ledger.exists()
+    assert env.calls.count(("teardown",)) == 1
+    service.create("two", None)
+
+
+def test_idle_visitor_keeps_the_slot_while_nobody_asks(service, idle):
+    service.create("one", None)
+    idle[0] = 1700
+    assert service.receipt("one")["state"] == "new"
+    assert ask(service)
+
+
+def test_idle_release_ends_only_the_longest_idle(service, env, idle):
+    finish = Event()
+    env.teardown = lambda: finish.wait(5)
+    service.config = replace(service.config, workshops_max=3)
+    for now, wid in enumerate(("one", "two", "three")):
+        idle[0] = now
+        service.create(wid, None)
+    idle[0] = 3
+    assert service.receipt("one")  # The oldest workshop is not the one that is idle longest.
+    idle[0] = 500
+    try:
+        for _ in range(2):
+            with pytest.raises(Busy):
+                service.create("asker", None)
+            assert service.status()["workshops_open"] == 2
+    finally:
+        finish.set()
+    wait_for_eviction(service, "two")
+    service.create("asker", None)
+    assert service.receipt("one") and service.receipt("three")
+
+
+def test_idle_finished_slot_keeps_proof(service, env, idle):
+    ready(service)
+    service.take_back("one")
+    idle[0] = 100
+    assert service.receipt("one")["state"] == "done"
+    idle[0] = 219
+    assert ask(service)
+    idle[0] = 220
+    assert not ask(service)
+    wait_for_eviction(service, "one")
+    assert env.path.is_file()
+    service.create("two", None)
+
+
+def test_idle_poll_lasts_until_last_stream_closes(service, idle):
+    service.create("one", None)
+    service._rooms["one"].state = "granting"
+    log = service.events("one")
+    log.append("workshop.ready", {})
+    with closing(log.stream(0, 25)) as first, closing(log.stream(0, 25)) as second:
+        assert next(first) == next(second)
+        idle[0] = 150
+        assert ask(service)
+        first.close()
+        # The second poll carried the last event. It still holds the workshop, and its end
+        # gives the visitor the full idle time.
+        service._rooms["one"].state = "ready"
+        idle[0] = 300
+        assert ask(service)
+    idle[0] = 419
+    assert ask(service)
+    idle[0] = 420
+    assert not ask(service)
+
+
+@pytest.mark.parametrize("state", ["granting", "taking_back"])
+def test_idle_never_ends_a_workshop_that_is_still_working(service, idle, state):
+    service.create("one", None)
+    room = service._rooms["one"]
+    room.state = state
+    idle[0] = 1000
+    with pytest.raises(Busy) as error:
+        service.create("asker", None)
+    assert (error.value.reason, error.value.retry_after) == ("session", 800)
+    assert service.status()["workshops_open"] == 1
+
+
+@pytest.mark.parametrize("final", ["ready", "failed"])
+def test_idle_time_starts_when_the_cards_are_finished(service, env, idle, final):
+    finish, make = Event(), env.make_card
+
+    def slow(job, on_request):
+        outcome = make(job, on_request)
+        assert finish.wait(5)
+        if final == "failed":
+            raise OSError("stopped")
+        return outcome
+
+    env.make_card = slow
+    start(service, "one")
+    room = service._rooms["one"]
+    states, touch = [], room.touch
+
+    def record():
+        states.append(room.state)
+        touch()
+
+    room.touch = record
+    try:
+        for request in drafts(service.events("one")):
+            service.approve("one", request)
+        idle[0] = 1000
+        assert ask(service)
+        idle[0] = 1009  # The page is asleep when the cards finish.
+    finally:
+        finish.set()
+    room.worker.join(5)
+    assert room.state == final
+    # The idle time is set first. No visitor can see a finished room with an old one.
+    assert states == ["granting"]
+    idle[0] = 1128
+    assert ask(service)
+    idle[0] = 1129
+    assert not ask(service)
+
+
+def test_idle_slot_that_is_still_open_is_not_called_closing(service, idle):
+    service.create("one", None)
+    idle[0] = 120  # The idle time ran out after the check for idle workshops.
+    with service._lock:
+        error = service._busy()
+    assert (error.reason, error.retry_after) == ("idle", 1)
+
+
+@pytest.mark.parametrize("state", ["new", "picture", "ready", "failed", "done"])
+def test_idle_tab_that_only_polls_gives_up_its_slot(service, idle, state):
+    service.create("one", None)
+    service._rooms["one"].state = state
+    log = service.events("one")
+    log.append("workshop.ready", {})
+    idle[0] = 119
+    with closing(log.stream(0, 25)) as poll:
+        next(poll)
+        assert ask(service)
+        idle[0] = 120
+        assert not ask(service)
+
+
+def test_idle_during_upload(service, idle, monkeypatch):
+    service.create("one", None)
+    put = service.origin.put
+
+    def slow(*args):
+        idle[0] = 130
+        assert ask(service)
+        return put(*args)
+
+    monkeypatch.setattr(service.origin, "put", slow)
+    service.put_picture("one", PNG)
+    idle[0] = 249
+    assert ask(service)
+    idle[0] = 250
+    assert not ask(service)
+
+
+def test_idle_cannot_extend_session(service, idle):
+    service.create("one", None, remaining=lambda: 75 - idle[0])
+    service._rooms["one"].state = "granting"
+    log = service.events("one")
+    log.append("workshop.ready", {})
+    with closing(log.stream(0, 25)) as poll:
+        next(poll)
+        idle[0] = 73.5
+        with pytest.raises(Busy) as error:
+            service.create("two", None)
+        assert error.value.retry_after == 2
+        service._rooms["one"].state = "ready"  # Lets the cleaner finish this stand-in.
+        idle[0] = 75
+        assert service.status()["workshops_open"] == 0
+
+
+def test_slot_reserved_during_cleanup(service, env, idle):
+    began, finish = Event(), Event()
+
+    def teardown():
+        began.set()
+        assert finish.wait(3)
+
+    env.teardown = teardown
+    service.create("one", None, remaining=lambda: 10 - idle[0])
+    idle[0] = 10
+    try:
+        assert service.status()["workshops_open"] == 0
+        assert began.wait(2)
+        with pytest.raises(Busy) as error:
+            service.create("two", None)
+        assert error.value.retry_after > 0
+    finally:
+        finish.set()
+    wait_for_eviction(service, "one")
+    service.create("two", None)
+
+
+def test_slot_in_cleanup_spares_an_idle_visitor(service, env, idle):
+    finish = Event()
+    env.teardown = lambda: finish.wait(3)
+    service.config = replace(service.config, workshops_max=2)
+    service.create("one", None)
+    service.create("two", None, remaining=lambda: 200 - idle[0])
+    idle[0] = 200
+    try:
+        with pytest.raises(Busy) as error:
+            service.create("asker", None)
+        assert error.value.reason == "cleanup"
+        assert service.receipt("one")["state"] == "new"
+    finally:
+        finish.set()
+
+
+def test_slot_race(service, idle):
+    from threading import Barrier
+
+    start_line = Barrier(20, timeout=5)
+
+    def attempt(wid):
+        start_line.wait()
+        try:
+            service.create(str(wid), None)
+        except Busy as error:
+            return error
+        return None
+
+    with ThreadPoolExecutor(20) as pool:
+        outcomes = list(pool.map(attempt, range(20)))
+    assert outcomes.count(None) == service.status()["workshops_open"] == 1
+    assert all(error.retry_after > 0 for error in outcomes if error)
+
+
+def test_slot_api_over_worker(service, idle, monkeypatch):
+    from io import BytesIO
+
+    from services.api import remote
+    from services.worker.server import WorkerServer
+    from tests.worker.test_rpc import connect
+
+    with WorkerServer("rpc", service, 42, peer_uid=lambda _: 42, bind_and_activate=False) as server:
+        monkeypatch.setattr(remote, "_connect", lambda _: connect(server))
+        app = ApiApp(remote.RemoteWorkshops("rpc"), Sessions(secrets.token_bytes(32)), ORIGIN)
+        base, auth = workshop(app)
+        idle[0] = 90.5
+        call(app, "GET", base + "/receipt", 401)
+        headers, error = call(app, "POST", "/v1/workshops", 503, HTTP_ORIGIN=ORIGIN)
+        assert headers["Retry-After"] == "30"
+        assert headers["Access-Control-Expose-Headers"] == "Retry-After"
+        assert error["error"] == "busy" and "about 30 seconds" in error["fix"]
+
+        idle[0] = 100
+        call(app, "GET", base + "/events?after=0&wait=0", auth=auth)
+        headers, _ = call(app, "POST", "/v1/workshops", 503)
+        assert headers["Retry-After"] == "20"
+
+        class SlowBody(BytesIO):
+            def read1(self, size):
+                idle[0] = 240
+                assert ask(service)
+                return super().read1(size)
+
+        call(
+            app,
+            "POST",
+            base + "/approve",
+            400,
+            auth=auth,
+            body=b"{}",
+            **{"wsgi.input": SlowBody(b"{}")},
+        )
+        idle[0] = 359
+        assert ask(service)
+        idle[0] = 360
+        assert not ask(service)
+        call(app, "GET", base + "/receipt", 401, auth=auth)
+
+
+def test_old_log_cannot_reset_idle_time_for_a_new_room(service, idle):
+    service.create("one", None)
+    old = service.events("one")
+    idle[0] = 120
+    assert not ask(service)
+    wait_for_eviction(service, "one")
+    service.create("one", None)
+    idle[0] = 239
+    service._rooms["one"].state = "granting"
+    assert not list(old.stream(0, 0))
+    service._rooms["one"].state = "ready"
+    idle[0] = 240
+    assert not ask(service)

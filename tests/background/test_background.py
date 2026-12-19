@@ -52,10 +52,13 @@ def test_background_has_its_own_admin_and_no_takeback(tmp_path, monkeypatch):
         "closed_client": 1,
         "closed_server": 0,
         "closed_first": "client",
+        "closed_ms": report["helpers"]["elf"]["closed_ms"],
     }
     request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
     request(app, f"/b/{ASSET}", 410, helper="elf")
-    assert counters(app, admin) == report
+    after = counters(app, admin)
+    assert after.pop("at_takeback")["helpers"] == report["helpers"]
+    assert report.pop("at_takeback") is None and after == report
 
 
 def test_background_validates_name_size_and_helper(tmp_path):

@@ -2,6 +2,9 @@
 drawing and an eval approval. Keep the worker's timeouts. Run five times by
 default. Wall time includes setup, warm-up, verification and teardown.
 
+"model" is the model the helper asked for. "answered" counts the replies from each
+model, because the proxy moves to a backup when a host fails.
+
 Only the two reports leave the worker. Attempt paths start at its private
 evidence root. Check mode uses only the standard library and verify_evidence.
 """
@@ -13,6 +16,7 @@ import re
 import secrets
 import subprocess
 import sys
+from collections import Counter
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,7 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_evidence import loads, require, utc  # noqa: E402
 
 ROOT = Path("evidence/md02")
-MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+# The product's own defaults, in order. A test keeps them equal to the worker's.
+MODELS = (
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nebius/nvidia/nemotron-3-ultra-550b-a55b",
+    "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+)
 ACTOR = "test-fixture:md02"
 HELPER = "helper-1"
 TEMPLATE = "globe-v1"
@@ -41,14 +51,23 @@ def percentile(values, percent):
     return sorted(values)[(len(values) * percent - 1) // 100]
 
 
+def answers(requests):
+    """Count successful replies by the model that gave each one, not the one asked."""
+    last = [request["tries"][-1] for request in requests if request["tries"]]
+    return dict(Counter(t["model"] for t in last if t["status"] and 200 <= t["status"] < 300))
+
+
 def summary(rows):
     times = [row["wall_ms"] for row in rows]
+    require(len({row["model"] for row in rows}) == 1)
     return dict(
         smoke=True,
         fixture="snowman",
         template=TEMPLATE,
         helpers=1,
         route="requesty",
+        model=rows[0]["model"],
+        answered=dict(sum((Counter(row["answered"]) for row in rows), Counter())),
         runs=len(rows),
         passes=sum(row["passed"] for row in rows),
         p50_ms=percentile(times, 50),
@@ -80,6 +99,7 @@ def validate(row, stamp, index):
             "stage",
             "error",
             "model",
+            "answered",
             "attempt",
             "approved_by",
             "picture_bytes_received",
@@ -95,7 +115,10 @@ def validate(row, stamp, index):
         require(row[key] is None or integer(row[key]))
     require(row["run"] == index and row["wall_ms"] == elapsed(row))
     require(row["requests"] == row["warm_requests"] + row["card_requests"])
-    require(row["model"] == MODEL and row["approved_by"] in (ACTOR, None))
+    require(row["model"] in MODELS and row["approved_by"] in (ACTOR, None))
+    require(type(row["answered"]) is dict and set(row["answered"]) <= {*MODELS, "other"})
+    require(all(integer(n) and n for n in row["answered"].values()))
+    require(sum(row["answered"].values()) <= row["requests"])
     parent = f"md02/{stamp}/run-{index}"
     suffix = row["attempt"].removeprefix(parent)
     require(row["attempt"].startswith(parent))
@@ -103,7 +126,7 @@ def validate(row, stamp, index):
     if row["passed"] is True:
         require(row["stage"] is None and row["error"] is None)
         require(suffix and row["approved_by"] == ACTOR and row["picture_bytes_received"])
-        require(row["card_requests"] and row["warm_requests"])
+        require(row["card_requests"] and row["warm_requests"] and row["answered"])
     else:
         require(row["passed"] is False and row["stage"] in STAGES and row["error"] in ERRORS)
 
@@ -147,7 +170,7 @@ def usage(path):
 
 
 def measurements(root, row):
-    tokens = []
+    tokens, sent = [], []
     for folder in (root / "attempts").glob("*"):
         phase = "warm" if folder.name.endswith("-helper-1") else "card"
         path = folder / "model-requests.jsonl"
@@ -161,6 +184,7 @@ def measurements(root, row):
                 ):
                     row[f"{phase}_requests"] += 1
                     row["requests"] += 1
+                    sent.append(request)
         if phase == "card":
             require(re.fullmatch(r"[0-9a-f]{24}-card-1", folder.name))
             row["attempt"] = str(Path(row["attempt"]) / folder.relative_to(root))
@@ -174,8 +198,9 @@ def measurements(root, row):
             tokens.append(total)
     if tokens:
         row["tokens"] = sum(tokens)
+    row["answered"] = answers(sent)
     if row["error"] is None:
-        require(row["warm_requests"] and row["card_requests"])
+        require(row["warm_requests"] and row["card_requests"] and row["answered"])
 
 
 def verify(outcome, job, size, approved):
@@ -212,6 +237,7 @@ def attempt(settings, root, index, factory, drawing):
         run=index,
         started_at=datetime.now(UTC).isoformat(),
         model=settings.model_route.model,
+        answered={},
         approved_by=None,
         requests=0,
         warm_requests=0,
@@ -286,7 +312,7 @@ def run(settings, base, count, *, factory, stamp=None):
     from tests.renderer.fixtures import snowman
 
     require(settings.helper_count == 1 and settings.model_route.provider_id == "requesty")
-    require(settings.model_route.model == MODEL and count > 0)
+    require(settings.model_route.model in MODELS and count > 0)
     stamp = stamp or datetime.now(UTC).strftime(STAMP)
     require(stamp == datetime.strptime(stamp, STAMP).strftime(STAMP))
     folder = base / stamp

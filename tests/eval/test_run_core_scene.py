@@ -4,10 +4,11 @@ import json
 import subprocess
 import sys
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,6 +21,8 @@ from eval import run_cut_pair as cp
 from services.api.images import validate_png
 from services.evidence.collector import WORKER
 from services.ledger import Ledger
+from services.workshop.live_facts import LiveFacts
+from services.workshop.service import _HELPERS
 from tests.eval.core_scene_folders import PAIR, refusal
 from tests.evidence.test_facts import HASH, HOST
 from tests.renderer.fixtures import snowman
@@ -34,7 +37,8 @@ BOX = "workshop-box"
 HELPER = "helper-1"
 SESSION = "fixture-" + "x" * 40
 OPEN = cp.EMPTY | dict(requests=1, bytes_sent=8192)
-AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1)
+LOAD = base.loads(PAIR.read_bytes())["push"]["cut"]["evidence"]["load"]["time_ms"]
+AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 2)
 PACE = dict(chunk_size=2048, delay=0.5, max_transfer_seconds=20)
 
 
@@ -63,6 +67,7 @@ class Product:
         self.attempt.mkdir(parents=True)
         self.png = png
         self.calls = []
+        self.waits = {}
         self.helpers = [HELPER, "helper-2"]
         self.before = OPEN
         self.received = 6144
@@ -128,6 +133,7 @@ class Product:
 
     def open(self, request, timeout):
         assert timeout > 0
+        self.waits[request.full_url.rsplit("/", 1)[-1]] = timeout
         prefix = "https://api.example.test/v1/workshops"
         assert request.full_url.startswith(prefix)
         path = request.full_url[len(prefix) :]
@@ -319,6 +325,25 @@ def case(tmp_path, monkeypatch):
     return product
 
 
+def test_product_gateway_can_read_the_evidence_of_the_sandbox_it_is_given(tmp_path, monkeypatch):
+    # The worker made the sandbox, so a new Gateway object knows nothing about it
+    # and refuses to read its supervisor. A live run on 5c84127 stopped here.
+    from eval import run_core_scene as scene
+    from services.broker import gateway
+
+    state = tmp_path / "su.new"
+    state.mkdir()
+    (state / "gateway.toml").touch()
+    monkeypatch.setattr(scene, "Path", lambda p: tmp_path if p == "/tmp" else Path(p))
+    reply = SimpleNamespace(returncode=0, stdout="c0de\n", stderr="")
+    monkeypatch.setattr(gateway.subprocess, "run", lambda *args, **kwargs: reply)
+    gw = scene.product_gateway(tmp_path, set(), "oc-helper-1")
+    assert gw.state == state
+    assert gw.supervisor_containers("oc-helper-1") == ["c0de"]
+    with pytest.raises(gateway.GatewayError, match="not created"):
+        gw.supervisor_containers("oc-helper-2")
+
+
 def test_public_run(case):
     with (
         Image.open(BytesIO(validate_png(case.png))) as actual,
@@ -355,6 +380,17 @@ def test_public_run(case):
         assert secret.encode() not in b"".join(data.values())
 
 
+def test_takeback_waits_as_long_as_the_product_may_take(case):
+    # A cut helper has turn_wait_seconds to finish its turn, then the worker reads three
+    # settled logs, one helper after another. A shorter wait reported a take-back that was
+    # still running as a failure (rehearsal, 2026-12-19).
+    assert case.run("push") == 0
+    facts = {field.name: field.default for field in fields(LiveFacts)}
+    longest = len(_HELPERS) * (facts["turn_wait_seconds"] + 3 * facts["settle_seconds"])
+    assert case.waits["takeback"] > longest
+    assert case.waits["grant"] == case.waits["approve"] == 120
+
+
 @pytest.mark.parametrize("before", [OPEN | dict(bytes_sent=0), OPEN | dict(completed=1), "full"])
 def test_refuse_closed_or_empty(case, before, monkeypatch):
     case.before = OPEN | dict(bytes_sent=len(case.png)) if before == "full" else before
@@ -370,17 +406,18 @@ def test_a_failed_workshop_stops_the_wait_and_says_so(case, monkeypatch, capsys)
     assert case.run("push") != 0
     assert case.calls.count("events") == 1
     assert json.loads((case.out / "attempts.jsonl").read_bytes())["outcome"] == "fail"
-    assert "Core scene failed push ValueError: the workshop failed" in capsys.readouterr().err
+    assert "Core scene failed push Refused: the workshop failed" in capsys.readouterr().err
 
 
-def test_a_reason_with_an_id_is_not_printed(case, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["0123456789abcdef", "workshop-box"])
+def test_a_reason_from_other_code_is_not_printed(case, monkeypatch, capsys, name):
     def broken(*_):
-        raise cp.CutError(f"no counters for {HELPER} 0123456789abcdef")
+        raise cp.CutError(f"could not read the nodename of {name}")
 
     monkeypatch.setattr(case.scene, "record_arm", broken)
     assert case.run("push") != 0
     err = capsys.readouterr().err
-    assert "Core scene failed push CutError" in err and "0123456789abcdef" not in err
+    assert "Core scene failed push CutError" in err and name not in err
 
 
 def test_missing_worker_count(case):

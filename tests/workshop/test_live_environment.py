@@ -142,6 +142,7 @@ def stack(tmp_path, monkeypatch):
             name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
         },
         reads=0,
+        origin_run="a" * 32,
         approved=Event(),
         calls=lambda: [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()],
     )
@@ -189,18 +190,17 @@ def stack(tmp_path, monkeypatch):
         return profile.gateway.exec("box-" + helper, "card", job)
 
     def counters(admin, asset):
-        return {
-            "helpers": {
-                HELPER: dict(
-                    requests=case.reads,
-                    completed=case.reads,
-                    bytes_sent=len(PNG) * case.reads,
-                    closed_client=0,
-                    closed_server=0,
-                    closed_first="none",
-                )
-            }
-        }
+        row = dict(
+            requests=case.reads,
+            completed=case.reads,
+            bytes_sent=len(PNG) * case.reads,
+            closed_client=0,
+            closed_server=0,
+            closed_first="none",
+        )
+        helpers = {HELPER: row}
+        closed = {"helpers": helpers, "folded_ids": 0}
+        return {"run": case.origin_run, "helpers": helpers, "at_takeback": closed}
 
     monkeypatch.setattr(OriginAdmin, "counters", counters)
 
@@ -392,7 +392,7 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
         rebuilt = env.rebuild(DIGEST, out.revision)
         replacement = next(item for item in rebuilt if item.replaces == job.version)
         assert replacement.card_bytes and replacement.version in evidence["verified_replacements"]
-    if case in ("no_download", "no_allow_log", "unreadable"):
+    if case in ("no_allow_log", "unreadable"):
         assert "download.not_cut" in events and out.status == "incomplete"
         assert stack.app._path(ASSET).exists()
         if case == "unreadable":
@@ -400,7 +400,71 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
                 events
             )
     else:
+        # no_download: the origin served nothing, so nothing was open. The photo is gone and
+        # the card was rebuilt. "Not stopped" would accuse a download that never happened.
         assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
+
+
+@pytest.mark.parametrize("moment", ["during the card", "between two cards", "after the card"])
+def test_an_origin_restart_stops_a_complete_receipt(stack, moment):
+    env = stack.env
+    helpers = env.boot()
+
+    def decide(_):
+        if moment == "during the card":
+            stack.origin_run = "b" * 32
+        return Decision(True, "test-fixture:yes")
+
+    assert env.make_card(queue(stack), decide).card_bytes
+    stack.origin_run = "b" * 32
+    if moment == "between two cards":
+        env.make_card(queue(stack, "foil-v1"), decide)
+    out = env.take_back(DIGEST, ASSET, helpers)
+    names = [row["event"] for row in out.events]
+    assert out.status == "incomplete" and "download.none_open" not in names
+    assert "picture.purged" not in names
+    env.teardown()
+
+
+def test_a_take_back_before_the_first_read_can_still_complete(stack):
+    # The first card may be working while the visitor already takes the picture back.
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    env.origin_runs.clear()
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    env.teardown()
+
+
+def test_a_take_back_goes_on_when_the_origin_cannot_be_read(stack, monkeypatch):
+    from services.broker.origin import OriginError
+
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    env.origin_runs.clear()
+    monkeypatch.setattr(OriginAdmin, "counters", Mock(side_effect=OriginError("no reply")))
+    out = env.take_back(DIGEST, ASSET, helpers)
+    assert out.status == "incomplete"
+    assert "policy.loaded" in [row["event"] for row in out.events]
+    env.teardown()
+
+
+def test_a_retry_after_the_picture_is_deleted_remembers_its_size(stack, monkeypatch):
+    from services.workshop import live as module
+
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    sizes = []
+    real = module.LiveFacts
+    monkeypatch.setattr(module, "LiveFacts", lambda *a, **k: sizes.append(a[4]) or real(*a, **k))
+    size = stack.app._path(ASSET).stat().st_size
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    assert not stack.app._path(ASSET).exists()
+    env.take_back(DIGEST, ASSET, helpers)
+    assert size > 0 and sizes == [size, size]
     env.teardown()
 
 
@@ -788,8 +852,11 @@ def test_teardown_waits_for_an_asynchronous_sandbox_removal(stack, monkeypatch):
     answers = iter([False, False, True])
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(env, "_sandbox_gone", lambda name, timeout: next(answers))
-    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
-    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    # Replace the name in this module only. Other threads and subprocess waits sleep too.
+    fake = SimpleNamespace(
+        monotonic=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
+    )
+    monkeypatch.setattr(live_module, "time", fake)
     report = env.teardown()
     assert report["sandboxes_deleted"] == ["box-helper-1"]
     assert env.gateway.state is None
@@ -801,8 +868,11 @@ def test_teardown_gives_up_on_removal_at_the_deadline(stack, monkeypatch):
     env.boot()
     env.sandbox_removal_wait = 45.0
     clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(live_module.time, "monotonic", lambda: clock.now)
-    monkeypatch.setattr(live_module.time, "sleep", lambda s: setattr(clock, "now", clock.now + s))
+    # Replace the name in this module only. Other threads and subprocess waits sleep too.
+    fake = SimpleNamespace(
+        monotonic=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)
+    )
+    monkeypatch.setattr(live_module, "time", fake)
     with monkeypatch.context() as patch:
         checks = []
 
@@ -1355,7 +1425,10 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
             body = b""
             if method == "POST":
                 headers["HTTP_X_WORKSHOP_HELPER"] = provider["headers"]["X-Workshop-Helper"]
-                body = b'{"messages":[{"role":"user","content":"fixture text"}]}'
+                # OpenClaw names the model by its id in the written profile.
+                (model,) = provider["models"]
+                message = {"role": "user", "content": "fixture text"}
+                body = json.dumps({"model": model["id"], "messages": [message]}).encode()
             status, _, _ = send(app, body, REQUEST_METHOD=method, PATH_INFO=path, **headers)
             assert status == 200
             call = upstream.return_value.request.call_args
@@ -1402,3 +1475,87 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         assert (attempt / "model-requests.jsonl").read_text() == data
     finally:
         worker.teardown()
+
+
+@pytest.mark.parametrize(
+    "route,value,expected",
+    [
+        (
+            "requesty",
+            None,
+            (
+                "nebius/nvidia/nemotron-3-ultra-550b-a55b",
+                "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
+                "nvidia/nemotron-3.5-lightning-30b-a3b",
+            ),
+        ),
+        ("requesty", "", ()),
+        ("requesty", "one,two", ("one", "two")),
+        ("requesty", "a,b,c,d," + "x" * 200, ("a", "b", "c", "d", "x" * 200)),
+        ("ollama", "invalid list", ()),
+    ],
+)
+def test_hosted_fallback_settings(stack, monkeypatch, route, value, expected):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    field = "SAY_UNCHEESE_HOSTED_FALLBACKS"
+    if value is None:
+        monkeypatch.delenv(field, raising=False)
+    else:
+        monkeypatch.setenv(field, value)
+    settings = LiveSettings.from_env()
+    monkeypatch.setenv(field, "changed")
+    proxy = LiveEnvironment("room", stack.path, settings).proxy
+    assert proxy.primary_model == settings.model_route.model
+    assert proxy.fallbacks == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["a, b", "a\tb", "a\nb", "a\x01", "a\x7f", "a\x85", "a,,b", "a,", "x" * 201, "a,b,c,d,e,f"],
+)
+def test_hosted_fallback_rejects_bad_id(stack, monkeypatch, value):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_FALLBACKS", value)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_HOSTED_FALLBACKS"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize("last", [402, 200, ConnectionRefusedError])
+def test_warm_journal_uses_last_request_only(stack, monkeypatch, last):
+    from services.workshop.service import _failure
+    from tests.model_proxy.test_proxy import chat, replies
+
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_MODEL", "first")
+    monkeypatch.setenv("SAY_UNCHEESE_HOSTED_FALLBACKS", "second")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    env.proxy.connect = Mock()
+    env.proxy.connect.return_value.getresponse.return_value.getheaders.return_value = []
+    results = [200, 400, last]
+    if last is ConnectionRefusedError:
+        results.append(last)
+    replies(env.proxy.connect, *results)
+    pause = Mock()
+    monkeypatch.setattr("services.model_proxy.proxy.time.sleep", pause)
+
+    def turn(profile, *args):
+        for _ in range(2):
+            chat(env.proxy, HTTP_X_WORKSHOP_HELPER=profile.name)
+        raise ProfileError("private upstream detail")
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    with pytest.raises(ProfileError) as error:
+        env.boot()
+    expected = "ProfileError at warm helper-1"
+    if last != 200:
+        expected += " model host refused"
+    assert _failure(error.value) == expected
+    first, second = map(json.loads, env.proxy.record.read_text().splitlines())
+    assert first["tries"] == [{"model": "first", "status": 200}]
+    assert second["tries"][1]["model"] == "second"
+    if last is ConnectionRefusedError:
+        # Every thread shares this clock. Count only the proxy's own pause.
+        assert [c.args for c in pause.call_args_list].count((2,)) == 1

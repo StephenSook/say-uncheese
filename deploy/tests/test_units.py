@@ -220,15 +220,28 @@ def test_install_twice(tmp_path, provision):
             assert snapshots.setdefault(kind, identity) == identity
 
 
+def unit_ports(text):
+    """Every --port value of a unit, however its ExecStart line quotes or spaces it."""
+    words = shlex.split(text.replace("\\\n", " "), comments=True)
+    pairs = [*zip(words, words[1:], strict=False), *(w.split("=", 1) for w in words if "=" in w)]
+    return {int(value) for name, value in pairs if name == "--port"}
+
+
+@pytest.mark.parametrize("flag", ["--port 8093", "--port=8093", '--port "8093"', "--port  8093"])
+def test_unit_ports_reads_every_spelling(flag):
+    assert unit_ports(f"[Service]\nExecStart=/bin/x \\\n  {flag} --other 1\n") == {8093}
+
+
 def test_worker_default_ports_are_free_on_the_server():
     # CS03 on beb3b83: the model proxy default was 8092, which the background origin
     # holds on the VM, so every live workshop failed at boot with EADDRINUSE.
-    taken = set()
-    for unit in (DEPLOY / "systemd").glob("*.service"):
-        taken |= {int(p) for p in re.findall(r"--port[= ](\d+)", unit.read_text())}
+    units = [unit.read_text() for unit in (DEPLOY / "systemd").glob("*.service")]
+    taken = set().union(*map(unit_ports, units))
+    assert {8090, 8092} <= taken
     caddy = (DEPLOY / "Caddyfile.tmpl").read_text()
-    taken |= {int(p) for p in re.findall(r"127\.0\.0\.1:(\d+)", caddy)}
-    assert {8080, 8090, 8092} <= taken
+    proxied = {int(p) for p in re.findall(r"127\.0\.0\.1:(\d+)", caddy)}
+    assert {8080, 8090, 8092} <= proxied
+    taken |= proxied
     live = (DEPLOY.parent / "services/workshop/live.py").read_text()
     local = r"127\.0\.0\.1:(\d+)"
     intake = re.search(rf'"SAY_UNCHEESE_INTAKE_BIND", "{local}"', live)

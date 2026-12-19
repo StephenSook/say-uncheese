@@ -832,3 +832,320 @@ def test_loopback_ndjson(tmp_path):
             for server in servers:
                 server.result()
     assert seen == [None]
+
+
+CHAT = "/chat/completions"
+BODY = b'{ "extra":{"model":"first"}, "model" : "first", "n":1.20, "text":"private" }\n'
+
+
+def chat(app, body=BODY, **extra):
+    return request(app, body, PATH_INFO=CHAT, **extra)
+
+
+def replies(upstream, *results):
+    from copy import deepcopy
+
+    connections = []
+    for status in results:
+        conn = deepcopy(upstream.return_value)
+        response = conn.getresponse.return_value
+        if status is ConnectionRefusedError:
+            conn.connect.side_effect = status
+        elif status is TimeoutError:
+            conn.getresponse.side_effect = status
+        else:
+            response.status = status
+            response.getheaders.return_value.append(("X-Origin", str(status)))
+            response.read1.side_effect = [f"reply {status}".encode(), b""]
+        connections.append(conn)
+    upstream.side_effect = connections
+    return connections
+
+
+def models(connections):
+    return [json.loads(c.request.call_args.kwargs["body"])["model"] for c in connections]
+
+
+@pytest.fixture
+def hosted(tmp_path, upstream, monkeypatch):
+    from services.model_proxy import ModelProxy
+
+    app = ModelProxy(
+        "https://model.invalid",
+        record=tmp_path / "requests",
+        build_id="current",
+        connection_factory=upstream,
+        fallbacks=("second",),
+        primary_model="first",
+        auth_env="TEST_MODEL_AUTH",
+        clock=Mock(return_value=0),
+    )
+    app.pause = Mock()
+    monkeypatch.setattr("services.model_proxy.proxy.time.sleep", app.pause)
+    return app
+
+
+@pytest.mark.parametrize("status", [400, 402, 404, 408, 409, 425, 429, 500, 599])
+def test_switch_before_stream(hosted, upstream, status):
+    from services.model_proxy import clean_record
+
+    hosted.picture_digests = Mock(return_value=set())
+    first, second = replies(upstream, status, 200)
+    assert chat(hosted)[0] == 200
+    hosted.picture_digests.assert_called_once()
+    assert first.request.call_args.kwargs["body"] == BODY
+    assert second.request.call_args.kwargs["body"] == BODY.replace(b': "first"', b': "second"')
+    assert first.request.call_args.kwargs["headers"] == second.request.call_args.kwargs["headers"]
+    first.getresponse.return_value.read1.assert_not_called()
+    for conn in (first, second):
+        conn.close.assert_called_once()
+        conn.getresponse.return_value.close.assert_called_once()
+    assert (2,) not in [c.args for c in hosted.pause.call_args_list]
+    log = hosted.record.read_text()
+    if any(s in log for s in ("private", "reply", "X-Origin", os.environ[hosted.auth_env])):
+        pytest.fail("Private data in model record")
+    row = json.loads(log)
+    assert row["body_sha256"] == sha256(BODY).hexdigest()
+    assert row["tries"] == [
+        {"model": "first", "status": status},
+        {"model": "second", "status": 200},
+    ]
+    assert row["verdict"] == "pass" and clean_record(hosted.record, hosted.build_id)
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError, TimeoutError])
+def test_silent_or_refused_host(tmp_path, upstream, error):
+    from services.model_proxy import ModelProxy
+
+    app = ModelProxy(
+        "https://model.invalid",
+        record=tmp_path / "requests",
+        build_id="current",
+        connection_factory=upstream,
+        fallbacks=["second"],
+        header_timeout=3,
+        read_timeout=31,
+    )
+    first, last = replies(upstream, error, 200)
+    assert chat(app)[0] == 200
+    first.close.assert_called_once()
+    if error is TimeoutError:
+        first.sock.settimeout.assert_called_with(3)
+    last.sock.settimeout.assert_called_once_with(31)
+    assert json.loads(app.record.read_text())["tries"][0] == {"model": "other", "status": None}
+
+
+@pytest.mark.parametrize("status", [401, 403, 422, 302])
+def test_terminal_status_stops_even_after_temporary_error(hosted, upstream, status):
+    hosted.fallbacks = ("second", "third")
+    replies(upstream, 500, status)
+    assert chat(hosted)[0] == status
+    assert upstream.call_count == 2
+    assert (2,) not in [c.args for c in hosted.pause.call_args_list]
+
+
+def test_stream_failure_never_replays(hosted, upstream):
+    from unittest.mock import call
+
+    (conn,) = replies(upstream, 200)
+    response = conn.getresponse.return_value
+    response.read1.side_effect = [b"x", ConnectionResetError]
+    with pytest.raises(ConnectionResetError):
+        chat(hosted)
+    assert conn.sock.settimeout.call_args_list == [call(30), call(600)]
+    assert upstream.call_count == 1
+    response.close.assert_called_once()
+    conn.close.assert_called_once()
+
+
+def test_retry_only_temporary_failures_and_return_last_answer(hosted, upstream):
+    hosted.fallbacks = ("first", "second", "second", "third", "fourth")
+    conns = replies(upstream, 429, 402, 500, 409, 425, TimeoutError)
+    assert chat(hosted) == (
+        425,
+        {"Content-Type": "text/event-stream", "X-Origin": "425"},
+        b"reply 425",
+    )
+    assert models(conns) == ["first", "second", "third", "fourth", "first", "third"]
+    # Every thread shares this clock. Count only the proxy's own pause.
+    assert [c.args for c in hosted.pause.call_args_list].count((2,)) == 1
+    for conn in conns:
+        conn.close.assert_called_once()
+    row = json.loads(hosted.record.read_text())
+    assert [t["status"] for t in row["tries"]] == [429, 402, 500, 409, 425, None]
+    assert row["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("status", [408, 425, 429, 503, ConnectionRefusedError, TimeoutError])
+def test_only_one_extra_pass(hosted, upstream, status):
+    conns = replies(upstream, status, status, status, status)
+    answer = chat(hosted)[0]
+    assert upstream.call_count == 4
+    # Every thread shares this clock. Count only the proxy's own pause.
+    assert [c.args for c in hosted.pause.call_args_list].count((2,)) == 1
+    row = json.loads(hosted.record.read_text())
+    if isinstance(status, int):
+        assert answer == status and row["verdict"] == "pass"
+    else:
+        assert answer == 502 and row["verdict"] == "upstream_error"
+    if status is TimeoutError:
+        assert [c.sock.settimeout.call_args.args[0] for c in conns] == [30, 600, 30, 600]
+
+
+def test_failed_host_moves_last_until_expiry_or_success(hosted, upstream):
+    conns = replies(upstream, 400, 200, 200, 400, 400, 400, 200, 400, 200, 200)
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 119
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 120
+    assert chat(hosted)[0] == 400
+    assert (2,) not in [c.args for c in hosted.pause.call_args_list]
+    hosted.clock.return_value = 240
+    assert chat(hosted)[0] == 200
+    assert chat(hosted)[0] == 200
+    assert chat(hosted)[0] == 200
+    assert models(conns) == [
+        "first",
+        "second",
+        "second",
+        "first",
+        "second",
+        "first",
+        "second",
+        "second",
+        "first",
+        "first",
+    ]
+
+
+def test_silent_host_stays_last_longer_than_one_that_answers(hosted, upstream):
+    # A refusal costs a fraction of a second. A silent host costs the whole wait,
+    # so going back to it every two minutes would stall the helpers again and again.
+    conns = replies(upstream, TimeoutError, 200, 200, 200)
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 599
+    assert chat(hosted)[0] == 200
+    hosted.clock.return_value = 600
+    assert chat(hosted)[0] == 200
+    assert models(conns) == ["first", "second", "second", "first"]
+
+
+def test_concurrent_tries_are_private(hosted, upstream):
+    from threading import Barrier
+
+    both = Barrier(2)
+    conns = replies(upstream, 400, 402, 200, 200)
+    for conn in conns[:2]:
+        conn.connect.side_effect = lambda: both.wait(timeout=3)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: chat(hosted)[0], range(2)))
+    assert results == [200, 200]
+    rows = [json.loads(line)["tries"] for line in hosted.record.read_text().splitlines()]
+    assert [[a["model"] for a in t] for t in rows] == [["first", "second"]] * 2
+    assert sorted([a["status"] for a in t] for t in rows) == [[400, 200], [402, 200]]
+
+
+@pytest.mark.parametrize("field", [{"image": "blocked"}, {"data": list(range(256))}])
+def test_fallback_never_forwards_refused_body(hosted, upstream, field):
+    assert chat(hosted, json.dumps({"model": "first", **field}).encode())[0] == 400
+    upstream.assert_not_called()
+    assert json.loads(hosted.record.read_text())["tries"] == []
+
+
+def test_no_fallback_preserves_bytes_and_timeout(app, upstream):
+    (conn,) = replies(upstream, 429)
+    assert chat(app)[0] == 429
+    conn.sock.settimeout.assert_called_once_with(600)
+    assert conn.request.call_args.kwargs["body"] == BODY
+    assert json.loads(app.record.read_text())["tries"] == [{"model": "other", "status": 429}]
+
+
+def test_switch_only_for_chat_object_with_string_model(hosted, upstream):
+    conns = replies(upstream, 429, 400, 200)
+    assert request(hosted, PATH_INFO="/models", REQUEST_METHOD="GET")[0] == 429
+    assert (2,) not in [c.args for c in hosted.pause.call_args_list]
+    escaped = b'{"m\\u006fdel":"first","model2":"first"}'
+    assert chat(hosted, escaped)[0] == 200
+    assert conns[-1].request.call_args.kwargs["body"] == escaped.replace(b"first", b"second", 1)
+
+
+@pytest.mark.parametrize("fallbacks", [("second",), ()])
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"model":"client-choice"}',
+        b'{"model":"First"}',
+        b'{"model":"first","model":"client-choice"}',
+        b'{"model":"client-choice","model":"first"}',
+        b'{"model":"first","Model":"client-choice"}',
+        b'{"MODEL":"client-choice","model":"first"}',
+        b'{"model":"first","models":["client-choice"]}',
+        b'{"model":"first","fallbacks":["client-choice"]}',
+        b'{"model":"first","route":"fallback"}',
+        b'[{"model":"first"}]',
+        b'{"model":3}',
+        b'{"nested":{"model":"first"}}',
+        b"",
+    ],
+)
+def test_only_a_configured_model_reaches_the_host(hosted, upstream, body, fallbacks):
+    # Every request spends the host's credit, so the caller does not choose the model.
+    hosted.fallbacks = fallbacks
+    assert_refused(hosted, upstream, body, "model", PATH_INFO=CHAT)
+    row = json.loads(hosted.record.read_text())
+    assert row["verdict"] == "model" and row["tries"] == []
+    assert "client-choice" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("model", [None, ""])
+def test_a_host_key_needs_a_named_model(tmp_path, model):
+    from services.model_proxy import ModelProxy
+
+    settings = dict(record=tmp_path / "requests", build_id="current", primary_model=model)
+    with pytest.raises(ValueError, match="Name the model"):
+        ModelProxy("https://model.invalid", auth_env="TEST_MODEL_AUTH", **settings)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", CHAT + "/"),
+        ("POST", "/Chat/Completions"),
+        ("POST", "/v1" + CHAT),
+        ("POST", "/completions"),
+        ("POST", "/responses"),
+        ("POST", "/messages"),
+        ("POST", "/embeddings"),
+        ("POST", "/models"),
+        ("GET", CHAT),
+        ("GET", "/models/first"),
+        ("GET", "/keys"),
+        ("HEAD", "/"),
+    ],
+)
+def test_the_host_key_travels_only_to_the_two_paths_a_helper_needs(hosted, upstream, method, path):
+    body = b"" if method == "HEAD" else BODY
+    assert_refused(hosted, upstream, body, "keyed_path", PATH_INFO=path, REQUEST_METHOD=method)
+    hosted.auth_env = None  # A route with no key, such as local Ollama, keeps its own paths.
+    replies(upstream, 200)
+    assert request(hosted, body, PATH_INFO=path, REQUEST_METHOD=method)[0] == 200
+
+
+def test_unwritable_record_stops_fallback(hosted, upstream, tmp_path):
+    with hosted.record_attempt("helper", tmp_path):
+        assert chat(hosted, HTTP_X_WORKSHOP_HELPER="helper")[0] == 503
+    upstream.assert_not_called()
+    assert json.loads(hosted.record.read_text())["tries"] == []
+
+
+def test_same_body_bytes_with_big_endian_json(hosted, upstream):
+    import codecs
+
+    body = codecs.BOM_UTF16_BE + BODY.decode().encode("utf-16-be")
+    first, second = replies(upstream, 400, 200)
+    assert chat(hosted, body)[0] == 200
+    assert first.request.call_args.kwargs["body"] == body
+    expected = BODY.replace(b': "first"', b': "second"')
+    assert second.request.call_args.kwargs[
+        "body"
+    ] == codecs.BOM_UTF16_BE + expected.decode().encode("utf-16-be")

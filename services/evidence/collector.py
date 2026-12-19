@@ -20,6 +20,42 @@ _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
 
+# Lines that every sandbox writes and that cannot describe a picture transfer. They stay
+# gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
+_ROUTINE = re.compile(
+    r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] "
+    r"(?:"
+    r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
+    r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
+    r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
+    # The same call to the sandbox's own gateway, as Docker Desktop names it.
+    r"|NET:OPEN \[INFO\] host\.docker\.internal:17691"
+    r"|NET:REFUSE \[MED\] DENIED [\w.-]+ \[reason:policy_dns_ineligible\]"
+    r"|PROC:(?:LAUNCH|TERMINATE) .*"
+    r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
+)
+
+
+# A routine start must not carry a connection's end or a second record past the reader. A
+# host name may hold any of these words, but only these three sentences name a host.
+_HOST = r"[\w-]+(?:\.[\w-]+)+"
+_NAMED = re.compile(
+    rf"(?:CONFIG:[A-Z]+ \[INFO\] Policy DNS (?:mapped (?={_HOST} resolved=)"
+    rf"|staged unapproved name (?={_HOST} synthetic=))"
+    rf"|NET:REFUSE \[MED\] DENIED (?={_HOST} \[reason:)){_HOST}"
+)
+_ENDING = re.compile(r"(?i)\[OCSF|connection|generation|stale|tunnel|(?:NET|HTTP):[A-Z]")
+
+
+def _routine(line):
+    if not _ROUTINE.fullmatch(line):
+        return False
+    text = line.partition("[ocsf] ")[2]
+    named = _NAMED.match(text)
+    # Position 1 skips the record's own "NET:" marker.
+    return not _ENDING.search(text, named.end() if named else 1)
+
+
 class _Invalid(ValueError):
     """A safe reason to publish for an unreadable record."""
 
@@ -92,6 +128,8 @@ def _parse(source, data, parser, *, text=False):
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
     gap = _gap(source, reason)
+    if parser is _sandbox and isinstance(data, str) and _routine(data):
+        gap["routine"] = True
     if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
         # A loose decode may only block a window. Never publish its fields.
         try:
@@ -655,6 +693,8 @@ def _structured(source, obj):
 
 
 def _sandbox(source, line):
+    if line.count("[OCSF") > 1:
+        raise _Invalid("joined_records")
     match = _LOG.fullmatch(line)
     if not match:
         raise _Invalid("unparsed_log")
@@ -1108,7 +1148,7 @@ def _intake_request(source, obj):
 
 def _snapshot(source, obj):
     if source == "origin-counters.json":
-        counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
+        counters = _pick(obj, "run chunk_size delay folded_ids folded_ids_estimated")
         counters["helpers"] = {
             key: _pick(
                 value, "requests bytes_sent completed closed_first closed_client closed_server"
