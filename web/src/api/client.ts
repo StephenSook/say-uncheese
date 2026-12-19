@@ -1,6 +1,17 @@
 import createClient from "openapi-fetch";
 import type { components, paths } from "./schema";
 
+function apiOrigin(value: string | undefined) {
+  if (value === undefined) return undefined;
+  // Check the raw text too. URL normalizes empty queries and dot paths away.
+  const secure = /^https:\/\/[^/?#@\\\s]+$/.test(value) && !value.endsWith(":");
+  const local = /^http:\/\/127\.0\.0\.1:\d+$/.test(value);
+  if ((secure || local) && URL.canParse(value)) return new URL(value).origin;
+  throw new Error("Set the API origin to an HTTPS host without a path or trailing slash.");
+}
+
+const configuredOrigin = apiOrigin(import.meta.env.VITE_SAY_UNCHEESE_API_ORIGIN);
+
 export type Workshop = components["schemas"]["Workshop"];
 export type Receipt = components["schemas"]["Receipt"] & Record<string, unknown>;
 
@@ -32,7 +43,7 @@ export class Api {
 
   constructor(
     public workshop?: Workshop,
-    private readonly origin = location.origin,
+    private readonly origin = configuredOrigin ?? location.origin,
     fetch: (request: Request) => Promise<Response> = request => globalThis.fetch(request),
   ) {
     this.client = createClient<paths>({ baseUrl: origin, fetch });

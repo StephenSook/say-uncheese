@@ -26,6 +26,8 @@ The deployment scripts set their own installation prefix.
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
+| `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |
 | `GITLEAKS` | Secrets scan (path of the gitleaks binary) | no | gitleaks |
 | `HOME` | Login shell | no | $HOME |
@@ -51,6 +53,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_BACKGROUND_ASSET` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_FILE` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BUILD_SHA` | Web build | no | git rev-parse HEAD |
 | `SAY_UNCHEESE_DENY` | Developer | no | $HOME/.config/say-uncheese/deny-strings.txt |
 | `SAY_UNCHEESE_ENVIRONMENT` | Service operator (the API starts only when this is live) | no | empty |
 | `SAY_UNCHEESE_EVIDENCE_ROOT` | Workshop operator | no | empty |
@@ -81,6 +84,8 @@ The deployment scripts set their own installation prefix.
 | `SU_RELEASE_DIR` | Deployment script | no | empty |
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |
 | `TEST_SESSION_KEY` | Unit tests | yes | empty |
+| `TMPDIR` | Web release lock and private build directory | no | /tmp |
+| `VITE_SAY_UNCHEESE_API_ORIGIN` | Web build | no | page origin when unset |
 | `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
 | `VM_HOST` | Deployment operator | no | empty |
 | `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |

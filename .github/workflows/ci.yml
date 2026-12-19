@@ -99,6 +99,12 @@ jobs:
         run: bash scripts/check_env.sh
       - name: make ci-local runs every CI command in order
         run: python -B scripts/check_ci_mirror.py
+      - name: Check the static hosts and the deployment budget
+        run: |
+          python -B -I scripts/gen_front_config.py --check
+          python -B -I scripts/gen_front_config.py --selftest
+          python -B -I scripts/check_front.py --selftest
+          python -B -m pytest -q deploy/tests/test_netlify_deploy_budget.py
       - name: Run every meta test
         run: bash scripts/run_meta_tests.sh
 
