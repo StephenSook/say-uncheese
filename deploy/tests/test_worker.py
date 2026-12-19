@@ -365,3 +365,12 @@ def test_buildkit_dockerfiles_get_buildx():
     packages = apt_packages()
     assert "docker.io" in packages
     assert "docker-buildx" in packages
+
+
+def test_check_worker_accepts_the_plugin_link():
+    # provision.sh links extensions/openshell to a versioned copy under plugins/, so the
+    # worker check must treat that tree as installed (8650573 failed this row on su-worker).
+    assert "dest=$PREFIX/plugins/openshell-" in (DEPLOY / "provision.sh").read_text()
+    check = (DEPLOY / "check_worker.sh").read_text()
+    allowed = check.split("bad_symlinks() {")[1].split("esac")[0]
+    assert '"$PREFIX"/plugins/*' in allowed

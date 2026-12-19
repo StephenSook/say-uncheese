@@ -28,7 +28,7 @@ bad_symlinks() {
   find "$PREFIX" -path "$PREFIX/state" -prune -o -type l -print | while read -r l; do
     t="$(readlink -f "$l")" || { echo "$l"; continue; }
     case "$t" in
-      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/releases/* | "$PREFIX"/venv/*) ;;
+      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/plugins/* | "$PREFIX"/releases/* | "$PREFIX"/venv/*) ;;
       *) echo "$l"; continue ;;
     esac
     [ -e "$t" ] || { echo "$l"; continue; }
