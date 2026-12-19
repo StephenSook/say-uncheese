@@ -9,4 +9,7 @@ grpcio==1.86.1
 grpcio-tools==1.86.1
 protobuf==7.37.0
 pyyaml==6.0.5
+# Pinned so CI installs the same version the worker lock credits.
+typing-extensions==4.16.0
 ruff==0.15.2
+zizmor==1.33.1

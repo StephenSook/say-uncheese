@@ -3,6 +3,7 @@ An OpenShell policy push cuts an open transfer, which can finish without the pus
 """
 
 import hmac
+import io
 import json
 import math
 import os
@@ -14,7 +15,6 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from tempfile import NamedTemporaryFile
 from threading import Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
@@ -142,6 +142,10 @@ class _Download:
             self.offset = 0
 
 
+def _private(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 class Origin:
     """Use one instance per origin. Counters live for the life of this process."""
 
@@ -191,15 +195,21 @@ class Origin:
             marker = path.with_suffix(".gone")
             if marker.exists() or path.exists():
                 raise FileExistsError("Use a new asset_id.")
-            with NamedTemporaryFile(dir=self.directory, delete_on_close=False) as file:
-                if file.write(data) != len(data):
-                    raise OSError("Incomplete asset write.")
-                file.flush()
-                os.fsync(file.fileno())
-                file.close()
+            # The pending name comes from the ID, so whoever removes the ID after a crash
+            # can also remove a half-written copy.
+            pending = path.with_suffix(".part")
+            try:
+                # io.open, not the builtin: the storage tests patch io.open to fail writes.
+                with io.open(pending, "xb", opener=_private) as file:  # noqa: UP020
+                    if file.write(data) != len(data):
+                        raise OSError("Incomplete asset write.")
+                    file.flush()
+                    os.fsync(file.fileno())
                 if marker.exists():
                     raise FileExistsError("Use a new asset_id.")
-                os.link(file.name, path)
+                os.link(pending, path)
+            finally:
+                pending.unlink(missing_ok=True)
 
     def _admin(self, environ, start_response, asset_id, action):
         token = os.environ.get(self.token_env, "")

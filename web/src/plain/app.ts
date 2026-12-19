@@ -1,18 +1,22 @@
 import { Api, ApiError, type Workshop } from "../api/client";
 import { follow } from "../api/events";
+import { approvals } from "./approval";
 import { wall } from "./cards";
 import { drawing } from "./draw";
 import { advance, initial, receive, type State } from "./flow";
 import { receipt } from "./receipt";
 import { hold } from "./takeback";
-import { upload, uploading } from "./upload";
+import { uploader, uploading } from "./upload";
 
 type Saved = { workshop: Workshop; state: State };
 
 function restore(): Saved | undefined {
   try {
     const saved = JSON.parse(sessionStorage.getItem("workshop") ?? "null");
+    if (saved?.picturePending) return;
     if (saved?.workshop?.token && saved.workshop.workshop_id && Array.isArray(saved.state?.tiles)) {
+      const state: State = saved.state;
+      state.pending = state.pending?.filter(p => p.expiresAt > Date.now());
       return saved;
     }
   } catch { /* Storage may be unavailable inside an iframe. */ }
@@ -29,11 +33,13 @@ export function mount(root: HTMLElement) {
   const panel = document.createElement("div");
   const alert = document.createElement("p");
   alert.role = "alert";
-  root.replaceChildren(title, panel, alert);
+  const updates = document.createElement("p");
+  updates.role = "status";
+  root.replaceChildren(title, panel, updates, alert);
 
-  function save() {
+  function save(picturePending = false) {
     if (page.signal.aborted) return;
-    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state })); }
+    try { sessionStorage.setItem("workshop", JSON.stringify({ workshop: api.workshop, state, picturePending })); }
     catch { /* Continue in memory. */ }
   }
 
@@ -42,6 +48,7 @@ export function mount(root: HTMLElement) {
     alert.textContent = error instanceof ApiError ? error.fix : "Try again.";
     if (error instanceof ApiError && [401, 403].includes(error.status)) {
       stream?.abort();
+      prompts.show([]);
       try { sessionStorage.removeItem("workshop"); } catch { /* No session storage. */ }
       const restart = document.createElement("button");
       restart.textContent = "Start over";
@@ -51,11 +58,24 @@ export function mount(root: HTMLElement) {
   }
 
   const cards = wall();
+  const prompts = approvals(api, (request, expired) => {
+    if (page.signal.aborted) return;
+    alert.textContent = expired ? "This request expired." : "";
+    state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
+    showCards();
+  }, fail);
   const actions = document.createElement("div");
   const back = hold(async () => {
     back.button.disabled = true;
     alert.textContent = "";
     try {
+      const room = await api.receipt();
+      if (page.signal.aborted || state.screen !== "cards") return;
+      if (room.state !== "ready" && room.state !== "failed") {
+        alert.textContent = "The helpers are still working. Try again shortly.";
+        back.button.disabled = false;
+        return;
+      }
       await api.takeBack();
       if (state.screen !== "cards" || page.signal.aborted) return;
       state = advance(state, "takeback");
@@ -73,7 +93,7 @@ export function mount(root: HTMLElement) {
     title.focus();
     panel.replaceChildren();
     try {
-      const view = await receipt(api, state.tiles, page.signal);
+      const view = await receipt(api, state.tiles, page.signal, state.status);
       if (!page.signal.aborted) panel.replaceChildren(view);
     } catch (error) {
       panel.append(open);
@@ -93,9 +113,10 @@ export function mount(root: HTMLElement) {
     if (!panel.contains(cards.list)) {
       title.textContent = "Your cards";
       title.focus();
-      panel.replaceChildren(cards.list, actions);
+      panel.replaceChildren(prompts.list, cards.list, actions);
     }
     cards.show(state.tiles);
+    prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     if (state.ready) {
       back.cancel();
       actions.replaceChildren(open);
@@ -113,15 +134,26 @@ export function mount(root: HTMLElement) {
     stream?.abort();
     if (state.ready || state.screen === "draw" || page.signal.aborted || !api.workshop) return;
     const { signal } = stream = new AbortController();
+    signal.addEventListener("abort", () => { updates.textContent = ""; }, { once: true });
     void follow(api, {
       after: state.after, signal,
-      onEvent(event) {
-        if (state.screen === "upload" && event.name === "grant.loaded") state = advance(state, "grant");
-        state = receive(state, event);
-        if (state.screen !== "upload") showCards();
-        else save();
+      onStall(stalled) {
+        updates.textContent = stalled ? "Card updates stopped. Trying again." : "";
       },
-    }).catch(error => { if (!signal.aborted) fail(error); });
+      onSkip(after) {
+        state = { ...state, after };
+        save();
+      },
+      onEvent(event) {
+        if (state.screen === "upload") state = advance(state, "grant");
+        state = receive(state, event);
+        showCards();
+      },
+    }).catch(error => {
+      if (signal.aborted) return;
+      updates.textContent = "";
+      fail(error);
+    });
   }
 
   async function grant() {
@@ -129,14 +161,29 @@ export function mount(root: HTMLElement) {
     panel.replaceChildren(uploading());
     try {
       await api.grant();
-      state = advance(state, "grant");
-      showCards();
-      connect();
     } catch (error) {
-      if (state.screen !== "upload") return;
-      retryGrant();
-      fail(error);
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      const room = error instanceof ApiError && [409, 500].includes(error.status)
+        ? await api.receipt().catch(() => undefined) : undefined;
+      if (state.screen !== "upload" || page.signal.aborted) return;
+      if (room?.state === "new") {
+        // The tab closed before the upload arrived. The drawing stays in memory only.
+        stream?.abort();
+        state = initial;
+        save();
+        draw();
+        return;
+      }
+      if (!room || room.state === "picture") {
+        retryGrant();
+        fail(error);
+        return;
+      }
     }
+    if (state.screen !== "upload" || page.signal.aborted) return;
+    state = advance(state, "grant");
+    showCards();
+    connect();
   }
 
   function retryGrant() {
@@ -148,6 +195,7 @@ export function mount(root: HTMLElement) {
   }
 
   function draw() {
+    const upload = uploader(api, () => save(true));
     const { canvas, clear, hint, exportPng } = drawing();
     const make = document.createElement("button");
     make.textContent = "Make cards";
@@ -158,9 +206,9 @@ export function mount(root: HTMLElement) {
       state = advance(state, "upload");
       panel.replaceChildren(uploading());
       try {
-        await upload(api, await exportPng());
+        await upload(await exportPng());
         save();
-        await grant();
+        if (!page.signal.aborted) await grant();
       } catch (error) {
         state = initial;
         panel.replaceChildren(canvas, clear, make, hint);
@@ -179,6 +227,7 @@ export function mount(root: HTMLElement) {
   return () => {
     page.abort();
     stream?.abort();
+    prompts.show([]);
     back.cancel();
   };
 }

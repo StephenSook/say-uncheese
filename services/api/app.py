@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 from .images import MAX_BYTES, validate_png
 from .routes import ROUTES
-from .service import Busy, UnknownCard, WorkshopService, WrongState
+from .service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
 from .session import NO_STORE_HEADERS, Sessions
 
 _JSON_LIMIT = 16 * 1024
@@ -157,31 +158,39 @@ class ApiApp:
         *,
         clock: Callable[[], float] = time.monotonic,
     ):
-        origin = urlsplit(page_origin)
-        if (
-            origin.scheme not in ("http", "https")
-            or not origin.hostname
-            or origin.username is not None
-            or any(c.isspace() for c in page_origin)
-            or page_origin != f"{origin.scheme}://{origin.netloc}"
-        ):
-            raise ValueError("Use a page origin with scheme, host and optional port.")
+        # One or more exact page origins, separated by commas (the site and its mirror).
+        origins = tuple(page_origin.split(","))
+        for one in origins:
+            origin = urlsplit(one)
+            if (
+                origin.scheme not in ("http", "https")
+                or not origin.hostname
+                or origin.username is not None
+                or any(c.isspace() for c in one)
+                or one != f"{origin.scheme}://{origin.netloc}"
+            ):
+                raise ValueError("Use page origins with scheme, host and optional port.")
+        if len(set(origins)) != len(origins):
+            raise ValueError("List each page origin once.")
         self.service = service
         self.sessions = sessions
-        self.page_origin = page_origin
+        self.page_origins = origins
         self.clock = clock
         self._create_lock = Lock()
         self._credits = _CREATE_BURST
         self._refilled = clock()
 
     def __call__(self, environ, start_response):
-        allowed = environ.get("HTTP_ORIGIN") == self.page_origin
+        origin = environ.get("HTTP_ORIGIN")
+        allowed = origin in self.page_origins
         try:
             result = self._dispatch(environ, allowed)
         except _BadRequest as exc:
             result = exc.response
         except UnknownCard:
             result = _error(404, "card", "Choose a released card in this workshop.")
+        except UnknownRequest:
+            result = _error(404, "request", "Choose a pending request in this workshop.")
         except WrongState:
             result = _error(409, "wrong_state", "Complete the previous workshop step first.")
         except Busy:
@@ -190,7 +199,7 @@ class ApiApp:
             result = _error(500, "internal", "Try the request again.")
         headers = [*_HEADERS, ("Vary", "Origin"), *result.headers]
         if allowed:
-            headers.append(("Access-Control-Allow-Origin", self.page_origin))
+            headers.append(("Access-Control-Allow-Origin", origin))
         if result.status != 204:
             headers.append(("Content-Type", result.media))
             if isinstance(result.body, bytes):
@@ -257,8 +266,8 @@ class ApiApp:
                 "sender_name",
                 "Use up to 80 printable characters, with 1 to 40 after trimming spaces.",
             )
-        workshop_id, token = self.sessions.open_workshop()
-        self.service.create(workshop_id, name)
+        workshop_id, token, remaining = self.sessions.open_with_expiry()
+        self.service.create(workshop_id, name, remaining=remaining)
         return _json({"workshop_id": workshop_id, "token": token}, 201)
 
     def _picture(self, env, workshop_id):
@@ -272,6 +281,12 @@ class ApiApp:
     def _grant(self, env, workshop_id):
         _fields(env)
         return _json(self.service.grant(workshop_id))
+
+    def _approve(self, env, workshop_id):
+        request = _fields(env, ("request",)).get("request")
+        if not isinstance(request, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request):
+            raise _BadRequest("request", "Use the request ID from access.requested.")
+        return _json(self.service.approve(workshop_id, request))
 
     def _take_back(self, env, workshop_id):
         _fields(env)

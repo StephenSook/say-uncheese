@@ -559,6 +559,16 @@ def _event(layer, action, source, time, origin, message, **fields):
     return row
 
 
+def policy_hashes(row):
+    fields = ("policy_hash", "hash", "top_level_policy_hash", "top_level_hash")
+    hashes = [row[k] for k in fields if k in row]
+    for key in ("message", "sandbox_message"):
+        if isinstance(text := row.get(key), str):
+            # Keep an empty value for a broken tag so another hash cannot hide it.
+            hashes.extend(re.findall(r"(?:\[|\s)(?:policy_)?hash:(?:([^\s\]]+)\])?", text))
+    return hashes
+
+
 def _structured(source, obj):
     kind, time = obj["class_name"], obj["time"]
     extra = obj.get("unmapped", {})
@@ -574,10 +584,20 @@ def _structured(source, obj):
             obj.get("message"),
             request_id=meta.get("correlation_uid"),
             status=obj["status"],
+            status_detail=obj.get("status_detail"),
+            operation=obj.get("api", {}).get("operation"),
         )
-    fields = {"uid": meta.get("uid")}
+    names = "policy_hash hash helper_id"
+    if kind == "Network Activity":
+        names += " stale captured_generation current_generation"
+    fields = {"uid": meta.get("uid"), **_pick(extra, names)}
+    for name, value in _pick(obj, names).items():
+        native = fields.setdefault(name, value)
+        if type(native) is not type(value) or native != value:
+            fields["top_level_" + name] = value
+            fields["unjoined_reason"] = "conflicting_" + name
     if kind == "Device Config State Change":
-        fields.update(_pick(extra, "chunk_id policy_hash actor rejection_reason"))
+        fields.update(_pick(extra, "chunk_id actor rejection_reason"))
         row = _event(
             CONFIG, obj["state"].upper(), source, time, origin, obj.get("message"), **fields
         )
@@ -591,6 +611,15 @@ def _structured(source, obj):
     fields.update(host=(dst.get("domain") or "").lower(), port=dst.get("port"))
     if kind == "Network Activity":
         layer = NETWORK
+        message = obj.get("message")
+        if isinstance(message, str) and "policy generation is stale" in message:
+            fields["stale"] = True
+            for name in ("captured_generation", "current_generation"):
+                for value in re.findall(rf"(?:\[|\s){name}:([^\s\]]*)", message):
+                    if not re.fullmatch("[0-9]+", value):
+                        fields["unjoined_reason"] = "invalid_" + name
+                    elif fields.setdefault(name, int(value)) != int(value):
+                        fields["unjoined_reason"] = "conflicting_" + name
         process = obj.get("actor", {}).get("process", {})
         fields.update(process=process.get("name", ""), pid=process.get("pid"))
     else:
@@ -625,7 +654,22 @@ def _sandbox(source, line):
         # Anchor the process at the first token. Never search a suffix for a PID.
         process, arrow, target = rest.partition(" -> ")
         match = re.fullmatch(r"([^\s()]++)\(([0-9]++)\)", process)
-        if not match or not arrow or " -> " in target:
+        # A stale tunnel closes without naming a process.
+        generations = {}
+        if not arrow and decision == "deny":
+            closure = re.fullmatch(
+                r"[\w.-]+:[0-9]+ \[policy:[^\]]+\] \[reason:L7 tunnel closed "
+                r"before inspection because policy changed: policy generation is stale "
+                r"\[captured_generation:([0-9]+) current_generation:([0-9]+)\]\]",
+                rest,
+            )
+            if not closure:
+                raise _Invalid("invalid_network")
+            generations = dict(
+                stale=True, captured_generation=int(closure[1]), current_generation=int(closure[2])
+            )
+            target = rest
+        elif not match or not arrow or " -> " in target:
             raise _Invalid("invalid_network")
         try:
             endpoint = urlsplit("//" + target.partition(" ")[0])
@@ -640,8 +684,9 @@ def _sandbox(source, line):
                 text,
                 host=endpoint.hostname,
                 port=endpoint.port,
-                process=match[1],
-                pid=int(match[2]),
+                process=match[1] if match else "",
+                pid=int(match[2]) if match else None,
+                **generations,
             )
         except ValueError as exc:
             raise _Invalid("invalid_network") from exc
@@ -678,6 +723,16 @@ def _signature(row):
     return tuple(row.get(k) for k in names)
 
 
+def _mirror_key(row):
+    # Compare the endpoint and decision after pairing. Keep them in the
+    # within-source signature so that different events cannot collapse.
+    if row.get("layer") in (NETWORK, HTTP):
+        return tuple(row.get(k) for k in ("origin", "layer", "process", "pid", "method", "path"))
+    if row["event"] == "LOADED":
+        return row["origin"], row["layer"], row["event"]
+    return _signature(row)
+
+
 def _deduplicate(rows, field):
     """Keep conflicts visible so their mirrors cannot become standalone evidence."""
     first = {}
@@ -710,13 +765,44 @@ def _deduplicate(rows, field):
     return result
 
 
+def _merge_picture_event(event, row):
+    event["sandbox_message"] = row["message"]
+    if not event.get("message"):
+        event["message"] = row["message"]
+    hashes = list(dict.fromkeys(policy_hashes(event) + policy_hashes(row)))
+    if hashes:
+        event["policy_hashes"] = hashes
+        if len(hashes) > 1:
+            yield _problem(event, "mirror conflict: policy_hash", values=hashes)
+    if event["event"] == "LOADED":
+        return
+    event["sandbox_host"] = row["host"]
+    for name in (
+        "event",
+        "host",
+        "port",
+        "captured_generation",
+        "current_generation",
+        "stale",
+    ):
+        if name not in row:
+            continue
+        if name not in event or (name in ("host", "port") and event[name] in ("", None)):
+            event[name] = row[name]
+        elif type(event[name]) is not type(row[name]) or event[name] != row[name]:
+            field = "decision" if name == "event" else name
+            yield _problem(event, "mirror conflict: " + field, values=[event[name], row[name]])
+    if row.get("stale"):
+        event["stale"] = True
+
+
 def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
     mirrors = defaultdict(list)
     for event in _deduplicate(structured, "uid"):
         if event["event"] != "gap":
-            mirrors[_signature(event), event["time_ms"]].append(event)
+            mirrors[_mirror_key(event), event["time_ms"]].append(event)
         yield event
 
     pairs = []
@@ -725,7 +811,7 @@ def _events(structured, sandbox):
         if row["event"] == "gap":
             yield row
             continue
-        signature = _signature(row)
+        signature = _mirror_key(row)
         matches = [
             event
             for delta in (0, -1, 1)
@@ -750,6 +836,9 @@ def _events(structured, sandbox):
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]
             event.pop("refused_by", None)
+        if event.get("layer") in (NETWORK, HTTP) or event["event"] == "LOADED":
+            yield from _merge_picture_event(event, row)
+            continue
         for name in ("actor", "rejection_reason", "outcome", *_TARGET_FIELDS):
             if name in event and name in row and event[name] != row[name]:
                 yield _problem(
@@ -789,7 +878,8 @@ def _annotation(source, line):
 
 def _decision(source, obj):
     row = _guard(source, obj, _ms(obj["time"]))
-    row.update(_pick(obj, "time binding_id method phase decision matched_rule_id ledger_revision"))
+    fields = "time binding_id method phase decision matched_rule_id ledger_revision sandbox"
+    row.update(_pick(obj, fields))
     if row["event"] == "deny":
         row["refused_by"] = "guard"
     return row
@@ -988,16 +1078,26 @@ def _job(source, obj):
     return _record("app", "job", source, **fields)
 
 
+def _intake_request(source, obj):
+    fields = _pick(obj, "start_monotonic method kind job_id sandbox_match status duration_ms")
+    return _record("intake", "request", source, _ms(obj["time"]), **fields)
+
+
 def _snapshot(source, obj):
     if source == "origin-counters.json":
         counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
         counters["helpers"] = {
-            key: _pick(value, "requests bytes_sent completed closed_first")
+            key: _pick(
+                value, "requests bytes_sent completed closed_first closed_client closed_server"
+            )
             for key, value in obj["helpers"].items()
         }
         return _record("origin", "snapshot", source, counters=counters)
     if source == "summary.json":
-        event, keys = "ledger", "job_id ledger_version ledger_digest_matches card_sha256"
+        event, keys = (
+            "ledger",
+            "job_id ledger_version ledger_digest_matches card_sha256 sandbox errors",
+        )
     elif source == "log-settle.json":
         event, keys = "log_settle", "waited reads allow_lines"
     else:
@@ -1026,6 +1126,9 @@ def collect(attempt: Path, gateway: Path | None = None) -> list[dict]:
     events = list(_events(structured, _read(attempt / "sandbox-logs.txt", _sandbox)))
     _join(events, calls, job)
     timed = calls + events
+    requests = attempt / "intake-requests.json"
+    if requests.exists():
+        timed.extend(_read(requests, _intake_request, array=True))
     timed.extend(_approvals(_read(attempt / "approvals.jsonl", _approval)))
     if gateway:
         timed.extend(_guards(gateway, events))

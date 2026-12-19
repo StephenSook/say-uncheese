@@ -235,6 +235,9 @@ class FakeIntake:
     def cards(self, job_id):
         return [self.card] if self.card else []
 
+    def requests(self, job_id):
+        return [{"job_id": job_id, "kind": "plan"}]
+
 
 def runner(tmp_path, ledger, profile, intake, gateway=None, approver=None):
     allow = f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1 [policy:p]"
@@ -312,6 +315,8 @@ def test_make_card_reports_each_bad_outcome_and_never_records_it(tmp_path, ledge
 
     result = runner(tmp_path, ledger, FakeProfile(card_turn), intake).make_card(job())
     assert result.errors == [error]
+    saved = Path(result.attempt) / "intake-requests.json"
+    assert json.loads(saved.read_text()) == intake.requests(job().job_id)
     assert not result.ledger_digest_matches
     assert ledger.version_digest(result.ledger_version) is None
 
@@ -626,3 +631,43 @@ def test_settle_wait_is_bounded_in_time(tmp_path, ledger):
     started = time.monotonic()
     r.make_card(job(), stamp="S1")
     assert time.monotonic() - started < 2.0
+
+
+@pytest.mark.parametrize("kind", ["profile", "run", "gateway", "origin", "other", "cli"])
+def test_private_failure_reason(tmp_path, ledger, kind):
+    from services.broker.gateway import GatewayError
+    from services.broker.openclaw_profile import ProfileError
+    from services.broker.origin import OriginError
+
+    error = {
+        "profile": ProfileError,
+        "run": hp.RunError,
+        "gateway": GatewayError,
+        "origin": OriginError,
+        "other": OSError,
+        "cli": subprocess.CalledProcessError,
+    }[kind]
+
+    def fail():
+        if kind == "cli":
+            raise error(1, ["private-command"], stderr="prefix" + "z" * 400)
+        raise error("explanation")
+
+    run = runner(tmp_path, ledger, FakeProfile(fail), FakeIntake(tmp_path))
+    with pytest.raises(error):
+        run.make_card(job(), stamp="failed")
+    summary = json.loads((tmp_path / "attempts/failed-card-a-1/summary.json").read_text())
+    reason = summary["errors"][0]
+    if kind == "cli":
+        assert reason == "CalledProcessError: exit 1: " + "z" * 400
+    elif kind == "other":
+        assert reason == "OSError"
+    else:
+        assert reason == f"{error.__name__}: explanation"
+
+
+def test_failed_agent_exit_keeps_stderr_tail(tmp_path, ledger):
+    profile = FakeProfile(lambda: done(rc=1, stderr="prefix" + "a" * 400))
+    result = runner(tmp_path, ledger, profile, FakeIntake(tmp_path)).make_card(job())
+    assert result.errors[0] == "ProfileError: agent failed (exit 1): " + "a" * 400
+    assert len(profile.turns) == 2
