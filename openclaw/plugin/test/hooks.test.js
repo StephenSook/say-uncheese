@@ -10,7 +10,7 @@ const picture = "/pictures/retired.png";
 const params = { z: [{ b: "private value", a: 7 }], "2": null, "10": true };
 const event = { toolName: "exec", toolCallId: "call-a", params };
 const ctx = { sessionKey: "agent:main:sample" };
-const reason = "The picture was taken back. Rebuild the card from the clean recipe.";
+const reason = "The picture was taken back. This job is over. Run nothing else.";
 let dir, config, plugin, before, after;
 
 function json(path) {

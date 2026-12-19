@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { append, readJson } from "./files.js";
 
-const blockReason = "The picture was taken back. Rebuild the card from the clean recipe.";
+const blockReason = "The picture was taken back. This job is over. Run nothing else.";
 
 function readWithdrawn(path) {
   const state = readJson(path);
