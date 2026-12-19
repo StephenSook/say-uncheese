@@ -87,6 +87,7 @@ Service entries describe intended use.
 | fsevents | 2.3.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | getrandom | 0.2.17 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | grpcio | 1.86.1 | PyPI (requirements-dev.txt) | Apache-2.0 | Keep the licence and notices. |
+| grpcio | 1.86.1 | PyPI (requirements-worker.txt) | Apache-2.0 | Keep the licence and notices. |
 | grpcio-tools | 1.86.1 | PyPI (requirements-dev.txt) | Apache-2.0 | Keep the licence and notices. |
 | html-encoding-sniffer | 6.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | http | 1.6.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -124,12 +125,14 @@ Service entries describe intended use.
 | napi-windows-process-start-time | 0.1.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | num-conv | 0.1.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | numpy | 2.5.5 | PyPI (requirements-dev.txt) | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Keep the licence and notices. |
+| numpy | 2.5.5 | PyPI (requirements-worker.txt) | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Keep the licence and notices. |
 | obug | 3.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | once_cell | 1.21.4 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | openapi-fetch | 0.17.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | openapi-typescript | 7.13.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | openapi-typescript-helpers | 0.1.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | opencv-python-headless | 4.14.0.94 | PyPI (requirements-dev.txt) | Apache 2.0 | Keep the licence and notices. |
+| opencv-python-headless | 4.14.0.94 | PyPI (requirements-worker.txt) | Apache 2.0 | Keep the licence and notices. |
 | parse-json | 8.3.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | parse5 | 8.1.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | pem | 3.0.6 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -137,6 +140,7 @@ Service entries describe intended use.
 | picomatch | 4.0.7 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | piexif | 1.1.3 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
 | pillow | 13.0.0 | PyPI (requirements-dev.txt) | MIT-CMU | Keep the licence and notices. |
+| pillow | 13.0.0 | PyPI (requirements-worker.txt) | MIT-CMU | Keep the licence and notices. |
 | playwright | 1.66.1 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | playwright-core | 1.66.1 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | pluralize | 8.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -144,9 +148,11 @@ Service entries describe intended use.
 | powerfmt | 0.2.1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | proc-macro2 | 1.0.107 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | protobuf | 7.37.0 | PyPI (requirements-dev.txt) | BSD-3-Clause | Keep the licence and notices. |
+| protobuf | 7.37.0 | PyPI (requirements-worker.txt) | BSD-3-Clause | Keep the licence and notices. |
 | punycode | 2.3.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | pytest | 9.2.0 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
 | pyyaml | 6.0.5 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
+| pyyaml | 6.0.5 | PyPI (requirements-worker.txt) | MIT | Keep the licence and notices. |
 | quote | 1.0.47 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | rcgen | 0.13.2 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | require-from-string | 2.0.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -179,6 +185,7 @@ Service entries describe intended use.
 | tr46 | 6.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | type-fest | 4.41.0 | npm (web/package-lock.json) | (MIT OR CC0-1.0) | Keep the licence and notices. |
 | typescript | 5.9.3 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
+| typing-extensions | 4.16.0 | PyPI (requirements-worker.txt) | PSF-2.0 | Keep the licence and notices. |
 | undici-types | 6.21.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | unicode-ident | 1.0.27 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | (MIT OR Apache-2.0) AND Unicode-3.0 | Keep the licence and notices. |
 | untrusted | 0.9.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | ISC | Keep the licence and notices. |

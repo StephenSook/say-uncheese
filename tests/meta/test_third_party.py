@@ -52,3 +52,39 @@ def test_unlisted_package_and_media(tmp_path):
     (tmp_path / "ios/OFL.txt").write_text("Fixture licence")
     run("--write")
     assert "ios/OFL.txt" in (tmp_path / "THIRD-PARTY.md").read_text()
+
+
+def test_hashed_requirements(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "services.toml").write_text(
+        '[[service]]\nname="Cloud"\nsource="Vendor"\nlicence="Terms"\ncredit="Compute"\n'
+    )
+    script = scripts / "check_third_party.py"
+    shutil.copyfile(Path("scripts") / script.name, script)
+    lock = tmp_path / "requirements-locked.txt"
+    digest = "--hash=sha256:" + "0" * 64
+    lock.write_text(
+        "# compiled lock\n"
+        f"hashed-fixture==2.0 \\\n    {digest} \\\n    {digest}\n"
+        "    # via other-fixture\n"
+        f"Other_Fixture==3.1 ; python_version >= '3.12' \\\n    {digest}\n"
+    )
+
+    def run(*extra):
+        return subprocess.run(
+            [sys.executable, "-B", str(script), "--write", *extra],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+
+    assert run().returncode == 0, run().stderr
+    report = (tmp_path / "THIRD-PARTY.md").read_text()
+    assert "| hashed-fixture | 2.0 |" in report
+    assert "| Other_Fixture | 3.1 |" in report
+    assert "--hash" not in report
+    lock.write_text(f"not a pin \\\n    {digest}\n")
+    result = run()
+    assert result.returncode == 1 and "Expected pinned dependencies" in result.stderr
