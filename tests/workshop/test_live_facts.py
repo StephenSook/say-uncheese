@@ -183,6 +183,49 @@ def test_idle_and_denied_are_independent_of_the_guard(live):
     assert live.admin.counters.call_count == 3
 
 
+NEVER = {name: 0 for name in DONE} | {"closed_first": "none"}
+
+
+@pytest.mark.parametrize("allowed", [0, 1])
+def test_a_helper_the_origin_never_served_had_nothing_open(live, allowed):
+    # An approved helper can ask after the take-back. OpenShell still allows the request
+    # until its policy loads, the origin answers "gone", and no counter row ever exists.
+    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+    (live.facts.attempts[HELPER] / "log-settle.json").write_text(
+        json.dumps({"allow_lines": allowed})
+    )
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "none_open"
+    assert cut.evidence["before"] == cut.evidence["after"] == NEVER
+    live.logs.append(DENY)
+    assert [seen.status for seen in live.facts.denial(HELP)] == ["denied", "refused"]
+
+
+@pytest.mark.parametrize("report", [{"folded_ids": 2}, {"folded_ids": False}, {}])
+def test_a_missing_row_that_could_be_folded_proves_nothing(live, report):
+    live.admin.counters.side_effect = lambda _: {"helpers": {}} | report
+    push(live)
+    live.logs.append(DENY)
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
+
+
+def test_a_download_that_starts_during_the_push_is_not_called_idle(live):
+    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+    push(live)
+    live.admin.counters.side_effect = lambda _: {"helpers": {HELPER: DONE}, "folded_ids": 0}
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
+@pytest.mark.parametrize("bad", [-1, True, "0", None])
+def test_a_helper_never_served_still_needs_a_settled_count(live, bad):
+    live.admin.counters.side_effect = lambda _: {"helpers": {}, "folded_ids": 0}
+    (live.facts.attempts[HELPER] / "log-settle.json").write_text(json.dumps({"allow_lines": bad}))
+    push(live)
+    assert live.facts.cut(HELP).status == "not_cut"
+
+
 @pytest.mark.parametrize(
     "missing", ["initial", "before", "after", "logs", "hash", "ambiguous", "job"]
 )

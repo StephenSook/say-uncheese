@@ -40,6 +40,9 @@ def _missing(status, error):
 
 
 _TURN_POLL = 0.25
+_NEVER_SERVED = dict(
+    requests=0, bytes_sent=0, completed=0, closed_client=0, closed_server=0, closed_first="none"
+)
 
 
 @dataclass
@@ -117,7 +120,13 @@ class LiveFacts:
         return records
 
     def _row(self, helper):
-        return dict(self.admin.counters(self.origin_id)["helpers"][helper.helper_id])
+        report = self.admin.counters(self.origin_id)
+        row = report["helpers"].get(helper.helper_id)
+        # The origin makes a row for the first picture request it serves. No row means no
+        # request, unless it folded some names together and could have hidden this one.
+        if row is None and type(report["folded_ids"]) is int and report["folded_ids"] == 0:
+            return dict(_NEVER_SERVED)
+        return dict(row)
 
     def before_push(self, helper: HelperBinding) -> None:
         if helper.sandbox in self.policies.submitted:
@@ -175,10 +184,12 @@ class LiveFacts:
                 waited += _TURN_POLL
             records = self._records(helper)
             picture = self._picture(helper, records)
-            # Idle counters alone cannot establish a download after a failed turn.
+            # Served counters need their allow line in the settled log. A helper that was never
+            # served needs none, only a log that was read.
             (count,) = [row.get("allow_lines") for row in records if row["event"] == "log_settle"]
-            if not picture["before"]["requests"] or type(count) is not int or count <= 0:
-                return Observation("not_cut", {"reason": "no picture download recorded"})
+            least = 1 if picture["before"]["requests"] else 0
+            if type(count) is not int or count < least:
+                return Observation("not_cut", {"reason": "no settled picture log"})
             result = facts.cut(records, size=self.size, **picture)
             if self.core_scene_background:
                 result.evidence["core_scene_background"] = True

@@ -392,7 +392,7 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
         rebuilt = env.rebuild(DIGEST, out.revision)
         replacement = next(item for item in rebuilt if item.replaces == job.version)
         assert replacement.card_bytes and replacement.version in evidence["verified_replacements"]
-    if case in ("no_download", "no_allow_log", "unreadable"):
+    if case in ("no_allow_log", "unreadable"):
         assert "download.not_cut" in events and out.status == "incomplete"
         assert stack.app._path(ASSET).exists()
         if case == "unreadable":
@@ -400,6 +400,8 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
                 events
             )
     else:
+        # no_download: the origin served nothing, so nothing was open. The photo is gone and
+        # the card was rebuilt. "Not stopped" would accuse a download that never happened.
         assert "download.none_open" in events and out.status == "complete"
     env.teardown()
 
