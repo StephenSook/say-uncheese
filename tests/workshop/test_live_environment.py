@@ -1,9 +1,11 @@
 """Exercise the real runner, intake, broker and ledger without starting a listener."""
 
+import errno
 import fcntl
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
 from contextlib import closing, nullcontext
@@ -32,6 +34,7 @@ from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2_grpc as rpc
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger import Ledger
+from services.model_proxy import ModelProxy
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
 from services.workshop.environment import CardRequest, PartialBoot
@@ -211,7 +214,15 @@ def stack(tmp_path, monkeypatch):
     monkeypatch.setenv("PICTURE_ADMIN_TOKEN", private)
     monkeypatch.setattr(OriginAdmin, "takeback", action("takeback"))
     monkeypatch.setattr(OriginAdmin, "purge", action("purge"))
-    monkeypatch.setattr("services.workshop.live.make_server", lambda *args: server)
+    proxy = Mock()
+    proxy_stopped = Event()
+    proxy.serve_forever.side_effect = lambda: proxy_stopped.wait(10)
+    proxy.shutdown.side_effect = proxy_stopped.set
+    case.proxy_server = proxy
+    case.listen = Mock(
+        side_effect=lambda host, port, app, *_: proxy if isinstance(app, ModelProxy) else server
+    )
+    monkeypatch.setattr("services.workshop.live.make_server", case.listen)
     monkeypatch.setattr(Gateway, "start", start)
     monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
     monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
@@ -529,6 +540,156 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
 
 
+@pytest.mark.parametrize("step", ["Ledger", "HelperRunner.warm", "second warm"])
+def test_boot_interrupt_closes_both_listeners(stack, monkeypatch, step):
+    from dataclasses import replace
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    interrupt = KeyboardInterrupt()
+    if step == "second warm":
+        warm = Mock(side_effect=[("box-1", NODE, {}), interrupt])
+        monkeypatch.setattr("services.workshop.live.HelperRunner.warm", warm)
+    else:
+        monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=interrupt))
+
+    # Real descriptors and threads, without opening a port.
+    with socket.socket() as intake, socket.socket() as proxy:
+        assert intake.fileno() >= 0 and proxy.fileno() >= 0
+        stack.server.server_close.side_effect = intake.close
+        stack.proxy_server.server_close.side_effect = proxy.close
+        try:
+            with pytest.raises(KeyboardInterrupt) as caught:
+                env.boot()
+            assert caught.value is interrupt
+            assert not env.thread.is_alive() and not env.proxy_thread.is_alive()
+            assert intake.fileno() == proxy.fileno() == -1
+            for server in (stack.server, stack.proxy_server):
+                server.serve_forever.assert_called_once()
+                server.shutdown.assert_called_once()
+                server.server_close.assert_called_once()
+        finally:
+            env.teardown()
+
+
+def test_shutdown_error_still_closes_both_sockets(stack):
+    env = stack.env
+    stop = stack.server.shutdown.side_effect
+
+    def stop_then_fail():
+        stop()
+        raise OSError("shutdown failed")
+
+    with socket.socket() as intake, socket.socket() as proxy:
+        stack.server.server_close.side_effect = intake.close
+        stack.proxy_server.server_close.side_effect = proxy.close
+        env.boot()
+        stack.server.shutdown.side_effect = stop_then_fail
+        try:
+            with pytest.raises(GatewayError, match="intake shutdown"):
+                env.teardown()
+            assert intake.fileno() == proxy.fileno() == -1
+            assert not env.thread.is_alive() and not env.proxy_thread.is_alive()
+        finally:
+            stack.server.shutdown.side_effect = stop
+            env.teardown()
+
+
+def test_cleanup_interrupt_keeps_boot_error_and_stops_proxy(stack, monkeypatch):
+    error = OSError("ledger failed")
+    monkeypatch.setattr("services.workshop.live.Ledger", Mock(side_effect=error))
+    stack.server.server_close.side_effect = [SystemExit(), None]
+    try:
+        with pytest.raises(OSError) as caught:
+            stack.env.boot()
+        assert caught.value is error
+        assert any("intake shutdown (SystemExit)" in note for note in error.__notes__)
+        assert not stack.env.proxy_thread.is_alive()
+        stack.proxy_server.server_close.assert_called_once()
+    finally:
+        stack.env.teardown()
+
+
+def test_busy_proxy_port_survives_cleanup_failure(stack):
+    stack.listen.side_effect = [stack.server, OSError(errno.EADDRINUSE, "Address in use")]
+    stack.server.server_close.side_effect = [OSError("close failed"), None]
+    try:
+        with pytest.raises(OSError, match="SAY_UNCHEESE_MODEL_PROXY_PORT") as caught:
+            stack.env.boot()
+        assert caught.value.errno == errno.EADDRINUSE
+        assert any("intake shutdown (OSError)" in note for note in caught.value.__notes__)
+        assert not stack.env.thread.is_alive()
+    finally:
+        stack.env.teardown()
+
+
+def test_busy_proxy_port_stops_boot(stack):
+    env = stack.env
+    port = env.settings.model_proxy_port
+    stack.listen.side_effect = [stack.server, OSError(errno.EADDRINUSE, "Address in use")]
+    try:
+        with pytest.raises(OSError) as error:
+            env.boot()
+        assert stack.listen.call_args.args[:3] == ("127.0.0.1", port, env.proxy)
+        stack.server.shutdown.assert_called_once()
+        stack.server.server_close.assert_called_once()
+        assert not env.thread.is_alive() and env.server is None
+        assert env.proxy_thread is None and env.proxy_server is None
+        assert env.gateway.proc is None and not env.profiles
+        assert error.value.errno == errno.EADDRINUSE
+        assert "SAY_UNCHEESE_MODEL_PROXY_PORT" in str(error.value)
+        assert str(port) in str(error.value)
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Ledger",
+        "HelperProfile",
+        "HelperProfile.build",
+        "HelperRunner",
+        "Attempt",
+        "HelperRunner.warm",
+        "second warm",
+        "shared sandbox",
+    ],
+)
+def test_boot_failure_closes_proxy(stack, monkeypatch, step):
+    from dataclasses import replace
+
+    from services.workshop import live
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    error = OSError("boot interrupted")
+    partial = step in ("second warm", "shared sandbox")
+    if partial:
+        first = ("box-1", NODE, {})
+        results = [first, error if step == "second warm" else first]
+        monkeypatch.setattr(live.HelperRunner, "warm", Mock(side_effect=results))
+    else:
+        monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=error))
+    try:
+        with pytest.raises(PartialBoot if partial else OSError) as failure:
+            env.boot()
+        if partial:
+            assert failure.value.helpers == [HELPER]
+            if step == "shared sandbox":
+                assert isinstance(failure.value.__cause__, GatewayError)
+            else:
+                assert failure.value.__cause__ is error
+        else:
+            assert failure.value is error
+        stack.proxy_server.serve_forever.assert_called_once()
+        stack.proxy_server.shutdown.assert_called_once()
+        stack.proxy_server.server_close.assert_called_once()
+        assert not env.proxy_thread.is_alive() and env.proxy_server is None
+        assert not env.thread.is_alive() and env.server is None
+    finally:
+        env.teardown()
+    stack.proxy_server.server_close.assert_called_once()
+
+
 @pytest.mark.parametrize("failure", ["discovery", "delete", "stop", "combined", "intake"])
 def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_path, failure):
     env = stack.env
@@ -644,6 +805,7 @@ def test_model_route_reaches_helper(stack, monkeypatch, route, local, hosted, ex
         env.boot()
         assert env.profiles[HELPER].model.model_id == expected
         assert env.profiles[HELPER].model == settings.model_route
+        assert env.profiles[HELPER].proxy_port == settings.model_proxy_port
     finally:
         env.teardown()
 
@@ -671,6 +833,7 @@ def test_hosted_route_without_a_key_fails_before_any_start(stack, monkeypatch, k
     with pytest.raises(ProfileError, match="^Missing REQUESTY_API_KEY$"):
         env.boot()
     env.gateway.start.assert_not_called()
+    stack.listen.assert_not_called()
 
 
 def test_model_route_key_cannot_double_as_picture_token(stack, monkeypatch):
@@ -945,3 +1108,232 @@ else:
     finally:
         env.teardown()
     assert all(not d.exists() for d in dirs)
+
+
+@pytest.mark.parametrize("value", ["0", "65536", "localhost:8092"])
+def test_invalid_model_proxy_port(stack, monkeypatch, value):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", value)
+    with pytest.raises(ValueError, match="MODEL_PROXY_PORT"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    "setting, prefix",
+    [
+        ("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:"),
+        ("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:"),
+    ],
+)
+def test_model_proxy_port_conflict(stack, monkeypatch, setting, prefix):
+    monkeypatch.setenv(setting, prefix + "8192")
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "08192")
+    with pytest.raises(ValueError) as error:
+        LiveSettings.from_env()
+    assert "SAY_UNCHEESE_MODEL_PROXY_PORT" in str(error.value)
+    assert setting in str(error.value)
+
+
+def test_workshop_model_proxy(stack, monkeypatch, tmp_path):
+    release = tmp_path / "RELEASE"
+    release.write_text("a" * 40 + "\n")
+    monkeypatch.setattr("services.picture.server.RELEASE", release)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "18192")
+    settings = LiveSettings.from_env()
+    release.write_text("b" * 40)
+    env = LiveEnvironment("room", stack.path, settings)
+    try:
+        env.boot()
+        assert stack.listen.call_count == 2
+        host, port, proxy, _, handler = stack.listen.call_args.args
+        assert (host, port) == ("127.0.0.1", 18192)
+        assert handler.__module__ == "services.model_proxy.proxy"
+        assert isinstance(proxy, ModelProxy)
+        assert proxy.record == stack.path.parent / "model-requests.jsonl"
+        assert proxy.build_id == "a" * 40
+        assert proxy.auth_env is None
+        assert (proxy.host, proxy.port, proxy.prefix) == ("127.0.0.1", 11434, "")
+        assert proxy.picture_digests() == {DIGEST}
+        other = sha256(b"another picture").hexdigest()
+        with closing(Ledger(stack.path)) as ledger:
+            ledger.grant(other)
+        assert proxy.picture_digests() == {DIGEST, other}
+        assert env.proxy_thread.daemon and env.proxy_thread.is_alive()
+    finally:
+        env.teardown()
+    assert not env.proxy_thread.is_alive()
+    stack.proxy_server.shutdown.assert_called_once()
+    stack.proxy_server.server_close.assert_called_once()
+
+
+def test_proxy_rows_follow_warm_and_failed_card_attempts(stack, monkeypatch):
+    from tests.model_proxy.test_proxy import request as send
+
+    env = stack.env
+    env.proxy.connect = Mock(side_effect=AssertionError("refusal reached upstream"))
+    turn = HelperProfile.agent_turn
+
+    def refused(profile, session, message, timeout):
+        path = "/api/show" if "uname" in message else "/api/chat"
+        status, _, _ = send(
+            env.proxy,
+            json.dumps({"prompt": DIGEST}).encode(),
+            PATH_INFO=path,
+            HTTP_X_WORKSHOP_HELPER=profile.name,
+        )
+        assert status == 400
+        if path == "/api/chat":
+            raise TimeoutError
+        return turn(profile, session, message, timeout)
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", refused)
+    try:
+        env.boot()
+        result = env.make_card(queue(stack), lambda _: Decision(False, "test"))
+        assert result.error
+        (warm,) = (env.root / "attempts").glob("*-helper-1")
+        rows = []
+        for folder in (warm, Path(result.attempt)):
+            data = (folder / "model-requests.jsonl").read_text()
+            assert DIGEST not in data and "prompt" not in data
+            rows.append(json.loads(data))
+        assert [row["path"] for row in rows] == ["/api/show", "/api/chat"]
+        assert all(row["verdict"] == "picture_digest" for row in rows)
+        assert rows == list(map(json.loads, env.proxy.record.read_text().splitlines()))
+    finally:
+        env.teardown()
+
+
+def test_untagged_request_during_overlap_stays_in_workshop(stack, tmp_path):
+    from tests.model_proxy.test_proxy import request as send
+
+    proxy = stack.env.proxy
+    first, second = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    with proxy.record_attempt("helper-1", first), proxy.record_attempt("helper-2", second):
+        status, _, reply = send(proxy, b'{"images":["blocked"]}')
+    assert status == 400
+    row = json.loads(proxy.record.read_text())
+    assert row["verdict"] == json.loads(reply)["rule"]
+    assert not first.exists() and not second.exists()
+
+
+def test_proxy_records_only_the_named_helper_during_overlap(stack, tmp_path):
+    from tests.model_proxy.test_proxy import request as send
+
+    proxy = stack.env.proxy
+    first, second = tmp_path / "one.jsonl", tmp_path / "two.jsonl"
+    with proxy.record_attempt("helper-1", first), proxy.record_attempt("helper-2", second):
+        for helper in ("helper-1", "helper-2", "../unknown"):
+            status, _, _ = send(
+                proxy,
+                b'{"images":["blocked"]}',
+                PATH_INFO="/api/chat",
+                HTTP_X_WORKSHOP_HELPER=helper,
+            )
+            assert status == 400
+    a, b, _ = map(json.loads, proxy.record.read_text().splitlines())
+    assert json.loads(first.read_text()) == a
+    assert json.loads(second.read_text()) == b
+
+
+@pytest.mark.parametrize(
+    "route, paths",
+    [
+        ("requesty", [("GET", "/models"), ("POST", "/chat/completions")]),
+        ("ollama", [("GET", "/api/tags"), ("POST", "/api/show"), ("POST", "/api/chat")]),
+    ],
+)
+def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths):
+    from functools import partial
+
+    from services.workshop import live
+    from tests.model_proxy.test_proxy import request as send
+
+    marker = secrets.token_hex()
+    monkeypatch.setenv("REQUESTY_API_KEY", marker)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_PROXY_PORT", "18342")
+    worker = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    extensions = tmp_path / "extensions"
+    (extensions / "openshell").mkdir(parents=True)
+    cli = tmp_path / "fake-cli"
+    cli.touch()
+    for method in ("build", "agent_turn"):
+        monkeypatch.setattr(HelperProfile, method, stack.profile_methods[method])
+    monkeypatch.setattr(
+        live, "HelperProfile", partial(HelperProfile, extensions=extensions, openclaw=cli)
+    )
+    upstream = Mock()
+    response = upstream.return_value.getresponse.return_value
+    response.status, response.reason = 200, "OK"
+    response.getheaders.return_value = []
+    response.read1.return_value = b""
+    run = subprocess.run
+
+    def turn(args, *, env, **kwargs):
+        if args[0] != str(cli):
+            return run(args, env=env, **kwargs)
+        if "REQUESTY_API_KEY" in env or marker in env.values():
+            pytest.fail("A host setting reached the child")
+        profile = worker.profiles[HELPER]
+        cfg = json.loads((profile.dir / "openclaw.json").read_text())
+        provider = cfg["models"]["providers"][route]
+        assert provider["baseUrl"] == "http://127.0.0.1:18342"
+        host, port, app, *_ = stack.listen.call_args.args
+        assert provider["baseUrl"] == f"http://{host}:{port}"
+        app.connect = upstream
+        headers = {}
+        if route == "requesty":
+            assert provider["apiKey"] == "host-model-proxy"
+            headers["HTTP_AUTHORIZATION"] = "Bearer " + provider["apiKey"]
+        for method, path in paths:
+            # A discovery request may lack the provider's custom headers.
+            body = b""
+            if method == "POST":
+                headers["HTTP_X_WORKSHOP_HELPER"] = provider["headers"]["X-Workshop-Helper"]
+                body = b'{"messages":[{"role":"user","content":"fixture text"}]}'
+            status, _, _ = send(app, body, REQUEST_METHOD=method, PATH_INFO=path, **headers)
+            assert status == 200
+            call = upstream.return_value.request.call_args
+            target = "/v1" + path if route == "requesty" else path
+            assert call.args == (method, target) and call.kwargs["body"] == body
+            sent = call.kwargs["headers"]
+            assert "X-Workshop-Helper" not in sent
+            if route == "requesty":
+                if sent.get("Authorization") != "Bearer " + marker:
+                    pytest.fail("Wrong upstream credential")
+                if provider["apiKey"] in str(sent):
+                    pytest.fail("Proxy literal reached upstream")
+            print(method, path, "->", target)
+        stack.boxes[args[args.index("--session-key") + 1]] = ["box-" + HELPER]
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", turn)
+    try:
+        assert worker.boot() == [HELPER]
+        assert upstream.call_count == len(paths)
+        expected = ("router.requesty.ai", None) if route == "requesty" else ("127.0.0.1", 11434)
+        assert upstream.call_args.args == expected
+        (attempt,) = (worker.root / "attempts").glob("*-helper-1")
+        data = (attempt / "model-requests.jsonl").read_text()
+        workshop = worker.proxy.record.read_text()
+        for log in (workshop, data):
+            if marker in log or "fixture text" in log or "host-model-proxy" in log:
+                pytest.fail("Request content in verdict log")
+        rows = list(map(json.loads, workshop.splitlines()))
+        assert [(r["method"], r["path"]) for r in rows] == paths
+        assert all(r["verdict"] == "pass" for r in rows)
+        tagged = [r for r in rows if r["method"] == "POST"]
+        assert list(map(json.loads, data.splitlines())) == tagged
+        path = paths[-1][1]
+        body = json.dumps({"content": DIGEST}).encode()
+        status, _, reply = send(worker.proxy, body, PATH_INFO=path)
+        assert status == 400 and json.loads(reply)["rule"] == "picture_digest"
+        worker.path = tmp_path / "missing.db"
+        status, _, reply = send(worker.proxy, b"{}", PATH_INFO=path)
+        assert status == 503 and json.loads(reply)["rule"] == "digests_unavailable"
+        assert not worker.path.exists()
+        worker.path = stack.path
+        assert upstream.call_count == len(paths)
+        assert (attempt / "model-requests.jsonl").read_text() == data
+    finally:
+        worker.teardown()

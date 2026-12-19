@@ -35,6 +35,7 @@ from services.broker.gateway import GatewayError
 from services.broker.grants import PICTURE_PATH, Approved, Refused
 from services.broker.openclaw_profile import ProfileError
 from services.broker.origin import OriginError
+from services.model_proxy import ModelProxy
 from services.renderer_py.render import CARDS
 
 JOB = re.compile(r"[a-z0-9][a-z0-9-]{2,62}")
@@ -332,6 +333,14 @@ class HelperRunner:
     # back, keep reading (bounded) until the picture's allow line has arrived.
     log_settle: float = 20.0
     log_poll: float = 1.0
+    model_proxy: ModelProxy | None = None
+
+    def _turn(self, attempt: Attempt, session: str, message: str):
+        if self.model_proxy is None:
+            return self.profile.agent_turn(session, message, self.turn_timeout)
+        record = attempt.path / "model-requests.jsonl"
+        with self.model_proxy.record_attempt(self.profile.name, record):
+            return self.profile.agent_turn(session, message, self.turn_timeout)
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -349,7 +358,7 @@ class HelperRunner:
         return name
 
     def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str, dict]:
-        out = self.profile.agent_turn(session_key, WARM_MESSAGE, self.turn_timeout)
+        out = self._turn(attempt, session_key, WARM_MESSAGE)
         turn = turn_record(out)
         attempt.save("turn-warm.json", turn)
         if out.returncode:
@@ -436,7 +445,7 @@ class HelperRunner:
             )
             watcher.start()
             try:
-                out = self.profile.agent_turn(job.session_key, job.message(), self.turn_timeout)
+                out = self._turn(attempt, job.session_key, job.message())
             finally:
                 watcher.stop()
             turn = turn_record(out)

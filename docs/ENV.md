@@ -65,6 +65,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
 | `SAY_UNCHEESE_LIVE_DIAG` | Live tester (folder that receives the evidence of a failed live take-back) | no | empty |
 | `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
+| `SAY_UNCHEESE_MODEL_PROXY_PORT` | Workshop operator (loopback model proxy) | no | 8092 |
 | `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |

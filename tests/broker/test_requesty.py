@@ -25,7 +25,7 @@ def test_requesty_provider():
     assert route.provider == {
         "baseUrl": "https://router.requesty.ai/v1",
         "api": "openai-completions",
-        "apiKey": "${REQUESTY_API_KEY}",
+        "apiKey": "host-model-proxy",
         "timeoutSeconds": 300,
         "models": [{"id": MODEL, "name": MODEL}],
     }
@@ -40,10 +40,12 @@ def test_requesty_profile_passes_isolation_check(tmp_path, monkeypatch):
     cfg = json.loads((profile.build() / "openclaw.json").read_text())
     op.check(cfg)
     assert cfg["agents"]["defaults"]["model"]["primary"] == f"requesty/{MODEL}"
-    assert cfg["models"]["providers"] == {"requesty": profile.model.provider}
+    assert cfg["models"]["providers"] == {
+        "requesty": profile.model.provider | {"baseUrl": "http://127.0.0.1:8092"}
+    }
 
 
-def test_only_hosted_profile_gets_requesty_key(tmp_path, monkeypatch):
+def test_no_profile_gets_requesty_key(tmp_path, monkeypatch):
     gateway = Gateway(prefix=tmp_path)
     gateway.state = tmp_path
     profile = op.HelperProfile(gateway, op.ollama_route(), "image", tmp_path / "policy")
@@ -55,8 +57,8 @@ def test_only_hosted_profile_gets_requesty_key(tmp_path, monkeypatch):
     if "REQUESTY_API_KEY" in gateway.env() or profile.env() != baseline:
         pytest.fail("Gateway or Ollama inherited a private setting")
     profile.model = op.requesty_route(MODEL)
-    if profile.env() != baseline | {"REQUESTY_API_KEY": marker}:
-        pytest.fail("Hosted helper should add only REQUESTY_API_KEY")
+    if profile.env() != baseline:
+        pytest.fail("Hosted helper inherited a private setting")
     if gateway.env() != baseline:
         pytest.fail("Hosted profile changed the gateway environment")
 
@@ -93,8 +95,8 @@ def test_requesty_key_stays_out_of_profile_and_attempt(tmp_path, monkeypatch):
     intake = FakeIntake(tmp_path)
 
     def run(args, *, env, **kwargs):
-        if env.get("REQUESTY_API_KEY") != marker:
-            pytest.fail("Missing key in the hosted process")
+        if "REQUESTY_API_KEY" in env or marker in env.values():
+            pytest.fail("Hosted process received the key")
         if args[3] == "sandbox":
             box = dict(backendId="openshell", sessionKey=job().session_key, containerName="sb-1")
             return subprocess.CompletedProcess(args, 0, json.dumps({"containers": [box]}), "")
@@ -116,9 +118,9 @@ def test_requesty_key_stays_out_of_profile_and_attempt(tmp_path, monkeypatch):
         for path in root.rglob("*"):
             if path.is_file() and marker.encode() in path.read_bytes():
                 pytest.fail(f"Private value in {path.name}")
-    assert "${REQUESTY_API_KEY}" in (attempt / "transcript.jsonl").read_text()
+    assert "host-model-proxy" in (attempt / "transcript.jsonl").read_text()
     turn = json.loads((attempt / "turn-card.json").read_text())
-    assert turn["reply"] == turn["stderr"] == "${REQUESTY_API_KEY}"
+    assert turn["reply"] == turn["stderr"] == "host-model-proxy"
 
 
 def test_hosted_turn_refuses_a_key_written_to_the_profile(tmp_path, monkeypatch):
@@ -131,7 +133,7 @@ def test_hosted_turn_refuses_a_key_written_to_the_profile(tmp_path, monkeypatch)
 
     def run(args, *, env, **kwargs):
         leak.parent.mkdir(parents=True, exist_ok=True)
-        leak.write_text(json.dumps({"apiKey": env["REQUESTY_API_KEY"]}))
+        leak.write_text(json.dumps({"apiKey": marker}))
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -159,7 +161,7 @@ def test_a_timed_out_turn_is_still_scanned_and_drops_its_output(tmp_path, monkey
     leak = profile.dir / "state.json"
 
     def run(args, *, env, timeout, **kwargs):
-        leak.write_text(env["REQUESTY_API_KEY"])
+        leak.write_text(marker)
         raise subprocess.TimeoutExpired(args, timeout, output=marker, stderr=marker)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -208,3 +210,12 @@ def test_the_scan_skips_links_and_sockets_but_not_unreadable_folders(tmp_path, m
         hidden.chmod(0o700)
     assert str(refused.value) == op._SCAN_FAILED
     assert refused.value.__suppress_context__
+
+
+def test_live_profile_tags_requests_for_its_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("REQUESTY_API_KEY", uuid4().hex)
+    profile = make_profile(tmp_path, proxy_port=18192, name="helper-2")
+    profile.model = op.requesty_route(MODEL)
+    cfg = json.loads((profile.build() / "openclaw.json").read_text())
+    provider = cfg["models"]["providers"]["requesty"]
+    assert provider["headers"] == {"X-Workshop-Helper": "helper-2"}
