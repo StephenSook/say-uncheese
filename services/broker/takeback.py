@@ -509,7 +509,7 @@ class TakeBack:
         if self.on_event:
             # A listener only shows progress. It cannot change or stop a take-back.
             with suppress(Exception):
-                self.on_event(dict(row))
+                self.on_event(json.loads(line))
         return row
 
     def _fact(self, kind: str, helper: _Bound, obs: Observation) -> tuple[str, bool]:
