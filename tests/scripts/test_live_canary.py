@@ -25,6 +25,7 @@ class Site:
         self.asset = secrets.token_urlsafe()
         self.rooms = 0
         self.taken = None
+        self.opening = 0
         self.boot = "granting"
         self.events = [
             [],
@@ -66,6 +67,9 @@ class Site:
         code = 200
         if route == "/status.json":
             body = {"workshops_open": self.rooms}
+            if self.taken and len(self.calls) > 2:
+                self.opening -= 1
+                body["workshops_open"] = int(self.opening < 0)
             if self.error == "duplicate":
                 body = b'{"workshops_open":1,"workshops_open":0}'
         elif route == "/v1/workshops":
@@ -184,12 +188,19 @@ def test_busy_when_another_visitor_is_faster(site, run):
     assert site.routes == ["/status.json", "/v1/workshops", "/status.json"]
 
 
+def test_busy_while_the_workshop_of_another_visitor_is_starting(site, run):
+    site.taken, site.opening = 1, 2
+    lines, _ = run("BUSY", 3)
+    assert lines[-1] == "BUSY"
+    assert site.routes == ["/status.json", "/v1/workshops", *["/status.json"] * 3]
+
+
 def test_refusal_without_a_visitor_is_a_failure(site, run):
     # A worker that is down or stuck in cleanup must not look like a busy site.
-    site.taken = 0
+    site.taken, site.timeout = 0, 30
     lines, _ = run("FAIL", 1)
     assert lines[-1] == "FAIL create: refused, but no workshop is open"
-    assert site.routes == ["/status.json", "/v1/workshops", "/status.json"]
+    assert site.routes == ["/status.json", "/v1/workshops", *["/status.json"] * 5]
 
 
 def test_real_alarm_stops_a_visit_that_hangs(monkeypatch, capsys):

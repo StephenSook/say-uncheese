@@ -144,8 +144,11 @@ class Canary:
                 if error.code != 503:
                     raise
                 # A worker that is down gives the same answer as a busy one, so look again.
-                if self.in_use():
-                    return "BUSY"
+                # A workshop that is still starting is not counted yet, so look for a while.
+                for _ in range(5):
+                    if self.in_use():
+                        return "BUSY"
+                    sleep(min(2, self.remaining()))
                 raise Failure("refused, but no workshop is open") from None
             wid, self.token = session["workshop_id"], session["token"]
             if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", wid) or not self.token:
