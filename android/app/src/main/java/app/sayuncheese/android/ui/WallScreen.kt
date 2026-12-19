@@ -147,7 +147,9 @@ private fun WallTile(
             for (word in marks) key(word) { Stamp(word) }
         }
         if (tile.word == stamp.not_rebuilt) {
-            tile.reason?.let { Label(it) }
+            tile.reason?.takeUnless { it == "failed" }?.let { reason ->
+                Label(reason.replaceFirstChar { it.uppercase() })
+            }
             if (!busy) Action(Words.common.retry, onClick = retry)
         }
         if (load != null && sweep?.swapped != false) {

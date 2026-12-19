@@ -91,9 +91,18 @@ class ParityComposeTest {
         val state = base.reduce(Entry(30, "", "", Event.NotRebuilt("c9", "c2", "not_ready")))
         var retries = 0
         compose.setContent { WallScreen(state, retry = { retries++ }) }
-        compose.onNodeWithText("not ready").assertExists()
+        compose.onNodeWithText("Not ready").assertExists()
         compose.onNodeWithText(Words.common.retry).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun failedReasonLeavesOnlyTheStampAndRetry() {
+        val base = events().take(29).fold(WallState(), WallState::reduce)
+        val state = base.reduce(Entry(30, "", "", Event.NotRebuilt("c9", "c2", "failed")))
+        compose.setContent { WallScreen(state) }
+        compose.onNodeWithText(Words.stamp.not_rebuilt).assertExists()
+        compose.onNodeWithText("failed", ignoreCase = true).assertDoesNotExist()
+        compose.onNodeWithText(Words.common.retry).assertExists()
     }
 
     @Test fun keyboardInkAndClear() {
