@@ -83,10 +83,29 @@ test("skip new event names in order and replay gaps and malformed lines", async 
   expect(seen).toEqual([2, 4]);
 });
 
-test("signal a stall once after three reconnects without progress and clear it on recovery", async () => {
+test.each([false, true])("quiet long polls stay healthy (explicit zero length: %s)", async explicit => {
   vi.useFakeTimers();
   const stop = new AbortController();
-  const replies = [line(1), "", line(1), null, "", line(2) + line(3), "", "", "", line(4)];
+  const onStall = vi.fn();
+  let polls = 0;
+  const api = new Api(session, "http://localhost", async () => {
+    await new Promise(resolve => setTimeout(resolve, 20000));
+    polls++;
+    return explicit ? new Response(null, { headers: { "Content-Length": "0" } }) : new Response("");
+  });
+  const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent: vi.fn() });
+  await vi.advanceTimersByTimeAsync(240000);
+  stop.abort();
+  await vi.advanceTimersByTimeAsync(20000);
+  await result;
+  expect(polls).toBeGreaterThanOrEqual(9);
+  expect(onStall).not.toHaveBeenCalled();
+});
+
+test("signal a stall once after three failed requests and clear it only on an event", async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const replies = [null, null, "", null, null, null, "", null, line(1) + line(2)];
   const api = new Api(session, "http://localhost", async () => {
     const body = replies.shift();
     if (body == null) throw new Error("offline");
@@ -94,16 +113,38 @@ test("signal a stall once after three reconnects without progress and clear it o
   });
   const onStall = vi.fn();
   const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent(event) {
-    if (event.seq === 4) stop.abort();
+    if (event.seq === 2) stop.abort();
   } });
-  await vi.advanceTimersByTimeAsync(3499);
+  await vi.advanceTimersByTimeAsync(12499);
   expect(onStall).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(onStall.mock.calls).toEqual([[true]]);
   await vi.advanceTimersByTimeAsync(20000);
   stop.abort();
   await result;
-  expect(onStall.mock.calls).toEqual([[true], [false], [true], [false]]);
+  expect(onStall.mock.calls).toEqual([[true], [false]]);
+});
+
+test.each([
+  ["non-OK reply", () => new Response("", { status: 503 })],
+  ["torn stream", () => new Response(new ReadableStream({ start(c) { c.error(new Error("dropped")); } }))],
+  ["gap", () => new Response(line(2))],
+  ["malformed line", () => new Response("{\n")],
+] as const)("count each %s after a quiet poll", async (_, fail) => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const replies = [new Response(""), fail(), fail(), fail(), new Response(line(1))];
+  const api = new Api(session, "http://localhost", async () => replies.shift()!);
+  const onStall = vi.fn();
+  const result = follow(api, { after: 0, signal: stop.signal, onStall, onEvent: () => stop.abort() });
+  await vi.advanceTimersByTimeAsync(3499);
+  expect(onStall).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(onStall.mock.calls).toEqual([[true]]);
+  await vi.advanceTimersByTimeAsync(4000);
+  stop.abort();
+  await result;
+  expect(onStall.mock.calls).toEqual([[true], [false]]);
 });
 
 test("cap retry delays and cancel a pending backoff", async () => {

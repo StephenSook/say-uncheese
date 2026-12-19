@@ -53,7 +53,8 @@ async function* lines(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
       }
     }
   } catch {
-    // Discard a torn line. The next request replays it from the event log.
+    // Report a torn stream so the caller can distinguish it from a quiet poll.
+    yield undefined;
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -85,15 +86,20 @@ export async function follow(api: Api, { after, signal, onEvent, onSkip, onStall
   let delay = 500;
   let misses = 0;
   while (!signal.aborted) {
-    const before = after;
+    let failed = false;
     const body = await api.events(after, signal).catch(error => {
       if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) throw error;
+      // The client reports a 200 with Content-Length: 0 as missing data.
+      failed = !(error instanceof ApiError && error.status === 200);
     });
     if (body) {
       for await (const line of lines(body, signal)) {
         if (signal.aborted) return;
-        const row = parseLine(line);
-        if (!row || row.seq > after + 1) break;
+        const row = line === undefined ? undefined : parseLine(line);
+        if (!row || row.seq > after + 1) {
+          failed = true;
+          break;
+        }
         if (row.seq <= after) continue;
         if (misses >= 3) onStall?.(false);
         if (signal.aborted) return;
@@ -105,10 +111,13 @@ export async function follow(api: Api, { after, signal, onEvent, onSkip, onStall
       }
     }
     if (signal.aborted) return;
-    if (after === before) {
+    if (failed) {
       misses++;
       if (misses === 3) onStall?.(true);
       if (signal.aborted) return;
+    } else if (misses < 3) {
+      // A quiet poll breaks a failure streak. Only an event clears a stall.
+      misses = 0;
     }
     await pause(delay, signal);
     delay = Math.min(5000, delay * 2);
