@@ -71,6 +71,7 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   const versions = new Map<string, Tile>();
   const helpers = new Map<string, Map<string, Verdict>>();
   const none = new Set<string>();
+  const stopped = new Map<string, string>();
   let committed = false, finished = false, last = 0;
   for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (!Number.isSafeInteger(seq) || seq <= last) continue;
@@ -107,6 +108,9 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
     const rebuild = name === "card.rebuilt" || name === "card.not_rebuilt";
     const target = rebuild && typeof data.replaces === "string" ? data.replaces : name === "card.rebuilt" ? undefined : id;
     const tile = typeof target === "string" ? versions.get(target) : undefined;
+    // A helper works on one card at a time. If its last card failed, the download belongs to that card.
+    if (tile?.picture && name === "card.failed") stopped.set(tile.helper, tile.id);
+    if (tile?.picture && name === "card.made") stopped.delete(tile.helper);
     if (!tile || tile.state === "sent" || (rebuild && !tile.picture)) continue;
     if (name === "card.released") {
       tile.state = "sent";
@@ -133,7 +137,9 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   }
   if (receipt) reconcile(tiles, receipt, versions);
   for (const tile of tiles) {
-    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())];
+    const open = stopped.get(tile.helper) ?? tile.id;
+    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())]
+      .filter(s => open === tile.id || (s !== "cut" && s !== "not_cut"));
     const { state } = tile;
     if (state === "sent" || state === "rebuilt" || state === "not_rebuilt") tile.stamps.push(state);
   }
@@ -178,9 +184,9 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
     show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
       currentVersion = current;
       item.dataset.state = state;
-      // No helper makes an item without the picture, so it is never waiting.
-      stage.textContent = !(plan && plainName) && (state === "queued" || state === "fetching" || state === "made")
-        ? words.wall[state] : "";
+      // No helper makes an item without the picture, and a verdict ends the wait for a card.
+      const waiting = (state === "queued" || state === "fetching") && !(plan && (plainName || next.length));
+      stage.textContent = waiting || (state === "made" && !(plan && plainName)) ? words.wall[state] : "";
       if (plan) {
         if ((state === "sent" && item.dataset.card !== current) || (restore && state === "rebuilt")) swap(current);
         sticker.apply(plan);

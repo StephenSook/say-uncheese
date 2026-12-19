@@ -402,6 +402,29 @@ test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo 
   expect(root.querySelectorAll("li")).toHaveLength(3);
 });
 
+test("say which card was stopped, and which were not made", async () => {
+  const { send } = await stream();
+  await visit();
+  for (const card of ["c1", "c2", "c3"]) await send("card.queued", queue(card, true, "helper-2"));
+  await send("card.queued", queue("c4", true, "helper-3"));
+  await send("card.made", { card: "c1", helper: "helper-2" });
+  await send("card.failed", { card: "c2", helper: "helper-2" });
+  expect(root.querySelector("[data-card=c2]")?.textContent).toContain("Not made");
+  expect(root.querySelector("[data-card=c3]")?.textContent).toContain("Queued");
+  await send("takeback.committed", { revision: 2 });
+  for (const card of ["c2", "c3", "c4"]) {
+    expect(root.querySelector("[data-card=" + card + "]")?.textContent).toContain("Not made");
+  }
+  await send("download.cut", { helper: "helper-2" });
+  expect(stamp("Stopped by OpenShell")).toHaveLength(1);
+  const cut = root.querySelector("[data-card=c2]")!;
+  expect(cut.textContent).toContain("Stopped by OpenShell");
+  expect(cut.textContent).not.toMatch(/Not made|Queued/);
+  await send("card.rebuilt", { card: "c5", replaces: "c2" });
+  expect(root.querySelector("[data-card=c5]")?.textContent).toContain("Rebuilt");
+  expect(root.textContent).not.toContain("Queued");
+});
+
 test("resume at the saved cursor without replaying effects or losing a failed tile's retry", async () => {
   reduce = false;
   const { send, events, Api } = await stream();

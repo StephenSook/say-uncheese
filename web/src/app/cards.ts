@@ -16,10 +16,13 @@ function tilesFor(state: State, events: WorkshopEvent[]): DesignedTile[] {
     // Keep the view and its sticker keyed to the slot while the card changes.
     const id = original?.id ?? current;
     const version = tiles.find(tile => tile.id === id);
-    if (stamps.includes(words.wall.not_made)) {
+    // After a take-back, no helper makes a card that was still waiting.
+    const waiting = version?.picture && (version.state === "queued" || version.state === "fetching");
+    if (stamps.includes(words.wall.not_made) || (state.committed && waiting && !released)) {
+      const stopped = version && (stamps.includes(words.stamp.cut) || stamps.includes(words.stamp.not_cut));
       return {
-        id, current, helper: helper ?? id, template: version?.template ?? "", state: "not_made",
-        picture: false, photo: false, sticker: "none", stamps: [],
+        id, current, helper: helper ?? id, template: version?.template ?? "", state: stopped ? "queued" : "not_made",
+        picture: false, photo: false, sticker: "none", stamps: stopped ? version.stamps : [],
       };
     }
     const sticker = plan.get(id) ?? "none";

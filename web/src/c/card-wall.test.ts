@@ -201,3 +201,14 @@ test("invalid event IDs never become replacement previews", () => {
   const bad = event("card.rebuilt", { replaces: "c1", card: "c0" }, 7);
   expect(wallState([first, back, bad]).tiles[0]?.current).toBe("c1");
 });
+
+test("put a stopped download on the card that its helper never finished", () => {
+  const log = [first, queue("c2", 2), queue("c3", 3, other), event("card.made", { card: "c1", helper }, 4),
+    event("card.failed", { card: "c2", helper }, 5), back, event("download.cut", { helper }, 7),
+    event("regrant.refused", { helper }, 8), event("download.none_open", { helper: other }, 9)];
+  expect(wallState(log).tiles.map(t => t.stamps)).toEqual([["refused"], ["cut", "refused"], ["none_open"]]);
+  const before = [first, queue("c2", 2), event("card.failed", { card: "c1", helper }, 3),
+    event("card.made", { card: "c2", helper }, 4), back, event("download.cut", { helper }, 7)];
+  // An earlier failure says nothing about a download that is open now.
+  expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], ["cut"]]);
+});
