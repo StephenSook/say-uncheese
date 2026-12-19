@@ -105,8 +105,40 @@ def test_missing_worker(main, monkeypatch, tmp_path, capsys, job, recipe):
 
 def test_skill_explains_results():
     guide = (SKILL / "SKILL.md").read_text()
+    assert "retried once" in guide
     for word in [*WORDS, "WORKER_MISSING", "WORKER_FAILED", "openshell-request-access", *TEMPLATES]:
         assert word in guide
+
+
+@pytest.mark.parametrize("second", ["CARD_READY", "NO_PLAN", "NO_ACCESS", "INTAKE_FAILED"])
+def test_retry_no_plan_once(main, monkeypatch, capsys, second):
+    calls = []
+
+    def run(argv, **options):
+        calls.append((argv, options))
+        word = ["NO_PLAN", second][len(calls) - 1]
+        return subprocess.CompletedProcess(argv, WORDS[word], word + "\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) == WORDS[second]
+    assert calls == [calls[0], calls[0]]
+    assert capsys.readouterr() == (second + "\n", "")
+
+
+@pytest.mark.parametrize(
+    ("word", "code"),
+    [(w, c) for w, c in WORDS.items() if w != "NO_PLAN"] + [("NO_PLAN", 1), ("NO_ACCESS", 5)],
+)
+def test_no_retry_for_other_results(main, monkeypatch, word, code):
+    calls = []
+
+    def run(argv, **options):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, code, word + "\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main(ARGS) == code
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
