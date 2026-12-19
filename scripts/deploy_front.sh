@@ -158,7 +158,15 @@ build=$(python3 -B -I -c 'import json; print(json.load(open("web/dist/front.json
 
 # Only an explicit null means a successful lookup found no prior deployment.
 inspect_vercel() {
-  cli vercel inspect "$1" --scope "$team" --json >"$work/inspect.json" || return 1
+  if ! vercel inspect "$1" --scope "$team" --json >"$work/inspect.json" 2>"$work/inspect.err"; then
+    # The CLI exits 1 with this message when the alias has never been deployed.
+    if [ "$1" = "$main_url" ] && grep -q "^Error: Can't find the deployment " "$work/inspect.err"; then
+      return 0
+    fi
+    cat "$work/inspect.err" >>"$work/error"
+    echo "deploy_front: vercel inspect failed" >&2
+    return 1
+  fi
   python3 -B -I - "$work/inspect.json" "$1" "$main_url" <<'PY'
 import json, re, sys
 from pathlib import Path
