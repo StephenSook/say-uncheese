@@ -68,6 +68,7 @@ class Product:
         self.received = 6144
         self.fetching = False
         self.done = False
+        self.state = "granting"
         self.job = cp.CardJob(
             "card-1", HELPER, "agent:main:" + HELPER, ASSET, sha256(png).hexdigest(), "globe-v1"
         )
@@ -163,8 +164,10 @@ class Product:
                 self.done = True
                 self.complete()
                 result = dict(status="complete", revision=2)
+            elif route == "receipt" and not self.done:
+                result = dict(state=self.state)
             else:
-                assert route == "receipt" and self.done
+                assert route == "receipt"
                 result = self.receipt
         return BytesIO(json.dumps(result).encode())
 
@@ -361,6 +364,25 @@ def test_refuse_closed_or_empty(case, before, monkeypatch):
     assert json.loads((case.out / "attempts.jsonl").read_bytes())["outcome"] != "pass"
 
 
+def test_a_failed_workshop_stops_the_wait_and_says_so(case, monkeypatch, capsys):
+    case.state = "failed"
+    monkeypatch.setattr(case, "events", lambda: b"")
+    assert case.run("push") != 0
+    assert case.calls.count("events") == 1
+    assert json.loads((case.out / "attempts.jsonl").read_bytes())["outcome"] == "fail"
+    assert "Core scene failed push ValueError: the workshop failed" in capsys.readouterr().err
+
+
+def test_a_reason_with_an_id_is_not_printed(case, monkeypatch, capsys):
+    def broken(*_):
+        raise cp.CutError(f"no counters for {HELPER} 0123456789abcdef")
+
+    monkeypatch.setattr(case.scene, "record_arm", broken)
+    assert case.run("push") != 0
+    err = capsys.readouterr().err
+    assert "Core scene failed push CutError" in err and "0123456789abcdef" not in err
+
+
 def test_missing_worker_count(case):
     case.received = None
     assert case.run("push") != 0
@@ -487,6 +509,10 @@ sudo() {
     case "$1" in
       */python)
         if [[ $* == *unlink* ]]; then cat >/dev/null; else echo background; fi ;;
+      tar)
+        "$@" || return
+        # More padding than any pipe holds, so a reader that stops at the end marker fails here.
+        if [[ $* == *" -cf "* ]]; then head -c 1048576 /dev/zero; fi ;;
       *) "$@" ;;
     esac
 }

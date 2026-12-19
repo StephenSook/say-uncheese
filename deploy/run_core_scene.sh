@@ -120,7 +120,7 @@ origin._path(sys.stdin.read().strip()).unlink(missing_ok=True)
 ' 2>/dev/null || failed=$?
   fi
   sudo -u "$user" tar -C "$work/public/$stamp" -cf - . |
-    sudo -u "$SUDO_USER" tar -C "$stage" -xf - || failed=$?
+    { sudo -u "$SUDO_USER" tar -C "$stage" -xf - && cat >/dev/null; } || failed=$?
   sudo -u "$user" rm -rf -- "${work:?}" || failed=$?
   if (( status )); then exit "$status"; fi
   exit "$failed"

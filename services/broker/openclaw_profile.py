@@ -43,7 +43,7 @@ OPENCLAW = Path(os.environ.get("OPENCLAW_BIN", Path.home() / ".local/opt/opencla
 EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
-DEFAULT_PROXY_PORT = 8092
+DEFAULT_PROXY_PORT = 8093  # 8092 belongs to the background origin (deploy/systemd).
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
 OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).

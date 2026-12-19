@@ -170,6 +170,9 @@ class Visitor:
                     reply = self.call("/approve", {"request": data["request"]})
                     require(reply["approved"] is True, "approval")
                     approved.add(helper)
+            # A failed boot has no event of its own. Without this the run waited
+            # ten minutes for helpers that never started.
+            require(self.call("/receipt")["state"] != "failed", "the workshop failed")
             return helpers and approved == set(helpers)
 
         require(cp._wait(poll, "all helper approvals", 600), "approvals")
@@ -630,7 +633,10 @@ def step(work, stamp, phase):
             path = work / (name + ".json")
             if path.is_file():
                 (folder / path.name).write_bytes(path.read_bytes())
-        print("Core scene failed", phase, type(error).__name__, file=sys.stderr)
+        # Print our own fixed reasons only. Anything with an id, path or number stays out.
+        reason = str(error)
+        shown = f": {reason}" if re.fullmatch("[A-Za-z][A-Za-z ,'-]{0,80}", reason) else ""
+        print(f"Core scene failed {phase} {type(error).__name__}{shown}", file=sys.stderr)
         return 1
 
 

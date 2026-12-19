@@ -219,6 +219,23 @@ def assert_lock_refusal(result, calls, lock):
     assert f"rm -f -- {directory}/pid && rmdir -- {directory}" in result.stderr
 
 
+def test_export_survives_a_reader_that_stops_early(release, release_env, tmp_path):
+    # macOS tar stops at the end marker. Pad the archive past any pipe size to show it every time.
+    padded = tmp_path / "padded"
+    padded.mkdir()
+    git_bin = shutil.which("git", path=release_env["PATH"])
+    assert git_bin
+    (padded / "git").write_text(
+        f'#!/bin/bash\nset -e\n{shlex.quote(git_bin)} "$@"\n'
+        'if [ "$1" = archive ]; then head -c 1048576 /dev/zero; fi\n'
+    )
+    (padded / "git").chmod(0o700)
+    release_env["PATH"] = f"{padded}:{release_env['PATH']}"
+    result, calls = release()
+    assert result.returncode == 0, result.stderr
+    assert " deploy " in calls
+
+
 @pytest.mark.parametrize("together", [False, True], ids=["held", "race"])
 def test_concurrent_releases(release_env, tmp_path, together):
     # Pause the owner at fetch, after taking the lock and before any host call.

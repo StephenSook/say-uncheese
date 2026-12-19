@@ -107,7 +107,9 @@ cli git fetch -q origin main
 sha=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$sha" FETCH_HEAD || fail "HEAD $sha is not on fetched main"
 mkdir "$work/src"
-git archive "$sha" | tar -x -C "$work/src"
+# A file, not a pipe: macOS tar stops reading at the end marker, so git can die on the rest.
+git archive "$sha" >"$work/src.tar"
+tar -x -f "$work/src.tar" -C "$work/src"
 cd "$work/src"
 
 cli vercel --version >"$work/vercel.version"

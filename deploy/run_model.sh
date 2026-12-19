@@ -65,7 +65,8 @@ main() {
     --root "$out" --stamp "$stamp" || status=$?
   # Never copy raw logs, even if the job left extra files. Keep a partial
   # results file if the process stopped before writing the summary.
-  if sudo -u "$user" tar -C "$out/$stamp" -cf - runs.jsonl summary.json | tar -C "$stage" -xf -; then
+  if sudo -u "$user" tar -C "$out/$stamp" -cf - runs.jsonl summary.json |
+    { tar -C "$stage" -xf - && cat >/dev/null; }; then
     sudo -u "$user" rm -rf -- "${out:?}"
   else
     echo "Incomplete MD02 report on worker in $out" >&2
