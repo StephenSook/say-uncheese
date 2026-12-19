@@ -20,6 +20,25 @@ _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
 
+# Lines that every sandbox writes and that cannot describe a picture transfer. They stay
+# gaps, so nothing is dropped. Any other line could hide a transfer and must not match.
+# The first check stops a line that talks about a connection ending or holds a second
+# record. It reads whole words, because a host name may contain any of them.
+_ROUTINE = re.compile(
+    r"\[[0-9]+\.[0-9]{3}\] \[sandbox\] \[OCSF *\] \[ocsf\] "
+    r"(?!.+(?i:\[OCSF|NET:|HTTP:"
+    r"|(?<![\w.-])(?:connection|generation|stale|tunnel)(?![\w-]|\.\w)))(?:"
+    r"CONFIG:(?:CONFIGURED|DETECTED|DISABLED|ENABLED|NAT64_PREFIXES|OBSERVATION|PUBLISHED|READY) .*"
+    r"|EVENT \[INFO\] ssh relay (?:open|closed) \([^()]*\)"
+    r"|NET:(?:LISTEN|OPEN) \[INFO\] 127\.0\.0\.1:[0-9]+"
+    # The same call to the sandbox's own gateway, as Docker Desktop names it.
+    r"|NET:OPEN \[INFO\] host\.docker\.internal:17691"
+    r"|NET:REFUSE \[MED\] DENIED [\w.-]+ \[reason:policy_dns_ineligible\]"
+    r"|PROC:(?:LAUNCH|TERMINATE) .*"
+    r"|SSH:(?:FAIL|LISTEN|OPEN) .*)"
+)
+
+
 class _Invalid(ValueError):
     """A safe reason to publish for an unreadable record."""
 
@@ -92,6 +111,8 @@ def _parse(source, data, parser, *, text=False):
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError):
         reason = "invalid_record"
     gap = _gap(source, reason)
+    if parser is _sandbox and isinstance(data, str) and _ROUTINE.fullmatch(data):
+        gap["routine"] = True
     if parser is _transcript and reason == "invalid_json" and isinstance(data, str):
         # A loose decode may only block a window. Never publish its fields.
         try:
@@ -347,6 +368,18 @@ def _access(events, calls, transcript, ask, path):
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
     asks = [c for c in calls if c.get("command") == ask and c.get("tool") == "exec"]
+    retired = {
+        r["chunk_id"]
+        for r in events
+        # The gateway's own auto-reject, from its audit file or a [gateway] line in
+        # the sandbox log stream (whose source tag comes from the log record, not text).
+        if r["event"] == "REJECTED"
+        and r["origin"] == "gateway"
+        and "unjoined_reason" not in r
+        and r.get("actor") == "gateway:auto"
+        and isinstance(reason := r.get("rejection_reason"), str)
+        and re.fullmatch(r"superseded by chunk [A-Za-z0-9_-]+", reason)
+    }
     # Count before checking mirrors, overlaps or output. Losing one possible
     # link to a conflict must never make a different proposal unique.
     trusted = [
@@ -356,7 +389,11 @@ def _access(events, calls, transcript, ask, path):
         and p.get("process") == WORKER
         and p.get("path") == path
     ]
-    candidates = Counter(id(call) for call in asks for p in trusted if _active(call, p["time_ms"]))
+    trusted.sort(key=lambda p: p["time_ms"])
+    remaining = [p for p in trusted if p["chunk_id"] not in retired]
+    candidates = Counter(
+        id(call) for call in asks for p in remaining if _active(call, p["time_ms"])
+    )
 
     problems = []
     for call in asks:
@@ -373,7 +410,7 @@ def _access(events, calls, transcript, ask, path):
                 claims[line.removeprefix("chunk=")] += 1
 
     links = {}
-    for proposal in trusted:
+    for proposal in remaining:
         chunk = proposal["chunk_id"]
         if "unjoined_reason" in proposal or not chunk or counts[chunk] != 1:
             continue
@@ -382,7 +419,14 @@ def _access(events, calls, transcript, ask, path):
             continue
         source = proposal.get("proposal_source")
         output = [s for s in call["result"].split("\n") if s.startswith("chunk=")]
-        if claims[chunk] > 1 or (output and output != [f"chunk={chunk}"]):
+        # The helper prints each submission, including those the gateway superseded.
+        chunks = [p["chunk_id"] for p in trusted if _active(call, p["time_ms"])]
+        expected = [f"chunk={c}" for c in chunks]
+        if (
+            chunks[-1] != chunk
+            or any(claims[c] > 1 for c in chunks)
+            or ((output or len(chunks) > 1) and output != expected)
+        ):
             problems.append(_problem(proposal, "conflicting_output"))
             continue
         if source:
@@ -632,6 +676,8 @@ def _structured(source, obj):
 
 
 def _sandbox(source, line):
+    if line.count("[OCSF") > 1:
+        raise _Invalid("joined_records")
     match = _LOG.fullmatch(line)
     if not match:
         raise _Invalid("unparsed_log")
@@ -1085,7 +1131,7 @@ def _intake_request(source, obj):
 
 def _snapshot(source, obj):
     if source == "origin-counters.json":
-        counters = _pick(obj, "chunk_size delay folded_ids folded_ids_estimated")
+        counters = _pick(obj, "run chunk_size delay folded_ids folded_ids_estimated")
         counters["helpers"] = {
             key: _pick(
                 value, "requests bytes_sent completed closed_first closed_client closed_server"

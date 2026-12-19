@@ -1,0 +1,62 @@
+[Unit]
+Description=Say Uncheese workshop worker
+After=docker.service say-uncheese-picture.service
+Requires=docker.service
+Wants=say-uncheese-picture.service
+
+[Service]
+Type=notify
+User=uncheese-gw
+Group=uncheese-gw
+# The OpenShell gateway uses the host Docker daemon to run sandboxes.
+SupplementaryGroups=docker
+WorkingDirectory=/opt/say-uncheese/app
+Environment=SAY_UNCHEESE_ENVIRONMENT=live
+Environment=SAY_UNCHEESE_WORKER_SOCKET=/run/say-uncheese/worker.sock
+EnvironmentFile=/etc/say-uncheese/worker.env
+LoadCredential=requesty-api-key:/etc/say-uncheese/credentials/requesty-api-key
+LoadCredential=picture.env:/etc/say-uncheese/picture.env
+RuntimeDirectory=say-uncheese
+RuntimeDirectoryMode=0750
+# Allow two minutes for teardown recovery plus time for the group change.
+TimeoutStartSec=150
+# Only this fixed group change runs as root. The worker stays outside the RPC group.
+ExecStartPost=+/usr/bin/chgrp -h uncheese-rpc /run/say-uncheese /run/say-uncheese/worker.sock
+KillMode=mixed
+TimeoutStopSec=1850
+ExecStart=/opt/say-uncheese/venv/bin/python -B -m services.worker
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Keep the OpenShell gateway socket under /tmp visible to the host Docker daemon.
+PrivateTmp=no
+PrivateDevices=yes
+# OpenShell writes its short home and TLS files under /tmp in Gateway._start.
+ReadWritePaths=/opt/say-uncheese/state/picture/picture /opt/say-uncheese/state/gw /tmp
+# With all three limits and no AF_NETLINK, Node 24 os.networkInterfaces() threw ERR_SYSTEM_ERROR (control returned 2 interfaces). In OpenClaw 2026.12.14 it appears only in dist/extensions/device-pair/index.js.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+# On su-worker, os.availableParallelism() and os.totalmem() worked in both runs. openclaw --version, openshell --version, openshell-gateway --version and docker ps exited 0 in both. Real gateway startup remains unmeasured.
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectProc=invisible
+# With all three limits, Node 24 os.cpus() returned [] (control returned 4 CPUs). In OpenClaw it appears only in a darwin x64 check and a try block in dist/gateway-prewarm.js that accepts an empty list.
+ProcSubset=pid
+RestrictRealtime=yes
+# The worker shares memory with the OpenShell gateway and OpenClaw helpers.
+MemoryMax=4G
+# OpenClaw helper processes run alongside the gateway threads.
+TasksMax=1024
+# The gateway keeps sandbox connections and audit files open together.
+LimitNOFILE=8192
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

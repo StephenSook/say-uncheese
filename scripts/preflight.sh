@@ -2,10 +2,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 failed=0
-expected="python node rust openshell gitleaks zizmor"
+expected="python node rust openshell gitleaks zizmor vercel netlify-cli"
 seen=""
 while IFS='=' read -r name pin || [[ -n "$name" ]]; do
   case "$name" in
+    vercel|netlify-cli)
+      # scripts/deploy_front.sh checks the local CLIs against these pins before it deploys.
+      [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+      seen="${seen:+$seen }$name"
+      continue ;;
     rust) command_line=(rustc --version) ;;
     gitleaks) command_line=(gitleaks version) ;;
     python|node|openshell|zizmor) command_line=("$name" --version) ;;

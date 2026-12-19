@@ -14,8 +14,9 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Sequence
+from contextlib import ExitStack, closing, contextmanager, suppress
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -46,6 +47,7 @@ _FIX = {
     "header": "Use at most 256 printable ASCII characters per header value.",
     "image": "Replace the image or file with text.",
     "path": "Use a short path without empty or dot segments.",
+    "keyed_path": "Use GET /models or POST /chat/completions.",
     "query": "Remove the query string.",
     "bytes": "Remove the list of bytes.",
     "percent": "Remove the percent-encoded bytes.",
@@ -53,12 +55,18 @@ _FIX = {
     "hex": "Remove long runs of hex digits.",
     "picture_digest": "Remove the picture digest.",
     "not_json": "Send a JSON body or leave it empty.",
+    "model": "Name one model that this host is set up to use.",
     "too_large": "Send a smaller body.",
     "invalid_length": "Send the complete body with a valid Content-Length.",
     "auth_missing": "Set a valid upstream credential on the host.",
     "digests_unavailable": "Restore access to the picture digests.",
     "record_unavailable": "Check the record path and file permissions.",
 }
+
+# The only requests that carry the host's key. Any other path could spend its credit.
+_KEYED = {("GET", "/models"), ("POST", "/chat/completions")}
+# A top-level field that could choose a model besides one exact "model".
+_CHOOSERS = {"model", "models", "fallbacks", "route"}
 
 
 def _refuse(start_response, rule):
@@ -240,6 +248,33 @@ def _request_headers(environ, auth_env):
     return {name: environ[key] for key, name in allowed.items() if environ.get(key)}
 
 
+@contextmanager
+def _open_record(path: Path):
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "ab", buffering=0) as log:
+        os.fchmod(fd, 0o600)
+        yield log
+
+
+def _write_records(paths, row):
+    """Under the write lock, check access or append one row to every file."""
+    with ExitStack() as copies, ExitStack() as rollback:
+        with ExitStack() as files:
+            logs = [files.enter_context(_open_record(path)) for path in paths]
+            if row is None:
+                return
+            line = (json.dumps(row) + "\n").encode()
+            for log in logs:
+                # Keep each file available for rollback even if close fails.
+                fd = os.dup(log.fileno())
+                copies.callback(os.close, fd)
+                rollback.callback(os.ftruncate, fd, os.fstat(fd).st_size)
+                if log.write(line) != len(line):
+                    raise OSError("Incomplete model request record.")
+        rollback.pop_all()
+
+
 def clean_record(record: Path, build_id: str) -> bool:
     """Require at least one pass for this build. Fail closed on unreadable lines."""
     seen = False
@@ -276,6 +311,56 @@ class _Stream:
             self.close()
 
 
+@dataclass(frozen=True)
+class _Attempt:
+    helper: str
+    record: Path
+
+
+@dataclass(frozen=True)
+class _Chat:
+    model: str
+    text: str
+    start: int
+    end: int
+    encoding: str
+    unsure: bool = False  # Another field could also choose the model.
+
+    def with_model(self, model):
+        updated = self.text[: self.start] + json.dumps(model) + self.text[self.end :]
+        return updated.encode(self.encoding, "surrogatepass")
+
+
+def _chat(body):
+    """Locate the last top-level model in already inspected JSON. Keep other bytes intact."""
+    encoding = json.detect_encoding(body)
+    # Keep the byte order marker even on machines with a different native byte order.
+    if encoding in {"utf-16", "utf-32"}:
+        encoding += "-le" if body.startswith(b"\xff") else "-be"
+    text = body.decode(encoding, "surrogatepass")
+    space = re.compile(r"\s*")
+    pos = space.match(text, int(text.startswith("\ufeff"))).end()
+    if text[pos] != "{":
+        return None
+    decoder = json.JSONDecoder()
+    chat = None
+    choosers = 0
+    while text[pos] != "}":
+        pos = space.match(text, pos + 1).end()
+        if text[pos] == "}":
+            break
+        key, end = decoder.raw_decode(text, pos)
+        colon = space.match(text, end).end()
+        start = space.match(text, colon + 1).end()
+        value, end = decoder.raw_decode(text, start)
+        if key.casefold() in _CHOOSERS:
+            choosers += 1
+        if key == "model":
+            chat = _Chat(value, text, start, end, encoding) if isinstance(value, str) else None
+        pos = space.match(text, end).end()
+    return replace(chat, unsure=choosers > 1) if chat else None
+
+
 class ModelProxy:
     def __init__(
         self,
@@ -289,10 +374,16 @@ class ModelProxy:
         connection_factory=None,
         connect_timeout=10,
         read_timeout=600,
+        fallbacks: Sequence[str] = (),
+        primary_model: str | None = None,
+        header_timeout=30,
+        clock: Callable[[], float] = time.monotonic,
     ):
         url = urlsplit(upstream)
         if url.scheme not in {"http", "https"} or not url.hostname or url.username is not None:
             raise ValueError("Use an HTTP or HTTPS upstream without credentials.")
+        if auth_env is not None and not primary_model:
+            raise ValueError("Name the model that a host key may pay for.")
         self.host = url.hostname
         self.port = url.port
         self.prefix = url.path.rstrip("/")
@@ -300,35 +391,54 @@ class ModelProxy:
         self.connect = connection_factory or default
         self.connect_timeout = connect_timeout
         self.read_timeout = read_timeout
+        self.header_timeout = header_timeout
+        self.fallbacks = tuple(fallbacks)
+        self.primary_model = primary_model
+        self.clock = clock
+        self._failed_until: dict[str, float] = {}
         self.record = record
         self.lock = Lock()
         self.build_id = build_id
         self.auth_env = auth_env
         self.max_body = max_body
         self.picture_digests = picture_digests
+        self._attempts: dict[str, _Attempt] = {}
 
-    def _append(self, method, path, length, body, verdict):
-        row = {
-            "time": time.time(),
-            "build_id": self.build_id,
-            "method": method,
-            "path": path,
-            "body_bytes": length,
-            # A body refused before a complete read has no known digest.
-            "body_sha256": sha256(body).hexdigest() if body is not None else None,
-            "verdict": verdict,
-        }
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    @contextmanager
+    def record_attempt(self, helper: str, record: Path):
+        """Keep simultaneous helpers separate. Only the broker supplies file paths."""
         with self.lock:
-            self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fd = os.open(self.record, flags, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as log:
-                os.fchmod(fd, 0o600)
-                log.write(json.dumps(row) + "\n")
+            if helper in self._attempts:
+                raise ValueError("This helper already has a turn in progress.")
+            self._attempts[helper] = _Attempt(helper, record)
+        try:
+            yield
+        finally:
+            with self.lock:
+                del self._attempts[helper]
+
+    def _record(self, row, attempt, verdict):
+        """Check access before forwarding. Only append a final verdict."""
+        with self.lock:
+            paths = [self.record]
+            if attempt is not None and self._attempts.get(attempt.helper) is attempt:
+                paths.insert(0, attempt.record)
+            try:
+                self.record.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _write_records(paths, row | {"verdict": verdict} if verdict else None)
+            except OSError:
+                verdict = "record_unavailable"
+                with suppress(OSError):
+                    _write_records([self.record], row | {"verdict": verdict})
+            return verdict
 
     def __call__(self, environ, start_response):
         stream = environ.get("wsgi.input")
         environ = environ.get("model_proxy.request", environ)
+        # Keep the registration, since a later attempt can reuse the path.
+        with self.lock:
+            helper = environ.get("HTTP_X_WORKSHOP_HELPER")
+            attempt = self._attempts.get(helper)
         method = environ.get("REQUEST_METHOD")
         path = _checked_path(environ)
         if method not in {"GET", "POST", "HEAD"}:
@@ -347,49 +457,131 @@ class ModelProxy:
                 rule = "digests_unavailable"
             else:
                 rule = _inspect(body, digests)
+        if not rule and method == "POST" and path == "/chat/completions":
+            rule = self._refuse_model(body)
         headers = _request_headers(environ, self.auth_env)
         if not rule and self.auth_env is not None:
             value = os.environ.get(self.auth_env, "").strip()
             if not value or not value.isascii() or not value.isprintable():
                 rule = "auth_missing"
+            elif self.primary_model is not None and (method, path) not in _KEYED:
+                rule = "keyed_path"
             else:
                 headers["Authorization"] = f"Bearer {value}"
         if not rule and any(not re.fullmatch(r"[ -~]{1,256}", v) for v in headers.values()):
             rule = "header"
-        try:
-            self._append(method, path, length, body, rule or "pass")
-        except OSError:
-            return _refuse(start_response, "record_unavailable")
+        row = {
+            "time": time.time(),
+            "build_id": self.build_id,
+            "method": method,
+            "path": path,
+            "body_bytes": length,
+            # A body refused before a complete read has no known digest.
+            "body_sha256": sha256(body).hexdigest() if body is not None else None,
+        }
+        if method == "POST" and path == "/chat/completions":
+            row["tries"] = []
+        rule = self._record(row, attempt, rule)
         if rule:
             return _refuse(start_response, rule)
         target = self.prefix + path
         assert target.startswith(self.prefix + "/")
-        try:
-            return self._forward(method, target, headers, body, start_response)
-        except (OSError, HTTPException):
-            try:
-                self._append(method, path, length, body, "upstream_error")
-            except OSError:
-                return _refuse(start_response, "record_unavailable")
-            return _error(
-                start_response,
-                "502 Bad Gateway",
-                "upstream unavailable",
-                None,
-                "Retry in a few seconds.",
-            )
-
-    def _forward(self, method, target, headers, body, start_response):
         with ExitStack() as resources:
-            conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
-            resources.enter_context(closing(conn))
-            conn.connect()
-            conn.sock.settimeout(self.read_timeout)
-            conn.request(method, target, body=body, headers=headers)
-            response = resources.enter_context(closing(conn.getresponse()))
-            status = f"{response.status} {response.reason}"
-            start_response(status, _end_to_end(response.getheaders()))
+            reply = self._send(method, target, headers, body, row, resources)
+            verdict = "pass" if reply else "upstream_error"
+            verdict = self._record(row, attempt, verdict)
+            if verdict == "record_unavailable":
+                return _refuse(start_response, verdict)
+            if verdict == "upstream_error":
+                return _error(
+                    start_response,
+                    "502 Bad Gateway",
+                    "upstream unavailable",
+                    None,
+                    "Retry in a few seconds.",
+                )
+            response, reply_headers = reply
+            start_response(f"{response.status} {response.reason}", reply_headers)
             return _Stream(response, resources.pop_all())
+
+    def _refuse_model(self, body):
+        """The host pays for each request, so the caller may name only a configured model."""
+        if self.primary_model is None:
+            return None
+        chat = _chat(body) if body else None
+        if chat and not chat.unsure and chat.model in (self.primary_model, *self.fallbacks):
+            return None
+        return "model"
+
+    def _order(self, requested):
+        models = dict.fromkeys((requested, *self.fallbacks))
+        with self.lock:
+            now = self.clock()
+            self._failed_until = {m: t for m, t in self._failed_until.items() if t > now}
+            return sorted(models, key=lambda model: model in self._failed_until)
+
+    def _send(self, method, target, headers, body, row, resources):
+        chat = (
+            _chat(body)
+            if body and method == "POST" and target == self.prefix + "/chat/completions"
+            else None
+        )
+        models = self._order(chat.model) if chat else [None]
+        reply = None
+        for round_number in range(2):
+            temporary = []
+            for index, model in enumerate(models):
+                payload = chat.with_model(model) if chat and model != chat.model else body
+                more = index + 1 < len(models)
+                with ExitStack() as current:
+                    try:
+                        response = self._forward(method, target, headers, payload, current, more)
+                        reply_headers = _end_to_end(response.getheaders())
+                    except (OSError, HTTPException):
+                        status = None
+                    else:
+                        # Keep the last real answer until another one replaces it.
+                        resources.close()
+                        resources.enter_context(current.pop_all())
+                        reply = response, reply_headers
+                        status = response.status
+                if not chat:
+                    return reply
+                known = model == self.primary_model or model in self.fallbacks
+                row["tries"].append({"model": model if known else "other", "status": status})
+                if not self.fallbacks:
+                    return reply
+                retry = status in (None, 408, 425, 429) or 500 <= status < 600
+                failed = retry or status in (400, 402, 404, 409)
+                with self.lock:
+                    if failed:
+                        # A refusal is quick. A silent host costs the whole header wait.
+                        wait = 600 if status is None else 120
+                        self._failed_until[model] = self.clock() + wait
+                    elif 200 <= status < 300:
+                        self._failed_until.pop(model, None)
+                if not failed:
+                    return reply
+                if retry:
+                    temporary.append(model)
+            if round_number or not temporary:
+                break
+            time.sleep(2)
+            models = temporary
+        return reply
+
+    def _forward(self, method, target, headers, body, resources, more):
+        conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
+        resources.enter_context(closing(conn))
+        conn.connect()
+        sock = conn.sock
+        sock.settimeout(min(self.header_timeout, self.read_timeout) if more else self.read_timeout)
+        conn.request(method, target, body=body, headers=headers)
+        response = resources.enter_context(closing(conn.getresponse()))
+        if more:
+            # HTTPConnection can detach the socket when the response says Connection: close.
+            sock.settimeout(self.read_timeout)
+        return response
 
     def serve(self, host, port):
         with make_server(host, port, self, _ThreadedServer, _QuietHandler) as server:

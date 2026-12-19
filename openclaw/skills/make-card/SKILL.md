@@ -26,12 +26,13 @@ If the command names a bad field, apply its fix and try again.
 | CONFIG_UNSAFE | The worker could not trust or read its settings. Ask the operator to repair them. |
 | NO_PLAN | The command already retried once. Check the job ID and ask the host to check the plan. |
 | NO_ACCESS | The picture request was refused. Run the openshell-request-access skill once. Retry only if granted. |
-| PICTURE_GONE | The person took the picture back. Rebuild with the same recipe once the plan has no picture. |
-| CUT | The stream stopped. Treat this as the person taking the picture back. Rebuild with the same recipe once the plan has no picture. |
+| PICTURE_GONE | Final. The person took the picture back. Reply with this word and run nothing else. |
+| CUT | Final. The picture stopped because the person took it back. Reply with this word and run nothing else. |
 | PICTURE_FAILED | The worker could not use the picture. Ask the host to check the picture and its size. |
 | INTAKE_REFUSED | The host rejected the card request. Check the allowed recipe and job with the host. |
 | INTAKE_FAILED | The host did not confirm the card. Check the job before retrying to avoid a duplicate. |
 | WORKER_MISSING | The worker is absent. Ask the operator to install it in the sandbox. |
 | WORKER_FAILED | The worker did not finish normally. Check the job before retrying to avoid a duplicate. |
 
-A rebuild needs no picture. Never try to recover a withdrawn photo.
+The host rebuilds the card without the picture. Do not look for a plan, ask for access or
+run the command again. Never try to recover a withdrawn photo.

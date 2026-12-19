@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Provision the Say Uncheese worker (Ubuntu 24.04, x86_64). Safe to re-run.
-# Installs: Docker (Ubuntu package), Caddy (official apt repo) for TLS on 443,
+# Installs: Docker with buildx (Ubuntu packages; images use BuildKit-only flags), Caddy (official apt repo) for TLS on 443,
 # pinned OpenShell (scripts/install_openshell.sh), Node 24 (official tarball,
 # SHA-256 checked) and pinned OpenClaw plus its OpenShell plugin.
 # Run on the worker from a checkout of this repo: sudo -E bash deploy/provision.sh
@@ -19,7 +19,7 @@ PREFIX="/opt/say-uncheese"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q --no-install-recommends \
-  ca-certificates curl gnupg docker.io python3.12 python3.12-venv git jq \
+  ca-certificates curl gnupg acl openssl docker.io docker-buildx python3.12 python3.12-venv git jq \
   debian-keyring debian-archive-keyring apt-transport-https
 
 # Caddy from its official repository.
@@ -36,8 +36,8 @@ fi
 # - $API_USER runs the internet-facing API. It is NOT in the docker group.
 # - $GW_USER runs the OpenShell gateway and the card worker. The gateway needs
 #   the Docker socket, which is root-equivalent, so only this process gets it;
-#   the API reaches the gateway over mutual TLS, never through Docker.
-# Binaries live under a root-owned prefix; each user may write only its state dir.
+#   the API calls the worker through a private Unix socket.
+# Binaries live under a root-owned prefix; the worker shares uploads with the picture origin.
 API_USER="${SVC_USER}-api"
 GW_USER="${SVC_USER}-gw"
 # This script supports fresh machines only. An earlier single-user layout is not
@@ -49,6 +49,8 @@ fi
 for u in "$API_USER" "$GW_USER"; do
   id -u "$u" >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin "$u"
 done
+getent group uncheese-rpc >/dev/null || groupadd --system uncheese-rpc
+gpasswd -M "$API_USER" uncheese-rpc
 usermod -aG docker "$GW_USER"
 if id -nG "$API_USER" | tr ' ' '\n' | grep -qx docker; then
   gpasswd -d "$API_USER" docker
@@ -226,6 +228,132 @@ except OSError:
     sleep 1
   done
 done
+
+# Workshop services
+config=/etc/say-uncheese
+credentials=$config/credentials
+install -d -o root -g root -m 0700 "$credentials"
+session=$credentials/session-key
+if [ ! -e "$session" ]; then
+  (
+    umask 077
+    tmp=$(mktemp "$credentials/.session.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    openssl rand -out "$tmp" 48
+    ln "$tmp" "$session"
+  )
+fi
+[[ -f "$session" && ! -L "$session" && $(wc -c < "$session") -eq 48 ]] || exit 1
+chown root:root "$session"
+chmod 0600 "$session"
+
+# Keep the origin's parent private while setting permissions on the upload directory.
+pictures=$PREFIX/state/picture
+install -d -o root -g root -m 0700 "$pictures"
+[[ -d "$pictures/picture" && ! -L "$pictures/picture" ]] || exit 1
+chmod 2700 "$pictures/picture"
+# The worker publishes files with group read. It also needs to touch withdrawal
+# markers made by the picture service when cleaning up a retired workshop.
+setfacl -m u:uncheese-gw:rwx,d:u:uncheese-gw:rw-,d:g::r-- "$pictures/picture"
+setfacl -m u:uncheese-gw:--x "$pictures"
+chown uncheese-picture:uncheese-picture "$pictures"
+
+if [ -z "${SU_RELEASE_DIR:-}" ]; then
+  # Standalone provisioning also needs the live runtime and its templates.
+  (cd "$root" && tar --exclude=__pycache__ -cf - services policy openclaw sandbox) |
+    tar --no-same-owner -xf - -C "$app"
+  chmod -R a=rX "$app"
+fi
+
+api_uid=$(id -u "$API_USER")
+[[ "$api_uid" =~ ^[0-9]+$ && "$VM_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
+# Pinned OpenShell plugin. OpenClaw 2026.12.14 does not bundle it. The npm tarball bundles
+# every dependency, so its sha512 covers every byte we run and no npm install happens.
+# Refuse a tarball whose integrity, name or version differs from the pin, extract it into
+# a new versioned folder outside the tree helper profiles copy, link its openclaw peer to
+# the pinned host, then point extensions/openshell at it with one rename. Older folders
+# stay, because running workshops may still link to them. A re-run skips the download only
+# when the linked folder still matches its recorded tree digest.
+OPENSHELL_PLUGIN="@openclaw/openshell-sandbox"
+OPENSHELL_PLUGIN_VERSION="2026.12.14"
+OPENSHELL_PLUGIN_INTEGRITY="sha512-jbHvSg335fkzJg8BNENC5Bd3p3OUd5Fybs25H/iroVb23u0M2W3ah2c7e0EqrAFjH9vB6flG31PGj5YtOwrraw=="
+OPENSHELL_PLUGIN_URL="https://registry.npmjs.org/@openclaw/openshell-sandbox/-/openshell-sandbox-$OPENSHELL_PLUGIN_VERSION.tgz"
+install -d -o root -g root -m 0755 "$PREFIX/extensions" "$PREFIX/plugins"
+plugin=$PREFIX/extensions/openshell
+host=$PREFIX/openclaw/lib/node_modules/openclaw
+tree_tool=$root/deploy/plugin_tree.py
+pin="$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION $OPENSHELL_PLUGIN_INTEGRITY $host"
+plugin_ok() {
+  [ -f "$1/package.json" ] && [ "$(cat "$1/.pin" 2>/dev/null || true)" = "$pin" ] &&
+    [ "$(cat "$1/.tree" 2>/dev/null || true)" = "$(python3 -I "$tree_tool" tree "$1" 2>/dev/null || true)" ]
+}
+if ! plugin_ok "$plugin"; then
+  (
+    umask 022
+    stage=$(mktemp -d "$PREFIX/plugins/.stage.XXXXXX")
+    dest=
+    linked=no
+    cleanup() {
+      rm -rf -- "$stage"
+      if [ "$linked" = no ] && [ -n "$dest" ]; then rm -rf -- "$dest"; fi
+    }
+    trap cleanup EXIT
+    refuse() { echo "provision: OpenShell plugin $1" >&2; exit 1; }
+    curl -fsSL --proto '=https' -o "$stage/plugin.tgz" "$OPENSHELL_PLUGIN_URL"
+    [ "$(python3 -I "$tree_tool" sri "$stage/plugin.tgz")" = "$OPENSHELL_PLUGIN_INTEGRITY" ] ||
+      refuse "tarball integrity does not match the pin"
+    mkdir "$stage/new"
+    tar -xzf "$stage/plugin.tgz" -C "$stage/new" --strip-components=1 --no-same-owner
+    [ "$(jq -r '.name + "@" + .version' "$stage/new/package.json")" = \
+      "$OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION" ] ||
+      refuse "package is not $OPENSHELL_PLUGIN@$OPENSHELL_PLUGIN_VERSION"
+    mkdir -p "$stage/new/node_modules"
+    ln -s "$host" "$stage/new/node_modules/openclaw"
+    printf '%s\n' "$pin" > "$stage/new/.pin"
+    python3 -I "$tree_tool" tree "$stage/new" > "$stage/new/.tree"
+    dest=$PREFIX/plugins/openshell-$OPENSHELL_PLUGIN_VERSION-${stage##*.}
+    mv "$stage/new" "$dest"
+    plugin_ok "$dest" || refuse "the new copy did not validate"
+    python3 -I "$tree_tool" swap "$dest" "$plugin" || refuse "could not point $plugin at the new copy"
+    linked=yes
+  )
+fi
+plugin_ok "$plugin" || { echo "provision: the OpenShell plugin at $plugin did not validate" >&2; exit 1; }
+systemctl start docker
+sudo -u "$GW_USER" docker build -t say-uncheese-sandbox:live \
+  --build-arg "PICTURE_HOST=pictures.$VM_HOST" \
+  --build-arg "INTAKE_BASE=http://host.openshell.internal:8091" "$app/sandbox"
+
+(
+  umask 077
+  cat > "$config/worker.env" <<SETTINGS
+SAY_UNCHEESE_API_UID=$api_uid
+SAY_UNCHEESE_MODEL_ROUTE=requesty
+SAY_UNCHEESE_ORIGIN_ROOT=$PREFIX/state/picture
+SAY_UNCHEESE_EVIDENCE_ROOT=$PREFIX/state/gw/evidence
+SAY_UNCHEESE_PICTURE_HOST=pictures.$VM_HOST
+SAY_UNCHEESE_BACKGROUND_HOST=backgrounds.$VM_HOST
+SAY_UNCHEESE_PICTURE_ADMIN="http://127.0.0.1:8090"
+SAY_UNCHEESE_GATEWAY_CLI=$PREFIX/openshell/bin/openshell
+OPENSHELL_PREFIX=$PREFIX/openshell
+OPENCLAW_BIN=$PREFIX/openclaw/bin/openclaw
+SAY_UNCHEESE_OPENCLAW_EXTENSIONS=$PREFIX/extensions
+PATH=$PREFIX/node/bin:$PREFIX/openshell/bin:/usr/local/bin:/usr/bin:/bin
+SETTINGS
+  echo "SAY_UNCHEESE_PAGE_ORIGIN=https://say-uncheese-web.vercel.app,https://say-uncheese.netlify.app" > "$config/api.env"
+)
+chown root:"$GW_USER" "$config/worker.env"
+chown root:"$API_USER" "$config/api.env"
+chmod 0640 "$config/worker.env" "$config/api.env"
+for kind in worker api; do
+  install -o root -g root -m 0644 "$root/deploy/systemd/say-uncheese-$kind.service" /etc/systemd/system/
+done
+systemctl daemon-reload
+systemctl enable say-uncheese-worker.service say-uncheese-api.service
+if [ -z "${SU_RELEASE_DIR:-}" ] && [ -s "$credentials/requesty-api-key" ]; then
+  systemctl restart say-uncheese-worker.service
+  systemctl restart say-uncheese-api.service
+fi
 
 # Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
 caddyfile=/etc/caddy/Caddyfile

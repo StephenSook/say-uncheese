@@ -10,6 +10,30 @@ from pathlib import Path
 
 vm = Path(os.environ["FAKE_VM"])
 args = sys.argv[1:]
+if Path(sys.argv[0]).name == "sudo":
+    if args[0] == "systemd-run":
+        with (vm / "units").open("a") as log:
+            print(json.dumps(args), file=log)
+        for arg in args[: args.index("--")]:
+            if arg.startswith("--setenv=OPENSHELL_PREFIX="):
+                os.environ["OPENSHELL_PREFIX"] = arg.split("=", 2)[2]
+            if arg.startswith("--property=WorkingDirectory="):
+                os.chdir(arg.split("=", 2)[2])
+        args = args[args.index("--") + 1 :]
+        assert args[0] in {str(vm / "prefix/venv/bin/python"), str(vm / ".venv/bin/python")}
+    else:
+        assert args[:2] == ["-u", "uncheese-gw"]
+        args = args[2:]
+        with (vm / "as-gateway").open("a") as log:
+            print(*args, file=log)
+    if args[0] == "tar" and "-cf" in args:
+        # More padding than any pipe holds, so a reader that stops at the end marker fails here.
+        code = subprocess.run(args).returncode
+        sys.stdout.buffer.write(bytes(1 << 20))
+        sys.stdout.flush()
+        sys.exit(code)
+    os.execvp(args[0], args)
+
 with (vm / "calls").open("a") as log:
     print(json.dumps(args), file=log)
 
@@ -46,11 +70,8 @@ mkdir() {
     command mkdir "$@"
 }
 sudo() {
-    [[ "$1" == -u && "$2" == uncheese-gw ]] || exit 2
-    shift 2
     if [[ "${FAKE_STDIN_READER:-}" == sudo ]]; then cat >> "$FAKE_VM/stdin"; fi
-    echo "$*" >> "$FAKE_VM/as-gateway"
-    "$@"
+    "$FAKE_VM/sudo" "$@"
 }
 """
 # Leave a line for the EXIT trap to swallow if it inherits the script input.

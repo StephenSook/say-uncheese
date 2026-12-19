@@ -34,9 +34,14 @@ pub fn run(
         picture: Ok(socket(picture)),
         card: socket(intake),
     };
-    make_card(streams, &cfg, job, recipe, |_| {
-        Ok(ProbeOutcome::Failed(libc::EACCES))
-    })
+    make_card(
+        streams,
+        &cfg,
+        job,
+        recipe,
+        |_| Ok(ProbeOutcome::Failed(libc::EACCES)),
+        &settings.receipt(),
+    )
     .err()
     .unwrap_or(Status::CardReady)
 }

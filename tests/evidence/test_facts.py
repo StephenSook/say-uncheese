@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from services.evidence import facts
-from services.evidence.collector import collect
+from services.evidence.collector import _gap, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LOAD, STALE = (FIXTURES / "takeback.txt").read_text().splitlines()
@@ -197,6 +197,115 @@ def test_none_open_requires_complete_sandbox_log(tmp_path, lines):
     result = facts.cut(attempt(tmp_path, *lines), **params)
     assert result.status == "not_cut" and "gap" in result.evidence["reason"]
     assert result.evidence["gap"]["gap"] == "unparsed_log"
+
+
+ROUTINE = (FIXTURES / "sandbox-routine.txt").read_text().splitlines()
+
+
+def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
+    # Every real sandbox writes these lines, so counting them as holes meant that a
+    # take-back with no open download could never be confirmed (rehearsal, 2026-12-19).
+    params = CUT | {"before": DONE, "after": DONE}
+    records = attempt(tmp_path, *ROUTINE, LOAD)
+    skipped = [r for r in records if r["event"] == "gap" and r["source"].startswith("sandbox")]
+    assert len(skipped) == len(ROUTINE) and all(r["routine"] is True for r in skipped)
+    assert facts.cut(records, **params).status == "none_open"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"NET:OPEN [INFO] ALLOWED {HOST}:443",
+        "NET:OPEN [INFO] 203.0.113.9:443",
+        "NET:OPEN [INFO] host.docker.internal:443",
+        "NET:OPEN [INFO] host.docker.internal:176910",
+        "NET:OPEN [INFO] 127.0.0.1:17691 -> 203.0.113.9:443",
+        f"NET:REFUSE [MED] DENIED {HOST} [reason:other]",
+        "NET:CLOSE [INFO] 127.0.0.1:17691",
+        "HTTP:GET [INFO] ALLOWED GET",
+        "CONFIG:LOADED",
+        "CONFIG:FAILED [HIGH] Policy reload failed",
+        "EVENT [INFO] tunnel closed",
+        "FILE:OPEN [INFO] /sandbox/picture.png",
+        # A routine start must not carry a second message past the reader.
+        f"CONFIG:OBSERVATION [INFO] tunnel closed for {HOST}:443: policy generation is stale",
+        "CONFIG:READY [INFO] " + STALE,
+        "PROC:LAUNCH [INFO] /usr/bin/sleep(59)" + STALE,
+        "SSH:OPEN [INFO] ALLOWED " + DENY,
+        "PROC:TERMINATE [INFO] tunnel closed",
+        "SSH:FAIL [LOW] generation 2",
+        f"CONFIG:READY [INFO] connection closed for {HOST}:443",
+        "PROC:TERMINATE [INFO] Tunnel closed",
+        f"SSH:OPEN [INFO] ALLOWED NET:CLOSE [INFO] {HOST}:443",
+    ],
+)
+def test_none_open_refuses_a_line_that_could_hide_a_transfer(tmp_path, text):
+    line = LOAD.partition("[ocsf] ")[0] + "[ocsf] " + text
+    result = facts.cut(attempt(tmp_path, LOAD, line), **(CUT | {"before": DONE, "after": DONE}))
+    assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
+    assert "routine" not in result.evidence["gap"]
+
+
+@pytest.mark.parametrize("end", [STALE, DENY, ROUTINE[0]])
+def test_two_records_in_one_line_prove_nothing(tmp_path, end):
+    # The first record would be read and the second one lost.
+    params = CUT | {"before": DONE, "after": DONE}
+    assert facts.cut(attempt(tmp_path, LOAD + end), **params).status == "not_cut"
+    result = facts.cut(attempt(tmp_path, LOAD, OTHER_LOAD + end), **params)
+    assert result.status == "not_cut"
+    assert result.evidence["gap"]["gap"] == "joined_records"
+
+
+@pytest.mark.parametrize("lost", ["bad line", ALLOW + STALE, OTHER_LOAD + DENY])
+def test_a_line_nobody_could_read_stops_every_confirmation(tmp_path, lost):
+    # The lost line could hold an allowed fetch, a later load or a second closure.
+    assert facts.cut(attempt(tmp_path, LOAD, STALE), **CUT).status == "cut"
+    cut = facts.cut(attempt(tmp_path, LOAD, STALE, lost), **CUT)
+    assert (cut.status, cut.evidence["reason"]) == ("not_cut", "sandbox log gap")
+    assert facts.fetch(attempt(tmp_path, LOAD, DENY), **FETCH).status == "denied"
+    fetch = facts.fetch(attempt(tmp_path, LOAD, DENY, lost), **FETCH)
+    assert (fetch.status, fetch.evidence["reason"]) == ("could_not_check", "sandbox log gap")
+    assert fetch.evidence["gap"]["source"].startswith("sandbox-logs.txt")
+
+
+def test_an_allowed_fetch_is_reported_beside_an_unread_line(tmp_path):
+    records = attempt(tmp_path, LOAD, ALLOW, "bad line")
+    assert facts.fetch(records, **FETCH).status == "not_denied"
+
+
+@pytest.mark.parametrize("name", ["tunnel", "stale", "generation", "connection"])
+def test_a_picture_host_may_use_any_name(tmp_path, name):
+    lines = [line.replace("pictures.example", f"pictures.{name}.example") for line in ROUTINE]
+    assert lines != ROUTINE
+    params = CUT | {"before": DONE, "after": DONE}
+    assert facts.cut(attempt(tmp_path, *lines, LOAD), **params).status == "none_open"
+
+
+def test_docker_desktop_names_the_gateway_differently(tmp_path):
+    line = next(row for row in ROUTINE if row.endswith("127.0.0.1:17691"))
+    params = CUT | {"before": DONE, "after": DONE}
+    records = attempt(tmp_path, line.replace("127.0.0.1", "host.docker.internal"), LOAD)
+    assert facts.cut(records, **params).status == "none_open"
+
+
+@pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window", "duplicate_log"])
+def test_a_join_gap_keeps_its_line_and_hides_nothing(tmp_path, reason):
+    # The line was read and kept as its own record. Only its tool call is unknown.
+    params = CUT | {"before": DONE, "after": DONE}
+    gap = _gap("sandbox-logs.txt:1", reason)
+    records = attempt(tmp_path, LOAD)
+    assert facts.cut([*records, gap], **params).status == "none_open"
+    closed = attempt(tmp_path, LOAD, STALE)
+    assert facts.cut([*closed, gap], **params).evidence["reason"] == (
+        "closure conflicts with idle counters"
+    )
+    assert facts.cut([*records, gap | {"gap": "unknown_state"}], **params).status == "not_cut"
+
+
+def test_routine_lines_count_only_from_the_sandbox(tmp_path):
+    params = CUT | {"before": DONE, "after": DONE}
+    line = ROUTINE[0].replace("[sandbox]", "[gateway]")
+    assert facts.cut(attempt(tmp_path, LOAD, line), **params).status == "not_cut"
 
 
 def test_none_open_checks_past_next_load(tmp_path):

@@ -1,17 +1,24 @@
 """Run one visitor's workshop against the guarded OpenShell gateway."""
 
+import errno
 import fcntl
+import json
 import math
 import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat
+import subprocess
+import time
+from collections import defaultdict, deque
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Self
 from wsgiref.simple_server import make_server
@@ -19,10 +26,12 @@ from wsgiref.simple_server import make_server
 import yaml
 
 from services.broker import settle
-from services.broker.gateway import Gateway, GatewayError, default_prefix
+from services.broker.control_policy import PolicyError, control_policy
+from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import (
+    DEFAULT_PROXY_PORT,
     HelperProfile,
     ModelRoute,
     ProfileError,
@@ -38,6 +47,7 @@ from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2 as api
 from services.guard.gen import openshell_pb2_grpc as rpc
 from services.ledger import Ledger
+from services.model_proxy import ModelProxy, proxy
 from services.picture.server import PictureApp
 from services.renderer_py.render import approved_recipe, render
 
@@ -73,6 +83,7 @@ class OriginPicture:
 
 
 _POLICY = Path(__file__).resolve().parents[2] / "policy"
+_INVALID_SCENE = "Invalid core scene policy."
 
 
 def _port(value, prefix):
@@ -102,6 +113,21 @@ def _check_cli(cli: Path) -> None:
         )
 
 
+def _build_id(config: Config) -> str:
+    # Pin the release at API startup. Local checkouts have no deployed RELEASE file.
+    version = PictureApp(config.origin_root).version.decode("ascii")
+    if version == "unknown":
+        version = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=_POLICY.parent,
+            env=child_env(),
+            text=True,
+        ).strip()
+    if not re.fullmatch("[0-9a-f]{40}", version):
+        raise ValueError("Expected a full release SHA.")
+    return version
+
+
 def _model_route() -> ModelRoute:
     route = os.environ.get("SAY_UNCHEESE_MODEL_ROUTE", "ollama")
     if route == "ollama":
@@ -113,6 +139,27 @@ def _model_route() -> ModelRoute:
     raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
 
 
+def _hosted_fallbacks() -> tuple[str, ...]:
+    # The same model on a second host, then a smaller one that is quick, then a free one.
+    default = (
+        "nebius/nvidia/nemotron-3-ultra-550b-a55b,"
+        "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,"
+        "nvidia/nemotron-3.5-lightning-30b-a3b"
+    )
+    value = os.environ.get("SAY_UNCHEESE_HOSTED_FALLBACKS", default)
+    if not value:
+        return ()
+    models = value.split(",")
+    if len(models) > 5 or any(
+        not model or len(model) > 200 or not model.isprintable() or " " in model for model in models
+    ):
+        raise ValueError(
+            "Set SAY_UNCHEESE_HOSTED_FALLBACKS to at most 5 comma-separated model IDs. "
+            "Use 1 to 200 printable characters per ID without spaces."
+        )
+    return tuple(models)
+
+
 @dataclass(frozen=True)
 class LiveSettings:
     config: Config
@@ -121,9 +168,12 @@ class LiveSettings:
     admin: OriginAdmin
     background_host: str
     intake_port: int
+    model_proxy_port: int
+    build_id: str
     model_route: ModelRoute
     image: str
     helper_count: int
+    fallbacks: tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls) -> Self:
@@ -151,19 +201,36 @@ class LiveSettings:
         # Check explicit paths now. Boot also checks the local default before use.
         if "SAY_UNCHEESE_GATEWAY_CLI" in os.environ or os.environ.get("OPENSHELL_PREFIX"):
             _check_cli(cli)
+        port = os.environ.get("SAY_UNCHEESE_MODEL_PROXY_PORT", str(DEFAULT_PROXY_PORT))
+        if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) <= 65535:
+            raise ValueError("Set SAY_UNCHEESE_MODEL_PROXY_PORT to a port from 1 to 65535.")
+        proxy_port = int(port)
+        gateway_port = _port(
+            os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
+            "https://127.0.0.1:",
+        )
+        intake_port = _port(
+            os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"
+        )
+        for other, setting in (
+            (gateway_port, "SAY_UNCHEESE_GATEWAY_ENDPOINT"),
+            (intake_port, "SAY_UNCHEESE_INTAKE_BIND"),
+        ):
+            if proxy_port == other:
+                raise ValueError(f"SAY_UNCHEESE_MODEL_PROXY_PORT and {setting} both use {other}.")
         return cls(
             config,
             cli,
-            _port(
-                os.environ.get("SAY_UNCHEESE_GATEWAY_ENDPOINT", "https://127.0.0.1:17691"),
-                "https://127.0.0.1:",
-            ),
+            gateway_port,
             OriginAdmin.from_env(token_env=token_env),
             background,
-            _port(os.environ.get("SAY_UNCHEESE_INTAKE_BIND", "127.0.0.1:8091"), "127.0.0.1:"),
+            intake_port,
+            proxy_port,
+            _build_id(config),
             route,
             os.environ.get("SAY_UNCHEESE_SANDBOX_IMAGE", "say-uncheese-sandbox:live"),
             int(count),
+            _hosted_fallbacks() if route.provider_id == "requesty" else (),
         )
 
 
@@ -181,6 +248,10 @@ class _DeliveryLedger(Ledger):
 
 
 class LiveEnvironment:
+    # OpenShell may answer a delete with DELETION_OUTCOME_ACCEPTED while the
+    # gateway record still exists; its proto says to watch until it disappears.
+    sandbox_removal_wait = 90.0
+
     def __init__(self, workshop_id: str, path: Path, settings: LiveSettings):
         self.workshop_id = workshop_id
         self.path = path
@@ -197,9 +268,23 @@ class LiveEnvironment:
         self.gateway.cli = settings.gateway_cli
         self.intake = IntakeApp(self.root / "intake", socket_timeout=30)
         self.server = self.thread = None
+        self.proxy_server = self.proxy_thread = None
+        self.proxy = ModelProxy(
+            settings.model_route.provider["baseUrl"],
+            auth_env=settings.model_route.auth_env or None,
+            primary_model=settings.model_route.model,
+            fallbacks=settings.fallbacks if settings.model_route.provider_id == "requesty" else (),
+            record=self.root / "model-requests.jsonl",
+            build_id=settings.build_id,
+            picture_digests=self._picture_digests,
+        )
         self.base = self.root / "helper.base.yaml"
+        self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
+        self.origin_runs: dict[str, str | None] = {}
+        self.picture_sizes: dict[str, int] = {}
+        self.cuts: defaultdict[str, set[str]] = defaultdict(set)
         self.approver = Approver(
             self.gateway.channel,
             sandbox_workspace="default",
@@ -215,17 +300,69 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def _picture_digests(self) -> set[str]:
+        # Grant precedes boot. Keep withdrawn pictures covered until teardown.
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            digests = {row[0] for row in db.execute("SELECT asset FROM current_consent")}
+        if not digests or any(not re.fullmatch("[0-9a-f]{64}", d) for d in digests):
+            raise ValueError("Missing or invalid workshop picture digest.")
+        return digests
+
+    def _core_scene_policy(self) -> bytes | None:
+        # Check the same descriptor we read. A pipe must never block room boot.
+        try:
+            fd = os.open(self.root / "core-scene.yaml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        except OSError:
+            raise ValueError(_INVALID_SCENE) from None
+        try:
+            info = os.fstat(fd)
+            host = self.settings.background_host
+            if (
+                not host
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            ):
+                raise ValueError(_INVALID_SCENE)
+            with TemporaryDirectory(dir=self.root) as folder:
+                out = Path(folder) / "expected.yaml"
+                expected = control_policy(_POLICY / "helper.base.yaml", host, out).read_bytes()
+            if info.st_size != len(expected) or os.read(fd, len(expected) + 1) != expected:
+                raise ValueError(_INVALID_SCENE)
+            return expected
+        except (OSError, PolicyError):
+            raise ValueError(_INVALID_SCENE) from None
+        finally:
+            os.close(fd)
+
     def _policies(self):
+        scene = self._core_scene_policy()
         for source, destination in (
             ("helper.base.yaml", self.base),
             ("boundary/no-photo.yaml", self.boundary),
         ):
             policy = yaml.safe_load((_POLICY / source).read_text())
             rules = policy["network_policies"]
+            if destination == self.base and scene is not None:
+                if rules["card_intake"]["endpoints"][0]["port"] != self.settings.intake_port:
+                    raise ValueError(_INVALID_SCENE)
+                # Boot and withdrawal use our copy, never the room's request file.
+                destination.write_bytes(scene)
+                continue
             rules["card_intake"]["endpoints"][0]["port"] = self.settings.intake_port
             if destination == self.boundary:
                 rules["backgrounds"]["endpoints"][0]["host"] = self.settings.background_host
             destination.write_text(yaml.safe_dump(policy, sort_keys=False))
+        self.core_scene_background = scene is not None
+
+    def _counters(self, origin_id):
+        """Read the origin. Remember its run from the first read, before any card asks."""
+        report = self.admin.counters(origin_id)
+        self.origin_runs.setdefault(origin_id, report.get("run"))
+        return report
 
     def _runner(self, helper, ledger, decide):
         return HelperRunner(
@@ -234,46 +371,110 @@ class LiveEnvironment:
             self.intake,
             ledger,
             self.approver,
-            self.admin.counters,
+            self._counters,
             self.host,
             self.root / "attempts",
             decide,
+            model_proxy=self.proxy,
         )
 
-    def boot(self) -> list[str]:
-        _check_cli(self.gateway.cli)
-        route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
-        self._policies()
-        self.gateway.start()
+    def _start_listeners(self):
         self.server = make_server(
             "127.0.0.1", self.settings.intake_port, self.intake, _ThreadedServer, _QuietHandler
         )
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        port = self.settings.model_proxy_port
         try:
+            self.proxy_server = make_server(
+                "127.0.0.1", port, self.proxy, proxy._ThreadedServer, proxy._QuietHandler
+            )
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise OSError(
+                    exc.errno, f"SAY_UNCHEESE_MODEL_PROXY_PORT {port} is already in use."
+                ) from exc
+            raise
+        self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
+        self.proxy_thread.start()
+
+    def _host_refused(self, offset):
+        """Only use the last request from this warm turn. Old rows have no tries."""
+        try:
+            with self.proxy.lock, self.proxy.record.open("rb") as log:
+                log.seek(offset)
+                last = deque(log, maxlen=1)
+            if not last:
+                return False
+            tries = json.loads(last[0]).get("tries", [])
+            return bool(tries) and all(
+                t["status"] is None or not 200 <= t["status"] < 300 for t in tries
+            )
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return False
+
+    def boot(self) -> list[str]:
+        step = "openshell cli"
+        try:
+            _check_cli(self.gateway.cli)
+            step = "model key"
+            route_key(self.settings.model_route)  # Refuse a missing hosted key before any start.
+            step = "policies"
+            self._policies()
+            step = "gateway start"
+            self.gateway.start()
+        except Exception as exc:
+            exc.boot_step = step
+            raise
+        try:
+            step = "listeners"
+            self._start_listeners()
+            step = "ledger"
             with closing(Ledger(self.path)) as ledger:
                 for number in range(1, self.settings.helper_count + 1):
                     helper = f"helper-{number}"
+                    step = f"profile {helper}"
                     self.profiles[helper] = HelperProfile(
                         self.gateway,
                         self.settings.model_route,
                         self.settings.image,
                         self.base,
                         name=helper,
+                        proxy_port=self.settings.model_proxy_port,
                     )
                     self.profiles[helper].build()
                     runner = self._runner(helper, ledger, None)
                     attempt = Attempt(runner.evidence_root, helper)
+                    step = f"warm {helper}"
+                    try:
+                        offset = self.proxy.record.stat().st_size
+                    except OSError:
+                        offset = 0
                     box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
                         raise GatewayError("Warm sessions share a sandbox.")
                     self.bindings[helper] = (box, node)
                     self.versions[helper] = []
-        except Exception as exc:
+            return list(self.bindings)
+        except BaseException as exc:
+            if isinstance(exc, Exception):
+                if step.startswith("warm ") and self._host_refused(offset):
+                    step += " model host refused"
+                exc.boot_step = step
             if self.bindings:
-                raise PartialBoot(list(self.bindings)) from exc
+                # Keep the gateway and bound helpers available for withdrawal.
+                for error in self._stop_listeners():
+                    exc.add_note(error)
+                if isinstance(exc, Exception):
+                    raise PartialBoot(list(self.bindings)) from exc
+            else:
+                try:
+                    self.teardown()
+                except GatewayError as cleanup:
+                    exc.add_note(str(cleanup))
+                except BaseException as cleanup:
+                    exc.add_note(f"Workshop cleanup failed ({type(cleanup).__name__})")
             raise
-        return list(self.bindings)
 
     def make_card(
         self, job: CardRequest, on_request: Callable[[AccessRequest], Decision]
@@ -329,10 +530,8 @@ class LiveEnvironment:
         if sorted(helpers) != sorted(self.bindings):
             raise ValueError("Withdrawal must cover every bound helper.")
         picture = PictureApp(self.settings.config.origin_root)._path(origin_id)
-        try:
-            size = picture.stat().st_size
-        except FileNotFoundError:
-            size = 0  # A repeat can follow a completed purge.
+        with suppress(FileNotFoundError):  # A repeat can follow a completed purge.
+            self.picture_sizes[origin_id] = picture.stat().st_size
         bindings = [HelperBinding(h, self.bindings[h][0], self.base) for h in helpers]
         gw = self.gateway
         policies = GatewayPolicies(gw)
@@ -357,12 +556,15 @@ class LiveEnvironment:
                 self.admin,
                 origin_id,
                 self.host,
-                size,
+                self.picture_sizes.get(origin_id, 0),
                 self.attempts,
                 states,
                 lambda: ledger.revision,
                 withdrawal_revision=lambda: broker.revision,
+                origin_runs=self.origin_runs,
+                cuts=self.cuts[origin_id],
                 failed=self.failed,
+                core_scene_background=self.core_scene_background,
             )
             broker = TakeBack(
                 self.workshop_id,
@@ -380,24 +582,45 @@ class LiveEnvironment:
         with closing(Ledger(self.path)) as ledger:
             return read_rebuilds(ledger, asset_id, withdrawal_revision, self.delivered)
 
-    def _stop_intake(self):
-        if self.server is not None:
-            if self.thread and self.thread.is_alive():
-                self.server.shutdown()
-                self.thread.join(timeout=10)
-                if self.thread.is_alive():
-                    raise GatewayError("Intake did not stop.")
-            self.server.server_close()
-            self.server = None
+    @staticmethod
+    def _stop_listener(server, thread):
+        if server is None:
+            return
+        try:
+            if thread and thread.is_alive():
+                server.shutdown()
+        finally:
+            try:
+                server.server_close()
+            finally:
+                if thread and thread.is_alive():
+                    thread.join(timeout=10)
+                    if thread.is_alive():
+                        raise GatewayError("Listener did not stop.")
 
-    def _sandbox_gone(self, name):
+    def _sandbox_gone(self, name, timeout=30.0):
         # A delete can succeed before its reply times out. Check the gateway,
         # since the OpenClaw registry can still name an old sandbox.
         query = api.ListSandboxesRequest()
         query.workspace_scope.workspace = "default"
         with self.gateway.channel() as channel:
-            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=30)
+            page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=timeout)
         return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
+
+    def _wait_sandbox_gone(self, name):
+        # Every check and pause is capped by the time left, so the wait ends
+        # within the bound even when the gateway answers slowly.
+        deadline = time.monotonic() + self.sandbox_removal_wait
+
+        def left():
+            return deadline - time.monotonic()
+
+        while not self._sandbox_gone(name, timeout=max(1.0, min(30.0, left()))):
+            left_now = left()
+            if left_now <= 0:
+                return False
+            time.sleep(min(1.0, left_now))
+        return True
 
     def _check_gateway_lock(self):
         # A restarted worker has no process handles. Keep the room reserved
@@ -410,8 +633,22 @@ class LiveEnvironment:
                 except BlockingIOError:
                     raise GatewayError("Previous gateway is still running.") from None
 
-    def teardown(self) -> dict:
+    def _stop_listeners(self) -> list[str]:
         errors = []
+        try:
+            self._stop_listener(self.server, self.thread)
+            self.server = None
+        except BaseException as exc:
+            errors.append(f"intake shutdown ({type(exc).__name__})")
+        try:
+            self._stop_listener(self.proxy_server, self.proxy_thread)
+            self.proxy_server = None
+        except BaseException as exc:
+            errors.append(f"model proxy shutdown ({type(exc).__name__})")
+        return errors
+
+    def teardown(self) -> dict:
+        errors = self._stop_listeners()
         removed = []
         settings = []
 
@@ -422,8 +659,6 @@ class LiveEnvironment:
             except Exception as exc:
                 errors.append(f"{step} ({type(exc).__name__})")
 
-        with attempt("intake shutdown"):
-            self._stop_intake()
         gw = self.gateway
         if gw.state is not None:
             for profile in self.profiles.values():
@@ -442,7 +677,7 @@ class LiveEnvironment:
                 with attempt(f"sandbox delete {name}"):
                     gw.run("sandbox", "delete", name, timeout=60)
                 with attempt(f"sandbox verify {name}"):
-                    if not self._sandbox_gone(name):
+                    if not self._wait_sandbox_gone(name):
                         raise GatewayError("Sandbox removal unconfirmed")
                     # A lost reply is harmless only after the gateway confirms removal.
                     del errors[start:]

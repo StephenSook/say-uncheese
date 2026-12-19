@@ -22,6 +22,7 @@ SAY_UNCHEESE_GATEWAY_CLI=/path/to/openshell/bin/openshell
 SAY_UNCHEESE_GATEWAY_ENDPOINT=https://127.0.0.1:17691
 SAY_UNCHEESE_INTAKE_BIND=127.0.0.1:8091
 SAY_UNCHEESE_SANDBOX_IMAGE=say-uncheese-sandbox:live
+SAY_UNCHEESE_MODEL_PROXY_PORT=8093
 SAY_UNCHEESE_MODEL_ROUTE=ollama
 SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
 OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
@@ -47,7 +48,10 @@ SAY_UNCHEESE_LIVE=0
 4. Route only public picture GET requests under `/p/` to the picture server over
    HTTPS on port 443. Forward the helper ID header. Keep the admin interface private.
    The background host sets the limit for the policy check. Use a separate DNS name.
-5. Build the sandbox again whenever the picture host or intake port changes.
+5. Leave the model proxy port free on `127.0.0.1`. Set `SAY_UNCHEESE_MODEL_PROXY_PORT`
+   to change the default port of 8093. Keep it separate from the intake, the gateway and
+   the picture and background servers (8090 and 8092).
+6. Build the sandbox again whenever the picture host or intake port changes.
 
 ```sh
 docker build -t "$SAY_UNCHEESE_SANDBOX_IMAGE" \
@@ -93,16 +97,44 @@ export `SAY_UNCHEESE_HOSTED_MODEL` before running the hosted command. Use the
 model ID without a `requesty/` prefix. The workshop adds that prefix when it
 builds the OpenClaw profile.
 
+If the hosted model is unavailable, the proxy tries the same model on
+`nebius`, then `deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B`, then
+`nvidia/nemotron-3.5-lightning-30b-a3b`, so the workshop can keep making cards.
+The first two need a paid balance.
+The proxy moves on when a host refuses the request or sends nothing for 30 seconds.
+It then tries that model last, for 120 seconds after a refusal and for 10 minutes
+after silence.
+Set `SAY_UNCHEESE_HOSTED_FALLBACKS` to a comma-separated list to change the order
+or to an empty string to turn off fallbacks.
+
+## Check model requests
+
+The workshop starts a loopback proxy before it builds any helper. On both
+routes, the proxy checks each request for picture data and known picture digests
+before forwarding it. On the hosted route, the proxy replaces the helper's
+placeholder with the host's authorization header. OpenClaw never receives the key.
+
+Look in the workshop's private evidence directory for `model-requests.jsonl`.
+The workshop record covers every request. Each row contains the verdict and
+request metadata without the request body. An attempt file contains only requests
+whose `X-Workshop-Helper` tag names that helper while its attempt is open.
+Untagged requests stay in the workshop record even when only one attempt is open.
+Teardown stops the proxy.
+
 ## Limits
 
 The API requires live mode. The live test switch is separate. Set it to 1 only
 for an intentional live test. Run one workshop per worker with one to three helpers.
 The approval timeout is in seconds. Each workshop starts its own local guarded
-gateway and intake on the configured loopback ports. Keep both ports free.
+gateway and intake. Keep their loopback ports free too.
 
-The API process in this local setup needs Docker access. The deployed VM keeps
-Docker access with the gateway user. Preserve that separation. The VM needs a
-separate worker interface before it can use this setup.
+Leave `SAY_UNCHEESE_WORKER_SOCKET` unset for this local setup. The API runs
+the workshop in the same process and needs Docker access.
+
+On the [VM](../deploy/README.md#workshop-on-the-vm), the API calls a separate
+worker over a Unix socket. Only the gateway account runs the workshop.
+The worker reads its hosted credential from systemd before building helpers.
+The API loads its own session credential and listens on loopback.
 
 Stop the API before stopping the picture server. If a previous gateway still
 holds the ledger lock after a crash, stop that workshop's gateway and guard

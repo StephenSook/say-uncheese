@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from services.api.routes import ROUTES
+
 DEPLOY = Path(__file__).resolve().parents[1]
 HOST = "worker.invalid"
 SITES = {"pictures": ("p", 8090), "backgrounds": ("b", 8092)}
@@ -34,7 +36,7 @@ def rendered():
 
 def test_original_site(rendered):
     assert rendered.startswith(ORIGINAL)
-    assert rendered.count("\n}") == 4
+    assert rendered.count("\n}") == 5
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -205,3 +207,58 @@ def check_adapted_routes(rendered):
             (["GET"], ["/version"]),
         ], f"unexpected proxy routes for {site}"
         assert fallback == [404]
+
+
+def test_api_matches_routes_exactly(rendered):
+    body = rendered.split(f"api.{HOST}:443 {{\n")[1].split("\n}")[0]
+    actual = [line.strip() for line in body.splitlines() if line.strip()]
+    expected = ["header {", "-Server", 'Strict-Transport-Security "max-age=31536000"', "}"]
+    groups = {"post": [], "get": [], "events": []}
+    for route in ROUTES:
+        key = "events" if route.handler == "_events" else route.method.lower()
+        assert key != "events" or route.method == "GET"
+        path = route.path.replace(".", "[.]").replace("{id}", "[A-Za-z0-9_-]{16,64}")
+        groups[key].append(path.replace("{card}", "[A-Za-z0-9_-]{1,64}"))
+
+    def match(name, paths):
+        pattern = "^(" + "|".join(paths) + ")$"
+        return [
+            f"path_regexp {name} {pattern}",
+            "expression `{http.request.orig_uri}.matches('^/[A-Za-z0-9_-]+"
+            "([.][a-z]+)?(/[A-Za-z0-9_-]+)*([?].*)?$')`",
+        ]
+
+    for name, paths in groups.items():
+        method = "GET" if name == "events" else name.upper()
+        expected.extend([f"@{name} {{", f"method {method}", *match(name, paths), "}"])
+    for method, paths in [("POST", groups["post"]), ("GET", groups["get"] + groups["events"])]:
+        expected.extend(
+            [
+                f"@preflight{method} {{",
+                "method OPTIONS",
+                "header Origin https://say-uncheese-web.vercel.app",
+                "header Origin https://say-uncheese.netlify.app",
+                f"header Access-Control-Request-Method {method}",
+                *match("preflight" + method, paths),
+                "}",
+            ]
+        )
+    expected.append("route {")
+    for method in ("POST", "GET"):
+        expected.extend(
+            [
+                f"handle @preflight{method} {{",
+                "header Access-Control-Allow-Origin {http.request.header.Origin}",
+                f"header Access-Control-Allow-Methods {method}",
+                'header Access-Control-Allow-Headers "Authorization, Content-Type"',
+                'header Vary "Origin, Access-Control-Request-Method"',
+                "respond 204",
+                "}",
+            ]
+        )
+    for name in groups:
+        expected.extend([f"reverse_proxy @{name} 127.0.0.1:8080 {{", "header_up -X-Forwarded-*"])
+        if name == "events":
+            expected.append("flush_interval -1")
+        expected.append("}")
+    assert actual == expected + ["respond 404", "}"]

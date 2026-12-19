@@ -43,6 +43,7 @@ OPENCLAW = Path(os.environ.get("OPENCLAW_BIN", Path.home() / ".local/opt/opencla
 EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
+DEFAULT_PROXY_PORT = 8093  # 8092 belongs to the background origin (deploy/systemd).
 SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
 OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
@@ -205,7 +206,7 @@ def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") 
         {
             "baseUrl": base_url,
             "api": "openai-completions",
-            "apiKey": "${REQUESTY_API_KEY}",
+            "apiKey": "host-model-proxy",
             "timeoutSeconds": 300,
             "models": [{"id": model, "name": model}],
         },
@@ -357,7 +358,7 @@ def route_key(route: ModelRoute) -> str | None:
     value = os.environ.get(name)
     if not value or not value.strip():
         raise ProfileError(f"Missing {name}")
-    return value
+    return value.strip()
 
 
 @dataclass
@@ -369,13 +370,12 @@ class HelperProfile:
     name: str = "helpers"
     extensions: Path = EXTENSIONS
     openclaw: Path = OPENCLAW
+    proxy_port: int | None = None
     dir: Path | None = field(default=None, init=False)
 
     def env(self) -> dict[str, str]:
-        env = self.gateway.env()
-        if (value := route_key(self.model)) is not None:
-            env[self.model.auth_env] = value
-        return env
+        route_key(self.model)
+        return self.gateway.env()
 
     def build(self) -> Path:
         if self.dir is not None:
@@ -416,7 +416,15 @@ class HelperProfile:
                 "BASE_POLICY": str(policy),
             }
         )
-        cfg["models"] = {"providers": {self.model.provider_id: self.model.provider}}
+        provider = self.model.provider
+        if self.proxy_port is not None or self.model.auth_env:
+            # ModelProxy owns the upstream path, including Requesty's /v1.
+            # Hosted profiles default to the local proxy port to keep the key on the host.
+            port = self.proxy_port or DEFAULT_PROXY_PORT
+            provider = provider | {"baseUrl": f"http://127.0.0.1:{port}"}
+        if self.proxy_port is not None:
+            provider["headers"] = {"X-Workshop-Helper": self.name}
+        cfg["models"] = {"providers": {self.model.provider_id: provider}}
         check(cfg)
 
         shutil.copytree(self.extensions, pdir / "extensions", symlinks=True)
@@ -437,12 +445,11 @@ class HelperProfile:
         deadline = time.monotonic() + 60
         delay = 1
         while True:
-            env = self.env()
-            name = self.model.auth_env
+            key = route_key(self.model)
             try:
                 out = subprocess.run(
                     [str(self.openclaw), "--profile", self.name, *args],
-                    env=env,
+                    env=self.gateway.env(),
                     capture_output=True,
                     text=True,
                     timeout=timeout,
@@ -453,15 +460,16 @@ class HelperProfile:
                 exc.output = exc.stderr = None
                 raise
             finally:
-                # OpenClaw resolves the placeholder itself; refuse if it ever saves the
-                # value, including on a turn that timed out.
-                if name and _holds(self.dir, env[name].encode()):
-                    raise ProfileError(f"{name} was found in the helper profile folder")
+                # Check even after a timeout. A provider could echo the host credential.
+                if key and _holds(self.dir, key.encode()):
+                    raise ProfileError(
+                        f"{self.model.auth_env} was found in the helper profile folder"
+                    )
             # The runner saves both streams, including errors from the provider.
-            if name:
+            if key:
                 placeholder = self.model.provider["apiKey"]
-                out.stdout = out.stdout.replace(env[name], placeholder)
-                out.stderr = out.stderr.replace(env[name], placeholder)
+                out.stdout = out.stdout.replace(key, placeholder)
+                out.stderr = out.stderr.replace(key, placeholder)
             reason = _lock_refusal(out)
             if not reason:
                 return out
@@ -490,7 +498,7 @@ class HelperProfile:
         if self.dir is None:
             raise ProfileError("build the profile first")
         db = self.dir / "agents/main/agent/openclaw-agent.sqlite"
-        key = self.env()[self.model.auth_env] if self.model.auth_env else None
+        key = route_key(self.model)
         # Tool output comes from inside the sandbox. SQLite loads a whole value for most
         # functions on it, so sizes come first from octet_length() and length() on the blob
         # (neither loads the value), then each value is loaded alone, and only when it is

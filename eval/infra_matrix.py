@@ -4,6 +4,7 @@ import argparse
 import errno
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -104,14 +105,20 @@ def bindings(evidence, gw):
 
 def policy(evidence, gw, name):
     evidence.update(sandbox=name, sha256=hashlib.sha256(POLICY.read_bytes()).hexdigest())
-    build = subprocess.run(
-        ["docker", "build", "-q", "-t", IMAGE, str(ROOT / "sandbox")],
-        capture_output=True,
-        text=True,
-        timeout=900,
-    )
+    # The worker unit hides HOME (ProtectHome), so the docker CLI cannot load ~/.docker
+    # and never finds the buildx plugin; the legacy builder then refuses COPY --chmod.
+    with tempfile.TemporaryDirectory(prefix="su-docker-config-") as config:
+        build = subprocess.run(
+            ["docker", "build", "-q", "-t", IMAGE, str(ROOT / "sandbox")],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            env={**os.environ, "DOCKER_CONFIG": config},
+        )
     evidence["build_exit"] = build.returncode
     if build.returncode:
+        lines = (build.stderr or "").strip().splitlines()
+        evidence["build_error"] = lines[-1][:300] if lines else ""
         return False
     gw.create_sandbox(name, IMAGE, POLICY)
     evidence["readback"] = "CANNOT VERIFY"
@@ -185,7 +192,8 @@ def summarize(rows, versions, guarded):
 def run(gw, guarded):
     rows = {}
     versions = {}
-    name = f"su-infra-{uuid4().hex[:12]}"
+    # OpenShell caps sandbox names at 19 characters: "su-infra-" plus 10 hex digits.
+    name = f"su-infra-{uuid4().hex[:10]}"
 
     def check(key, probe, *args):
         evidence = {}

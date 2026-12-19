@@ -20,6 +20,10 @@ ci-local:
 	python -B -m pytest -q tests/meta/test_actions_pinned.py
 	bash scripts/check_env.sh
 	python -B scripts/check_ci_mirror.py
+	python -B -I scripts/gen_front_config.py --check
+	python -B -I scripts/gen_front_config.py --selftest
+	python -B -I scripts/check_front.py --selftest
+	python -B -m pytest -q deploy/tests/test_netlify_deploy_budget.py
 	bash scripts/run_meta_tests.sh
 	ruff check .
 	ruff format --check .

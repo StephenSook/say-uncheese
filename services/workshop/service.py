@@ -1,8 +1,10 @@
 """Keep one private ledger and one environment per visitor workshop."""
 
+import errno
 import fcntl
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -10,7 +12,7 @@ import shutil
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
@@ -20,6 +22,7 @@ from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
 from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
@@ -31,9 +34,35 @@ from .config import Config
 from .environment import AccessRequest, CardRequest, Environment, PartialBoot
 
 _LOG = logging.getLogger(__name__)
+
+
+def _failure(exc: BaseException) -> str:
+    """Name a failure for the worker journal from fixed labels only.
+
+    Exception text can carry gateway diagnostics or private values, so only
+    type names, errno names and the boot step set by our own code are kept.
+    """
+    parts = []
+    seen = set()
+    while exc is not None and id(exc) not in seen and len(parts) < 4:
+        seen.add(id(exc))
+        part = type(exc).__name__
+        code = exc.errno if isinstance(exc, OSError) else None
+        if isinstance(code, int) and code in errno.errorcode:
+            part += " " + errno.errorcode[code]
+        step = getattr(exc, "boot_step", None)
+        if isinstance(step, str) and re.fullmatch(r"[a-z][a-z0-9 -]{0,40}", step):
+            part += " at " + step
+        parts.append(part)
+        exc = exc.__cause__ or exc.__context__
+    return " <- ".join(parts)
+
+
 _WORKER_TIMEOUT = 0.1
 _TEARDOWN_TIMEOUT = 0.1
 _RETRY_DELAY = 0.5
+# Bound each wait for helper startup or shutdown on the visitor's request.
+_TAKEBACK_WAIT = 2.0
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
 _HELPER_EVENTS = {
@@ -73,6 +102,24 @@ def _withdraw_origin(root, origin_id):
     path.with_suffix(".part").unlink(missing_ok=True)
 
 
+# The visitor waits for the workshop in these states, so it never counts as idle.
+_WORKING = ("granting", "taking_back")
+
+
+class _RoomLog(EventLog):
+    def __init__(self, activity):
+        super().__init__()
+        self.activity = activity
+
+    def stream(self, after, wait, *, clock=time.monotonic):
+        try:
+            with self.activity(log=self, poll=True):
+                yield from super().stream(after, wait, clock=clock)
+        except WrongState:
+            # A caller may still hold a log after its workshop expired.
+            return
+
+
 class _Workshop:
     def __init__(self, wid, sender, config, path, env, remaining, helper_count=3):
         self.wid = wid
@@ -82,7 +129,9 @@ class _Workshop:
         self.env = env
         self.remaining = remaining
         self.expected = sorted(_HELPERS)[:helper_count]
-        self.log = EventLog()
+        self.active = 0
+        self.idle_until = 0.0
+        self.touch = lambda: None  # The registry owns the idle clock.
         self.state = "new"
         self.changed = Condition()
         self.expired = False
@@ -101,6 +150,7 @@ class _Workshop:
         self.picture_versions: dict[str, set[int]] = {}
         self.versions: list[int] = []
         self.failed: set[int] = set()
+        self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
         self.made = 0
         self.completed = False
@@ -111,9 +161,14 @@ class _Workshop:
         if self.state not in states or self.expired or self.remaining() <= 0:
             raise WrongState
 
+    def can_make_cards(self):
+        return self.state == "granting" and not self.expired and self.remaining() > 0
+
     def decide(self, helper: str, request: AccessRequest) -> Decision:
         key = request.request_id
         with self.changed:
+            if self.state != "granting":
+                return Decision(False, f"takeback:{self.wid}")
             self.require("granting")
             if (
                 not isinstance(key, str)
@@ -132,8 +187,12 @@ class _Workshop:
             timeout = min(self.remaining(), self.config.approval_timeout)
             draft = self.pending[key] = _Draft(time.monotonic() + timeout)
             self.log.append("access.requested", request.public())
-            self.changed.wait_for(lambda: draft.approved or self.expired, timeout)
+            self.changed.wait_for(
+                lambda: draft.approved or self.expired or self.state != "granting", timeout
+            )
             del self.pending[key]
+            if self.state != "granting":
+                return Decision(False, f"takeback:{self.wid}")
             if draft.approved and not self.expired and self.remaining() > 0:
                 self.approved.add(helper)
                 self.log.append("grant.loaded", {"request": key, "helper": helper})
@@ -174,20 +233,27 @@ class _Workshop:
     def prepare(self):
         jobs = {}
         with closing(Ledger(self.path)) as ledger:
-            for index, helper in enumerate(self.helpers):
-                jobs[helper] = []
-                for offset in range(2):
-                    template = CARDS[(index + offset) % len(CARDS)]
-                    version = self.queue(ledger, helper, template, True)
-                    jobs[helper].append(
-                        CardRequest(version, helper, template, self.origin_id, self.digest)
-                    )
+            with self.changed:
+                if not self.can_make_cards():
+                    return
+                for index, helper in enumerate(self.helpers):
+                    jobs[helper] = []
+                    for offset in range(2):
+                        template = CARDS[(index + offset) % len(CARDS)]
+                        version = self.queue(ledger, helper, template, True)
+                        jobs[helper].append(
+                            CardRequest(version, helper, template, self.origin_id, self.digest)
+                        )
             plain = [t for t in TEMPLATES if t not in CARDS]
             for helper, template in zip(self.helpers, plain, strict=False):
-                version = self.queue(ledger, helper, template, False)
+                with self.changed:
+                    if not self.can_make_cards():
+                        return
+                    version = self.queue(ledger, helper, template, False)
                 data = self.env.render_plain(template)
                 with self.changed:
-                    self.require("granting")
+                    if not self.can_make_cards():
+                        return
                     ledger.render(version, lambda _, data=data: data)
                     ledger.collect(version)
                     self.release(ledger, version)
@@ -196,11 +262,22 @@ class _Workshop:
     def make(self, jobs):
         for job in jobs:
             with self.changed:
-                self.require("granting")
+                if not self.can_make_cards():
+                    return
                 self.failed.add(job.version)
-            outcome = self.env.make_card(job, partial(self.decide, job.helper))
+                self.in_flight[job.version] = job.helper
+            try:
+                outcome = self.env.make_card(job, partial(self.decide, job.helper))
+            except Exception:
+                with self.changed:
+                    if not self.can_make_cards():
+                        return
+                    del self.in_flight[job.version]
+                raise
             with self.changed:
-                self.require("granting")
+                if not self.can_make_cards():
+                    return
+                del self.in_flight[job.version]
                 fields = dict(card=f"c{job.version}", helper=job.helper)
                 if outcome.fetched:
                     self.log.append("card.fetching", fields)
@@ -232,7 +309,8 @@ class _Workshop:
             try:
                 helpers = self.env.boot()
             except PartialBoot as exc:
-                self.helpers = list(dict.fromkeys(exc.helpers))
+                with self.changed:
+                    self.helpers = list(dict.fromkeys(exc.helpers))
                 raise
             with self.changed:
                 self.require("granting")
@@ -241,16 +319,24 @@ class _Workshop:
                 if sorted(helpers) != self.expected:
                     raise ValueError("Boot must return each workshop helper once.")
                 self.log.append("workshop.ready", {"helpers": self.helpers})
+                self.changed.notify_all()
             jobs = self.prepare()
-            with ThreadPoolExecutor(max_workers=len(helpers)) as pool:
-                list(pool.map(self.make, jobs.values()))
-        except Exception:
-            # Never put gateway diagnostics in the event stream.
-            with self.changed:
-                self.state = "failed"
+            if jobs:
+                with ThreadPoolExecutor(max_workers=len(helpers)) as pool:
+                    list(pool.map(self.make, jobs.values()))
+        except Exception as exc:
+            # Never put gateway diagnostics in the event stream. The journal
+            # gets fixed labels so an operator can find the failing step.
+            _LOG.warning("Workshop run failed (%s).", _failure(exc))
+            final = "failed"
         else:
-            with self.changed:
-                self.state = "ready"
+            final = "ready"
+        with self.changed:
+            if self.state == "granting":
+                # The idle time starts now. A sleeping page may not have asked for minutes.
+                self.touch()
+                self.state = final
+                self.changed.notify_all()
 
     def rebuild(self, ledger, revision, outcomes):
         accounting = ledger.accounting(self.digest, revision)
@@ -359,9 +445,22 @@ class _Workshop:
 
     def take_back(self):
         with self.changed:
-            self.require("ready", "failed")
-            previous = self.state
+            if self.state == "granting" and not self.helpers:
+                if not self.changed.wait_for(
+                    lambda: self.helpers or self.state != "granting" or self.expired,
+                    min(_TAKEBACK_WAIT, self.remaining()),
+                ):
+                    raise Busy
+            self.require("granting", "ready", "failed")
+            midrun = self.state == "granting"
+            fallback = "failed" if midrun else self.state
             self.state = "taking_back"
+            if midrun:
+                # Account for each stopped card now, even if its helper outlives the wait.
+                for version, helper in self.in_flight.items():
+                    self.log.append("card.failed", dict(card=f"c{version}", helper=helper))
+                self.in_flight.clear()
+                self.changed.notify_all()
         try:
             if not self.helpers:
                 return self.withdraw_without_helpers()
@@ -381,17 +480,23 @@ class _Workshop:
                     # publishes nothing.
                     self.save_teardown(keep=True)
                 self.publish(outcome, accounting)
+            if midrun:
+                # A returning helper needs the condition lock to see the withdrawal.
+                self.worker.join(timeout=_TAKEBACK_WAIT)
+            with self.changed:
                 self.released.update(releases)
                 for name, data in events:
                     self.log.append(name, data)
                 self.result = dict(**accounting, cards=cards, takeback=outcome.status)
                 self.completed = completed
-                self.state = "done" if self.completed else previous
+                self.state = "done" if self.completed else fallback
                 self.log.append("receipt.ready", {"status": outcome.status})
                 return {"status": outcome.status, "revision": outcome.revision}
         except Exception:
+            if midrun:
+                self.worker.join(timeout=_TAKEBACK_WAIT)
             with self.changed:
-                self.state = previous
+                self.state = fallback
             raise
         finally:
             with self.changed:
@@ -409,6 +514,7 @@ class Workshops:
         self.helper_count = helper_count
         self.config = config
         self.factory = factory
+        self.clock = time.monotonic
         self.origin = PictureApp(config.origin_root)
         self._lock = Condition()
         self._creating: set[str] = set()
@@ -464,6 +570,25 @@ class Workshops:
     def _wake(self):
         self._requested = True
         self._lock.notify_all()
+
+    def _touch(self, room):
+        room.idle_until = self.clock() + self.config.idle_seconds
+
+    def _release_idle(self):
+        # Someone is waiting. End the workshop that has been idle longest, through the
+        # same cleanup as a session that ran out. One slot in cleanup is enough.
+        if any(room.expired for room in self._rooms.values()):
+            return
+        now = self.clock()
+        # A room sets its idle time before it leaves a working state, so read the state first.
+        idle = [
+            room
+            for room in self._rooms.values()
+            if room.state not in _WORKING and not room.active and room.idle_until <= now
+        ]
+        if idle:
+            min(idle, key=lambda room: room.idle_until).expired = True
+            self._wake()
 
     def _deadline(self, room):
         with self._lock:
@@ -576,16 +701,32 @@ class Workshops:
         if errors:
             raise ExceptionGroup("Workshop retirement failed", errors)
 
+    def _busy(self):
+        # Setup and teardown can take longer. These are retry estimates only.
+        waits = [(10, "starting")] if self._creating else []
+        for room in self._rooms.values():
+            if room.expired:
+                waits.append((10, "cleanup"))
+                continue
+            session = room.remaining()
+            idle = room.idle_until - self.clock()
+            if room.active or room.state in _WORKING or session <= idle:
+                waits.append((session, "session"))
+            elif idle > 0:  # An overdue one is only still here because another slot is closing.
+                waits.append((idle, "idle"))
+        # With no estimate left, a workshop ran out of idle time after the last check.
+        default = (0, "idle") if self._rooms else (10, "cleanup")
+        seconds, reason = min(waits, default=default)
+        return SlotBusy(reason, max(1, math.ceil(seconds)))
+
     def create(self, workshop_id, sender_name, *, remaining=None):
         self._expire()
         with self._lock:
-            if (
-                self._closed
-                or workshop_id in self._rooms
-                or workshop_id in self._creating
-                or len(self._rooms) + len(self._creating) >= self.config.workshops_max
-            ):
-                raise Busy
+            full = len(self._rooms) + len(self._creating) >= self.config.workshops_max
+            if full:
+                self._release_idle()
+            if self._closed or workshop_id in self._rooms or workshop_id in self._creating or full:
+                raise self._busy()
             self._creating.add(workshop_id)
         path = None
         try:
@@ -593,10 +734,10 @@ class Workshops:
             path = Path(mkdtemp(dir=root)) / "ledger.db"
             Ledger(path).close()
             if remaining is None:
-                deadline = time.monotonic() + 1800
+                deadline = self.clock() + 1800
 
                 def remaining():
-                    return deadline - time.monotonic()
+                    return deadline - self.clock()
 
             env = self.factory(workshop_id, path)
             room = _Workshop(
@@ -611,10 +752,13 @@ class Workshops:
             raise
         with self._lock:
             self._creating.remove(workshop_id)
+            room.touch = partial(self._touch, room)
+            room.touch()
+            room.log = _RoomLog(partial(self.activity, workshop_id))
             self._rooms[workshop_id] = room
             self._deadline(room)
             if self._closed:
-                raise Busy
+                raise self._busy()
 
     def _room(self, wid):
         self._expire()
@@ -623,9 +767,27 @@ class Workshops:
                 raise WrongState
             return self._rooms[wid]
 
+    @contextmanager
+    def activity(self, workshop_id, *, log=None, poll=False):
+        # Admission and expiry use the same lock. Never hold it during a request.
+        with self._lock:
+            room = self._room(workshop_id)
+            if log is not None and room.log is not log:
+                raise WrongState
+            # A forgotten tab keeps polling. A poll is a sign of use only while the visitor
+            # is waiting for this workshop to finish something.
+            held = not poll or room.state in _WORKING
+            room.active += held
+        try:
+            yield room
+        finally:
+            if held:
+                with self._lock:
+                    room.active -= 1
+                    self._touch(room)
+
     def put_picture(self, workshop_id, png):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             room.require("new")
             # CardJob and the approver both require an alphanumeric first character.
             asset = secrets.token_urlsafe(24)
@@ -655,7 +817,10 @@ class Workshops:
             return asset
 
     def grant(self, workshop_id):
-        room = self._room(workshop_id)
+        with self.activity(workshop_id) as room:
+            return self._grant(room)
+
+    def _grant(self, room):
         with room.changed:
             room.require("picture")
             with closing(Ledger(room.path)) as ledger:
@@ -669,34 +834,35 @@ class Workshops:
         except Exception:
             with room.changed:
                 room.state = "failed"
+                room.changed.notify_all()
             raise
         return {"granted": True}
 
     def wait_for_jobs(self, workshop_id, timeout):
-        worker = self._room(workshop_id).worker
-        worker.join(timeout)
-        if worker.is_alive():
-            raise TimeoutError("The helpers are still working.")
+        with self.activity(workshop_id) as room:
+            room.worker.join(timeout)
+            if room.worker.is_alive():
+                raise TimeoutError("The helpers are still working.")
 
     def approve(self, workshop_id, request_id):
-        return self._room(workshop_id).approve(request_id)
+        with self.activity(workshop_id) as room:
+            return room.approve(request_id)
 
     def take_back(self, workshop_id):
-        return self._room(workshop_id).take_back()
+        with self.activity(workshop_id) as room:
+            return room.take_back()
 
     def events(self, workshop_id):
         return self._room(workshop_id).log
 
     def card(self, workshop_id, card_id):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             if card_id not in room.released:
                 raise UnknownCard
             return room.released[card_id]
 
     def receipt(self, workshop_id):
-        room = self._room(workshop_id)
-        with room.changed:
+        with self.activity(workshop_id) as room, room.changed:
             return dict(room.result, sender_name=room.sender, state=room.state)
 
     def status(self):

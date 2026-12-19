@@ -1,7 +1,9 @@
 """OS04 harness logic that runs without a gateway: what makes an arm pass or fail."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -30,6 +32,7 @@ def record(arm="push", **kw):
         pace={},
         picture_before=row(bytes_sent=20_000),
         picture_after=row(bytes_sent=40_000, closed_client=1, closed_first="client"),
+        helper_bytes=32_768 if arm == "push" else SIZE,
         background_after=row(bytes_sent=BG, completed=1),
         background_fetch=BG_OK,
         pushed_version=7 if arm == "push" else None,
@@ -61,6 +64,10 @@ def test_a_clean_withheld_arm_passes():
 @pytest.mark.parametrize(
     ("change", "problem"),
     [
+        ({"helper_bytes": None}, "helper"),
+        ({"helper_bytes": 0}, "helper"),
+        ({"helper_bytes": True}, "helper"),
+        ({"helper_bytes": SIZE}, "helper"),
         ({"nodename_after": "n2"}, "the sandbox changed"),
         ({"sandbox_phase_after": "Error"}, "not running"),
         ({"background_fetch": BG_OK | {"bytes": BG - 1}}, "did not finish in full"),
@@ -100,6 +107,8 @@ def test_each_push_arm_failure_is_named(change, problem):
 @pytest.mark.parametrize(
     ("change", "problem"),
     [
+        ({"helper_bytes": None}, "helper"),
+        ({"helper_bytes": SIZE - 1}, "helper"),
         ({"pushed_version": 3}, "pushed a policy"),
         ({"card_reply": "CUT"}, "card was not made"),
         ({"picture_after": row(bytes_sent=SIZE - 1, completed=1)}, "did not finish"),
@@ -188,6 +197,21 @@ def test_a_pre_push_read_must_show_the_starting_load():
     helper = "helper-push-1"
     with pytest.raises(cp.CutError, match="starting policy load"):
         cp.prior_load([load(1000, H)], helper)
+
+
+def test_pre_push_read_uses_the_open_job_before_the_final_record(tmp_path, monkeypatch):
+    job = cp.CardJob("job-1", "helper", "agent:main:session", "picture", H, "globe-v1")
+    attempt = tmp_path / "stamp-job-1"
+    attempt.mkdir()
+    gw = Mock()
+    gw.logs.return_value = "log"
+    gw.supervisor_ocsf_events.return_value = []
+    initial = load(1000, H, cp.INITIAL) | {"source": "sandbox-logs.txt"}
+    monkeypatch.setattr(cp, "collect", lambda *_: [initial])
+    assert cp.read_prior_load(Mock(evidence_root=tmp_path), gw, "sb", job, job.helper_id) == 1000
+    snap = json.loads((attempt / "pre-push/job.json").read_text())
+    assert snap["job_id"] == job.job_id and snap["picture_path"] == job.picture_path
+    assert not (attempt / "job.json").exists()
 
 
 def test_eval_policy_adds_only_the_control_rule(tmp_path):

@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Self
 
+from .service import Busy
+
 NO_STORE_HEADERS = (("Cache-Control", "private, no-store"),)
 _DOMAIN = "say-uncheese/session/v1"
 _TAG_SIZE = hashlib.sha256().digest_size
@@ -42,6 +44,19 @@ def _decode(value: str, *, allow_padding: bool = False) -> bytes:
 
 def _payload(fields: list[str]) -> bytes:
     return json.dumps(fields, separators=(",", ":")).encode("ascii")
+
+
+class SlotBusy(Busy):
+    """Only a public reason and a delay may cross the worker boundary."""
+
+    def __init__(self, reason: str, retry_after: int):
+        if reason not in ("session", "idle", "cleanup", "starting"):
+            raise ValueError("Invalid workshop delay reason.")
+        if type(retry_after) is not int or retry_after < 1:
+            raise ValueError("Expected a positive delay.")
+        super().__init__(reason, retry_after)
+        self.reason = reason
+        self.retry_after = retry_after
 
 
 class Sessions:

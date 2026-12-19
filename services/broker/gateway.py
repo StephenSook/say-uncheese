@@ -22,6 +22,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -102,6 +103,10 @@ def ocsf_records(stream: str) -> list[str]:
     return [r[:-1] if r.endswith("\r") else r for r in stream.split("\n")]
 
 
+# openshell 0.1.12 refuses longer names: "name exceeds maximum length (21 > 19)" (su-worker).
+SANDBOX_NAME_MAX = 19
+
+
 class GatewayError(RuntimeError):
     """A gateway step failed. The message names the step and the evidence file."""
 
@@ -137,6 +142,30 @@ def network_mode() -> str:
     # loopback (OpenShell: ControlSupervisorStartFailed). Docker Desktop on macOS
     # reaches the host through its bridge.
     return "host" if platform.system() == "Linux" else "bridge"
+
+
+def _remove_tree(root: Path) -> None:
+    """Remove a state tree that may hold read-only copies of the release.
+
+    deploy.sh installs the release read-only and copytree keeps those modes, so a
+    helper profile can hold r-x folders that rmtree cannot empty. Give the owner
+    full access on real directories first, the root before its children. Never
+    follow a link: a link as the root is left for rmtree, which refuses it.
+    """
+
+    def owner_access(path) -> bool:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        if info.st_mode & stat.S_IRWXU != stat.S_IRWXU:
+            os.chmod(path, stat.S_IMODE(info.st_mode) | stat.S_IRWXU)
+        return True
+
+    if owner_access(root):
+        for top, dirs, _files in os.walk(root, followlinks=False):
+            for name in dirs:
+                owner_access(os.path.join(top, name))
+    shutil.rmtree(root)
 
 
 @dataclass
@@ -437,6 +466,8 @@ class Gateway:
         )["id"]
 
     def create_sandbox(self, name: str, image: str, policy: Path, timeout: float = 180.0) -> None:
+        if len(name) > SANDBOX_NAME_MAX:
+            raise GatewayError(f"Use a sandbox name of at most {SANDBOX_NAME_MAX} characters.")
         self.run("sandbox", "create", "--name", name, "--from", image, "--policy", str(policy),
                  "--no-auto-providers", "--detach", timeout=timeout)  # fmt: skip
         self.sandboxes.append(name)
@@ -626,7 +657,7 @@ class Gateway:
                     self._decisions = None
                     with attempt("remove gateway state"):
                         if self.state.exists():
-                            shutil.rmtree(self.state)
+                            _remove_tree(self.state)
                         if self.state.exists():
                             raise OSError("gateway state still exists")
                         report["state_removed"] = True

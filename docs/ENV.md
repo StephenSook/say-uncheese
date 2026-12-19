@@ -22,10 +22,13 @@ The deployment scripts set their own installation prefix.
 | `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
+| `CREDENTIALS_DIRECTORY` | systemd (private credential directory) | no | empty |
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
+| `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |
 | `GITLEAKS` | Secrets scan (path of the gitleaks binary) | no | gitleaks |
 | `HOME` | Login shell | no | $HOME |
@@ -46,22 +49,27 @@ The deployment scripts set their own installation prefix.
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
 | `REQUESTY_API_KEY` | Workshop operator (required for the hosted route) | yes | empty |
 | `RUNNER_TEMP` | Actions runner | no | empty |
+| `SAY_UNCHEESE_API_UID` | Provisioner (numeric API user ID) | no | empty |
 | `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
 | `SAY_UNCHEESE_BACKGROUND_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_ASSET` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_FILE` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_BACKGROUND_HOST` | Origin operator or live tester | no | empty |
+| `SAY_UNCHEESE_BUILD_SHA` | Web build | no | git rev-parse HEAD |
 | `SAY_UNCHEESE_DENY` | Developer | no | $HOME/.config/say-uncheese/deny-strings.txt |
 | `SAY_UNCHEESE_ENVIRONMENT` | Service operator (the API starts only when this is live) | no | empty |
 | `SAY_UNCHEESE_EVIDENCE_ROOT` | Workshop operator | no | empty |
 | `SAY_UNCHEESE_GATEWAY_CLI` | Workshop operator (absolute path to the openshell CLI) | no | $OPENSHELL_PREFIX/bin/openshell |
 | `SAY_UNCHEESE_GATEWAY_ENDPOINT` | Workshop operator (loopback gateway URL) | no | https://127.0.0.1:17691 |
 | `SAY_UNCHEESE_HELPER_COUNT` | Workshop operator (1, 2 or 3) | no | 3 |
+| `SAY_UNCHEESE_HOSTED_FALLBACKS` | Workshop operator (hosted route only, up to 5 comma-separated IDs, 1 to 200 printable characters each without spaces, empty disables fallback) | no | nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,nvidia/nemotron-3.5-lightning-30b-a3b |
 | `SAY_UNCHEESE_HOSTED_MODEL` | Workshop operator (empty uses the default) | no | nvidia/nemotron-3-ultra-550b-a55b |
+| `SAY_UNCHEESE_IDLE_SECONDS` | Workshop operator (whole seconds from 60 to 1800, longer than the page's 45 second check-in. A workshop with no request for this long gives up its slot when another visitor asks for one) | no | 120 |
 | `SAY_UNCHEESE_INTAKE_BIND` | Workshop operator (loopback intake address) | no | 127.0.0.1:8091 |
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
 | `SAY_UNCHEESE_LIVE_DIAG` | Live tester (folder that receives the evidence of a failed live take-back) | no | empty |
 | `SAY_UNCHEESE_LOCAL_MODEL` | Live tester | no | granite4:small-h |
+| `SAY_UNCHEESE_MODEL_PROXY_PORT` | Workshop operator (loopback model proxy) | no | 8093 |
 | `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
@@ -75,13 +83,17 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
+| `SUDO_USER` | sudo (the operator who ran the core scene wrapper; owns the copied evidence) | no | empty |
 | `SU_RELEASE_DIR` | Deployment script | no | empty |
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |
 | `TEST_SESSION_KEY` | Unit tests | yes | empty |
+| `TMPDIR` | Web release lock and private build directory | no | /tmp |
 | `UNCHEESE_SNAPSHOT_DIR` | Mobile snapshot tests (folder outside the repo for screen captures; unset writes none) | no | empty |
+| `VITE_SAY_UNCHEESE_API_ORIGIN` | Web build | no | page origin when unset |
 | `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
 | `VM_HOST` | Deployment operator | no | empty |
 | `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |

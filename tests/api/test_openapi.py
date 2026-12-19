@@ -157,7 +157,11 @@ def test_response_headers():
     responses = contract()["components"]["responses"]
     assert responses["Error405"]["headers"]["Allow"]["schema"]["type"] == "string"
     assert responses["Error401"]["headers"]["WWW-Authenticate"]["schema"]["const"] == "Bearer"
-    assert responses["Error503"]["headers"]["Retry-After"]["schema"]["minimum"] == 1
+    retry = responses["Error503"]["headers"]["Retry-After"]
+    assert retry["schema"]["minimum"] == 1
+    assert retry["required"] is True
+    assert "idle" in retry["description"]
+    assert "busy" in responses["Error503"]["description"]
 
 
 def test_approval_schema():

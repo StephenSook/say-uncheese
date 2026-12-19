@@ -24,6 +24,8 @@ function start() {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   vi.spyOn(Api.prototype, "events").mockImplementation(async () =>
     new ReadableStream({ start(c) { stream = c; } }));
+  // The page also checks in while it is visible. Keep fetch for decisions only.
+  vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));
   const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ approved: true }));
   stop = mount(root);
   async function send(name: string, data: object) {
@@ -160,11 +162,11 @@ test("let the server decide an approval sent just before expiry", async () => {
   expect(button("Allow")).toBeUndefined();
 });
 
-test("wait for the helper jobs before taking back", async () => {
+test("take back while the helpers are still making cards", async () => {
   const { send } = start();
   const take = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "granting" })
-    .mockResolvedValue({ state: "failed" });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "taking_back" })
+    .mockResolvedValue({ state: "granting" });
   await send("workshop.ready", { helpers: ["helper-1"] });
   const hold = async () => {
     const back = button("Hold to take it back")!;

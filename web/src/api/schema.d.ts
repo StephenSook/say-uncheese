@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * Open a workshop
-         * @description All callers share a burst of 10 requests. The API adds 30 requests per minute. On 503, wait for Retry-After before trying again.
+         * @description All callers share a burst of 10 requests. The API adds 30 requests per minute. On busy, check again every 10 to 30 seconds. The session ends at its signed deadline. When every slot is taken, a new request can end a workshop that has been idle past the limit. Authenticated requests count as activity. An event poll counts only while the workshop is making cards or taking a photo back. An expired workshop returns 401.
          */
         post: operations["create"];
         delete?: never;
@@ -360,10 +360,11 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description The workshop is busy or the result is not ready. */
+        /** @description The error is busy. The fix explains when to check back. A slot stays reserved through cleanup. */
         Error503: {
             headers: {
-                "Retry-After"?: number;
+                /** @description Whole seconds. At capacity this is the time until the holder's slot can be released, if the holder stays idle, or until the session ends. During setup or cleanup this is a retry estimate. It does not reserve a turn. */
+                "Retry-After": number;
                 "Cache-Control": components["headers"]["Private"];
                 "X-Content-Type-Options": components["headers"]["NoSniff"];
                 [name: string]: unknown;

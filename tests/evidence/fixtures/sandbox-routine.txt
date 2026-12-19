@@ -1,0 +1,18 @@
+[1797713735.218] [sandbox] [OCSF ] [ocsf] CONFIG:CONFIGURED [INFO] OPA runtime binary identity mode configured [source:proto require_binary_identity:true] [source:proto]
+[1797713735.236] [sandbox] [OCSF ] [ocsf] CONFIG:DISABLED [INFO] OTLP agent trace relay inactive: not enabled by the gateway
+[1797713735.251] [sandbox] [OCSF ] [ocsf] CONFIG:ENABLED [INFO] TLS termination enabled: ephemeral CA generated
+[1797713735.255] [sandbox] [OCSF ] [ocsf] CONFIG:NAT64_PREFIXES [INFO] NAT64 prefixes for SSRF classification: 0 configured, 0 discovered
+[1797713735.255] [sandbox] [OCSF ] [ocsf] CONFIG:READY [INFO] Policy DNS connected to isolation boundary (IPv6 egress disabled)
+[1797713735.256] [sandbox] [OCSF ] [ocsf] NET:LISTEN [INFO] 127.0.0.1:3128
+[1797713735.301] [sandbox] [OCSF ] [ocsf] PROC:LAUNCH [INFO] /usr/bin/sleep(59)
+[1797713735.301] [sandbox] [OCSF ] [ocsf] SSH:LISTEN [INFO]
+[1797713735.331] [sandbox] [OCSF ] [ocsf] NET:OPEN [INFO] 127.0.0.1:17691
+[1797713735.508] [sandbox] [OCSF ] [ocsf] EVENT [INFO] ssh relay open (channel_id=33a63e7a-dc19-4273-a8f6-5ec9440d9bde, target=unix:/run/openshell/ssh.sock)
+[1797713735.509] [sandbox] [OCSF ] [ocsf] SSH:OPEN [INFO] ALLOWED
+[1797713735.556] [sandbox] [OCSF ] [ocsf] PROC:TERMINATE [INFO] /usr/bin/bash(66) [exit:0]
+[1797713735.562] [sandbox] [OCSF ] [ocsf] SSH:FAIL [LOW]
+[1797713735.562] [sandbox] [OCSF ] [ocsf] EVENT [INFO] ssh relay closed (channel_id=33a63e7a-dc19-4273-a8f6-5ec9440d9bde, target=unix:/run/openshell/ssh.sock)
+[1797713981.390] [sandbox] [OCSF ] [ocsf] CONFIG:PUBLISHED [INFO] Policy DNS mapped host.openshell.internal resolved=127.0.0.1 synthetic=198.18.0.2 ports=8091 mapping_id=a6609d91-2ba8-45f3-b14e-47afa6c11750
+[1797713981.449] [sandbox] [OCSF ] [ocsf] NET:REFUSE [MED] DENIED pictures.example.test [reason:policy_dns_ineligible]
+[1797713981.450] [sandbox] [OCSF ] [ocsf] CONFIG:OBSERVATION [INFO] Policy DNS staged unapproved name pictures.example.test synthetic=198.18.0.3 for TCP policy review
+[1797713995.504] [sandbox] [OCSF ] [ocsf] CONFIG:DETECTED [INFO] Settings poll: config change detected [old_revision:4231648810044551002 new_revision:10527849630104019973 policy_changed:true provider_env_changed:true]

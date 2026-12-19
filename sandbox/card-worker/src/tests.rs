@@ -134,35 +134,88 @@ fn only_created_means_ready() {
     }
 }
 
+struct Broken(ErrorKind);
+impl Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
+#[test]
+fn receipt_in_a_new_workspace() {
+    let file = settings();
+    let workspace = file.path.with_extension("workspace");
+    let state = workspace.join("say-uncheese-job-1.json");
+    record_picture(&state, 3, 10).unwrap();
+    assert_eq!(
+        fs::read(&state).unwrap(),
+        include_bytes!("../tests/picture-state.json")
+    );
+    fs::remove_file(state).unwrap();
+    fs::remove_dir(workspace).unwrap();
+}
+
+#[test]
+fn picture_receipt_records_body_bytes_and_keeps_status() {
+    fn check(reader: impl Read, received: u64, status: Status, word: &str) {
+        let file = settings();
+        let state = file.receipt();
+        let result = read_picture(reader, Some(10), 10, &state);
+        let got = result.err().unwrap_or(CardReady);
+        assert_eq!((got, got.word()), (status, word));
+        let data = fs::read(&state).expect("worker did not record the picture read");
+        if received == 3 {
+            assert_eq!(data, include_bytes!("../tests/picture-state.json"));
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&data).unwrap(),
+            serde_json::json!({"picture_bytes_received":received,"picture_bytes_declared":10})
+        );
+    }
+    check(
+        (&b"abc"[..]).chain(Broken(ErrorKind::ConnectionReset)),
+        3,
+        Cut,
+        "CUT",
+    );
+    check(&b"abc"[..], 3, Cut, "CUT");
+    check(&b"0123456789"[..], 10, CardReady, "CARD_READY");
+    check(
+        Broken(ErrorKind::InvalidData),
+        0,
+        PictureFailed,
+        "PICTURE_FAILED",
+    );
+    check(&b"0123456789extra"[..], 11, PictureFailed, "PICTURE_FAILED");
+}
+
+fn read_body(reader: impl Read, length: Option<u64>, limit: u64) -> Result<Picture, Status> {
+    read_picture(reader, length, limit, &settings().receipt())
+}
+
 #[test]
 fn exact_limit_empty_oversize_and_short_read() {
     let bytes = &b"abcd"[..];
-    assert_eq!(read_picture(bytes, Some(4), 4).unwrap().0, bytes);
-    assert_eq!(read_picture(bytes, Some(4), 3).err(), Some(PictureFailed));
+    assert_eq!(read_body(bytes, Some(4), 4).unwrap().0, bytes);
+    assert_eq!(read_body(bytes, Some(4), 3).err(), Some(PictureFailed));
     assert_eq!(
-        read_picture(io::empty(), Some(0), 4).err(),
+        read_body(io::empty(), Some(0), 4).err(),
         Some(PictureFailed)
     );
-    assert_eq!(read_picture(bytes, Some(5), 5).err(), Some(Cut));
+    assert_eq!(read_body(bytes, Some(5), 5).err(), Some(Cut));
 }
 
 #[test]
 fn body_errors_are_distinct_from_connect_errors() {
-    struct Broken(ErrorKind);
-    impl Read for Broken {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(self.0.into())
-        }
-    }
     for kind in [
         ErrorKind::ConnectionReset,
         ErrorKind::UnexpectedEof,
         ErrorKind::TimedOut,
     ] {
-        assert_eq!(read_picture(Broken(kind), Some(4), 4).err(), Some(Cut));
+        assert_eq!(read_body(Broken(kind), Some(4), 4).err(), Some(Cut));
     }
     assert_eq!(
-        read_picture(Broken(ErrorKind::InvalidData), Some(4), 4).err(),
+        read_body(Broken(ErrorKind::InvalidData), Some(4), 4).err(),
         Some(PictureFailed)
     );
 }
@@ -279,7 +332,7 @@ fn config_must_be_an_object() {
 #[test]
 fn wrong_picture_length_is_never_forwarded() {
     assert_eq!(
-        read_picture(&b"abcd"[..], Some(3), 4).err(),
+        read_body(&b"abcd"[..], Some(3), 4).err(),
         Some(PictureFailed)
     );
 }
@@ -394,7 +447,14 @@ fn silent_plan_uses_the_shorter_deadline() {
         };
         // Keep the server open without sending a response.
         let start = Instant::now();
-        let result = make_card(streams, &cfg, "abc", "foil-v1", |_| panic!("CA probe"));
+        let result = make_card(
+            streams,
+            &cfg,
+            "abc",
+            "foil-v1",
+            |_| panic!("CA probe"),
+            &file.receipt(),
+        );
         let elapsed = start.elapsed();
         assert_eq!(result, Err(NoPlan));
         let mut request = String::new();
@@ -450,7 +510,14 @@ fn no_picture(recipe: &str, path: &str) {
         picture: Ok(picture),
     };
     assert_eq!(
-        make_card(streams, &cfg, "abc", recipe, |_| panic!("CA probe")),
+        make_card(
+            streams,
+            &cfg,
+            "abc",
+            recipe,
+            |_| panic!("CA probe"),
+            &file.receipt()
+        ),
         Ok(())
     );
     assert_eq!(picture_peer.read(&mut [0]).unwrap(), 0);
@@ -468,7 +535,7 @@ fn no_picture(recipe: &str, path: &str) {
 
 #[test]
 fn missing_picture_length_fails() {
-    assert_eq!(read_picture(&b"ab"[..], None, 4).err(), Some(PictureFailed));
+    assert_eq!(read_body(&b"ab"[..], None, 4).err(), Some(PictureFailed));
 }
 
 #[cfg(not(feature = "insecure-http-for-tests"))]

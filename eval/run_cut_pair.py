@@ -28,6 +28,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+# CONTROL_RULE stays importable from here for OS04 code and tests.
+from services.broker.control_policy import CONTROL_RULE as CONTROL_RULE
+from services.broker.control_policy import PolicyError, control_policy
 from services.broker.helpers import CardJob, HelperRunner
 from services.broker.origin import OriginAdmin
 from services.broker.takeback import LOADED_LINE
@@ -82,6 +85,7 @@ class ArmRecord:
     push_output: dict = field(default_factory=dict)
     background_before: dict = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    helper_bytes: int | None = None
 
 
 ROW = ("requests", "bytes_sent", "completed", "closed_client", "closed_server", "closed_first")
@@ -170,11 +174,12 @@ def prior_load(records: list[dict], helper_id: str) -> int:
 def read_prior_load(runner, gw, sandbox: str, job, helper_id: str) -> int:
     """Save a pre-push copy of the sandbox's logs beside the attempt and read its newest load."""
     roots = sorted(Path(runner.evidence_root).glob(f"*-{job.job_id}"))
-    if not roots or not (roots[-1] / "job.json").is_file():
+    if not roots or not roots[-1].is_dir():
         raise CutError("the attempt folder is not ready for a pre-push read")
     snap = roots[-1] / "pre-push"
     snap.mkdir()
-    (snap / "job.json").write_bytes((roots[-1] / "job.json").read_bytes())
+    # The broker writes the final job record only after the picture read ends.
+    (snap / "job.json").write_text(json.dumps(asdict(job) | {"picture_path": job.picture_path}))
     (snap / "sandbox-logs.txt").write_text(gw.logs(sandbox))
     events = gw.supervisor_ocsf_events(sandbox)
     (snap / "ocsf-events.json").write_text(json.dumps(events, indent=2, default=str))
@@ -359,6 +364,7 @@ def run_arm(
         pace={k: pace.get(k) for k in ("chunk_size", "delay", "max_transfer_seconds")},
         picture_before=before,
         picture_after=after,
+        helper_bytes=result.picture_bytes_received,
         background_after=bg_after,
         background_fetch=fetched,
         pushed_version=version,
@@ -409,6 +415,13 @@ def problems(r: ArmRecord, picture_size: int, background_size: int) -> list[str]
     if open_downloads(after):
         out.append("a picture download was still open after the arm")
 
+    if type(r.helper_bytes) is not int:
+        out.append("the helper did not record a picture byte count")
+    elif r.arm == "push" and not 0 < r.helper_bytes < picture_size:
+        out.append("the helper did not receive a partial picture")
+    elif r.arm == "withhold" and r.helper_bytes != picture_size:
+        out.append("the helper did not receive the full picture")
+
     if r.arm == "push":
         if r.pushed_version is None:
             said = (r.push_output.get("stdout") or r.push_output.get("stderr") or "").strip()
@@ -436,25 +449,6 @@ def problems(r: ArmRecord, picture_size: int, background_size: int) -> list[str]
         ):
             out.append("someone closed the withheld arm's download early")
     return out
-
-
-CONTROL_RULE = """\
-  # OS04 only (eval, never the product): the control download from the sandbox's Python
-  # to the background host, so the pair shows a push cuts the picture and not this one.
-  background_control:
-    name: background_control
-    endpoints:
-      - host: {host}
-        port: 443
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow:
-              method: GET
-              path: /b/*
-    binaries:
-      - path: /usr/bin/python3.12
-"""
 
 
 def scrub(value, secrets: dict[str, str], root: str):
@@ -500,14 +494,10 @@ def eval_policy(base: Path, background_host: str, out: Path) -> Path:
     Both arms start from it, and the push arm pushes it again (it has no picture grant),
     so only the picture grant changes between before and after.
     """
-    text = Path(base).read_text()
-    if not text.rstrip().endswith("card-worker") or "network_policies:" not in text:
-        raise CutError("the base policy no longer ends with the card_intake rule; update OS04")
-    host = background_host.strip().lower()
-    if not host or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789.-" for c in host):
-        raise CutError("the background host must be a plain DNS name")
-    Path(out).write_text(text.rstrip("\n") + "\n" + CONTROL_RULE.format(host=host))
-    return Path(out)
+    try:
+        return control_policy(base, background_host, out)
+    except PolicyError as exc:
+        raise CutError(str(exc)) from None
 
 
 def digest(path: Path) -> tuple[str, int]:

@@ -1,6 +1,7 @@
 import json
 import stat
 import subprocess
+import sys
 import threading
 import time
 from contextlib import closing
@@ -68,6 +69,11 @@ def test_card_job_message_names_the_job_recipe_and_path_only():
     text = j.message()
     assert "card-a-1" in text and "globe-v1" in text and "--path /p/drawing-1" in text
     assert PICTURE_SHA not in text and HOST not in text
+
+
+def test_card_job_message_ends_the_job_when_the_picture_is_taken_back():
+    text = job().message()
+    assert "PICTURE_GONE or CUT" in text and "run nothing else" in text
 
 
 def test_allow_lines_match_only_this_exact_picture_url():
@@ -201,6 +207,8 @@ class FakeGateway:
         self.sandboxes = []
 
     def exec(self, name, *cmd, timeout=120.0):
+        if cmd[0] == "python3":
+            return done(rc=1)
         assert cmd == ("uname", "-n")
         return done(self.node + "\n")
 
@@ -260,6 +268,45 @@ def ledger(tmp_path):
     with closing(Ledger(tmp_path / "ledger.sqlite")) as db:
         db.grant(PICTURE_SHA)
         yield db
+
+
+@pytest.mark.parametrize("mirrored", [True, False])
+@pytest.mark.parametrize(
+    "count,expected", [(3, (3, 10)), (0, (0, 10)), (None, (None, None)), (True, (None, None))]
+)
+def test_picture_counts_come_from_this_attempts_worker(tmp_path, ledger, mirrored, count, expected):
+    fixture = Path(__file__).parents[2] / "sandbox/card-worker/tests/picture-state.json"
+    state = tmp_path / "workspace/say-uncheese-card-a-1.json"
+    state.parent.mkdir()
+    state.write_bytes(fixture.read_bytes())  # A previous attempt must not count.
+
+    class LocalGateway(FakeGateway):
+        def exec(self, name, *cmd, timeout=120.0):
+            if cmd[0] != "python3":
+                return super().exec(name, *cmd, timeout=timeout)
+            assert not mirrored
+            assert name == "sb-1" and cmd[-1] == f"/sandbox/workspace/{state.name}"
+            return subprocess.run(
+                [sys.executable, *cmd[1:-1], state], text=True, capture_output=True, timeout=timeout
+            )
+
+    def card_turn():
+        if count is not None:
+            data = fixture.read_bytes()
+            if count != 3:
+                data = json.dumps(json.loads(data) | {"picture_bytes_received": count}).encode()
+            state.write_bytes(data)
+        return reply("CUT")
+
+    r = runner(tmp_path, ledger, FakeProfile(card_turn), FakeIntake(tmp_path), LocalGateway())
+    if mirrored:
+        r.profile.dir = tmp_path
+    r.counters = lambda _: {"helpers": {"helper-a": {"bytes_sent": 8}}}
+    result = r.make_card(job())
+    assert (result.picture_bytes_received, result.picture_bytes_declared) == expected
+    for filename in ("job.json", "summary.json"):
+        saved = json.loads((Path(result.attempt) / filename).read_text())
+        assert (saved["picture_bytes_received"], saved["picture_bytes_declared"]) == expected
 
 
 def test_make_card_records_the_intake_card_in_the_ledger(tmp_path, ledger):
@@ -671,3 +718,21 @@ def test_failed_agent_exit_keeps_stderr_tail(tmp_path, ledger):
     result = runner(tmp_path, ledger, profile, FakeIntake(tmp_path)).make_card(job())
     assert result.errors[0] == "ProfileError: agent failed (exit 1): " + "a" * 400
     assert len(profile.turns) == 2
+
+
+def test_a_workspace_swapped_for_a_link_is_never_read(tmp_path, ledger, monkeypatch):
+    # The link appears after any earlier check (modelled by is_symlink saying no): the
+    # broker must open the workspace itself without following it, never by name twice.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fixture = Path(__file__).parents[2] / "sandbox/card-worker/tests/picture-state.json"
+    (elsewhere / "say-uncheese-card-a-1.json").write_bytes(fixture.read_bytes())
+    (tmp_path / "workspace").symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+
+    r = runner(tmp_path, ledger, FakeProfile(lambda: reply("CUT")), FakeIntake(tmp_path))
+    r.profile.dir = tmp_path
+    r.counters = lambda _: {"helpers": {"helper-a": {"bytes_sent": 8}}}
+    result = r.make_card(job())
+    assert (result.picture_bytes_received, result.picture_bytes_declared) == (None, None)
+    assert (elsewhere / "say-uncheese-card-a-1.json").exists()

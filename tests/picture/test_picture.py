@@ -1,4 +1,7 @@
+import os
+import re
 import secrets
+from unittest.mock import Mock
 
 import pytest
 
@@ -112,6 +115,51 @@ def test_fold_helpers_per_asset(tmp_path, admin):
     assert second["folded_ids"] == 0
 
 
+def test_the_origin_keeps_the_counts_from_the_first_take_back(tmp_path, admin):
+    app = PictureApp(tmp_path, chunk_size=1)
+    app.put(ASSET, b"ab")
+    assert counters(app, admin)["at_takeback"] is None
+    stream = paused_download(app, f"/p/{ASSET}", helper="helper-a")
+    assert next(stream) == b"a"
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    closed = counters(app, admin)["at_takeback"]
+    assert closed["helpers"]["helper-a"]["completed"] == 0
+    assert closed["helpers"]["helper-a"]["requests"] == 1 and closed["folded_ids"] == 0
+    assert list(stream) == [b"b"]
+    # A repeated take-back keeps the first answer, so a retry cannot hide the late finish.
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    report = counters(app, admin)
+    assert report["helpers"]["helper-a"] == completed(1, 2)
+    assert report["at_takeback"] == closed
+
+
+def test_a_failed_disk_sync_does_not_move_the_counts_of_the_take_back(tmp_path, admin, monkeypatch):
+    app = PictureApp(tmp_path, chunk_size=1)
+    app.put(ASSET, b"ab")
+    stream = paused_download(app, f"/p/{ASSET}", helper="helper-a")
+    assert next(stream) == b"a"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    # The marker already refuses new requests, so this is the moment that counts.
+    request(app, f"/p/{ASSET}", 410, helper="helper-b")
+    assert list(stream) == [b"b"]
+    request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+    assert counters(app, admin)["at_takeback"]["helpers"]["helper-a"]["completed"] == 0
+
+
+def test_each_run_of_the_origin_has_its_own_name(tmp_path, admin):
+    app = PictureApp(tmp_path)
+    app.put(ASSET, b"abc")
+    request(app, f"/p/{ASSET}", helper="helper-a")
+    before = counters(app, admin)
+    assert re.fullmatch(r"[0-9a-f]{32}", before["run"])
+    assert counters(app, admin)["run"] == before["run"]
+    after = counters(PictureApp(tmp_path), admin)  # A restart forgets every count.
+    assert after["helpers"] == {} and after["run"] != before["run"]
+
+
 def test_large_overflow_stays_bounded(tmp_path, admin):
     app = PictureApp(tmp_path)
     app.put(ASSET, b"a")
@@ -200,7 +248,9 @@ def test_purge_alone_deletes_bytes_and_keeps_counters(tmp_path, admin):
     assert stored.read_bytes() == b"abc"
     request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
     assert not stored.exists()
-    assert counters(app, admin) == before
+    after = counters(app, admin)
+    assert after.pop("at_takeback")["helpers"] == before["helpers"]
+    assert before.pop("at_takeback") is None and after == before
     request(app, f"/p/{ASSET}", 410, helper="elf")
     with pytest.raises(FileExistsError):
         app.put(ASSET, b"new")

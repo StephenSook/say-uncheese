@@ -92,6 +92,15 @@ fn check(
     let requests = intake.finish();
     let gets = picture.finish();
     assert_eq!(got, want);
+    let state = settings.receipt();
+    if plan == PLAN && picture_code == 200 && limit >= PHOTO.len() as u64 {
+        let counts: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        assert_eq!(counts["picture_bytes_received"], bytes.len());
+        assert_eq!(counts["picture_bytes_declared"], PHOTO.len());
+    } else {
+        assert!(!state.exists());
+    }
     assert_eq!(requests[0].line, "GET /intake/job-1/plan HTTP/1.0");
     for request in &requests {
         assert_eq!(request.headers["host"], "127.0.0.1:8001");

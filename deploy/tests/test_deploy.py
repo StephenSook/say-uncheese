@@ -85,7 +85,10 @@ if [ "${{NO_RESTART:-}}" != "{label}" ]; then
 fi
 """
         blob = git("hash-object", "-w", "--stdin", data=provision)
-        deploy = git("mktree", data=f"100755 blob {blob}\tprovision.sh\n")
+        units = git("mktree", data=f"100644 blob {blob}\tsay-uncheese-worker.service\n")
+        deploy = git(
+            "mktree", data=f"100755 blob {blob}\tprovision.sh\n040000 tree {units}\tsystemd\n"
+        )
         tree = git("mktree", data=f"040000 tree {deploy}\tdeploy\n")
         ancestry = f"parent {parent}\n" if parent else ""
         ident = "fixture <> 1 +0000"
@@ -182,8 +185,12 @@ def test_deploy_and_rollback(worker):
     assert app.readlink() == first
     actions = w.events()[before:]
     assert actions[:2] == [f"ln -sfn {first} {temp}", f"mv -T {temp} {app}"]
-    assert actions[2:5] == [
+    assert actions[2:9] == [
         "provision first worker.invalid",
+        "systemctl restart say-uncheese-worker.service",
+        "socket /run/say-uncheese/worker.sock",
+        "systemctl restart say-uncheese-api.service",
+        "probe http://127.0.0.1:8080/status.json",
         "probe http://127.0.0.1:8090/version",
         "probe http://127.0.0.1:8092/version",
     ]
@@ -267,8 +274,12 @@ def test_failed_provision(worker):
     assert not list(w.vm.glob("su-src-*.tar"))
     actions = w.events()[before:]
     assert "provision third other.invalid" in actions
-    assert actions[-3:] == [
+    assert actions[-7:] == [
         "provision second worker.invalid",
+        "systemctl restart say-uncheese-worker.service",
+        "socket /run/say-uncheese/worker.sock",
+        "systemctl restart say-uncheese-api.service",
+        "probe http://127.0.0.1:8080/status.json",
         "probe http://127.0.0.1:8090/version",
         "probe http://127.0.0.1:8092/version",
     ]
@@ -439,8 +450,12 @@ def test_rollback_requires_both_versions(worker, problem):
     assert (worker.prefix / "previous").readlink().name == worker.first
     actions = worker.events()[before:]
     assert "provision first prior.invalid" in actions
-    assert actions[-3:] == [
+    assert actions[-7:] == [
         "provision second saved.invalid",
+        "systemctl restart say-uncheese-worker.service",
+        "socket /run/say-uncheese/worker.sock",
+        "systemctl restart say-uncheese-api.service",
+        "probe http://127.0.0.1:8080/status.json",
         "probe http://127.0.0.1:8090/version",
         "probe http://127.0.0.1:8092/version",
     ]
@@ -496,3 +511,25 @@ mv() {
         for kind in ("picture", "background"):
             path = Path("services", kind, "server.py")
             assert (app / path).read_bytes() == (DEPLOY.parent / path).read_bytes()
+
+
+def test_restart_order_and_socket_timeout(worker):
+    assert worker.run(worker.first).returncode == 0
+    events = worker.events()
+    start = events.index("systemctl restart say-uncheese-worker.service")
+    ready = events.index("socket /run/say-uncheese/worker.sock")
+    api = events.index("systemctl restart say-uncheese-api.service")
+    assert start < ready < api < events.index("probe http://127.0.0.1:8080/status.json")
+    result = worker.run(worker.second, DOWN="socket", FAULT_SHA=worker.second)
+    assert result.returncode != 0 and "worker.sock" in result.stderr
+    assert (worker.prefix / "good").readlink().name == worker.first
+    assert worker.events().count("systemctl restart say-uncheese-api.service") == 2
+
+
+def test_failed_first_workshop_stops_services(worker):
+    result = worker.run(worker.first, DOWN="8092")
+    assert result.returncode != 0 and "/version" in result.stderr
+    assert (
+        "systemctl disable --now say-uncheese-api.service say-uncheese-worker.service"
+        in worker.events()
+    )

@@ -180,6 +180,55 @@ def test_failed_state_removal_is_reported_and_can_be_retried(gateway, monkeypatc
     assert not state.exists()
 
 
+def test_read_only_profile_copies_are_removed_with_the_state(gateway, tmp_path):
+    # deploy.sh installs the release read-only and copytree keeps those modes, so a
+    # helper profile inside the state holds r-x skill folders (su-worker, MD02 2026-12-19).
+    gateway.start()
+    state = gateway.state
+    skills = state / "home" / ".openclaw-helper-1" / "workspace" / "skills" / "make-card"
+    skills.mkdir(parents=True)
+    (skills / "SKILL.md").write_text("skill\n")
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o500)
+    (skills / "link").symlink_to(outside)
+    (skills / "SKILL.md").chmod(0o444)
+    skills.chmod(0o555)
+    skills.parent.chmod(0o555)
+    report = gateway.stop()
+    assert report["errors"] == [] and report["state_removed"] is True
+    assert not state.exists()
+    # The cleanup never follows a link out of the state.
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+
+
+def test_state_removal_never_walks_through_a_linked_root(tmp_path):
+    from services.broker.gateway import _remove_tree
+
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "sub").chmod(0o555)
+    root = tmp_path / "state"
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        _remove_tree(root)
+    assert stat.S_IMODE((outside / "sub").stat().st_mode) == 0o555
+    (outside / "sub").chmod(0o755)
+
+
+@pytest.mark.parametrize("root_mode,child_mode", [(0o444, 0o755), (0o755, 0o644), (0o555, 0o444)])
+def test_state_removal_restores_owner_access_root_first(tmp_path, root_mode, child_mode):
+    from services.broker.gateway import _remove_tree
+
+    root = tmp_path / "state"
+    child = root / "home" / "skills"
+    child.mkdir(parents=True)
+    (child / "SKILL.md").write_text("x")
+    child.chmod(child_mode)
+    root.chmod(root_mode)
+    _remove_tree(root)
+    assert not root.exists()
+
+
 def test_failed_settings_read_is_not_proof_of_removal(gateway):
     gateway.start()
     subprocess.run.side_effect = [DEFAULT] * len(GATEWAY_SETTINGS) + [result(1)]
@@ -812,3 +861,11 @@ def test_real_gateway_keeps_the_lock(tmp_path):
             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with lock.open("rb") as probe:
         fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_create_sandbox_refuses_a_name_openshell_would_reject(gateway):
+    # openshell 0.1.12 on su-worker: "name exceeds maximum length (21 > 19)".
+    with pytest.raises(GatewayError, match="19"):
+        gateway.create_sandbox("su-infra-978ff5e0cde7", "image", Path("policy.yaml"))
+    assert not subprocess.run.called
+    assert gateway.sandboxes == []

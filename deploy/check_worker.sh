@@ -13,14 +13,14 @@ check "prefix owned by root, mode 755" '[ "$(owner "$PREFIX")" = "root:root 755"
 check "state dir owned by root, mode 755" '[ "$(owner "$PREFIX/state")" = "root:root 755" ]'
 check "api state owned by api user" '[ "$(owner "$PREFIX/state/api")" = "uncheese-api:uncheese-api 750" ]'
 check "gateway state owned by gateway user" '[ "$(owner "$PREFIX/state/gw")" = "uncheese-gw:uncheese-gw 750" ]'
-check "api user NOT in docker group" '! in_group uncheese-api docker'
+check "api user NOT in docker group" 'id -u uncheese-api >/dev/null && ! in_group uncheese-api docker'
 check "gateway user in docker group" 'in_group uncheese-gw docker'
 check "no legacy single-user account (fresh machines only)" '! id -u uncheese >/dev/null 2>&1'
 # Every file under the prefix (state dirs excluded) is root-owned, and no file or
 # directory is group- or world-writable. Symlinks are skipped for the mode test
 # (a link's own mode is always 777) but must still be owned by root.
 check "every installed file owned by root, none writable by others" \
-  '[ -z "$(find "$PREFIX" -path "$PREFIX/state/api" -prune -o -path "$PREFIX/state/gw" -prune -o \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" ]'
+  '[ -z "$(find "$PREFIX" -path "$PREFIX/state/api" -prune -o -path "$PREFIX/state/gw" -prune -o -path "$PREFIX/state/picture" -prune -o -path "$PREFIX/state/background" -prune -o \( ! -user root -o ! -group root -o \( ! -type l -perm /022 \) \) -print -quit)" ]'
 
 # A symlink must resolve inside the installed trees (never into a state dir), to an
 # existing root:root target that no one else can write.
@@ -28,7 +28,7 @@ bad_symlinks() {
   find "$PREFIX" -path "$PREFIX/state" -prune -o -type l -print | while read -r l; do
     t="$(readlink -f "$l")" || { echo "$l"; continue; }
     case "$t" in
-      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/releases/* | "$PREFIX"/venv/*) ;;
+      "$PREFIX"/node/* | "$PREFIX"/openclaw/* | "$PREFIX"/openshell/* | "$PREFIX"/plugins/* | "$PREFIX"/releases/* | "$PREFIX"/venv/*) ;;
       *) echo "$l"; continue ;;
     esac
     [ -e "$t" ] || { echo "$l"; continue; }
@@ -66,6 +66,27 @@ check "openclaw 2026.12.14" 'PATH="$PREFIX/node/bin:$PATH" check_version opencla
 check "openshell 0.1.12" 'check_version openshell 0.1.12'
 check "docker active" 'systemctl is-active --quiet docker'
 # Kept after the version block, which tests/meta/test_worker_versions.sh runs without a worker.
+rpc_only_api() {
+  local entry gid users
+  entry=$(getent group uncheese-rpc) || return 1
+  IFS=: read -r _ _ gid users <<< "$entry"
+  [ "$users" = uncheese-api ] && in_group uncheese-api uncheese-rpc || return 1
+  getent passwd | awk -F: -v gid="$gid" '$4 == gid && $1 != "uncheese-api" {exit 1}'
+}
+check "rpc group contains only the api" 'rpc_only_api'
+socket=/run/say-uncheese/worker.sock
+check "worker socket $socket" '[ -S "$socket" ] && [ "$(owner "$socket")" = "uncheese-gw:uncheese-rpc 660" ]'
+check "worker runtime directory" '[ "$(owner /run/say-uncheese)" = "uncheese-gw:uncheese-rpc 750" ]'
+check "worker active" 'systemctl is-active --quiet say-uncheese-worker.service'
+check "api active" 'systemctl is-active --quiet say-uncheese-api.service'
+credentials=/etc/say-uncheese/credentials
+check "credential directory" '[ "$(owner "$credentials")" = "root:root 700" ]'
+for name in session-key requesty-api-key; do
+  file=$credentials/$name
+  if [[ "$name" = session-key || -e "$file" || -L "$file" ]]; then
+    check "$name private" '[[ -f "$file" && -s "$file" && ! -L "$file" && $(owner "$file") = "root:root 600" ]]'
+  fi
+done
 check "worker venv imports" 'sudo -u uncheese-gw "$PREFIX/venv/bin/python" -I -B -c "import grpc, yaml, PIL, numpy, cv2"'
 check "caddy active" 'systemctl is-active --quiet caddy'
 check "only 22 and 443 listening publicly" \

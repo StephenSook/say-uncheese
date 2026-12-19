@@ -13,5 +13,6 @@ Rules
    `python3 -B skills/openshell-request-access/ask_access.py --method GET --path <picture path>`
    If it prints APPROVED_AND_RELOADED, run the make-card command once more. A person decides.
    Never claim that anyone approved anything.
-5. If the person takes their picture back, stop using it. Rebuild the card from the clean recipe.
+5. If make-card prints PICTURE_GONE or CUT, the person took their picture back and the job is over.
+   Run nothing else. The host rebuilds the card without the picture.
 6. Reply with the status word each skill prints, and nothing else about the picture.

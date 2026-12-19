@@ -124,3 +124,69 @@ test("recover offline take-back without allowing a late POST to close the receip
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+test("check in only while a visitor can see the cards", async () => {
+  vi.useFakeTimers();
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const state = advance(advance(initial, "upload"), "grant");
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  vi.spyOn(Api.prototype, "events").mockImplementation(() => new Promise(() => {}));
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));
+  const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const root = document.createElement("main");
+  const close = mount(root);
+  try {
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(receipt).toHaveBeenCalledTimes(2);
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe("");
+    visible.mockReturnValue("hidden");
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(receipt).toHaveBeenCalledTimes(2);
+    visible.mockReturnValue("visible");
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(receipt).toHaveBeenCalledTimes(3);
+    close();
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(receipt).toHaveBeenCalledTimes(3);
+  } finally {
+    close();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+test("let the next visitor have the workshop while a receipt is open", async () => {
+  vi.useFakeTimers();
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state: { ...initial, screen: "receipt" } }));
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "done" });
+  const root = document.createElement("main");
+  const close = mount(root);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Receipt");
+    const loaded = receipt.mock.calls.length;
+    expect(loaded).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(receipt).toHaveBeenCalledTimes(loaded);
+  } finally {
+    close();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+test("do not check in before a drawing is sent", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    { fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));
+  const close = mount(document.createElement("main"));
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(receipt).not.toHaveBeenCalled();
+  close();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});

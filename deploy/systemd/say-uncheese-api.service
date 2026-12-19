@@ -1,0 +1,42 @@
+[Unit]
+Description=Say Uncheese workshop api
+After=say-uncheese-worker.service
+Requires=say-uncheese-worker.service
+
+[Service]
+User=uncheese-api
+Group=uncheese-api
+SupplementaryGroups=uncheese-rpc
+WorkingDirectory=/opt/say-uncheese/app
+Environment=SAY_UNCHEESE_ENVIRONMENT=live
+Environment=SAY_UNCHEESE_WORKER_SOCKET=/run/say-uncheese/worker.sock
+EnvironmentFile=/etc/say-uncheese/api.env
+LoadCredential=session-key:/etc/say-uncheese/credentials/session-key
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/opt/say-uncheese/state
+ExecStart=/opt/say-uncheese/venv/bin/python -B -m services.api
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+UMask=0077
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictRealtime=yes
+MemoryMax=1G
+TasksMax=128
+LimitNOFILE=1024
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
