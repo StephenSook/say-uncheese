@@ -102,7 +102,7 @@ enum Words {
         static func count(_ label: String, _ value: Int) -> String { "\(label): \(value)" }
         static func verdict(_ card: String, _ word: String) -> String { "\(card), \(word)" }
         static func openCard(_ card: String) -> String { "Open card \(card)" }
-        static func approval(_ helper: String) -> String { "Allow \(helper) to use your drawing for this draft?" }
+        static func approval(_ helper: String) -> String { "\(helper) wants to fetch your picture" }
         static func position(_ x: Int, _ y: Int) -> String { draw.position + " \(x), \(y). " + draw.guide }
     }
 }

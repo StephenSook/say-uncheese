@@ -17,3 +17,22 @@ def test_pending_approvals_leave_the_hold_reachable():
     assert source.index("ApprovalPrompt(request:") < source.index("CardWall(wall:")
     assert "retry(.hold)" in source
     assert "api.takeback(workshop)" in source
+
+
+def test_each_pending_request_gets_a_paper_strip():
+    wall, prompt = (APP / "Screens/WallView.swift").read_text().split("struct ApprovalPrompt:")
+    assert "ForEach(wall.requests.filter { !decided.contains($0.id) })" in wall
+    assert "VStack(spacing: 20)" in wall
+    assert ".paper(Ink.cardSnow)" in prompt
+    assert r'"\(helper) wants to fetch your picture"' in (APP / "Words.swift").read_text()
+
+
+def test_approval_buttons_wrap_below_the_request():
+    prompt = (APP / "Screens/WallView.swift").read_text().split("struct ApprovalPrompt:")[1]
+    assert prompt.index("Words.native.approval(") < prompt.index("ViewThatFits(in: .horizontal)")
+    assert "HStack(spacing: 12) { buttons }" in prompt
+    assert "VStack(spacing: 12) { buttons }" in prompt
+    assert "choice(Words.native.allow, Ink.goldTinsel, true)" in prompt
+    assert "choice(Words.native.decline, Ink.cardSnow, false)" in prompt
+    assert "minHeight: 44" in prompt
+    assert ".fixedSize(horizontal: false, vertical: true)" in prompt

@@ -34,17 +34,18 @@ struct WallView: View {
                     if wall.tiles.isEmpty && receipt == nil { Text(Words.loader.loading) }
                 }
                 // Keep the hold reachable while a helper waits for an answer.
-                if receipt == nil, let request = wall.requests.first(where: { !decided.contains($0.id) }) {
-                    ApprovalPrompt(request: request) { allow in
-                        if allow {
-                            let answer = try await api.approve(request.id, in: workshop)
-                            guard answer.approved else { throw URLError(.badServerResponse) }
+                if receipt == nil {
+                    ForEach(wall.requests.filter { !decided.contains($0.id) }) { request in
+                        ApprovalPrompt(request: request) { allow in
+                            if allow {
+                                let answer = try await api.approve(request.id, in: workshop)
+                                guard answer.approved else { throw URLError(.badServerResponse) }
+                            }
+                            // There is no deny route. Declining leaves this draft unapproved.
+                            decided.insert(request.id)
                         }
-                        // There is no deny route. Declining leaves this draft unapproved.
-                        decided.insert(request.id)
+                        .disabled(sending)
                     }
-                    .id(request.id)
-                    .disabled(sending)
                 }
                 CardWall(wall: wall, sweeps: sweeps, retry: { retry(.card) }, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
@@ -160,13 +161,38 @@ private struct ApprovalPrompt: View {
     @ViewState private var failed = false
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 12) {
             Text(Words.native.approval(request.helper)).accessibilityAddTraits(.isHeader)
             if failed { Text(Words.native.approvalFailed) }
-            Button(Words.native.allow) { decide(true) }
-            Button(Words.native.decline) { decide(false) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { buttons }
+                VStack(spacing: 12) { buttons }
+            }
         }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity)
+        .padding(16)
+        .paper(Ink.cardSnow)
+        .accessibilityElement(children: .contain)
         .disabled(busy)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        choice(Words.native.allow, Ink.goldTinsel, true)
+        choice(Words.native.decline, Ink.cardSnow, false)
+    }
+
+    private func choice(_ label: String, _ fill: Color, _ allow: Bool) -> some View {
+        Button { decide(allow) } label: {
+            Text(label)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .paper(fill, radius: 12)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func decide(_ allow: Bool) {
