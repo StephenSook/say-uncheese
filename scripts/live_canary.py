@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -102,6 +103,10 @@ class Canary:
             raise Failure("invalid response")
         return body
 
+    def in_use(self):
+        rooms = self.call("/status.json")["workshops_open"]
+        return type(rooms) is not int or rooms != 0
+
     def receipt(self):
         receipt = self.call("/receipt")
         if receipt["state"] == "failed":
@@ -129,16 +134,23 @@ class Canary:
                 raise Failure("invalid API URL")
             if url.query or url.fragment:
                 raise Failure("invalid API URL")
-            rooms = self.call("/status.json")["workshops_open"]
-            if type(rooms) is not int or rooms != 0:
+            if self.in_use():
                 return "BUSY"
         with self.measure("create"):
-            self.url += "/v1/workshops"
-            session = self.call("", b"{}")
+            try:
+                session = self.call("/v1/workshops", b"{}")
+            except HTTPError as error:
+                error.close()
+                if error.code != 503:
+                    raise
+                # A worker that is down gives the same answer as a busy one, so look again.
+                if self.in_use():
+                    return "BUSY"
+                raise Failure("refused, but no workshop is open") from None
             wid, self.token = session["workshop_id"], session["token"]
             if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", wid) or not self.token:
                 raise Failure("invalid session")
-            self.url += "/" + wid
+            self.url += "/v1/workshops/" + wid
         with self.measure("picture"):
             if not self.call("/picture", drawing())["asset_id"]:
                 raise Failure("invalid upload")
@@ -158,7 +170,7 @@ class Canary:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--api", required=True)
-    parser.add_argument("--timeout", type=float, default=900)
+    parser.add_argument("--timeout", type=float, default=900, help="seconds for the whole visit")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     started = datetime.now(UTC).isoformat()

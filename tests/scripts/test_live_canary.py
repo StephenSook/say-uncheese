@@ -5,6 +5,8 @@ import secrets
 from datetime import UTC, datetime
 from email.message import Message
 from io import BytesIO
+from threading import Event
+from time import monotonic
 from urllib.request import HTTPSHandler
 from urllib.response import addinfourl
 
@@ -22,6 +24,7 @@ class Site:
         self.token = secrets.token_urlsafe()
         self.asset = secrets.token_urlsafe()
         self.rooms = 0
+        self.taken = None
         self.boot = "granting"
         self.events = [
             [],
@@ -68,6 +71,9 @@ class Site:
         elif route == "/v1/workshops":
             code = 201
             body = {"workshop_id": self.wid, "token": self.token}
+            if self.taken is not None:
+                code, self.rooms = 503, self.taken
+                body = {"error": "busy", "fix": self.asset}
         elif route == "/picture":
             body = {"asset_id": self.asset}
         elif route == "/grant":
@@ -169,6 +175,31 @@ def test_busy_never_creates(site, run, rooms):
     lines, _ = run("BUSY", 3)
     assert lines[-1] == "BUSY"
     assert site.routes == ["/status.json"]
+
+
+def test_busy_when_another_visitor_is_faster(site, run):
+    site.taken = 1
+    lines, _ = run("BUSY", 3)
+    assert lines[-1] == "BUSY"
+    assert site.routes == ["/status.json", "/v1/workshops", "/status.json"]
+
+
+def test_refusal_without_a_visitor_is_a_failure(site, run):
+    # A worker that is down or stuck in cleanup must not look like a busy site.
+    site.taken = 0
+    lines, _ = run("FAIL", 1)
+    assert lines[-1] == "FAIL create: refused, but no workshop is open"
+    assert site.routes == ["/status.json", "/v1/workshops", "/status.json"]
+
+
+def test_real_alarm_stops_a_visit_that_hangs(monkeypatch, capsys):
+    from scripts import live_canary
+
+    monkeypatch.setattr(live_canary.Canary, "visit", lambda probe: Event().wait(5))
+    start = monotonic()
+    assert live_canary.main(["--api", "https://api.example", "--timeout", "0.05"]) == 1
+    assert monotonic() - start < 2
+    assert capsys.readouterr().out == "FAIL status: deadline exceeded\n"
 
 
 def test_ambiguous_status_never_creates(site, run):
