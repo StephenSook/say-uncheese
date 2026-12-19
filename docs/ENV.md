@@ -85,6 +85,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
+| `SUDO_USER` | sudo (the operator who ran the core scene wrapper; owns the copied evidence) | no | empty |
 | `SU_RELEASE_DIR` | Deployment script | no | empty |
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |
 | `TEST_SESSION_KEY` | Unit tests | yes | empty |

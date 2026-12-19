@@ -459,3 +459,140 @@ def test_failure_identifies_step_without_private_exception(case, monkeypatch):
     assert SESSION not in data
     row = json.loads(data)
     assert row["outcome"] == "timeout" and row["build"] == SHA
+
+
+@pytest.mark.parametrize("fault", ["withhold", "stop", "restart", "success", "stale"])
+def test_remote_job_restores_and_checks_services(tmp_path, fault):
+    """Run the actual remote shell body with no network, privileges or services."""
+    script = (base.ROOT / "deploy/run_core_scene.sh").read_text()
+    job = script.split("<<'JOB'\n", 1)[1].split("\nJOB\n", 1)[0]
+    unit = base.ROOT / "deploy/systemd/say-uncheese-worker.service"
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "deploy").symlink_to(unit.parents[1])
+    stage = tmp_path / "stage"
+    work = tmp_path / "work"
+    work.mkdir()
+    calls = tmp_path / "calls"
+    stubs = r"""
+SUDO_USER=caller
+fingerprint() { echo matched; }
+mktemp() { echo "$scratch/work"; }
+readlink() {
+    if [[ $fault == stale && $* == */proc/* ]]; then echo old; else pwd -P; fi
+}
+sudo() {
+    [[ $1 == -u ]] || exit 61
+    shift 2
+    case "$1" in
+      */python)
+        if [[ $* == *unlink* ]]; then cat >/dev/null; else echo background; fi ;;
+      *) "$@" ;;
+    esac
+}
+systemctl() {
+    echo "$*" >> "$scratch/calls"
+    if [[ "$1" == show ]]; then echo 42; fi
+    if [[ "$1" == stop && "$fault" == stop ]]; then return 21; fi
+    if [[ "$1" == start && "$fault" == restart ]]; then return 22; fi
+    return 0
+}
+systemd-run() {
+    echo "$*" >> "$scratch/calls"
+    while [[ "$1" != -- ]]; do shift; done
+    phase=$6
+    if [[ $phase == withhold && $fault == withhold ]]; then return 23; fi
+    if [[ $phase == abort || $phase == finish ]]; then
+        mkdir -p "$scratch/work/public/fixture"
+        echo "$phase" > "$scratch/work/public/fixture/attempts.jsonl"
+    fi
+    return 0
+}
+"""
+    result = subprocess.run(
+        ["bash", "-s", "--", str(stage), STAMP, "matched"],
+        input=f'scratch="{tmp_path}"\nfault={fault}\n'
+        + stubs
+        + job.replace("/opt/say-uncheese", str(tmp_path)),
+        text=True,
+        capture_output=True,
+    )
+    if fault == "stale":
+        assert result.returncode != 0 and "eval.run_core_scene" not in calls.read_text()
+        return
+    assert result.returncode == dict(stop=21, restart=22, withhold=23, success=0)[fault], (
+        result.stderr
+    )
+    log = calls.read_text()
+    assert "start say-uncheese-worker.service" in log
+    assert "start say-uncheese-api.service" in log
+    assert "--property=User=uncheese-gw" in log
+    assert "--property=ReadWritePaths=" in log
+    assert "requesty-api-key" not in log
+    expected = "finish" if fault == "success" else "abort"
+    assert (stage / "attempts.jsonl").read_text().strip() == expected
+
+
+def test_iap_copy_preserves_failed_status(tmp_path):
+    script = tmp_path / "deploy/run_core_scene.sh"
+    script.parent.mkdir()
+    script.write_bytes((base.ROOT / "deploy/run_core_scene.sh").read_bytes())
+    stubs = r"""
+git() {
+    case "$1" in
+      status) return 0 ;;
+      rev-parse) echo 123 ;;
+      ls-files) printf 'deploy/run_core_scene.sh\0' ;;
+      *) exit 80 ;;
+    esac
+}
+gcloud() {
+    [[ $* == *--tunnel-through-iap* ]] || return 82
+    if [[ $2 == scp ]]; then
+        stage="${@: -2:1}"
+        dir="${@: -1}/${stage##*/}"
+        mkdir "$dir"
+        echo failed > "$dir/attempts.jsonl"
+    elif [[ $* == *flock* ]]; then
+        bash -n || return 83
+        return 23
+    fi
+}
+for fake in git gcloud; do
+    { echo '#!/usr/bin/env bash'; declare -f "$fake"; echo "$fake \"\$@\""; } > "$fake"
+    chmod +x "$fake"
+done
+export PATH="$PWD:$PATH"
+bash deploy/run_core_scene.sh fixture
+"""
+    result = subprocess.run(["bash", "-c", stubs], cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode == 23, result.stderr
+    (folder,) = (tmp_path / "evidence/core-scene").iterdir()
+    assert (folder / "attempts.jsonl").read_text().strip() == "failed"
+    assert "--verify evidence/core-scene/" + folder.name in result.stdout
+
+
+def test_release_fingerprint_detects_modified_files(tmp_path):
+    script = (base.ROOT / "deploy/run_core_scene.sh").read_text()
+    code = (
+        "fingerprint() {"
+        + script.split("fingerprint() {", 1)[1].split("expected=$(fingerprint", 1)[0]
+    )
+    (tmp_path / "RELEASE").write_text(SHA)
+
+    def fingerprint():
+        return subprocess.check_output(
+            ["bash", "-c", code + '\neval "$(declare -f fingerprint)"\nfingerprint remote'],
+            cwd=tmp_path,
+        )
+
+    path = tmp_path / "app.py"
+    path.write_text("original")
+    original = fingerprint()
+    path.write_text("changed")
+    assert original and fingerprint() != original
+    path.write_text("original")
+    assert fingerprint() == original
+    (tmp_path / "extra").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        fingerprint()
