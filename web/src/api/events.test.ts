@@ -83,6 +83,35 @@ test("skip new event names in order and replay gaps and malformed lines", async 
   expect(seen).toEqual([2, 4]);
 });
 
+test.each([
+  ["missing time", { time: undefined }],
+  ["bad time", { time: "today" }],
+  ["null data", { data: null }],
+  ["extra key", { extra: true }],
+] as const)("replay an unknown event with %s from the same cursor", async (_, fields) => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  const cursors: string[] = [];
+  const api = new Api(session, "http://localhost", async request => {
+    cursors.push(new URL(request.url).search);
+    return new Response(cursors.length === 1
+      ? line(2, { name: "future.event", ...fields }) + line(3)
+      : line(2));
+  });
+  const onSkip = vi.fn();
+  const seen: number[] = [];
+  const result = follow(api, { after: 1, signal: stop.signal, onSkip, onEvent(event) {
+    seen.push(event.seq);
+    stop.abort();
+  } });
+  await vi.advanceTimersByTimeAsync(500);
+  stop.abort();
+  await result;
+  expect(cursors).toEqual(["?after=1&wait=20", "?after=1&wait=20"]);
+  expect(onSkip).not.toHaveBeenCalled();
+  expect(seen).toEqual([2]);
+});
+
 test.each([false, true])("quiet long polls stay healthy (explicit zero length: %s)", async explicit => {
   vi.useFakeTimers();
   const stop = new AbortController();

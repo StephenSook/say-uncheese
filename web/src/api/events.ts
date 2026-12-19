@@ -22,10 +22,10 @@ function parseLine(line: string): { seq: number; event?: WorkshopEvent } | undef
   try { row = JSON.parse(line); } catch { return; }
   if (!row || !Number.isSafeInteger(row.seq) || row.seq <= 0 ||
       typeof row.name !== "string" || !row.name) return;
-  if (!Object.hasOwn(names, row.name)) return { seq: row.seq };
   if (Object.keys(row).length === 4 &&
       typeof row.time === "string" && timestamp.test(row.time) && Number.isFinite(Date.parse(row.time)) &&
       row.data && typeof row.data === "object" && !Array.isArray(row.data)) {
+    if (!Object.hasOwn(names, row.name)) return { seq: row.seq };
     return { seq: row.seq, event: row };
   }
 }
