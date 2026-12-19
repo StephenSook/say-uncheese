@@ -175,6 +175,36 @@ test("save the current origin when the workshop advances", async () => {
   expect(JSON.parse(sessionStorage.getItem("workshop")!).origin).toBe(location.origin);
 });
 
+test("announce the wait after grant and offer the hold only once a card arrives", async () => {
+  const { send, Api } = await stream(advance(initial, "upload"));
+  vi.spyOn(Api.prototype, "grant").mockResolvedValue({});
+  await visit();
+  button("Make cards").click();
+  await tick();
+  expect(root.querySelector('[data-screen=cards]')).toBeTruthy();
+  expect.soft(root.querySelector(".hold-button")).toBeNull();
+  expect.soft(root.querySelector('output[aria-live=polite]')?.textContent).toBe("Making cards...");
+  await send("grant.loaded");
+  expect(root.querySelector(".hold-button")).toBeNull();
+  await send("card.queued", queue("c1"));
+  expect(root.textContent).not.toContain("Making cards...");
+  expect(button("Hold to take it back")).toBeTruthy();
+});
+
+test("focus the cards heading when the keyboard hold completes", async () => {
+  const { send, Api } = await stream();
+  vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  await visit();
+  await send("card.queued", queue("c1"));
+  const hold = button("Hold to take it back");
+  hold.focus();
+  expect(document.activeElement).toBe(hold);
+  hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await vi.advanceTimersByTimeAsync(durations.holdConfirm);
+  expect(hold.isConnected).toBe(false);
+  expect(document.activeElement).toBe(root.querySelector("h1[tabindex='-1']"));
+});
+
 test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo card", async () => {
   reduce = false;
   const { send, Api } = await stream();

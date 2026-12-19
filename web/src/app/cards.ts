@@ -66,6 +66,7 @@ export function cards(panel: HTMLElement, actions: Actions) {
   const row = document.createElement("div");
   row.className = "actions";
   const count = document.createElement("output");
+  count.setAttribute("aria-live", "polite");
   const hold = document.createElement("button");
   const handle = createHoldButton(hold, { label: words.hold.guide, onConfirm: actions.takeBack });
   const open = document.createElement("button");
@@ -77,6 +78,10 @@ export function cards(panel: HTMLElement, actions: Actions) {
   return {
     hold,
     show(state: State, events: WorkshopEvent[], event?: WorkshopEvent) {
+      if (!state.ready && !state.tiles.length) {
+        if (!count.textContent) count.textContent = words.draw.making;
+        return;
+      }
       const tiles = tilesFor(state, events);
       if (reducedMotion()?.matches) {
         for (const tile of tiles) if (tile.sticker === "peeled") tile.sticker = "none";

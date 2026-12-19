@@ -218,7 +218,9 @@ export function mount(root: HTMLElement) {
       panel.replaceChildren();
       wall = cards(panel, { takeBack, retry, open });
     }
+    const hadHold = wall.hold.isConnected;
     wall.show(state, events, event);
+    if (hadHold && !wall.hold.isConnected && document.activeElement === document.body) title.focus();
     if (state.ready) stream?.abort();
     save();
   }
