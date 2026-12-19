@@ -1,8 +1,10 @@
 """Exercise the worker and API together without starting a gateway."""
 
 import json
+import os
 import socket
 import struct
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -178,6 +180,27 @@ def test_refuse_bad_peer(rpc):
     with pytest.raises(Busy):
         remote.status()
     assert not service.mock_calls
+
+
+def test_peer_lookup_failure(rpc):
+    _, _, server = rpc
+    server.peer_uid = Mock(side_effect=OSError)
+    client, peer = socket.socketpair()
+    with client, peer:
+        assert server.verify_request(peer, "") is False
+        server.peer_uid.assert_called_once_with(peer)
+
+
+def test_linux_uid():
+    from services.worker.server import linux_uid
+
+    if sys.platform != "linux":
+        if os.environ.get("CI"):
+            pytest.fail("The worker peer credential check requires Linux in CI.")
+        pytest.skip("SO_PEERCRED requires Linux.")
+    client, peer = socket.socketpair()
+    with client, peer:
+        assert linux_uid(peer) == os.getuid()
 
 
 def test_read_timeout(rpc):
