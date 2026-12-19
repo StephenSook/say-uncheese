@@ -1,6 +1,7 @@
 """Exercise the hosted helper with local files and process doubles."""
 
 import json
+import socket
 import subprocess
 from contextlib import closing
 from pathlib import Path
@@ -142,3 +143,45 @@ def test_hosted_turn_refuses_a_key_written_to_the_profile(tmp_path, monkeypatch)
     clean = subprocess.CompletedProcess(["openclaw"], 0, "{}", "")
     monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: clean)
     assert profile.run("agent", "--message", "hi") is clean
+
+
+def hosted_profile(tmp_path, monkeypatch):
+    marker = uuid4().hex
+    monkeypatch.setenv("REQUESTY_API_KEY", marker)
+    profile = make_profile(tmp_path)
+    profile.model = op.requesty_route(MODEL)
+    profile.build()
+    return profile, marker
+
+
+def test_the_scan_finds_a_key_split_across_read_chunks(tmp_path, monkeypatch):
+    profile, marker = hosted_profile(tmp_path, monkeypatch)
+    big = profile.dir / "history.sqlite"
+    big.write_bytes(b"x" * (op._SCAN_CHUNK - 5) + marker.encode() + b"x" * 100)
+    assert op._holds(profile.dir, marker.encode())
+    big.write_bytes(b"x" * (3 * op._SCAN_CHUNK))
+    assert not op._holds(profile.dir, marker.encode())
+
+
+def test_the_scan_skips_links_and_sockets_but_not_unreadable_folders(tmp_path, monkeypatch):
+    profile, marker = hosted_profile(tmp_path, monkeypatch)
+    outside = tmp_path / "outside.txt"
+    outside.write_text(marker)
+    (profile.dir / "link.txt").symlink_to(outside)
+    (profile.dir / "linked-dir").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(profile.dir)  # Socket paths are short; bind by a relative name.
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind("gw.sock")
+        assert (profile.dir / "gw.sock").is_socket()
+        assert not op._holds(profile.dir, marker.encode())
+    hidden = profile.dir / f"secret-{marker}"
+    hidden.mkdir()
+    (hidden / "kept.json").write_text("{}")
+    hidden.chmod(0)
+    try:
+        with pytest.raises(op.ProfileError) as refused:
+            op._holds(profile.dir, marker.encode())
+    finally:
+        hidden.chmod(0o700)
+    assert str(refused.value) == op._SCAN_FAILED
+    assert refused.value.__suppress_context__

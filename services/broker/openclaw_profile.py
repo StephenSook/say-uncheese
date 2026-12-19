@@ -26,6 +26,7 @@ import os
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -303,16 +304,46 @@ def _lock_refusal(out) -> str | None:
     return None
 
 
+_SCAN_CHUNK = 1 << 20
+_SCAN_FAILED = "the helper profile folder could not be scanned"
+
+
+def _scan_failed(_error: OSError) -> None:
+    raise ProfileError(_SCAN_FAILED) from None
+
+
 def _holds(root: Path, secret: bytes) -> bool:
     """Search every regular file under root for secret, without following links.
 
-    A file that cannot be read raises, so an unreadable copy never passes as clean.
+    Files are read in chunks with an overlap, so a large database costs little memory and
+    a key across a chunk boundary is still found. Any listing or read error raises one
+    fixed ProfileError: an unreadable part never passes as clean, and no file name, which
+    could hold the key, reaches the message.
     """
-    for path in root.rglob("*"):
-        if path.is_symlink() or not path.is_file():
-            continue
-        if secret in path.read_bytes():
-            return True
+    keep = len(secret) - 1
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        for top, _dirs, files in os.walk(root, onerror=_scan_failed):
+            for name in files:
+                path = os.path.join(top, name)
+                try:
+                    # Sockets, pipes and links hold no saved text; opening a socket fails.
+                    if not stat.S_ISREG(os.lstat(path).st_mode):
+                        continue
+                    fd = os.open(path, flags)
+                except FileNotFoundError:
+                    continue  # Removed after listing, so it holds nothing now.
+                with os.fdopen(fd, "rb") as fh:
+                    if not stat.S_ISREG(os.fstat(fd).st_mode):
+                        continue
+                    tail = b""
+                    while chunk := fh.read(_SCAN_CHUNK):
+                        data = tail + chunk
+                        if secret in data:
+                            return True
+                        tail = data[len(data) - keep :]
+    except OSError:
+        raise ProfileError(_SCAN_FAILED) from None
     return False
 
 
