@@ -36,6 +36,8 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     const sent = released && (picture !== undefined || state.ready && made);
     const rebuilt = !sent && picture !== false && stamps.includes(words.stamp.rebuilt);
     const failed = !sent && picture !== false && stamps.includes(words.stamp.not_rebuilt);
+    const reason = failed && events.filter(({ name, data }) =>
+      name === "card.not_rebuilt" && (data.replaces ?? data.card_id ?? data.card) === id).at(-1)?.data.reason;
     const fetching = own.some(e => e.name === "card.fetching");
     const replacement = events.find(e => e.name === "card.rebuilt" && e.data.replaces === id)?.data;
     const current = replacement?.card_id ?? replacement?.card;
@@ -52,6 +54,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     return {
       id, current: rebuilt && typeof current === "string" ? current : id,
       helper: helper ?? id, template: "", picture: picture !== false, photo, sticker, stamps: labels,
+      reason: typeof reason === "string" ? reason.replaceAll("_", " ") : undefined,
       state: sent ? "sent" : rebuilt ? "rebuilt" : failed ? "not_rebuilt" :
         made ? "made" : fetching ? "fetching" : "queued",
     };
@@ -91,6 +94,11 @@ export function cards(panel: HTMLElement, actions: Actions) {
         event = { ...event, data: { ...event.data, replaces: id } };
       }
       wall.show(tiles, event);
+      // The shared wall leaves the reason beside Retry empty when stickers are enabled.
+      for (const item of panel.querySelectorAll<HTMLElement>(".card-wall li[data-state=not_rebuilt]")) {
+        const reason = item.querySelector(".card-stamps + div");
+        if (reason) reason.textContent = tiles.find(tile => tile.id === item.dataset.card)?.reason ?? "";
+      }
       const rebuilt = tiles.filter(tile => tile.state === "rebuilt").length;
       count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
       if (state.ready || state.screen === "takeback") {

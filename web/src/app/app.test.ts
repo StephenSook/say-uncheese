@@ -205,6 +205,22 @@ test("focus the cards heading when the keyboard hold completes", async () => {
   expect(document.activeElement).toBe(root.querySelector("h1[tabindex='-1']"));
 });
 
+test.each([queue("c1"), { card_id: "c1" }])("show the failure reason as text on the right tile for %o", async data => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c2"));
+  await send("card.queued", data);
+  await send("card.made", { card: "c1" });
+  await send("takeback.committed");
+  await send("card.not_rebuilt", { replaces: "c1", card: "c3", reason: "render_failed_<b>" });
+  const failed = root.querySelector("[data-card=c1]")!;
+  expect(failed.textContent).toContain("render failed <b>");
+  expect(failed.querySelector("b")).toBeNull();
+  expect(root.querySelector("[data-card=c2]")?.textContent).not.toContain("render failed");
+  await send("card.rebuilt", { replaces: "c1", card: "c4" });
+  expect(root.textContent).not.toContain("render failed");
+});
+
 test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo card", async () => {
   reduce = false;
   const { send, Api } = await stream();

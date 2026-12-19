@@ -46,10 +46,12 @@ function restore(): Saved | undefined {
   clearWorkshop();
 }
 
-// Keep only the fields the wall needs for replacement IDs and helper verdicts.
+// Keep only the fields the wall needs to replay each card's history.
 function wallEvent({ name, time, seq, data }: WorkshopEvent) {
-  const { card, card_id, helper, helper_id, template, picture, replaces } = data;
-  return { name, time, seq, data: { card, card_id, helper: helper ?? helper_id, template, picture, replaces } };
+  const { card, card_id, helper, helper_id, template, picture, replaces, reason } = data;
+  return { name, time, seq, data: {
+    card, card_id, helper: helper ?? helper_id, template, picture, replaces, reason,
+  } };
 }
 
 export function mount(root: HTMLElement) {
