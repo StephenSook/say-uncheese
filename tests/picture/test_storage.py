@@ -51,6 +51,21 @@ def test_failed_put_leaves_id_available(tmp_path, monkeypatch, failure):
     assert list(app.directory.iterdir()) == [app._path(ASSET)]
 
 
+def test_pending_write_has_a_name_derived_from_the_id(tmp_path, monkeypatch):
+    app = PictureApp(tmp_path)
+    seen = []
+    real_sync = os.fsync
+
+    def sync(fd):
+        seen.extend(app.directory.iterdir())
+        real_sync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    app.put(ASSET, b"photo")
+    assert seen[0] == app._path(ASSET).with_suffix(".part")
+    assert list(app.directory.iterdir()) == [app._path(ASSET)]
+
+
 @pytest.mark.parametrize(
     ("origin", "action"),
     [(PictureApp, "takeback"), (PictureApp, "purge"), (BackgroundApp, "purge")],

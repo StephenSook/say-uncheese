@@ -61,6 +61,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workshops/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve one pending access request */
+        post: operations["approve"];
+        delete?: never;
+        /** Answer a CORS preflight */
+        options: operations["approvePreflight"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workshops/{id}/takeback": {
         parameters: {
             query?: never;
@@ -213,7 +231,7 @@ export interface components {
         Event: {
             seq: number;
             /** @enum {string} */
-            name: "card.fetching" | "card.made" | "card.none_unsent" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "download.none_open" | "fetch.denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.refused" | "takeback.committed" | "workshop.ready";
+            name: "access.requested" | "card.failed" | "card.fetching" | "card.made" | "card.none_unsent" | "card.not_rebuilt" | "card.queued" | "card.rebuilt" | "card.released" | "download.cut" | "download.none_open" | "download.not_cut" | "fetch.could_not_check" | "fetch.denied" | "fetch.not_denied" | "grant.loaded" | "policy.loaded" | "receipt.ready" | "regrant.allowed" | "regrant.could_not_check" | "regrant.refused" | "takeback.committed" | "workshop.ready";
             /**
              * Format: date-time
              * @description UTC event time.
@@ -224,6 +242,9 @@ export interface components {
         Error: {
             error: string;
             fix: string;
+        };
+        Approval: {
+            request: string;
         };
     };
     responses: {
@@ -261,7 +282,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Card not released or path unknown. */
+        /** @description Card not released, request unknown or timed out, or path unknown. */
         Error404: {
             headers: {
                 "Cache-Control": components["headers"]["Private"];
@@ -522,6 +543,63 @@ export interface operations {
         };
     };
     grantPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+        };
+    };
+    approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Approval"];
+            };
+        };
+        responses: {
+            /** @description The visitor approved this request. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["Private"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        approved: true;
+                    };
+                };
+            };
+            400: components["responses"]["Error400"];
+            401: components["responses"]["Error401"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+            405: components["responses"]["Error405"];
+            409: components["responses"]["Error409"];
+            411: components["responses"]["Error411"];
+            413: components["responses"]["Error413"];
+            415: components["responses"]["Error415"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    approvePreflight: {
         parameters: {
             query?: never;
             header?: never;

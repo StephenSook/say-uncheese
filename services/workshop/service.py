@@ -1,0 +1,715 @@
+"""Keep one private ledger and one environment per visitor workshop."""
+
+import fcntl
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import dataclass
+from functools import partial
+from hashlib import sha256
+from pathlib import Path
+from tempfile import NamedTemporaryFile, mkdtemp
+from threading import Condition, Thread, Timer
+
+from services.api.events import EventLog
+from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.broker.helpers import ASSET, Decision
+from services.broker.takeback import current_facts, current_progress
+from services.ledger import Ledger
+from services.ledger.withdrawn_rules import concrete_binary
+from services.picture.server import PictureApp
+from services.renderer_py.render import CARDS, TEMPLATES, approved_recipe
+
+from .config import Config
+from .environment import AccessRequest, CardRequest, Environment, PartialBoot
+
+_LOG = logging.getLogger(__name__)
+_WORKER_TIMEOUT = 0.1
+_TEARDOWN_TIMEOUT = 0.1
+_RETRY_DELAY = 0.5
+
+_HELPERS = {"helper-1", "helper-2", "helper-3"}
+_HELPER_EVENTS = {
+    "download.cut",
+    "download.none_open",
+    "download.not_cut",
+    "fetch.not_denied",
+    "fetch.could_not_check",
+    "regrant.allowed",
+    "regrant.could_not_check",
+    "fetch.denied",
+    "regrant.refused",
+    "card.none_unsent",
+}
+
+
+@dataclass
+class _Draft:
+    deadline: float
+    approved: bool = False
+
+
+# The IDs put_picture makes: URL-safe, alphanumeric first, as long as the origin requires.
+_ORIGIN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}")
+
+
+def _withdraw_origin(root, origin_id):
+    """Close the origin to new requests, then remove the picture and any half-written copy.
+
+    Safe to repeat, and safe when the origin folder was never made (a crash before the
+    first upload reached it).
+    """
+    path = PictureApp(root)._path(origin_id)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.with_suffix(".gone").touch(mode=0o600)
+    path.unlink(missing_ok=True)
+    path.with_suffix(".part").unlink(missing_ok=True)
+
+
+class _Workshop:
+    def __init__(self, wid, sender, config, path, env, remaining, helper_count=3):
+        self.wid = wid
+        self.sender = sender
+        self.config = config
+        self.path = path
+        self.env = env
+        self.remaining = remaining
+        self.expected = sorted(_HELPERS)[:helper_count]
+        self.log = EventLog()
+        self.state = "new"
+        self.changed = Condition()
+        self.expired = False
+        self.timer = None
+        self.teardown_thread = None
+        self.retired = False
+        self.keep_ledger = False
+        self.marker = path.parent / "teardown.json"
+        self.origin_id = ""
+        self.digest = ""
+        self.helpers = []
+        self.pending: dict[str, _Draft] = {}
+        self.seen: set[str] = set()
+        self.approved: set[str] = set()
+        self.approved_requests: set[str] = set()
+        self.picture_versions: dict[str, set[int]] = {}
+        self.versions: list[int] = []
+        self.failed: set[int] = set()
+        self.released: dict[str, bytes] = {}
+        self.made = 0
+        self.completed = False
+        self.result = {}
+        self.worker = Thread(target=self.run, daemon=True)
+
+    def require(self, *states):
+        if self.state not in states or self.expired or self.remaining() <= 0:
+            raise WrongState
+
+    def decide(self, helper: str, request: AccessRequest) -> Decision:
+        key = request.request_id
+        with self.changed:
+            self.require("granting")
+            if (
+                not isinstance(key, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", key)
+                or key in self.seen
+                or request.helper != helper
+                or request.method != "GET"
+                or request.host != self.config.picture_host
+                or request.path != f"/p/{self.origin_id}"
+                or not concrete_binary(request.binary)
+                or self.digest in key
+                or self.digest in request.binary
+            ):
+                raise ValueError("Expected a fresh draft for this helper and picture.")
+            self.seen.add(key)
+            timeout = min(self.remaining(), self.config.approval_timeout)
+            draft = self.pending[key] = _Draft(time.monotonic() + timeout)
+            self.log.append("access.requested", request.public())
+            self.changed.wait_for(lambda: draft.approved or self.expired, timeout)
+            del self.pending[key]
+            if draft.approved and not self.expired and self.remaining() > 0:
+                self.approved.add(helper)
+                self.log.append("grant.loaded", {"request": key, "helper": helper})
+                return Decision(True, f"person:visitor:{self.wid}")
+            return Decision(False, f"timeout:{self.wid}")
+
+    def approve(self, key):
+        with self.changed:
+            if key in self.approved_requests:
+                return {"approved": True}
+            draft = self.pending.get(key)
+            if not draft and key in self.seen:
+                raise UnknownRequest
+            self.require("granting")
+            if not draft or time.monotonic() >= draft.deadline:
+                raise UnknownRequest
+            self.approved_requests.add(key)
+            draft.approved = True
+            self.changed.notify_all()
+            return {"approved": True}
+
+    def queue(self, ledger, helper, template, picture):
+        version = ledger.queue(template, [self.digest] if picture else [], ledger.revision)
+        self.versions.append(version)
+        if picture:
+            self.picture_versions.setdefault(helper, set()).add(version)
+        self.log.append(
+            "card.queued",
+            dict(card=f"c{version}", helper=helper, template=template, picture=picture),
+        )
+        return version
+
+    def release(self, ledger, version):
+        card = f"c{version}"
+        fence = ledger.authorize(version, ledger.revision)
+        self.released[card] = ledger.send(version, fence)
+
+    def prepare(self):
+        jobs = {}
+        with closing(Ledger(self.path)) as ledger:
+            for index, helper in enumerate(self.helpers):
+                jobs[helper] = []
+                for offset in range(2):
+                    template = CARDS[(index + offset) % len(CARDS)]
+                    version = self.queue(ledger, helper, template, True)
+                    jobs[helper].append(
+                        CardRequest(version, helper, template, self.origin_id, self.digest)
+                    )
+            plain = [t for t in TEMPLATES if t not in CARDS]
+            for helper, template in zip(self.helpers, plain, strict=False):
+                version = self.queue(ledger, helper, template, False)
+                data = self.env.render_plain(template)
+                with self.changed:
+                    self.require("granting")
+                    ledger.render(version, lambda _, data=data: data)
+                    ledger.collect(version)
+                    self.release(ledger, version)
+        return jobs
+
+    def make(self, jobs):
+        for job in jobs:
+            with self.changed:
+                self.require("granting")
+                self.failed.add(job.version)
+            outcome = self.env.make_card(job, partial(self.decide, job.helper))
+            with self.changed:
+                self.require("granting")
+                fields = dict(card=f"c{job.version}", helper=job.helper)
+                if outcome.fetched:
+                    self.log.append("card.fetching", fields)
+                if (
+                    outcome.error is not None
+                    or not outcome.card_bytes
+                    or not outcome.fetched
+                    or job.helper not in self.approved
+                ):
+                    self.log.append("card.failed", fields)
+                    continue
+                # Serialize the first release. SQLite connections stay on their own thread.
+                with closing(Ledger(self.path)) as ledger:
+                    ledger.render(job.version, lambda _, result=outcome: result.card_bytes)
+                    ledger.collect(job.version)
+                    self.failed.discard(job.version)
+                    self.made += 1
+                    self.log.append("card.made", fields)
+                    if self.made == 1:
+                        self.release(ledger, job.version)
+                        self.log.append(
+                            "card.released", dict(card=fields["card"], recipient="mock-recipient")
+                        )
+
+    def run(self):
+        try:
+            with self.changed:
+                self.require("granting")
+            try:
+                helpers = self.env.boot()
+            except PartialBoot as exc:
+                self.helpers = list(dict.fromkeys(exc.helpers))
+                raise
+            with self.changed:
+                self.require("granting")
+                # Keep known helpers for withdrawal even after a partial boot.
+                self.helpers = list(dict.fromkeys(helpers))
+                if sorted(helpers) != self.expected:
+                    raise ValueError("Boot must return each workshop helper once.")
+                self.log.append("workshop.ready", {"helpers": self.helpers})
+            jobs = self.prepare()
+            with ThreadPoolExecutor(max_workers=len(helpers)) as pool:
+                list(pool.map(self.make, jobs.values()))
+        except Exception:
+            # Never put gateway diagnostics in the event stream.
+            with self.changed:
+                self.state = "failed"
+        else:
+            with self.changed:
+                self.state = "ready"
+
+    def rebuild(self, ledger, revision, outcomes):
+        accounting = ledger.accounting(self.digest, revision)
+        pairs = {
+            (r["replacement_version_id"], r["old_version_id"]): r["status"]
+            for r in accounting["rows"]
+        }
+        releases = {}
+        states = {}
+        events = []
+        for item in outcomes:
+            status = pairs.pop((item.version, item.replaces))
+            card = f"c{item.version}"
+            data = item.card_bytes
+            if (
+                status == "passed"
+                and data
+                and not item.reason
+                and not ledger.manifest(item.version)
+                and sha256(data).hexdigest() == ledger.version_digest(item.version)
+            ):
+                releases[card] = data
+                state = dict(state="rebuilt")
+                events.append(("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}")))
+            else:
+                reason = status if status in ("failed", "pending") else "unverified"
+                missed = dict(card=card, replaces=f"c{item.replaces}", reason=reason)
+                events.append(("card.not_rebuilt", missed))
+                state = dict(state="not_rebuilt", reason=reason)
+            states[item.version] = state
+            states[item.replaces] = dict(state="failed") if item.replaces in self.failed else state
+        if pairs:
+            raise ValueError("Missing replacement outcomes.")
+        cards = []
+        for version in self.versions + [r["replacement_version_id"] for r in accounting["rows"]]:
+            state = states.get(version) or dict(state=ledger.card_state(version))
+            cards.append(dict(card=f"c{version}", **state))
+        return accounting, releases, events, cards
+
+    def publish(self, outcome, accounting):
+        rows = [
+            row
+            for row in outcome.events
+            if row.get("revision") == outcome.revision
+            and row.get("asset") == self.digest
+            and row.get("workshop") == self.wid
+        ]
+        for row in current_progress(rows):
+            if row["event"] == "takeback.committed":
+                self.log.append("takeback.committed", {"revision": outcome.revision})
+            elif row.get("helper") in self.helpers:
+                self.log.append("policy.loaded", {"helper": row["helper"]})
+        sent = {r["version_id"] for r in accounting["S_rows"]}
+        for row in current_facts(rows, self.helpers):
+            name, helper = row["event"], row["helper"]
+            if name == "card.none_unsent" and self.picture_versions.get(helper, set()) - sent:
+                continue
+            if name in _HELPER_EVENTS:
+                self.log.append(name, {"helper": helper})
+
+    def remove_origin(self):
+        # Each room has one immutable origin ID. Close admission before unlinking.
+        with self.changed:
+            if self.origin_id:
+                _withdraw_origin(self.config.origin_root, self.origin_id)
+
+    def retire(self):
+        # Synchronize with put_picture on this asset only. Never wait for a
+        # helper before removing the picture or saving the cleanup request.
+        with self.changed:
+            if self.retired:
+                return
+            if self.timer:
+                self.timer.cancel()
+            self.changed.notify_all()
+            self.remove_origin()
+            self.save_teardown()
+            self.retired = True
+
+    def save_teardown(self, keep=None):
+        # Once a ledger is marked kept it stays kept: it holds the proof of a take-back.
+        keep = self.completed or self.keep_ledger if keep is None else keep
+        with NamedTemporaryFile(mode="w", dir=self.path.parent, delete_on_close=False) as record:
+            saved = {"workshop": self.wid, "keep_ledger": keep}
+            json.dump(saved | {"origin": self.origin_id}, record)
+            record.flush()
+            os.fsync(record.fileno())
+            record.close()
+            Path(record.name).replace(self.marker)
+        self.keep_ledger = keep
+
+    def withdraw_without_helpers(self):
+        rule = dict(
+            host=self.config.picture_host, port=443, method="GET", path=f"/p/{self.origin_id}"
+        )
+        with closing(Ledger(self.path)) as ledger:
+            revision = ledger.take_back(self.digest, rule=rule).revision
+            self.remove_origin()
+            accounting = ledger.accounting(self.digest, revision)
+        with self.changed:
+            self.state = "failed"
+            self.result = dict(**accounting, cards=[], takeback="no_helpers")
+            self.log.append("takeback.committed", {"revision": revision})
+            self.log.append("receipt.ready", {"status": "no_helpers"})
+            return {"status": "no_helpers", "revision": revision}
+
+    def take_back(self):
+        with self.changed:
+            self.require("ready", "failed")
+            previous = self.state
+            self.state = "taking_back"
+        try:
+            if not self.helpers:
+                return self.withdraw_without_helpers()
+            outcome = self.env.take_back(self.digest, self.origin_id, self.helpers.copy())
+            if outcome.status not in ("complete", "incomplete", "superseded", "already_taken_back"):
+                raise ValueError("Unknown take-back status.")
+            outcomes = self.env.rebuild(self.digest, outcome.revision)
+            with closing(Ledger(self.path)) as ledger, self.changed:
+                # Require the withdrawal on this ledger before publishing broker facts.
+                accounting, releases, events, cards = self.rebuild(
+                    ledger, outcome.revision, outcomes
+                )
+                completed = outcome.status in ("complete", "already_taken_back")
+                if completed:
+                    # Keep the proof of this take-back even if the process stops before
+                    # retire. Saved before anything is published, so a failed save
+                    # publishes nothing.
+                    self.save_teardown(keep=True)
+                self.publish(outcome, accounting)
+                self.released.update(releases)
+                for name, data in events:
+                    self.log.append(name, data)
+                self.result = dict(**accounting, cards=cards, takeback=outcome.status)
+                self.completed = completed
+                self.state = "done" if self.completed else previous
+                self.log.append("receipt.ready", {"status": outcome.status})
+                return {"status": outcome.status, "revision": outcome.revision}
+        except Exception:
+            with self.changed:
+                self.state = previous
+            raise
+        finally:
+            with self.changed:
+                self.changed.notify_all()
+
+
+class Workshops:
+    """One process owns the registry. Only the environment talks to the gateway."""
+
+    def __init__(
+        self, config: Config, factory: Callable[[str, Path], Environment], *, helper_count: int = 3
+    ):
+        if type(helper_count) is not int or not 1 <= helper_count <= len(_HELPERS):
+            raise ValueError("Expected one to three helpers.")
+        self.helper_count = helper_count
+        self.config = config
+        self.factory = factory
+        self.origin = PictureApp(config.origin_root)
+        self._lock = Condition()
+        self._creating: set[str] = set()
+        self._rooms: dict[str, _Workshop] = {}
+        self._made = self._completed = 0
+
+        self._closed = False
+        root = config.evidence_root
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Lock before recovery can remove another worker's pictures. Never unlink
+        # this file, since a new inode would let a second worker take another lock.
+        self._owner = os.open(root / ".worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("SAY_UNCHEESE_EVIDENCE_ROOT already has a worker.") from None
+            self._recover()
+            self._requested = bool(self._rooms)
+            self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
+            self._cleaner.start()
+        except BaseException:
+            os.close(self._owner)
+            raise
+
+    def _recover(self):
+        config = self.config
+        # Reopen only for teardown. The record never supplies a filesystem path.
+        for marker in config.evidence_root.glob("tmp*/teardown.json"):
+            if marker.parent.is_symlink() or marker.is_symlink():
+                raise ValueError("Expected a private teardown record.")
+            saved = json.loads(marker.read_text())
+            wid = saved["workshop"]
+            origin = saved.get("origin", "")
+            if (
+                not isinstance(wid, str)
+                or wid in self._rooms
+                or type(saved["keep_ledger"]) is not bool
+                or not isinstance(origin, str)
+                or (origin and not _ORIGIN_ID.fullmatch(origin))
+            ):
+                raise ValueError("Invalid teardown record.")
+            # A record written when the picture arrived means the process stopped before
+            # its own cleanup: remove the picture now, before anything else can serve it.
+            if origin:
+                _withdraw_origin(config.origin_root, origin)
+            room = _Workshop(wid, None, config, marker.parent / "ledger.db", None, lambda: 0)
+            room.origin_id = origin
+            room.expired = room.retired = True
+            room.keep_ledger = saved["keep_ledger"]
+            self._rooms[wid] = room
+
+    def _wake(self):
+        self._requested = True
+        self._lock.notify_all()
+
+    def _deadline(self, room):
+        with self._lock:
+            if room.expired:
+                return
+            delay = room.remaining()
+            if delay <= 0 or self._closed:
+                room.expired = True
+                self._wake()
+                return
+            # The session clock can move independently of the timer.
+            room.timer = Timer(delay, self._deadline, args=(room,))
+            room.timer.daemon = True
+            room.timer.start()
+
+    def _expire(self):
+        with self._lock:
+            for room in self._rooms.values():
+                if room.expired or room.remaining() <= 0:
+                    room.expired = True
+                    self._wake()
+
+    def _teardown(self, room):
+        # Only one call per room can run at a time, even after a timeout.
+        while True:
+            try:
+                if room.env is None:
+                    room.env = self.factory(room.wid, room.path)
+                room.env.teardown()
+                return
+            except Exception as exc:
+                _LOG.warning("Workshop cleanup failed (%s). Retrying.", type(exc).__name__)
+                time.sleep(_RETRY_DELAY)
+
+    def _evict(self, room):
+        with room.changed:
+            starting = room.state == "granting" and room.worker.ident is None
+            if starting or room.state == "taking_back":
+                return
+        if room.worker.ident is not None:
+            room.worker.join(timeout=_WORKER_TIMEOUT)
+            if room.worker.is_alive():
+                _LOG.warning("Workshop worker still running. Retrying cleanup.")
+                return
+        with room.changed:
+            room.released.clear()
+            # A withdrawal may have finished since the origin was removed.
+            if room.completed and not room.keep_ledger:
+                room.save_teardown()
+        if room.teardown_thread is None:
+            thread = Thread(target=self._teardown, args=(room,), daemon=True)
+            thread.start()
+            room.teardown_thread = thread
+            thread.join(timeout=_TEARDOWN_TIMEOUT)
+        # A failed origin removal must not strand the environment. Keep the
+        # marker and room until retirement and environment cleanup both finish.
+        if not room.retired or room.teardown_thread.is_alive():
+            return
+        if room.keep_ledger:
+            room.marker.unlink(missing_ok=True)
+        else:
+            if room.path.parent.exists():
+                shutil.rmtree(room.path.parent)
+            if room.origin_id:
+                _LOG.info("Removed workshop picture and ledger.")
+        with self._lock:
+            self._made += room.made
+            self._completed += room.completed
+            del self._rooms[room.wid]
+            self._lock.notify_all()
+
+    def _cleanup(self):
+        # Expired rooms stay in the registry and reserve capacity until cleanup succeeds.
+        while True:
+            with self._lock:
+                if self._closed and not self._creating and not self._rooms:
+                    # close() can return before a slow teardown finishes.
+                    os.close(self._owner)
+                    return
+                retry = any(room.expired for room in self._rooms.values())
+                self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
+                self._requested = False
+                rooms = [room for room in self._rooms.values() if room.expired]
+            for room in rooms:
+                try:
+                    room.retire()
+                except Exception as exc:
+                    _LOG.warning("Workshop retirement failed (%s). Retrying.", type(exc).__name__)
+            for room in rooms:
+                try:
+                    self._evict(room)
+                except Exception as exc:
+                    _LOG.warning("Workshop cleanup failed (%s). Retrying.", type(exc).__name__)
+
+    def close(self):
+        """Remove every origin before returning. Bound the wait for helpers."""
+        with self._lock:
+            self._closed = True
+            rooms = list(self._rooms.values())
+            for room in rooms:
+                room.expired = True
+            self._wake()
+        errors = []
+        for room in rooms:
+            try:
+                room.retire()
+            except OSError as exc:
+                errors.append(exc)
+        self._cleaner.join(timeout=1)
+        if errors:
+            raise ExceptionGroup("Workshop retirement failed", errors)
+
+    def create(self, workshop_id, sender_name, *, remaining=None):
+        self._expire()
+        with self._lock:
+            if (
+                self._closed
+                or workshop_id in self._rooms
+                or workshop_id in self._creating
+                or len(self._rooms) + len(self._creating) >= self.config.workshops_max
+            ):
+                raise Busy
+            self._creating.add(workshop_id)
+        path = None
+        try:
+            root = self.config.evidence_root
+            path = Path(mkdtemp(dir=root)) / "ledger.db"
+            Ledger(path).close()
+            if remaining is None:
+                deadline = time.monotonic() + 1800
+
+                def remaining():
+                    return deadline - time.monotonic()
+
+            env = self.factory(workshop_id, path)
+            room = _Workshop(
+                workshop_id, sender_name, self.config, path, env, remaining, self.helper_count
+            )
+        except BaseException:
+            with self._lock:
+                self._creating.remove(workshop_id)
+                self._wake()
+            if path is not None:
+                shutil.rmtree(path.parent)
+            raise
+        with self._lock:
+            self._creating.remove(workshop_id)
+            self._rooms[workshop_id] = room
+            self._deadline(room)
+            if self._closed:
+                raise Busy
+
+    def _room(self, wid):
+        self._expire()
+        with self._lock:
+            if wid not in self._rooms or self._rooms[wid].expired:
+                raise WrongState
+            return self._rooms[wid]
+
+    def put_picture(self, workshop_id, png):
+        room = self._room(workshop_id)
+        with room.changed:
+            room.require("new")
+            # CardJob and the approver both require an alphanumeric first character.
+            asset = secrets.token_urlsafe(24)
+            while not ASSET.fullmatch(asset):
+                asset = secrets.token_urlsafe(24)
+            if room.origin_id:
+                # An earlier upload failed. Finish removing it before choosing a new ID,
+                # so the cleanup record never stops naming a picture that may exist.
+                _withdraw_origin(self.config.origin_root, room.origin_id)
+                room.origin_id = ""
+            digest = sha256(png).hexdigest()
+            # Record the cleanup before the picture exists, so a crash at any later
+            # point still leaves the restart enough to remove it.
+            room.origin_id = asset
+            try:
+                room.save_teardown()
+            except BaseException:
+                room.origin_id = ""
+                raise
+            try:
+                self.origin.put(asset, png)
+            except BaseException:
+                _withdraw_origin(self.config.origin_root, asset)
+                raise
+            room.digest = digest
+            room.state = "picture"
+            return asset
+
+    def grant(self, workshop_id):
+        room = self._room(workshop_id)
+        with room.changed:
+            room.require("picture")
+            with closing(Ledger(room.path)) as ledger:
+                for template in TEMPLATES:
+                    recipe = json.dumps(approved_recipe(template), sort_keys=True)
+                    ledger.pin_recipe(template, room.digest, recipe)
+                ledger.grant(room.digest)
+            room.state = "granting"
+        try:
+            room.worker.start()
+        except Exception:
+            with room.changed:
+                room.state = "failed"
+            raise
+        return {"granted": True}
+
+    def wait_for_jobs(self, workshop_id, timeout):
+        worker = self._room(workshop_id).worker
+        worker.join(timeout)
+        if worker.is_alive():
+            raise TimeoutError("The helpers are still working.")
+
+    def approve(self, workshop_id, request_id):
+        return self._room(workshop_id).approve(request_id)
+
+    def take_back(self, workshop_id):
+        return self._room(workshop_id).take_back()
+
+    def events(self, workshop_id):
+        return self._room(workshop_id).log
+
+    def card(self, workshop_id, card_id):
+        room = self._room(workshop_id)
+        with room.changed:
+            if card_id not in room.released:
+                raise UnknownCard
+            return room.released[card_id]
+
+    def receipt(self, workshop_id):
+        room = self._room(workshop_id)
+        with room.changed:
+            return dict(room.result, sender_name=room.sender, state=room.state)
+
+    def status(self):
+        self._expire()
+        with self._lock:
+            return {"workshops_open": sum(not r.expired for r in self._rooms.values())}
+
+    def numbers(self):
+        self._expire()
+        with self._lock:
+            return {
+                "workshops_open": sum(not r.expired for r in self._rooms.values()),
+                "cards_made": self._made + sum(r.made for r in self._rooms.values()),
+                "takebacks_completed": self._completed
+                + sum(r.completed for r in self._rooms.values()),
+            }

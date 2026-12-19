@@ -37,9 +37,13 @@ def main(args):
         return refuse("--recipe", "Choose one of " + ", ".join(RECIPES) + ".")
 
     try:
-        result = subprocess.run(
-            [WORKER, job, recipe], capture_output=True, text=True, check=False, timeout=120
-        )
+        for _ in range(2):
+            result = subprocess.run(
+                [WORKER, job, recipe], capture_output=True, text=True, check=False, timeout=120
+            )
+            # NO_PLAN happens before the worker reads a picture or posts a card.
+            if result.returncode != 5 or result.stdout.strip() != "NO_PLAN":
+                break
     except FileNotFoundError:
         print("WORKER_MISSING")
         return 127

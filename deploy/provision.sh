@@ -104,6 +104,45 @@ trap - EXIT
 PATH="$PREFIX/node/bin:$PATH" npm install -g --prefix "$PREFIX/openclaw" "openclaw@$OPENCLAW_VERSION"
 PATH="$PREFIX/node/bin:$PATH" "$PREFIX/openclaw/bin/openclaw" --version
 
+# Worker venv. Keep the interpreter inside the prefix, including on Ubuntu.
+(
+  umask 022
+  venv="$PREFIX/venv"
+  lock="$root/requirements-worker.txt"
+  digest=$(sha256sum < "$lock")
+  digest=${digest%% *}
+  expected=$(awk '/^[a-zA-Z0-9].*==/ {print $1}' "$lock" | tr '[:upper:]_' '[:lower:]-' | LC_ALL=C sort)
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && -n "$expected" && ! -L "$venv" ]] || exit 1
+
+  matches_lock() {
+    local installed
+    installed=$("$venv/bin/python" -I -B -m pip list --disable-pip-version-check \
+      --format=freeze --exclude pip | tr '[:upper:]_' '[:lower:]-' | LC_ALL=C sort) || return 1
+    [ "$installed" = "$expected" ]
+  }
+
+  if [[ ! -f "$venv/.lock.sha256" || $(<"$venv/.lock.sha256") != "$digest" ]] ||
+      ! matches_lock; then
+    # Venv scripts embed absolute paths. Build in place and restore on failure.
+    work=$(mktemp -d "$PREFIX/.venv.XXXXXXXX")
+    if [ -e "$venv" ]; then mv "$venv" "$work/previous"; fi
+    restore_venv() {
+      if [ -e "$venv" ]; then mv "$venv" "$work/failed" || return 1; fi
+      if [ -e "$work/previous" ]; then mv "$work/previous" "$venv" || return 1; fi
+      rm -rf "${work:?}"
+    }
+    trap restore_venv EXIT
+    python3.12 -m venv --copies "$venv"
+    "$venv/bin/python" -I -B -m pip install --require-hashes --only-binary :all: --no-deps -r "$lock"
+    matches_lock
+    printf '%s\n' "$digest" > "$venv/.lock.sha256"
+    trap - EXIT
+    rm -rf "${work:?}"
+  fi
+  chown -R --no-dereference root:root "$venv"
+  chmod -R go-w "$venv"
+)
+
 # Every binary file is root-owned and writable by root only.
 for d in node openclaw openshell; do
   chown -R --no-dereference root:root "$PREFIX/$d"

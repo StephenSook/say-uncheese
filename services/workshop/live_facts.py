@@ -1,0 +1,260 @@
+"""Read each helper's own sandbox and the guarded gateway while both still run."""
+
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import grpc
+
+from services.broker.origin import OriginAdmin
+from services.broker.takeback import GatewayPolicies, HelperBinding, Observation
+from services.evidence import facts
+from services.evidence.collector import CONFIG, WORKER, collect, policy_hashes
+from services.guard.gen import datamodel_pb2 as dm
+from services.guard.gen import openshell_pb2 as api
+from services.guard.gen import openshell_pb2_grpc as rpc
+from services.guard.gen import sandbox_pb2 as sb
+
+
+def _loads(records, helper):
+    return [
+        row
+        for row in records
+        if row["layer"] == CONFIG
+        and row["event"] == "LOADED"
+        and row["origin"] == "sandbox"
+        and row.get("helper_id", helper) == helper
+    ]
+
+
+def _observed(result):
+    return Observation(result.status, result.evidence)
+
+
+def _missing(status, error):
+    return Observation(status, {"reason": "could not check", "error": type(error).__name__})
+
+
+@dataclass
+class LiveFacts:
+    policies: GatewayPolicies
+    admin: OriginAdmin
+    origin_id: str
+    host: str
+    size: int
+    attempts: dict[str, Path]
+    states: Callable[[str], dict[int, str]]
+    revision: Callable[[], int]
+    withdrawal_revision: Callable[[], int]
+    settle_seconds: float = 5
+    failed: set[int] = field(default_factory=set)
+    replacements: dict[int, int] = field(default_factory=dict)
+    _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
+
+    @property
+    def gateway(self):
+        return self.policies.gateway
+
+    def _records(self, helper, decisions=b""):
+        # The gateway copies these logs into its evidence folder only at stop().
+        # Join live files to a fresh snapshot without changing the original attempt.
+        gw = self.gateway
+        attempt = self.attempts[helper.helper_id]
+        logs = gw.run("logs", "-n", "2000", helper.sandbox, timeout=30).stdout
+        events = gw.supervisor_ocsf_events(helper.sandbox)
+        if not events or not logs.strip():
+            raise ValueError("Missing sandbox evidence")
+        with TemporaryDirectory(dir=attempt) as folder:
+            root = Path(folder)
+            for name in (
+                "job.json",
+                "summary.json",
+                "approvals.jsonl",
+                "transcript.jsonl",
+                "intake-cards.json",
+                "origin-counters.json",
+                "log-settle.json",
+            ):
+                (root / name).symlink_to((attempt / name).absolute())
+            for name in ("gateway.log", "gateway-ocsf.jsonl", "guard.log"):
+                (root / name).symlink_to((gw.state / name).absolute())
+            (root / "decisions.jsonl").write_bytes(decisions)
+            (root / "ocsf-events.json").write_text(json.dumps(events))
+            # The CLI mixes unrelated diagnostics with its OCSF channel.
+            channel = [line for line in logs.split("\n") if "[OCSF" in line]
+            if not channel:
+                raise ValueError("Missing OCSF log")
+            (root / "sandbox-logs.txt").write_text("\n".join(channel))
+            records = collect(root, root)
+        job = records[0]
+        # collect() can return a gap for a missing or unreadable summary.
+        (summary,) = [r for r in records if r["source"] == "summary.json"]
+        if (
+            job["event"] != "job"
+            or job.get("helper_id") != helper.helper_id
+            or job["picture_path"] != "/p/" + self.origin_id
+            or summary["event"] != "ledger"
+            or summary.get("job_id") != job["job_id"]
+            or summary.get("sandbox") != helper.sandbox
+        ):
+            raise ValueError("Missing picture job")
+        return records
+
+    def _row(self, helper):
+        return dict(self.admin.counters(self.origin_id)["helpers"][helper.helper_id])
+
+    def before_push(self, helper: HelperBinding) -> None:
+        self._before.pop(helper.sandbox, None)
+        try:
+            before = self._row(helper)
+            records = self._records(helper)
+            prior = facts.latest_load_ms(records, helper.helper_id)
+            if prior is not None and any(
+                row.get("sandbox_message", "").startswith("Acknowledged initial policy revision")
+                for row in _loads(records, helper.helper_id)
+            ):
+                self._before[helper.sandbox] = before, prior
+        except Exception:
+            # Do not block the withdrawal. The missing baseline prevents confirmation.
+            return
+
+    def _picture(self, helper, records):
+        before, prior = self._before[helper.sandbox]
+        version, prefix = self.policies.submitted[helper.sandbox]
+        matches = [
+            tag
+            for row in _loads(records, helper.helper_id)
+            if min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"])) > prior
+            for tag in set(policy_hashes(row))
+            if tag.startswith(prefix)
+        ]
+        if len(matches) != 1:
+            raise ValueError("Missing or ambiguous load")
+        return dict(
+            helper_id=helper.helper_id,
+            host=self.host,
+            loaded_hash=matches[0],
+            prior_load_ms=prior,
+            before=before,
+            after=self._row(helper),
+        )
+
+    def cut(self, helper: HelperBinding) -> Observation:
+        try:
+            time.sleep(self.settle_seconds)
+            records = self._records(helper)
+            picture = self._picture(helper, records)
+            # Idle counters alone cannot establish a download after a failed turn.
+            (count,) = [row.get("allow_lines") for row in records if row["event"] == "log_settle"]
+            if not picture["before"]["requests"] or type(count) is not int or count <= 0:
+                return Observation("not_cut", {"reason": "no picture download recorded"})
+            result = facts.cut(records, size=self.size, **picture)
+            return _observed(result)
+        except Exception as error:
+            return _missing("not_cut", error)
+
+    def _refetch(self, helper):
+        job = json.loads((self.attempts[helper.helper_id] / "job.json").read_bytes())
+        if job["helper_id"] != helper.helper_id or job["picture_path"] != "/p/" + self.origin_id:
+            raise ValueError("Wrong picture job")
+        # Reuse the registered plan and the same sealed worker. Its exit code
+        # alone proves nothing about which layer denied the request.
+        self.gateway.exec(helper.sandbox, WORKER, job["job_id"], job["recipe_id"], timeout=120)
+
+    def _regrant(self, helper):
+        gw = self.gateway
+        if not gw.guard_alive():
+            raise RuntimeError("Guard unavailable")
+        query = api.UpdateConfigRequest(
+            sandbox=helper.sandbox,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.policies.workspace),
+        )
+        add = query.merge_operations.add().add_rule
+        add.rule_name = add.rule.name = "picture"
+        add.rule.binaries.add(path=WORKER)
+        endpoint = add.rule.endpoints.add(
+            host=self.host,
+            port=443,
+            protocol="rest",
+            enforcement=sb.NETWORK_ENFORCEMENT_MODE_ENFORCE,
+        )
+        endpoint.rules.add().allow.CopyFrom(sb.L7Allow(method="GET", path="/p/" + self.origin_id))
+        # The guard does not log the sandbox. Isolate this synchronous write by
+        # file offset, and refuse an ambiguous interval or an unrelated denial.
+        path, _ = gw.decisions_since
+        with gw.channel() as channel, path.open("rb") as stream:
+            stub = rpc.OpenShellStub(channel)
+            stream.seek(0, 2)
+            try:
+                stub.UpdateConfig(query, timeout=20)
+                refused = False
+            except grpc.RpcError as exc:
+                if exc.code() != grpc.StatusCode.PERMISSION_DENIED:
+                    raise
+                refused = True
+            delta = stream.read()
+        (line,) = delta.splitlines()
+        row = json.loads(line)
+        if (
+            row["binding_id"] != "validate-UpdateConfig"
+            or row["ledger_revision"] != self.revision()
+            or row["decision"] != ("deny" if refused else "allow")
+            or (refused and row["matched_rule_id"] != f"p-{self.withdrawal_revision()}")
+        ):
+            raise ValueError("Unrelated decision")
+        if not refused:
+            self._refetch(helper)
+        time.sleep(self.settle_seconds)
+        records = self._records(helper, delta)
+        (decision,) = [r for r in records if r["source"] == "decisions.jsonl:1"]
+        # Only this decision was read. Include its millisecond in the open interval.
+        return _observed(
+            facts.regrant(
+                records, sandbox=helper.sandbox, host=self.host, since_ms=decision["time_ms"] - 1
+            )
+        )
+
+    def denial(self, helper: HelperBinding) -> tuple[Observation, Observation]:
+        try:
+            self._refetch(helper)
+            time.sleep(self.settle_seconds)
+            records = self._records(helper)
+            fetch = _observed(
+                facts.fetch(records, path="/p/" + self.origin_id, **self._picture(helper, records))
+            )
+        except Exception as error:
+            fetch = _missing("could_not_check", error)
+        try:
+            grant = self._regrant(helper)
+        except Exception as error:
+            grant = _missing("could_not_check", error)
+        return fetch, grant
+
+    def rebuild(self, helper: HelperBinding) -> Observation:
+        try:
+            states = self.states(helper.helper_id)
+            records = self._records(helper)
+            (summary,) = [row for row in records if row["source"] == "summary.json"]
+            if not isinstance(summary.get("errors"), list):
+                raise ValueError("Missing attempt outcome")
+            failed = self.failed.intersection(states)
+            if summary["errors"]:
+                failed.add(summary["ledger_version"])
+            result = facts.rebuild(states)
+            if not failed:
+                return _observed(result)
+
+            # release_state follows the replacement chain. Never label its failed
+            # starting version as rebuilt, even when the clean send passed.
+            verified = [self.replacements[v] for v in sorted(failed) if v in self.replacements]
+            evidence = dict(failed_originals=sorted(failed), verified_replacements=verified)
+            if result.status != "rebuilt" or any(
+                states.get(v) != "rebuilt" or v not in self.replacements for v in failed
+            ):
+                return Observation("not_rebuilt", evidence)
+            return Observation("replacement_verified", evidence)
+        except Exception as error:
+            return _missing("not_rebuilt", error)

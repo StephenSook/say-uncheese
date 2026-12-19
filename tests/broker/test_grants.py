@@ -352,6 +352,18 @@ def test_json_prover(approver, chunk, prover, invalid):
     refused(approver._prove(chunk), "prover")
 
 
+def test_prover_gets_only_runtime_settings(approver, chunk, prover, monkeypatch):
+    # The prover runs a downloaded binary: it must not inherit deploy secrets or tokens.
+    monkeypatch.setenv("SOME_DEPLOY_SECRET", "planted")
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_TOKEN", "planted")
+    seen = prover.parent / "prover.env"
+    prover.write_text(f"#!/bin/sh\nenv > '{seen}'\necho '{PROOF}'\n")
+    assert approver._prove(chunk) is None
+    names = {line.split("=", 1)[0] for line in seen.read_text().splitlines() if "=" in line}
+    assert "PATH" in names
+    assert not names & {"SOME_DEPLOY_SECRET", "SAY_UNCHEESE_PICTURE_TOKEN"}
+
+
 def test_text_alone_is_not_proof(approver, chunk, prover):
     prover.write_text('#!/bin/sh\necho "result: within_boundary"\necho "coverage: domains=1"\n')
     refused(approver._prove(chunk), "prover")

@@ -1,0 +1,947 @@
+"""Exercise the real runner, intake, broker and ledger without starting a listener."""
+
+import fcntl
+import json
+import os
+import secrets
+import subprocess
+import sys
+from contextlib import closing, nullcontext
+from hashlib import sha256
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import grpc
+import pytest
+
+from services.broker import settle
+from services.broker.gateway import Gateway, GatewayError
+from services.broker.grants import Approved, Approver, Shown
+from services.broker.helpers import Decision
+from services.broker.openclaw_profile import (
+    HelperProfile,
+    ProfileError,
+    _unpack_capped,
+    ollama_route,
+)
+from services.broker.origin import OriginAdmin
+from services.broker.takeback import check_order
+from services.evidence.collector import WORKER
+from services.guard.gen import openshell_pb2_grpc as rpc
+from services.guard.gen import sandbox_pb2 as sb
+from services.ledger import Ledger
+from services.picture.server import PictureApp
+from services.renderer_py.render import approved_recipe, render
+from services.workshop.environment import CardRequest, PartialBoot
+from services.workshop.live import LiveEnvironment, LiveSettings
+from services.workshop.live_facts import LiveFacts
+from services.workshop.service import Workshops
+from tests.api.test_images import PNG
+from tests.card_intake.test_server import request
+from tests.evidence.test_facts import (
+    ALLOW,
+    DECISION,
+    DENY,
+    FIXTURES,
+    HASH,
+    HOST,
+    JOB,
+    LOAD,
+    LOAD_MS,
+    at,
+)
+from tests.workshop.test_live_facts import INITIAL, LOADED, SUBMIT
+
+ASSET = JOB["asset_id"]
+DIGEST = sha256(PNG).hexdigest()
+HELPER = "helper-1"
+NODE = "abcdef012345"
+
+CLI = """
+import json,os,sys
+from pathlib import Path
+root=Path(__file__).parent
+assert 'PRIVATE_ADMIN' not in os.environ and 'SAY_UNCHEESE_SESSION_KEY' not in os.environ
+args=sys.argv[3:]
+with (root/'calls').open('a') as f:
+    print(json.dumps(args),file=f)
+if (root/'fail').exists() and (root/'fail').read_text() in ' '.join(args):
+    sys.exit(1)
+if args[:2]==['sandbox','delete']:
+    (root/('deleted-'+args[2])).touch()
+elif args[0]=='logs':
+    print((root/'logs').read_text())
+elif args[:2]==['policy','set']:
+    print((root/'push').read_text(),file=sys.stderr)
+    with (root/'logs').open('a') as f:
+        print((root/'load').read_text(),file=f)
+elif args[:2]==['sandbox','exec']:
+    if args[-1] in ("warm","-n","card") or "card" in args:
+        print('abcdef012345')
+    else:
+        with (root/'logs').open('a') as f:
+            print((root/'denied').read_text(),file=f)
+        print('NO_ACCESS')
+        sys.exit(1)
+"""
+
+
+@pytest.fixture
+def stack(tmp_path, monkeypatch):
+    cli = tmp_path / "openshell"
+    cli.write_text(f"#!{sys.executable} -B\n" + CLI)
+    cli.chmod(0o700)
+    for name, value in {
+        "logs": INITIAL + "\n" + at(ALLOW, LOAD_MS - 10) + "\n",
+        "push": SUBMIT + LOADED,
+        "load": LOAD,
+        "denied": DENY,
+    }.items():
+        (tmp_path / name).write_text(value)
+    private = secrets.token_urlsafe()
+    monkeypatch.setenv("PRIVATE_ADMIN", private)
+    monkeypatch.setenv("SAY_UNCHEESE_SESSION_KEY", secrets.token_urlsafe())
+    for name, value in {
+        "PICTURE_HOST": HOST,
+        "PICTURE_ADMIN": "http://127.0.0.1:8090",
+        "PICTURE_TOKEN_ENV": "PRIVATE_ADMIN",
+        "BACKGROUND_HOST": "background.example.test",
+        "ORIGIN_ROOT": str(tmp_path / "origin"),
+        "EVIDENCE_ROOT": str(tmp_path / "evidence"),
+        "GATEWAY_CLI": str(cli),
+        "HELPER_COUNT": "1",
+        "GATEWAY_ENDPOINT": "https://127.0.0.1:17691",
+    }.items():
+        monkeypatch.setenv("SAY_UNCHEESE_" + name, value)
+    settings = LiveSettings.from_env()
+    path = tmp_path / "room" / "ledger.db"
+    path.parent.mkdir()
+    with closing(Ledger(path)) as ledger:
+        for template in ("globe-v1", "foil-v1"):
+            ledger.pin_recipe(template, DIGEST, json.dumps(approved_recipe(template)))
+        ledger.grant(DIGEST)
+    app = PictureApp(settings.config.origin_root)
+    app.put(ASSET, PNG)
+    server = Mock()
+    stopped = Event()
+    server.serve_forever.side_effect = lambda: stopped.wait(10)
+    server.shutdown.side_effect = stopped.set
+    case = SimpleNamespace(
+        settings=settings,
+        path=path,
+        app=app,
+        server=server,
+        boxes={},
+        profile_methods={
+            name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
+        },
+        reads=0,
+        approved=Event(),
+        calls=lambda: [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()],
+    )
+
+    def start(gw):
+        assert gw.guard_ledger == path
+        gw.state = tmp_path / "state"
+        gw.state.mkdir()
+        (gw.state / "home").mkdir()
+        gw._ready = True
+        gw.proc = Mock(pid=123, returncode=None)
+        gw.proc.poll.return_value = None
+        gw._guard = Mock(pid=124, returncode=None)
+        decisions = path.with_name("decisions.jsonl")
+        decisions.touch()
+        gw._decisions = (decisions, 0)
+        return gw
+
+    def terminate(proc):
+        if proc:
+            proc.returncode = 0
+
+    def turn(profile, session, message, timeout):
+        helper = session.split(":")[-1]
+        case.boxes[session] = ["box-" + helper]
+        if "uname" in message:
+            return profile.gateway.exec("box-" + helper, "warm")
+        job = message.split("Job id: ")[1].split(".")[0]
+        item = case.env.intake.jobs[job]
+        assert case.approved.wait(3)
+        request(
+            case.env.intake,
+            "POST",
+            f"/intake/{job}",
+            201,
+            PNG,
+            HTTP_X_SANDBOX_ID=NODE,
+            HTTP_X_HELPER_ID=helper,
+            HTTP_X_RECIPE_ID=next(iter(item.recipes)),
+            HTTP_X_PHOTO="present",
+            CONTENT_LENGTH=str(len(PNG)),
+            CONTENT_TYPE="application/octet-stream",
+        )
+        case.reads += 1
+        return profile.gateway.exec("box-" + helper, "card", job)
+
+    def counters(admin, asset):
+        return {
+            "helpers": {
+                HELPER: dict(
+                    requests=case.reads,
+                    completed=case.reads,
+                    bytes_sent=len(PNG) * case.reads,
+                    closed_client=0,
+                    closed_server=0,
+                    closed_first="none",
+                )
+            }
+        }
+
+    monkeypatch.setattr(OriginAdmin, "counters", counters)
+
+    def action(name):
+        def post(admin, asset, **kwargs):
+            from tests.picture.wsgi import request as origin
+
+            origin(app, f"/admin/{asset}/{name}", method="POST", auth=private)
+
+        return post
+
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", private)
+    monkeypatch.setattr(OriginAdmin, "takeback", action("takeback"))
+    monkeypatch.setattr(OriginAdmin, "purge", action("purge"))
+    monkeypatch.setattr("services.workshop.live.make_server", lambda *args: server)
+    monkeypatch.setattr(Gateway, "start", start)
+    monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
+    monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
+    monkeypatch.setattr(Gateway, "channel", lambda self: nullcontext())
+    monkeypatch.setattr(
+        Gateway,
+        "supervisor_ocsf_events",
+        lambda self, box: [
+            dict(
+                class_name="Device Config State Change",
+                state="Loaded",
+                time=LOAD_MS - 100,
+                unmapped={"policy_hash": HASH},
+            )
+        ],
+    )
+    monkeypatch.setattr(HelperProfile, "build", lambda self: setattr(self, "dir", tmp_path))
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    monkeypatch.setattr(HelperProfile, "sandboxes", lambda self: case.boxes)
+
+    class Stub:
+        def ListSandboxes(self, query, timeout):
+            return SimpleNamespace(
+                sandboxes=[
+                    SimpleNamespace(metadata=SimpleNamespace(name=name))
+                    for names in case.boxes.values()
+                    for name in names
+                    if not (tmp_path / ("deleted-" + name)).exists()
+                ],
+                next_page_token="",
+            )
+
+        def GetSandboxConfig(self, query, timeout):
+            return sb.GetSandboxConfigResponse(
+                version=3,
+                configuration_admitted=True,
+                policy_source=sb.POLICY_SOURCE_SANDBOX,
+                policy=sb.SandboxPolicy(version=1),
+            )
+
+        def GetDraftPolicy(self, query, timeout):
+            return SimpleNamespace(chunks=[])
+
+        def UpdateConfig(self, query, timeout):
+            gw = case.env.gateway
+            with closing(Ledger(case.path)) as ledger:
+                row = DECISION | {"matched_rule_id": "p-2", "ledger_revision": ledger.revision}
+            with gw.decisions_since[0].open("a") as stream:
+                print(json.dumps(row), file=stream)
+            for src, dest in (
+                ("gateway.log.txt", "gateway.log"),
+                ("gateway-ocsf.jsonl", "gateway-ocsf.jsonl"),
+            ):
+                (gw.state / dest).write_bytes((FIXTURES / "gateway" / src).read_bytes())
+            error = grpc.RpcError()
+            error.code = lambda: grpc.StatusCode.PERMISSION_DENIED
+            raise error
+
+    monkeypatch.setattr(rpc, "OpenShellStub", lambda channel: Stub())
+    real_settle = settle.for_gateway
+    monkeypatch.setattr(settle, "for_gateway", lambda *a, **kw: real_settle(*a, **kw, interval=0))
+    monkeypatch.setattr("services.workshop.live_facts.time", SimpleNamespace(sleep=lambda _: None))
+    review = secrets.token_urlsafe()
+    draft = Shown("chunk", review, "GET", DIGEST, None, JOB["picture_path"])
+    monkeypatch.setattr(
+        Approver, "pending", lambda self, box: [] if case.approved.is_set() else [draft]
+    )
+
+    def approve(self, box, chunk, digest, path):
+        assert (chunk, digest, path) == ("chunk", DIGEST, JOB["picture_path"])
+        case.approved.set()
+        return Approved(2)
+
+    monkeypatch.setattr(Approver, "approve", approve)
+    case.env = LiveEnvironment("room", path, settings)
+    yield case
+    for file in path.parent.rglob("*"):
+        if file.suffix in {".json", ".jsonl", ".txt", ".log"}:
+            data = file.read_bytes()
+            if private.encode() in data or review.encode() in data or PNG in data:
+                pytest.fail("Private data in evidence")
+
+
+def queue(case, template="globe-v1"):
+    with closing(Ledger(case.path)) as ledger:
+        version = ledger.queue(template, [DIGEST], ledger.revision)
+    return CardRequest(version, HELPER, template, ASSET, DIGEST)
+
+
+def test_initial_counter_error_has_a_private_summary(stack, monkeypatch):
+    from services.broker.origin import OriginError
+
+    env = stack.env
+    env.boot()
+    try:
+        monkeypatch.setattr(OriginAdmin, "counters", Mock(side_effect=OriginError("no reply")))
+        outcome = env.make_card(queue(stack), lambda _: pytest.fail("unexpected approval"))
+        assert outcome.error == "card_failed"
+        summary = json.loads((Path(outcome.attempt) / "summary.json").read_bytes())
+        assert summary["errors"] == ["OriginError: no reply"]
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("failure", ["timeout", "exec"])
+def test_failed_card_keeps_attempt_and_evidence(stack, failure):
+    env = stack.env
+    env.boot()
+    job = queue(stack)
+    seen = []
+
+    def interrupt(*args):
+        seen.append(env.attempts.get(HELPER))
+        raise TimeoutError if failure == "timeout" else OSError
+
+    if failure == "timeout":
+        env.profiles[HELPER].agent_turn = interrupt
+    else:
+        env.gateway.exec = interrupt
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    attempt = Path(outcome.attempt)
+    assert outcome.error == "card_failed"
+    assert seen == [attempt] and env.attempts[HELPER] == attempt
+    assert json.loads((attempt / "job.json").read_bytes())["job_id"] == f"card-{job.version}"
+    assert (attempt / "sandbox-logs.txt").read_text().strip()
+    assert json.loads((attempt / "ocsf-events.json").read_bytes())
+    summary = json.loads((attempt / "summary.json").read_bytes())
+    assert summary["errors"] and summary["ledger_version"] == job.version
+    env.teardown()
+
+
+@pytest.mark.parametrize(
+    "case", ["no_download", "no_allow_log", "download", "unreadable", "later_failure"]
+)
+def test_take_back_after_failed_card(stack, tmp_path, case):
+    env = stack.env
+    helpers = env.boot()
+    if case == "later_failure":
+        first = env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes"))
+        assert first.card_bytes
+    if case in ("no_download", "no_allow_log"):
+        (tmp_path / "logs").write_text(INITIAL + "\n")
+
+    def timeout(*args):
+        if case != "no_download":
+            stack.reads += 1
+        raise TimeoutError
+
+    job = queue(stack, "foil-v1")
+    env.profiles[HELPER].agent_turn = timeout
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    assert outcome.error == "card_failed"
+    if case == "unreadable":
+        (Path(outcome.attempt) / "summary.json").write_text("{")
+    out = env.take_back(DIGEST, ASSET, helpers)
+    events = [row["event"] for row in out.events]
+    probes = [cmd for cmd in stack.calls() if WORKER in cmd]
+    assert probes and all(f"card-{job.version}" in cmd for cmd in probes)
+    assert "card.rebuilt" not in events
+    if case != "unreadable":
+        rows = [r for r in out.events if r["event"] == "card.replacement_verified"]
+        assert rows
+        evidence = rows[-1]["evidence"]
+        assert evidence["failed_originals"] == [job.version]
+        rebuilt = env.rebuild(DIGEST, out.revision)
+        replacement = next(item for item in rebuilt if item.replaces == job.version)
+        assert replacement.card_bytes and replacement.version in evidence["verified_replacements"]
+    if case in ("no_download", "no_allow_log", "unreadable"):
+        assert "download.not_cut" in events and out.status == "incomplete"
+        assert stack.app._path(ASSET).exists()
+        if case == "unreadable":
+            assert {"fetch.could_not_check", "regrant.could_not_check", "card.not_rebuilt"} <= set(
+                events
+            )
+    else:
+        assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
+
+
+@pytest.mark.parametrize("step", ["denial", "rebuild"])
+def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
+    env = stack.env
+    helpers = env.boot()
+    job = queue(stack)
+    assert env.make_card(job, lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    observe = getattr(LiveFacts, step)
+    accounting = Ledger.accounting
+    receipts = []
+
+    def grant_then_observe(facts, helper):
+        with closing(Ledger(stack.path)) as ledger:
+            ledger.grant(sha256(b"another picture").hexdigest())
+        return observe(facts, helper)
+
+    def read(ledger, asset, revision):
+        receipts.append(revision)
+        return accounting(ledger, asset, revision)
+
+    monkeypatch.setattr(LiveFacts, step, grant_then_observe)
+    monkeypatch.setattr(Ledger, "accounting", read)
+    out = env.take_back(DIGEST, ASSET, helpers)
+    with closing(Ledger(stack.path)) as ledger:
+        assert ledger.revision > out.revision
+    assert receipts and set(receipts) == {out.revision}
+    assert "regrant.refused" in [row["event"] for row in out.events]
+    assert out.status == "complete"
+    (replacement,) = env.rebuild(DIGEST, out.revision)
+    assert replacement.replaces == job.version and replacement.card_bytes
+    env.teardown()
+
+
+def test_complete_run(stack):
+    env = stack.env
+    helpers = env.boot()
+    assert helpers == [HELPER]
+    shown = []
+
+    def decide(draft):
+        shown.append(draft)
+        return Decision(True, "test-fixture:workshop")
+
+    for template in ("globe-v1", "foil-v1"):
+        job = queue(stack, template)
+        result = env.make_card(job, decide)
+        assert result.fetched and result.card_bytes and result.error is None
+        with closing(Ledger(stack.path)) as ledger:
+            assert ledger.version_digest(job.version) is None
+            ledger.render(job.version, lambda _, r=result: r.card_bytes)
+            ledger.collect(job.version)
+            if template == "globe-v1":
+                ledger.send(job.version, ledger.authorize(job.version, ledger.revision))
+    (draft,) = shown
+    assert draft.helper == HELPER and draft.shown_sha256 == DIGEST
+    assert draft.binary == WORKER and draft.request_id != "chunk"
+    assert env.render_plain("tag-v1") == render(approved_recipe("tag-v1"))
+    out = env.take_back(DIGEST, ASSET, helpers)
+    assert check_order(out.events, helpers) == []
+    names = [e["event"] for e in out.events]
+    assert out.status == "complete", names
+    assert (
+        names.index("download.none_open")
+        < names.index("fetch.denied")
+        < names.index("regrant.refused")
+        < names.index("card.rebuilt")
+        < names.index("quarantine.settled")
+        < names.index("picture.purged")
+    )
+    assert not stack.app._path(ASSET).exists()
+    (rebuilt,) = env.rebuild(DIGEST, out.revision)
+    assert rebuilt.card_bytes == render(approved_recipe("foil-v1"))
+    assert env.rebuild(DIGEST, out.revision) == [rebuilt]
+    with closing(Ledger(stack.path)) as ledger:
+        assert len(ledger.releases()) == 2
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert not env.teardown()["sandboxes_deleted"]
+    stack.server.shutdown.assert_called_once()
+    stack.server.server_close.assert_called_once()
+    calls = stack.calls()
+    assert calls[0][-1] == "warm"
+    turns = [i for i, c in enumerate(calls) if "card" in c]
+    assert len(turns) == 2
+    before, after = [i for i, c in enumerate(calls) if c[0] == "logs" and i > turns[-1]][1:3]
+    push = next(i for i, c in enumerate(calls) if c[:2] == ["policy", "set"])
+    probe = next(i for i, c in enumerate(calls) if WORKER in c)
+    delete = next(i for i, c in enumerate(calls) if c[:2] == ["sandbox", "delete"])
+    assert turns[-1] < before < push < after < probe < delete
+    assert not list(stack.path.parent.rglob("*.png"))
+
+
+@pytest.mark.parametrize(
+    "failure", ["gateway", "profile", "listener", "first", "second", "card", "push"]
+)
+def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
+    def fail(*a, **kw):
+        raise OSError("interrupted")
+
+    if failure == "gateway":
+        monkeypatch.setattr(Gateway, "start", fail)
+    if failure == "profile":
+        monkeypatch.setattr(HelperProfile, "build", fail)
+    if failure == "listener":
+        monkeypatch.setattr("services.workshop.live.make_server", fail)
+    if failure in ("first", "second"):
+        monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
+        stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+        original = HelperProfile.agent_turn
+
+        def interrupt(profile, session, *args):
+            if session.endswith("2" if failure == "second" else "1"):
+                fail()
+            return original(profile, session, *args)
+
+        monkeypatch.setattr(HelperProfile, "agent_turn", interrupt)
+    env = stack.env
+    if failure in ("card", "push"):
+        env.boot()
+        if failure == "card":
+            monkeypatch.setattr(HelperProfile, "agent_turn", fail)
+            outcome = env.make_card(queue(stack), lambda _: Decision(False, "test-fixture:no"))
+            assert outcome.error and not outcome.card_bytes
+        else:
+            (tmp_path / "fail").write_text("policy set")
+            with pytest.raises(GatewayError):
+                env.take_back(DIGEST, ASSET, [HELPER])
+    else:
+        with pytest.raises(OSError) as error:
+            env.boot()
+        if failure == "second":
+            assert isinstance(error.value, PartialBoot) and error.value.helpers == [HELPER]
+    report = env.teardown()
+    assert report["sandboxes_deleted"] == (
+        ["box-helper-1"] if failure in ("second", "card", "push") else []
+    )
+    assert not env.teardown()["sandboxes_deleted"]
+    assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
+
+
+@pytest.mark.parametrize("failure", ["discovery", "delete", "stop", "combined", "intake"])
+def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_path, failure):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    gw.sandboxes.append("other")
+    stop = gw.stop
+    gw.stop = Mock(wraps=stop)
+    expected = []
+    if failure in ("discovery", "combined"):
+        env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+        expected.append("discovery")
+    if failure in ("delete", "combined"):
+        (tmp_path / "fail").write_text("sandbox delete box-helper-1")
+        expected.append("delete box-helper-1")
+    if failure == "stop":
+        gw.stop.side_effect = OSError
+        expected.append("gateway stop")
+    if failure == "intake":
+        stack.server.server_close.side_effect = [OSError(), None]
+        expected.append("intake")
+
+    with pytest.raises(GatewayError) as caught:
+        env.teardown()
+    for step in expected:
+        assert step in str(caught.value)
+    assert ["sandbox", "delete", "other"] in stack.calls()
+    if failure in ("delete", "combined"):
+        assert gw.sandboxes == ["box-helper-1"] and gw.state is not None
+        (tmp_path / "fail").unlink()
+    else:
+        gw.stop.assert_called_once()
+    gw.stop.side_effect = None
+    env.teardown()
+    assert stack.calls().count(["sandbox", "delete", "other"]) == 1
+    assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == (
+        2 if failure in ("delete", "combined") else 1
+    )
+    assert gw.stop.call_count == (2 if failure == "stop" else 1)
+    assert gw.proc is gw._guard is gw.state is None
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_teardown_verifies_deletion_and_retains_both_errors(stack, monkeypatch, lost):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    run = gw.run
+
+    def delete(*args, **kwargs):
+        if lost and args[:2] == ("sandbox", "delete"):
+            raise TimeoutError
+        return run(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gw, "run", delete)
+        patch.setattr(env, "_sandbox_gone", Mock(side_effect=OSError))
+        with pytest.raises(GatewayError) as caught:
+            env.teardown()
+        message = str(caught.value)
+        if lost:
+            assert message.index("TimeoutError") < message.index("OSError")
+        assert "verify box-helper-1 (OSError)" in message
+        assert gw.sandboxes == ["box-helper-1"]
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert gw.state is None
+
+
+def test_teardown_counts_a_lost_delete_reply_only_when_sandbox_is_gone(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    stack.boxes.clear()
+    (tmp_path / "fail").write_text("sandbox delete")
+    assert env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    assert not env.teardown()["sandboxes_deleted"]
+
+
+def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    (tmp_path / "fail").write_text("settings delete")
+    env.gateway.stop = Mock(wraps=env.gateway.stop)
+    with pytest.raises(GatewayError, match="settings delete"):
+        env.teardown()
+    env.teardown()
+    env.gateway.stop.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "route,local,hosted,expected",
+    [
+        (None, None, None, "ollama/granite4:small-h"),
+        ("ollama", "custom", "unused", "ollama/custom"),
+        ("requesty", "unused", None, "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", "", "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", "provider/custom", "requesty/provider/custom"),
+    ],
+)
+def test_model_route_reaches_helper(stack, monkeypatch, route, local, hosted, expected):
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    for name, value in (
+        ("SAY_UNCHEESE_MODEL_ROUTE", route),
+        ("SAY_UNCHEESE_LOCAL_MODEL", local),
+        ("SAY_UNCHEESE_HOSTED_MODEL", hosted),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    settings = LiveSettings.from_env()
+    env = LiveEnvironment("room", stack.path, settings)
+    try:
+        env.boot()
+        assert env.profiles[HELPER].model.model_id == expected
+        assert env.profiles[HELPER].model == settings.model_route
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("route", ["", "other"])
+def test_invalid_model_route_fails_at_startup(stack, monkeypatch, route):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", route)
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_MODEL_ROUTE.*ollama.*requesty"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize("key", [None, "", "  \t"])
+def test_hosted_route_without_a_key_fails_before_any_start(stack, monkeypatch, key):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.delenv("REQUESTY_API_KEY", raising=False)
+    if key is not None:
+        monkeypatch.setenv("REQUESTY_API_KEY", key)
+    with pytest.raises(ValueError, match="^Missing REQUESTY_API_KEY: the requesty route"):
+        LiveSettings.from_env()
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    settings = LiveSettings.from_env()
+    monkeypatch.setenv("REQUESTY_API_KEY", key or "")
+    env = LiveEnvironment("room", stack.path, settings)
+    env.gateway.start = Mock(side_effect=AssertionError("gateway started"))
+    with pytest.raises(ProfileError, match="^Missing REQUESTY_API_KEY$"):
+        env.boot()
+    env.gateway.start.assert_not_called()
+
+
+def test_model_route_key_cannot_double_as_picture_token(stack, monkeypatch):
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("SAY_UNCHEESE_PICTURE_TOKEN_ENV", "REQUESTY_API_KEY")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    with pytest.raises(ValueError, match="SAY_UNCHEESE_PICTURE_TOKEN_ENV"):
+        LiveSettings.from_env()
+
+
+def test_live_cli_does_not_inherit_deploy_settings(stack, monkeypatch):
+    monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
+    stack.env.boot()
+    try:
+        if "SOME_DEPLOY_SECRET" in stack.env.profiles[HELPER].env():
+            pytest.fail("Live child inherited the deployment setting")
+    finally:
+        stack.env.teardown()
+
+
+@pytest.mark.parametrize("child", ["gateway", "profile", "docker", "zstd"])
+def test_child_environment_is_allowlisted(monkeypatch, tmp_path, child):
+    monkeypatch.setenv("SOME_DEPLOY_SECRET", "present")
+    monkeypatch.setenv("LC_PRIVATE", "present")
+    monkeypatch.setenv("DOCKER_CONTEXT", "test")
+    monkeypatch.setenv("DOCKER_PASSWORD", "synthetic")
+    monkeypatch.setenv("DOCKER_AUTH_CONFIG", "synthetic")
+    monkeypatch.setenv("LC_TIME", "C")
+    monkeypatch.setenv("OPENCLAW_BIN", str(tmp_path / "openclaw"))
+    monkeypatch.setenv("OPENSHELL_GATEWAY", "unrelated")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    gw = Gateway()
+    gw.state = tmp_path
+    profile = HelperProfile(gw, ollama_route(), "image", tmp_path / "base")
+    profile.dir = tmp_path
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(subprocess, "run", run)
+    if child == "zstd":
+        run = MagicMock()
+        run.return_value.__enter__.return_value.stdout.read.return_value = b""
+        monkeypatch.setattr(subprocess, "Popen", run)
+        _unpack_capped(b"")
+    elif child == "docker":
+        gw.sandboxes.append("box")
+        run.return_value.stdout = "container"
+        gw.supervisor_ocsf_events("box")
+        assert [call.args[0][1] for call in run.call_args_list] == ["ps", "ps", "logs"]
+    elif child == "profile":
+        profile.run("sandbox", "list")
+    else:
+        gw.run("status")
+    assert run.called
+    for call in run.call_args_list:
+        values = call.kwargs.get("env")
+        if values is None:
+            pytest.fail("Child inherits the parent environment")
+        forbidden = {
+            "SOME_DEPLOY_SECRET",
+            "LC_PRIVATE",
+            "DOCKER_PASSWORD",
+            "DOCKER_AUTH_CONFIG",
+            "PRIVATE_ADMIN",
+            "SAY_UNCHEESE_SESSION_KEY",
+            "OPENSHELL_GATEWAY",
+        }
+        if forbidden.intersection(values):
+            pytest.fail("Unexpected parent setting in child")
+        assert values["PATH"] == os.environ["PATH"]
+        assert values["DOCKER_CONTEXT"] == "test" and values["LC_TIME"] == "C"
+        assert values["TMPDIR"] == str(tmp_path)
+        if child in ("gateway", "profile"):
+            assert values["HOME"] == str(tmp_path / "home")
+            assert values["OPENSHELL_LOCAL_TLS_DIR"].startswith(values["HOME"] + "/")
+            assert values["OPENSHELL_TELEMETRY_ENABLED"] == "false"
+            assert values["OPENCLAW_BIN"] == str(tmp_path / "openclaw")
+
+
+@pytest.mark.parametrize("bad", ["missing", "directory", "no_exec", "group", "world", "owner"])
+def test_unsafe_gateway_cli_is_refused(stack, monkeypatch, bad):
+    cli = stack.settings.gateway_cli
+    if bad == "missing":
+        cli.unlink()
+    elif bad == "directory":
+        monkeypatch.setenv("SAY_UNCHEESE_GATEWAY_CLI", str(cli.parent))
+    elif bad == "owner":
+        original = Path.stat
+
+        def other_owner(path, **kwargs):
+            info = original(path, **kwargs)
+            if path == cli:
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
+            return info
+
+        monkeypatch.setattr(Path, "stat", other_owner)
+    else:
+        cli.chmod({"no_exec": 0o600, "group": 0o720, "world": 0o702}[bad])
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+def test_missing_cli_under_configured_prefix_is_refused(stack, monkeypatch, tmp_path):
+    monkeypatch.delenv("SAY_UNCHEESE_GATEWAY_CLI")
+    monkeypatch.setenv("OPENSHELL_PREFIX", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize("parent", [False, True])
+def test_gateway_cli_rejects_symlink_components(stack, monkeypatch, tmp_path, parent):
+    cli = stack.settings.gateway_cli
+    link = tmp_path / "alias"
+    link.symlink_to(cli.parent if parent else cli)
+    monkeypatch.setenv("SAY_UNCHEESE_GATEWAY_CLI", str(link / cli.name if parent else link))
+    with pytest.raises(ValueError, match="GATEWAY_CLI"):
+        LiveSettings.from_env()
+
+
+def test_gateway_cli_rejects_symlink_swap_before_boot(stack):
+    cli = stack.settings.gateway_cli
+    real = cli.rename(cli.with_suffix(".real"))
+    cli.symlink_to(real)
+    try:
+        with pytest.raises(ValueError, match="GATEWAY_CLI"):
+            stack.env.boot()
+        assert stack.env.gateway.state is None
+    finally:
+        stack.env.teardown()
+
+
+def test_gateway_cli_is_rechecked_at_boot(stack):
+    stack.settings.gateway_cli.chmod(0o777)
+    try:
+        with pytest.raises(ValueError, match="GATEWAY_CLI"):
+            stack.env.boot()
+        assert stack.env.gateway.state is None
+    finally:
+        stack.env.teardown()
+
+
+@pytest.mark.parametrize("layout", ["same", "origin_inside", "evidence_inside", "alias"])
+def test_overlapping_roots_are_refused(stack, monkeypatch, tmp_path, layout):
+    origin = stack.settings.config.origin_root
+    evidence = stack.settings.config.evidence_root
+    if layout == "same":
+        evidence = origin
+    elif layout == "origin_inside":
+        origin = evidence / "private"
+    elif layout == "evidence_inside":
+        evidence = origin / "sub" / ".." / "files"
+    else:
+        alias = tmp_path / "alias"
+        alias.symlink_to(origin, target_is_directory=True)
+        evidence = alias / "files"
+    monkeypatch.setenv("SAY_UNCHEESE_ORIGIN_ROOT", str(origin))
+    monkeypatch.setenv("SAY_UNCHEESE_EVIDENCE_ROOT", str(evidence))
+    with pytest.raises(ValueError, match="ORIGIN_ROOT.*EVIDENCE_ROOT"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize("count", ["0", "4", "abc"])
+def test_invalid_helper_count(stack, monkeypatch, count):
+    monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", count)
+    with pytest.raises(ValueError, match="HELPER_COUNT"):
+        LiveSettings.from_env()
+
+
+def test_configured_count_does_not_look_like_partial_boot(stack, monkeypatch):
+    env = stack.env
+    monkeypatch.setattr(env, "boot", lambda: [HELPER])
+    monkeypatch.setattr(env, "make_card", lambda *a: SimpleNamespace(fetched=False, error="failed"))
+    with closing(Workshops(stack.settings.config, lambda *_: env, helper_count=1)) as service:
+        service.create("room", None)
+        service.put_picture("room", PNG)
+        service.grant("room")
+        service.wait_for_jobs("room", 5)
+        assert service.receipt("room")["state"] == "ready"
+
+
+def test_recovered_room_waits_for_previous_gateway(stack):
+    directory = stack.env.intake.root
+    directory.mkdir()
+    with stack.path.with_name("gateway.lock").open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        recovered = LiveEnvironment("room", stack.path, stack.settings)
+        with pytest.raises(GatewayError):
+            recovered.teardown()
+    recovered.teardown()
+    assert not directory.exists()
+
+
+def test_changed_session_cannot_run_a_prepared_card(stack):
+    stack.env.boot()
+    job = queue(stack)
+    stack.boxes["agent:main:helper-1"] = ["different"]
+    result = stack.env.make_card(job, lambda _: pytest.fail("unexpected approval"))
+    assert result.error and not result.card_bytes
+    assert not any("card" in cmd for cmd in stack.calls())
+    assert sorted(stack.env.teardown()["sandboxes_deleted"]) == ["box-helper-1", "different"]
+
+
+def test_overlapping_helpers_use_private_profiles(stack, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from functools import partial
+
+    from services.workshop import live
+
+    extensions = tmp_path / "extensions"
+    (extensions / "openshell").mkdir(parents=True)
+    cli = tmp_path / "openclaw"
+    cli.write_text(
+        f"#!{sys.executable} -B\n"
+        + """
+import json, sys, time
+from pathlib import Path
+assert sys.argv[1] == "--profile"
+root = Path.home() / (".openclaw-" + sys.argv[2])
+args = sys.argv[3:]
+if args[0] == "agent":
+    session = args[args.index("--session-key") + 1]
+    (root / "session").write_text(session)
+    if "Make one card" in Path(args[args.index("--message-file") + 1]).read_text():
+        start = time.monotonic()
+        time.sleep(0.4)
+        (root / "interval").write_text(json.dumps([start, time.monotonic()]))
+    print("{}")
+elif args[1] == "list":
+    session = (root / "session").read_text()
+    print(json.dumps({"containers": [dict(backendId="openshell", sessionKey=session,
+        containerName="box-" + session.split(":")[-1])]}))
+else:
+    print(json.dumps({"session": (root / "session").read_text()}))
+"""
+    )
+    cli.chmod(0o700)
+    for name, method in stack.profile_methods.items():
+        monkeypatch.setattr(HelperProfile, name, method)
+    monkeypatch.setattr(
+        live, "HelperProfile", partial(HelperProfile, extensions=extensions, openclaw=cli)
+    )
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    env.gateway.exec = lambda box, *a: subprocess.CompletedProcess([], 0, "a" * 11 + box[-1], "")
+    card = tmp_path / "card"
+    card.write_bytes(PNG)
+    env.intake.cards = lambda job: [dict(path=str(card), card_sha256=DIGEST, photo_sha256=DIGEST)]
+    reads = iter(range(8))
+    monkeypatch.setattr(
+        OriginAdmin,
+        "counters",
+        lambda *_: {"helpers": {f"helper-{i}": dict(requests=next(reads)) for i in (1, 2)}},
+    )
+    try:
+        helpers = env.boot()
+        jobs = [
+            replace(queue(stack, recipe), helper=h)
+            for h, recipe in zip(helpers, ("globe-v1", "foil-v1"), strict=True)
+        ]
+        with ThreadPoolExecutor(2) as pool:
+            results = list(
+                pool.map(lambda j: env.make_card(j, lambda _: Decision(False, "test")), jobs)
+            )
+        assert all(r.card_bytes == PNG for r in results)
+        dirs = [env.profiles[h].dir for h in helpers]
+        for helper, folder in zip(helpers, dirs, strict=True):
+            session = "agent:main:" + helper
+            assert env.profiles[helper].explain(session)["session"] == session
+            assert (folder / "extensions/openshell").is_dir()
+            assert (folder / "workspace/AGENTS.md").is_file()
+        assert len(set(dirs)) == 2
+        intervals = [json.loads((d / "interval").read_text()) for d in dirs]
+        assert max(a for a, b in intervals) < min(b for a, b in intervals)
+    finally:
+        env.teardown()
+    assert all(not d.exists() for d in dirs)
