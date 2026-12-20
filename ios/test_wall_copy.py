@@ -66,3 +66,16 @@ def test_approval_buttons_wrap_below_the_request():
     assert "choice(Words.native.decline, Ink.cardSnow, false)" in prompt
     assert "minHeight: 44" in prompt
     assert ".fixedSize(horizontal: false, vertical: true)" in prompt
+
+
+def test_grant_error_waits_for_evidence_before_offering_the_hold():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
+    assert "if started," in inset
+    assert "grant == .sent || wall.lastSeq > 0" in wall
+    assert 'roomState == "granting"' in wall
+    assert "try? await api.receipt(workshop)" in wall
+    retry = wall.split("if grant == .retry && !started {")[1].split("} else")[0]
+    assert "Text(Words.common.offline)" in retry
+    assert "Button(Words.draw.make)" in retry
+    assert "Words.loader.loading" not in retry

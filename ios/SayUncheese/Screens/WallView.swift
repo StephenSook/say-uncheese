@@ -13,7 +13,12 @@ struct WallView: View {
     @ViewState private var action = EventStream.Action.follow
     @ViewState private var attempt = 0
     @Binding var receipt: ReceiptSummary?
-    let startFailed: Bool
+    @Binding var roomState: String?
+
+    private var startFailed: Bool { roomState == "failed" }
+    private var started: Bool {
+        grant == .sent || wall.lastSeq > 0 || roomState == "granting" || roomState == "ready" || startFailed
+    }
 
     var body: some View {
         PillScroll(title: Words.wall.cards) {
@@ -34,11 +39,11 @@ struct WallView: View {
                 case .stuck, .expired:
                     EmptyView()
                 case nil:
-                    if wall.tiles.isEmpty && receipt == nil {
+                    if grant == .retry && !started {
+                        Text(Words.common.offline)
+                        Button(Words.draw.make) { grant = .start }
+                    } else if wall.tiles.isEmpty && receipt == nil {
                         Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
-                        if grant == .retry && !startFailed && wall.lastSeq == 0 && !wall.busy {
-                            Button(Words.draw.make) { grant = .start }
-                        }
                     }
                 }
                 // Keep the hold reachable while a helper waits for an answer.
@@ -77,7 +82,7 @@ struct WallView: View {
         }
         .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
-            if (receipt == nil || wall.busy) && wall.failure != .receipt && wall.failure != .broken {
+            if started, (receipt == nil || wall.busy) && wall.failure != .receipt && wall.failure != .broken {
                 Group {
                     if wall.failure == .stuck {
                         VStack {
@@ -101,7 +106,11 @@ struct WallView: View {
         }
         // Keep the hold and the stream live even if the grant reply never arrives.
         .task(id: grant) {
-            guard grant == .start else { return }
+            guard !started else { return }
+            if grant == .retry {
+                if let room = try? await api.receipt(workshop), !Task.isCancelled { roomState = room.state }
+                return
+            }
             do {
                 try await api.grant(workshop)
                 grant = .sent
