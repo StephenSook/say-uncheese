@@ -823,6 +823,20 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     assert gw.proc is gw._guard is gw.state is None
 
 
+def test_teardown_gives_up_on_a_list_that_never_answers(stack):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    gw.stop = Mock(wraps=gw.stop)
+    discover = env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+    for stops in (0, 0, 1):
+        with pytest.raises(GatewayError, match="sandbox discovery"):
+            env.teardown()
+        assert gw.stop.call_count == stops
+    env.teardown()
+    assert discover.call_count == 3 and not env.profiles and gw.state is None
+
+
 @pytest.mark.parametrize("lost", [False, True])
 def test_teardown_verifies_deletion_and_retains_both_errors(stack, monkeypatch, lost):
     env = stack.env
