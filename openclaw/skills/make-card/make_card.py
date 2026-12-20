@@ -18,7 +18,11 @@ def refuse(field, fix):
 
 
 def stopped_partway(job):
-    """Whether part of this job's picture had arrived. Guidance, not a control."""
+    """Whether this job was once given its picture and never got all of it.
+
+    Even zero bytes count: the host announced a size only after access was granted.
+    This is guidance for the helper, not a control.
+    """
     try:
         with open(STATE.format(job), encoding="utf-8") as file:
             counts = json.load(file)

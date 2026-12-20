@@ -123,10 +123,11 @@ def test_skill_ends_the_job_when_the_picture_is_taken_back(word):
 PART = '{"picture_bytes_received": 438025, "picture_bytes_declared": 996302}'
 
 
-def test_a_cut_job_stays_cut(main, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("received", [0, 438025, 996301])
+def test_a_cut_job_stays_cut(main, monkeypatch, tmp_path, capsys, received):
     # A live helper ran the command again after CUT, read NO_ACCESS and went looking (2026-12-20).
     monkeypatch.setitem(main.__globals__, "STATE", str(tmp_path / "{}.json"))
-    (tmp_path / "job-1.json").write_text(PART)
+    (tmp_path / "job-1.json").write_text(PART.replace("438025", str(received)))
     done = subprocess.CompletedProcess([], WORDS["NO_ACCESS"], "NO_ACCESS\n")
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: done)
     assert main(ARGS) == WORDS["CUT"]
@@ -148,7 +149,7 @@ def test_a_cut_job_stays_cut(main, monkeypatch, tmp_path, capsys):
         '{"picture_bytes_received": 996302, "picture_bytes_declared": 996302}',
     ],
 )
-def test_a_job_that_received_nothing_can_ask_for_access(main, monkeypatch, tmp_path, capsys, state):
+def test_a_job_that_was_never_cut_can_ask_for_access(main, monkeypatch, tmp_path, capsys, state):
     monkeypatch.setitem(main.__globals__, "STATE", str(tmp_path / "{}.json"))
     if state is not None:
         (tmp_path / "job-1.json").write_text(state)
