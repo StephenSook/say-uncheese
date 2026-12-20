@@ -45,7 +45,10 @@ def problems(root, files):
             if url.scheme or url.netloc or not url.path:
                 continue
             target = (path.parent / unquote(url.path)).resolve()
-            if target not in files or not target.is_file():
+            # GitHub shows a folder as a page, so a folder link works if the folder ships a file.
+            if target in files and target.is_file():
+                continue
+            if not (target.is_dir() and any(f.is_relative_to(target) for f in files)):
                 errors.append(f"{rel}: broken link to {url.path}")
     return errors
 
@@ -81,12 +84,18 @@ def selftest():
         licence = root / "LICENSE"
         licence.write_bytes((ROOT / "LICENSE").read_bytes())
         readme = root / "README.md"
-        readme.write_text("[test](docs/test.md#ok)")
+        readme.write_text("[test](docs/test.md#ok) [folder](docs)")
         doc.write_text("[ok](../README.md)")
         asset = root / "art.bin"
         asset.touch()
         files = {doc, licence, readme, asset}
         assert not problems(root, files)
+        # A folder that ships no file is not a page on GitHub.
+        (root / "empty").mkdir()
+        doc.write_text("[bad](../empty)")
+        if not any("broken link to ../empty" in message for message in problems(root, files)):
+            raise SystemExit("missed a link to an empty folder")
+        print("rejected empty folder")
         doc.write_text("[bad](missing.md)")
         with asset.open("wb") as f:
             f.truncate(LIMIT + 1)
