@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -21,6 +22,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private val stream = EventStream(api)
     private var reader: Job? = null
     private var settling: Job? = null
+    private var posting: Job? = null
     private var awaitingCommit = false
     private var lastReceipt: Receipt? = null
     private var opening: Job? = null
@@ -216,12 +218,22 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     }
                     wall = (wall ?: WallState()).reduce(entry)
                     stream.progress?.complete(Unit)
-                    if (entry.event is Event.Committed) recoverLateCommit()
+                    if (entry.event is Event.Committed) {
+                        val post = posting
+                        if (post == null) recoverLateCommit()
+                        else viewModelScope.launch {
+                            if (posting === post && !canReadReceipt) {
+                                attempt { settle(workshop, entry.seq, null) }
+                                post.cancel()
+                            }
+                        }
+                    }
                     if (entry.event is Event.ReceiptReady) {
                         canReadReceipt = true
                         stuck = false
                         error = null
                         settling?.cancel()
+                        posting?.cancel()
                     }
                 }
             }
@@ -258,10 +270,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         awaitingCommit = false
         val cursor = wall?.last
         try {
-            api.takeback(workshop)
+            // The stream can finish the POST while the caller still needs to read the receipt.
+            coroutineScope {
+                posting = coroutineContext.job
+                try {
+                    api.takeback(workshop)
+                } finally {
+                    posting = null
+                }
+            }
+            settling?.cancel()
             canReadReceipt = true
             return true
         } catch (e: CancellationException) {
+            if (currentCoroutineContext().isActive) return canReadReceipt
             throw e
         } catch (e: Exception) {
             if (e.expired()) throw e
@@ -273,7 +295,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 if (previous != null && wall?.last == cursor) {
                     error = (e as? ApiError)?.fix ?: Words.app.offline
                 }
-                settle(workshop, cursor, previous)
+                val checks = settling
+                if (checks != null) checks.join() else settle(workshop, cursor, previous)
             }
             return false
         }

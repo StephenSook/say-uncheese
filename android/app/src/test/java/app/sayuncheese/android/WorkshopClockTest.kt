@@ -186,27 +186,42 @@ class WorkshopClockTest {
         }
     }
 
-    @Test fun aReceiptDuringThePostDoesNotPermitAnotherPost() = runTest {
+    @Test fun commitStartsChecksAndReceiptReleasesOnlyItsOwnPost() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        var pending: Runnable? = null
+        val pending = mutableListOf<Runnable>()
         var holdNext = false
-        var posts = 0
+        var reads = 0
+        var ready = false
+        var retryReady = false
+        val next = log.last().replaceFirst(Regex(""""seq":\d+"""), """"seq":${events().last().seq + 1}""")
         val model = testWorkshop(dispatch = {
             if (holdNext) {
                 holdNext = false
-                pending = it
+                pending.add(it)
             } else it.run()
         }) { request ->
             when (request.url.pathSegments.last()) {
                 "workshops" -> 201 to fixture("create.json")
                 "picture" -> 200 to fixture("picture.json")
                 "grant" -> 200 to "{}"
-                "events" -> 200 to if (pending == null) log.first() else log.joinToString("\n")
-                "takeback" -> {
-                    posts++
-                    500 to "{}"
+                "events" -> 200 to when {
+                    pending.isEmpty() -> log.first()
+                    !ready -> committed
+                    retryReady -> next
+                    pending.size == 2 -> ""
+                    else -> log.joinToString("\n").replace("complete", "incomplete")
                 }
-                else -> error("The result has already arrived")
+                "receipt" -> {
+                    reads++
+                    if (ready && reads == 3) holdNext = true
+                    when {
+                        reads > 3 -> 200 to fixture("receipt-done.json")
+                        ready -> 200 to """{"state":"ready","takeback":"incomplete"}"""
+                        else -> 200 to """{"state":"taking_back"}"""
+                    }
+                }
+                "takeback" -> 500 to "{}"
+                else -> error("Unexpected request")
             }
         }
         try {
@@ -215,15 +230,29 @@ class WorkshopClockTest {
             holdNext = true
             model.withdraw()
             advanceTimeBy(1_000)
-            assertTrue(model.canReadReceipt)
+            assertEquals(1, reads)
             assertTrue(model.busy)
-            model.withdraw()
-            model.retryWall()
-            checkNotNull(pending).run()
-            runCurrent()
-            assertEquals(1, posts)
-            assertNull(model.error)
+            ready = true
+            advanceTimeBy(1_000)
             assertTrue(model.canReadReceipt)
+            assertFalse(model.busy)
+            model.showReceipt()
+            runCurrent()
+            model.retry()
+            runCurrent()
+            assertEquals(2, pending.size)
+            pending.first().run()
+            runCurrent()
+            assertTrue(model.busy)
+            assertFalse(model.canReadReceipt)
+            assertNull(model.error)
+            retryReady = true
+            advanceTimeBy(1_000)
+            assertFalse(model.busy)
+            assertEquals("done", model.receipt?.state)
+            pending.last().run()
+            runCurrent()
+            assertNull(model.error)
         } finally {
             model.viewModelScope.cancel()
             runCurrent()
