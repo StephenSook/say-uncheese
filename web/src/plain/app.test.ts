@@ -149,10 +149,10 @@ test.each([
     if (!screen) {
       root.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
       await vi.advanceTimersByTimeAsync(601);
-      send("takeback.committed", { revision: 1 });
-      await vi.advanceTimersByTimeAsync(1);
       // The helpers may still be busy with the first try.
       receipt.mockResolvedValueOnce({ state: "taking_back" });
+      send("takeback.committed", { revision: 1 });
+      await vi.advanceTimersByTimeAsync(1);
       drop(new TypeError("offline"));
       await vi.advanceTimersByTimeAsync(1);
       expect(again()).toBeUndefined();
@@ -285,6 +285,47 @@ test("offer another try when the commit arrives after the request failed", async
     find("Try again")!.click();
     await vi.advanceTimersByTimeAsync(1);
     expect(takeBack).toHaveBeenCalledTimes(2);
+  } finally { leave(close); }
+});
+
+test("retry a stopped take-back even if its reply never comes", async () => {
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockReturnValue(new Promise(() => {}));
+  const { close, find, hold, send } = visit("cards");
+  try {
+    await hold();
+    expect(post).toHaveBeenCalledOnce();
+    receipt.mockResolvedValueOnce({ state: "taking_back" }).mockResolvedValue({ state: "failed" });
+    send("takeback.committed", { revision: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(find("Try again")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(find("Try again")).toBeDefined();
+    find("Try again")!.click();
+    expect(post).toHaveBeenCalledTimes(2);
+  } finally { leave(close); }
+});
+
+test("let an incomplete receipt release only its own request", async () => {
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready", takeback: "incomplete" });
+  let finish!: (value: {}) => void;
+  const post = vi.spyOn(Api.prototype, "takeBack").mockReturnValueOnce(new Promise(r => { finish = r; }))
+    .mockReturnValue(new Promise(() => {}));
+  const { close, find, hold, send } = visit("cards");
+  try {
+    await hold();
+    send("takeback.committed", { revision: 1 });
+    send("receipt.ready", { status: "incomplete" });
+    await vi.advanceTimersByTimeAsync(1);
+    find("Open receipt")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    const again = find("Try again")!;
+    again.click();
+    expect(post).toHaveBeenCalledTimes(2);
+    finish({});
+    await vi.advanceTimersByTimeAsync(1);
+    again.click();
+    expect(post).toHaveBeenCalledTimes(2);
   } finally { leave(close); }
 });
 

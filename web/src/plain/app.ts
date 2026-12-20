@@ -107,11 +107,14 @@ export function mount(root: HTMLElement) {
     showCards();
   }, fail);
   const actions = document.createElement("div");
+  let attempt = 0;
   let posting = false;
   async function takeBack() {
+    const id = ++attempt;
     posting = true;
     try { await api.takeBack(); }
-    finally { posting = false; }
+    catch (error) { if (id === attempt && posting) throw error; }
+    finally { if (id === attempt) posting = false; }
   }
   const back = hold(async () => {
     back.button.disabled = true;
@@ -130,7 +133,6 @@ export function mount(root: HTMLElement) {
       state = advance(state, "takeback");
       showCards();
     } catch (error) {
-      if (state.screen === "takeback") return settle(error);
       back.button.disabled = false;
       if (state.screen === "cards") fail(error);
     }
@@ -152,7 +154,8 @@ export function mount(root: HTMLElement) {
 
   /** The request can end before the take-back does. Offer another try only after the room stops. */
   async function settle(error?: unknown) {
-    const going = () => state.screen === "takeback" && !state.ready && !page.signal.aborted;
+    const id = attempt;
+    const going = () => id === attempt && state.screen === "takeback" && !state.ready && !page.signal.aborted;
     while (going()) {
       let room;
       try { room = await api.receipt(); }
@@ -161,6 +164,7 @@ export function mount(root: HTMLElement) {
       }
       if (!going()) return;
       if (room?.state === "ready" || room?.state === "failed") {
+        posting = false;
         stuck = true;
         showCards();
         return fail(error);
@@ -231,11 +235,11 @@ export function mount(root: HTMLElement) {
       },
       onEvent(event) {
         if (state.screen === "upload") state = advance(state, "grant");
-        const before = state.screen;
         state = receive(state, event);
+        if (state.ready) posting = false;
         showCards();
-        // The request already failed, but the room did take the picture back.
-        if (before === "cards" && state.screen === "takeback" && !posting) void settle();
+        // The room can stop even if the request never returns.
+        if (event.name === "takeback.committed") void settle();
       },
     }).catch(error => {
       if (signal.aborted) return;
