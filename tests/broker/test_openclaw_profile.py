@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -644,3 +649,107 @@ def test_sandbox_failure_keeps_stderr_tail(tmp_path, monkeypatch, command):
         else:
             prof.sandboxes()
     assert str(caught.value) == f"sandbox {command} failed (exit 1): " + "e" * 400
+
+
+def talking_profile(tmp_path, script):
+    """A profile whose OpenClaw is a real process, so stopping it is real too."""
+    prof = make_profile(tmp_path)
+    prof.build()
+    prof.openclaw.write_text("#!/bin/sh\n" + script)
+    prof.openclaw.chmod(0o700)
+    return prof
+
+
+def wait_for(path):
+    end = time.monotonic() + 10
+    while not path.exists() and time.monotonic() < end:
+        time.sleep(0.02)
+    assert path.exists()
+
+
+def stopped_after(prof, ready):
+    """Stop a running turn and return how long it took to end."""
+    with ThreadPoolExecutor(1) as pool:
+        turn = pool.submit(prof.agent_turn, "agent:main:elf", "make a card")
+        wait_for(ready)
+        began = time.monotonic()
+        prof.stop_turn()
+        with pytest.raises(op.TurnStopped, match="the host stopped this turn"):
+            turn.result(timeout=10)
+        return time.monotonic() - began
+
+
+def test_a_stopped_turn_may_end_by_itself_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "STOP_GRACE", 1.0)
+    ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
+    trap = f"trap ': > \"{cleaned}\"; exit 1' TERM\n"
+    prof = talking_profile(tmp_path, f"{trap}: > '{ready}'\nwhile :; do sleep 0.05; done\n")
+    assert stopped_after(prof, ready) < 3
+    assert cleaned.exists()
+
+
+def test_a_turn_that_ignores_the_stop_is_killed_with_its_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "STOP_GRACE", 0.5)
+    ready, late = tmp_path / "ready", tmp_path / "late"
+    script = f"trap '' TERM\n(sleep 2; : > '{late}') &\n: > '{ready}'\nsleep 60\nsleep 60\n"
+    assert 0.5 <= stopped_after(talking_profile(tmp_path, script), ready) < 2
+    time.sleep(2)
+    assert not late.exists()
+
+
+def test_a_child_outside_the_group_cannot_hold_the_turn_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(op, "STOP_GRACE", 0.5)
+    pid = tmp_path / "pid"
+    child = (
+        "import pathlib, subprocess; "
+        "p = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+        f"q = pathlib.Path({str(pid)!r} + '.new'); q.write_text(str(p.pid)); q.rename({str(pid)!r})"
+    )
+    prof = talking_profile(tmp_path, f'{sys.executable} -c "{child}"\nsleep 60\n')
+    try:
+        assert stopped_after(prof, pid) < 5
+    finally:
+        os.kill(int(pid.read_text()), signal.SIGKILL)
+
+
+def test_a_turn_that_finished_first_stands(tmp_path):
+    prof = talking_profile(tmp_path, "echo '{}'\n")
+    late = Mock(is_set=Mock(side_effect=[False, True]))
+    out = op._run_turn([str(prof.openclaw)], stop=late, timeout=10)
+    assert (out.returncode, out.stdout) == (0, "{}\n")
+
+
+def test_stopping_touches_only_a_running_turn(tmp_path):
+    ready = tmp_path / "ready"
+    prof = talking_profile(tmp_path, f": > '{ready}'\nsleep 0.5\necho '{{}}'\n")
+    with ThreadPoolExecutor(1) as pool:
+        listing = pool.submit(prof.run, "sandbox", "list")
+        wait_for(ready)
+        prof.stop_turn()
+        assert listing.result(timeout=10).returncode == 0
+    # A stop that found nothing to end does not spoil the next turn.
+    assert prof.agent_turn("agent:main:elf", "make a card").stdout == "{}\n"
+
+
+def test_a_stop_between_two_tries_of_one_turn_counts(tmp_path, monkeypatch):
+    prof = talking_profile(tmp_path, "exit 1\n")
+    monkeypatch.setattr(op, "_lock_refusal", lambda out: "busy")
+    monkeypatch.setattr(op.time, "sleep", lambda seconds: prof.stop_turn())
+    with pytest.raises(op.TurnStopped):
+        prof.agent_turn("agent:main:elf", "make a card")
+
+
+def test_a_turn_past_its_own_time_limit_leaves_no_process(tmp_path):
+    late = tmp_path / "late"
+    prof = talking_profile(tmp_path, f"(sleep 2; : > '{late}') &\nsleep 60\n")
+    with pytest.raises(subprocess.TimeoutExpired) as ended:
+        prof.run("agent", timeout=0.5)
+    assert ended.value.timeout == 0.5 and ended.value.output is None
+    time.sleep(2.2)
+    assert not late.exists()
+
+
+def test_broken_text_in_the_output_is_not_an_error(tmp_path):
+    # A decoding error would carry the raw output past the scrubbing.
+    prof = talking_profile(tmp_path, "printf 'ok \\303'\n")
+    assert prof.agent_turn("agent:main:elf", "make a card").stdout == "ok \ufffd"

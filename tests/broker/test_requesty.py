@@ -107,6 +107,7 @@ def test_requesty_key_stays_out_of_profile_and_attempt(tmp_path, monkeypatch):
         return output
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(op, "_run_turn", run)
     monkeypatch.setattr(op, "_load_value", lambda *args: json.dumps({"text": marker}).encode())
     with closing(Ledger(tmp_path / "ledger.sqlite")) as ledger:
         ledger.grant(PICTURE_SHA)
@@ -137,14 +138,14 @@ def test_hosted_turn_refuses_a_key_written_to_the_profile(tmp_path, monkeypatch)
         leak.write_text(json.dumps({"apiKey": marker}))
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(op, "_run_turn", run)
     with pytest.raises(op.ProfileError) as refused:
         profile.run("agent", "--message", "hi")
     assert marker not in str(refused.value)
     assert "REQUESTY_API_KEY" in str(refused.value)
     leak.write_text("{}")
     clean = subprocess.CompletedProcess(["openclaw"], 0, "{}", "")
-    monkeypatch.setattr(subprocess, "run", lambda args, **kwargs: clean)
+    monkeypatch.setattr(op, "_run_turn", lambda args, **kwargs: clean)
     assert profile.run("agent", "--message", "hi") is clean
 
 
@@ -165,7 +166,7 @@ def test_a_timed_out_turn_is_still_scanned_and_drops_its_output(tmp_path, monkey
         leak.write_text(marker)
         raise subprocess.TimeoutExpired(args, timeout, output=marker, stderr=marker)
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(op, "_run_turn", run)
     with pytest.raises(op.ProfileError, match="REQUESTY_API_KEY was found") as refused:
         profile.run("agent", timeout=1)
     assert marker not in str(refused.value)
@@ -174,7 +175,7 @@ def test_a_timed_out_turn_is_still_scanned_and_drops_its_output(tmp_path, monkey
     def quiet(args, *, timeout, **kwargs):
         raise subprocess.TimeoutExpired(args, timeout, output=marker, stderr=marker)
 
-    monkeypatch.setattr(subprocess, "run", quiet)
+    monkeypatch.setattr(op, "_run_turn", quiet)
     with pytest.raises(subprocess.TimeoutExpired) as timed_out:
         profile.run("agent", timeout=1)
     assert timed_out.value.output is None and timed_out.value.stderr is None
