@@ -65,10 +65,11 @@ class OriginCLI:
     def test_generated_prefix(self, monkeypatch, capsys):
         args = [self.module, "put", "--root", str(self.root), "--file", str(self.source)]
         monkeypatch.setattr(sys, "argv", args)
-        generated = "_-" + "a" * 30
-        with patch("secrets.token_urlsafe", return_value=generated) as generate:
+        candidates = ["_" + "a" * 31, "-" + "a" * 31, "1-" + "a" * 30]
+        generated = candidates[-1] if self.app.kind == "picture" else candidates[0]
+        with patch("secrets.token_urlsafe", side_effect=candidates) as generate:
             runpy.run_module(self.module, run_name="__main__")
-        generate.assert_called_once_with(24)
+        generate.assert_called_with(24)
         assert capsys.readouterr().out.split()[1] == generated
         app = self.app(self.root)
         assert b"".join(request(app, app.prefix + generated, helper="a")) == DATA

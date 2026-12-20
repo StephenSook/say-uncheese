@@ -51,7 +51,11 @@ def main(app_class, default_port):
                     f"Run put as the owner of --root. Use sudo -u uncheese-{app_class.kind} "
                     f"/usr/bin/python3 -B -m services.{app_class.kind} put ..."
                 )
-            asset_id = secrets.token_urlsafe(24) if args.asset_id == "auto" else args.asset_id
+            asset_id = args.asset_id
+            if asset_id == "auto":
+                asset_id = secrets.token_urlsafe(24)
+                while app_class.kind == "picture" and not asset_id[0].isalnum():
+                    asset_id = secrets.token_urlsafe(24)
             app = app_class(args.root)
             data = _read_asset(args.file, app.max_bytes)
             app.put(asset_id, data)
