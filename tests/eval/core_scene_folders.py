@@ -46,6 +46,11 @@ CASES = {
     "wrong-generation": "cut",
     "closure-only-in-line": "cut",
     "no-submission": "cut",
+    "other-loaded-version": "cut",
+    "float-sent-version": "cut",
+    "float-saved-version": "cut",
+    "app-load": "facts",
+    "app-cut": "facts",
     "other-submission": "cut",
     "wrong-submission": "cut",
     "short-background": "cut",
@@ -223,6 +228,7 @@ def plant(folder, case="valid"):
 
     commit = event("takeback.committed", start - 2, bindings={helper: sandbox})
     loaded = event("policy.loaded", start + 1, helper=helper)
+    loaded["policy_version"] = push["pushed_version"]
     if sent := push["push_output"].get("submitted"):  # The earlier pair did not save it.
         loaded["submitted"] = list(sent)
     download = event("download.cut", saved, helper=helper, evidence=cut)
@@ -326,6 +332,14 @@ def plant(folder, case="valid"):
         del push["push_output"]["submitted"], loaded["submitted"]
     elif case == "other-submission":
         loaded["submitted"][1] = "0" * 12
+    elif case == "other-loaded-version":
+        loaded["policy_version"] += 1
+    elif case == "float-sent-version":
+        push["push_output"]["submitted"][0] += 0.0
+    elif case == "float-saved-version":
+        loaded["submitted"][0] += 0.0
+    elif case in ("app-load", "app-cut"):
+        (loaded if case == "app-load" else download)["layer"] = "app"
     elif case == "short-background":
         push["background_fetch"]["bytes"] -= 1
     elif case == "same-host":

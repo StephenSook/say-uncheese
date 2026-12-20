@@ -205,6 +205,7 @@ class Scene:
         self.card = one(cards, "rebuild", helper=h)
         self.steps = [self.loaded, self.download, self.fetch, self.refusal, self.card]
         for row in self.steps:
+            need(row["layer"] == self.commit["layer"] == "broker", "fact from another source")
             need(
                 all(row[k] == self.commit[k] for k in ("revision", "workshop", "asset"))
                 and row.get("sandbox", self.sandbox) == self.sandbox
@@ -306,7 +307,8 @@ class Scene:
         version, prefix = arm["push_output"]["submitted"]
         need(
             self.loaded["submitted"] == [version, prefix]
-            and version == arm["pushed_version"]
+            and count(version) == count(self.loaded["submitted"][0])
+            and version == count(arm["pushed_version"]) == count(self.loaded["policy_version"])
             and re.fullmatch("[a-f0-9]{8,64}", prefix)
             and arm["loaded_hash"].startswith(prefix),
             "submission differs from loaded policy",
