@@ -174,7 +174,8 @@ class ScreenComposeTest {
                 WallScreen(state)
             }
         }
-        assertTextFits(compose.onNodeWithText("Sent (demo)"))
+        assertTextFits(compose.onNodeWithText("Already sent (demo)"))
+        assertTextFits(compose.onNodeWithText("Has your photo"))
     }
 
     private fun assertTextFits(node: SemanticsNodeInteraction) {
@@ -194,7 +195,8 @@ class ScreenComposeTest {
     @Test fun showsTheActualWall() {
         val state = wall()
         compose.setContent { WallScreen(state) }
-        compose.onNodeWithText("Sent (demo)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Already sent (demo)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sent (demo)").assertDoesNotExist()
         compose.onAllNodesWithText("Rebuilt")[0].performScrollTo().assertIsDisplayed()
     }
 

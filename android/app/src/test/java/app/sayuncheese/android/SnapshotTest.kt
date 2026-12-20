@@ -72,7 +72,8 @@ class SnapshotTest {
         )
         val covered = mutableSetOf<String>()
         for ((index, group) in facts.withIndex()) {
-            var state = before.copy(tiles = before.tiles.filterKeys { it == "c2" })
+            val base = if (index == 0) events().take(29).fold(WallState(), WallState::reduce) else before
+            var state = base.copy(tiles = base.tiles.filterKeys { it == "c2" })
             for (event in group.map { Event.Helper("helper-1", it) } + outcomes[index]) {
                 state = state.reduce(Entry(state.last + 1, "", "", event))
             }
@@ -91,7 +92,7 @@ class SnapshotTest {
             compose.onNodeWithText(word).performScrollTo().assertIsDisplayed()
             covered.add(word)
         }
-        assertEquals(verdicts.keys, covered)
+        assertEquals(verdicts.keys - Words.stamp.sent + Words.receipt.S, covered)
         show("hold") { WallScreen(WallState()) { HoldButton {} } }
         compose.onNodeWithContentDescription(Words.hold.label).performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText(Words.hold.confirm).assertIsDisplayed()

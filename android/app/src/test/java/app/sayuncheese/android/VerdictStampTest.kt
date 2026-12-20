@@ -8,7 +8,9 @@ import org.junit.Test
 
 class VerdictStampTest {
     @Test fun distinctMarksAndPress() {
-        assertEquals(13, verdicts.size)
+        assertEquals("M7 8H25V24H7ZM8 21L14 15L18 19L21 16L25 20M20 12H21",
+            verdicts.getValue(Words.wall.photo).icon)
+        assertEquals(14, verdicts.size)
         assertEquals("M9 13H23M9 19H23", verdicts.getValue(Words.stamp.unchanged).icon)
         assertEquals("M9 13H23M9 19H23M20 9L12 23", verdicts.getValue(Words.stamp.changed).icon)
         assertEquals(verdicts.size, verdicts.values.map { it.icon }.distinct().size)

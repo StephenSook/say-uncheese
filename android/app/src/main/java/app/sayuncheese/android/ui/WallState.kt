@@ -47,8 +47,11 @@ data class WallState(
 
     internal fun marks(tile: Tile): List<String> = buildList {
         if (!tile.draft.picture) return@buildList
+        if (tile.photo && (!committed || (tile.word == stamp.sent && tile.version == tile.draft.card))) {
+            add(wall.photo)
+        }
         if (tile.word == stamp.sent) {
-            add(stamp.sent)
+            add(Words.receipt.S)
             return@buildList
         }
         val helper = tile.draft.helper

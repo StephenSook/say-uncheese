@@ -17,6 +17,14 @@ class VisitTest {
     private fun fact(name: String, helper: Int) = send(name, """"helper":"helper-$helper"""")
     private fun marks(id: String) = wall.marks(wall.tiles.getValue(id))
 
+    @Test fun onlyTheSentOriginalKeepsItsPhotoMarkAfterCommit() {
+        wall = events().takeWhile { it.event !is Event.Committed }.fold(WallState(), WallState::reduce)
+        assertEquals(listOf("Has your photo"), marks("c2"))
+        send("takeback.committed", """"revision":2""")
+        assertTrue(marks("c2").isEmpty())
+        assertEquals(listOf("Has your photo", "Already sent (demo)"), marks("c1"))
+    }
+
     @Test fun aNewPolicyDropsOnlyThatHelpersFactsAndPendingSpeech() {
         wall = events().take(9).fold(WallState(), WallState::reduce)
         send("card.made", """"card":"c1","helper":"helper-1"""")
@@ -112,7 +120,7 @@ class VisitTest {
         assertTrue(wall.requests.isEmpty())
         assertEquals(listOf("c1", "c9", "c10", "c11", "c12", "c6", "c7", "c8"),
             wall.tiles.values.map { it.version })
-        assertEquals(listOf("Sent (demo)"), marks("c1"))
+        assertEquals(listOf("Has your photo", "Already sent (demo)"), marks("c1"))
         assertEquals(listOf("Blocked", "Refused", "Rebuilt"), marks("c3"))
         assertEquals(listOf("Stopped by OpenShell", "Blocked", "Refused", "Rebuilt"), marks("c4"))
         for (id in listOf("c2", "c5", "c6")) assertTrue("Nothing open" in marks(id))
