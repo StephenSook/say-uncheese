@@ -1083,6 +1083,23 @@ def test_an_allowed_request_at_the_time_of_the_load_is_unclear(tmp_path, ms, sta
     assert ("unclear" in result.evidence) == (status == "could_not_check")
 
 
+@pytest.mark.parametrize(
+    "reason,status",
+    [
+        (None, "denied"),
+        ("overlapping_calls", "denied"),
+        ("mirror conflict: decision", "could_not_check"),
+        ("conflicting_uid", "could_not_check"),
+    ],
+)
+def test_a_denied_request_at_the_time_of_the_load_is_harmless_if_read(tmp_path, reason, status):
+    records = attempt(tmp_path, LOAD, at(DENY, LOAD_MS), at(DENY, LOAD_MS + 40))
+    assert records[2]["event"] == "deny" and records[2]["time_ms"] == LOAD_MS
+    if reason:
+        records[2]["unjoined_reason"] = reason
+    assert facts.fetch(records, **FETCH).status == status
+
+
 @pytest.mark.parametrize("ms,status", [(-2, "cut"), (0, "not_cut"), (1, "not_cut")])
 def test_a_second_denial_at_the_time_of_the_load_is_unclear(tmp_path, ms, status):
     records = attempt(tmp_path, at(STALE, LOAD_MS + ms), LOAD, at(STALE, LOAD_MS + 20))

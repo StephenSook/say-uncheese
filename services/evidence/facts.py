@@ -390,7 +390,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
             continue
         if _first(row) <= _last(evidence["load"]):
             # Nobody can say whether it came before or after the load.
-            if row["event"] != "deny" or "unjoined_reason" in row:
+            # A denial that was read without doubt gave nothing away in either case.
+            if row["event"] != "deny" or row.get("unjoined_reason", _NO_CALL[0]) not in _NO_CALL:
                 unclear = unclear or row
             continue
         if row.get("unjoined_reason", "").startswith("mirror conflict:"):
