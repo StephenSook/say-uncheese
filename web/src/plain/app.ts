@@ -145,15 +145,16 @@ export function mount(root: HTMLElement) {
     if (posting) return;
     stuck = false;
     alert.textContent = "";
+    const previous = state;
     state = { ...state, screen: "takeback", ready: false, status: undefined };
     showCards();
     if (!stream || stream.signal.aborted) connect();
     try { await takeBack(); }
-    catch (error) { await settle(error); }
+    catch (error) { await settle(error, previous); }
   };
 
   /** The request can end before the take-back does. Offer another try only after the room stops. */
-  async function settle(error?: unknown) {
+  async function settle(error?: unknown, previous?: State) {
     const id = attempt;
     const going = () => id === attempt && state.screen === "takeback" && !state.ready && !page.signal.aborted;
     while (going()) {
@@ -165,6 +166,9 @@ export function mount(root: HTMLElement) {
       if (!going()) return;
       if (room?.state === "ready" || room?.state === "failed") {
         posting = false;
+        if (previous?.ready && state.after === previous.after) {
+          state = { ...previous, screen: "takeback" };
+        }
         stuck = true;
         showCards();
         return fail(error);
