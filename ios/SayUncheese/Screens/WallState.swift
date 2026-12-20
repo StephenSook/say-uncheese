@@ -90,6 +90,7 @@ struct WallState: Equatable {
                 facts.removeAll()
                 receiptStatus = nil
             }
+            if fact == .policy { facts[source.helper] = nil }
             guard facts[source.helper]?.last != fact else { return }
             if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
                 facts[source.helper]?[index] = fact

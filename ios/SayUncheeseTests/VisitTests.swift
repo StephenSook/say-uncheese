@@ -2,6 +2,23 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    func testSecondPolicyDropsOnlyThatHelpersFacts() throws {
+        var wall = WallState()
+        for event in try events().prefix(29) { wall.apply(event) }
+        let first = ["helper": "helper-1"]
+        for fact in ["policy.loaded", "download.cut", "fetch.denied", "regrant.refused", "card.none_unsent"] {
+            try send(&wall, fact, first)
+        }
+        try send(&wall, "regrant.refused", ["helper": "helper-2"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.cut, .denied, .refused])
+        try send(&wall, "policy.loaded", first)
+        XCTAssertEqual(wall.facts["helper-1"], [.policy])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[2]), [.refused])
+        try send(&wall, "download.not_cut", first)
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.notCut])
+    }
+
     @MainActor
     func testNotMadeIsSpokenOnceAndReplacedByTheResult() throws {
         var wall = WallState()
