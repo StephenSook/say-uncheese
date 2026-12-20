@@ -40,6 +40,7 @@ from services.evidence.facts import latest_load_ms
 from services.ledger.ledger import Ledger
 
 ARMS = ("push", "withhold")
+PACE = ("chunk_size", "delay", "max_transfer_seconds", "hold_seconds")
 FETCH = Path(__file__).with_name("os04") / "bg_fetch.py"
 SANDBOX_FETCH = "/sandbox/os04/bg_fetch.py"
 
@@ -370,7 +371,7 @@ def run_arm(
         helper_id=helper,
         attempt=str(attempt),
         sandbox=sandbox,
-        pace={k: pace.get(k) for k in ("chunk_size", "delay", "max_transfer_seconds")},
+        pace={k: pace.get(k) for k in PACE},
         picture_before=before,
         picture_after=after,
         helper_bytes=result.picture_bytes_received,

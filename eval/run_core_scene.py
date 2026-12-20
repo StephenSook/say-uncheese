@@ -386,7 +386,7 @@ def product(work, picture, background, private):
         helper_id=helper,
         attempt=attempt.name,
         sandbox=sandbox,
-        pace={k: report[k] for k in ("chunk_size", "delay", "max_transfer_seconds")},
+        pace={k: report[k] for k in cp.PACE},
         picture_before=cut["before"],
         picture_after=cut["after"],
         background_before=baseline,
