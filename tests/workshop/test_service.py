@@ -62,6 +62,15 @@ def start(service, wid):
     service.grant(wid)
 
 
+def make_nothing(env):
+    """Each helper gets a card to make and fails before it asks for the picture."""
+
+    def fail(job, decide):
+        raise OSError("not made")
+
+    env.make_card = fail
+
+
 def drafts(log):
     found = []
     for line in log.stream(0, 3):
@@ -772,6 +781,7 @@ def test_none_unsent_checks_each_helper(service, env):
             ledger.collect(sent)
             room.release(ledger, sent)
             room.queue(ledger, HELPERS[1], CARDS[0], True)
+        room.queued = True
         return {}
 
     room.prepare = prepare
@@ -1065,14 +1075,23 @@ def test_a_withdrawal_that_a_retry_finds_is_still_shown_once(service, env):
     assert [r["data"] for r in rows if r["name"] == "takeback.committed"] == [{"revision": 2}]
 
 
-def test_partial_boot_keeps_known_helpers_for_withdrawal(service, env):
-    env.helpers = HELPERS[:2]
+@pytest.mark.parametrize("raised", [False, True])
+def test_a_partial_start_withdraws_without_its_idle_helpers(service, env, raised):
+    from services.workshop.environment import PartialBoot
+
+    if raised:
+        env.boot_error = PartialBoot(HELPERS[:2])
+    else:
+        env.helpers = HELPERS[:2]
     start(service, "one")
     service.wait_for_jobs("one", 3)
     assert service.receipt("one")["state"] == "failed"
-    service.take_back("one")
-    [args] = [c for c in env.calls if c[0] == "take_back"]
-    assert args[3] == env.helpers
+    path = service.origin._path(service._room("one").origin_id)
+    assert path.read_bytes() == PNG
+    # These two helpers never got a card, so they have no records to check.
+    assert service.take_back("one")["status"] == "no_helpers"
+    assert not path.exists()
+    assert not any(c[0] in ("make", "take_back") for c in env.calls)
 
 
 def test_api_retry_after_broker_error(service, env):
@@ -1155,20 +1174,9 @@ def test_no_helpers_withdrawal(service, env, step):
     ]
 
 
-def test_partial_boot_exception_keeps_bindings(service, env):
-    from services.workshop.environment import PartialBoot
-
-    env.boot_error = PartialBoot(HELPERS[:2])
-    start(service, "one")
-    service.wait_for_jobs("one", 3)
-    assert service.receipt("one")["state"] == "failed"
-    service.take_back("one")
-    assert [c[3] for c in env.calls if c[0] == "take_back"] == [HELPERS[:2]]
-
-
 @pytest.mark.parametrize("status", ["incomplete", "superseded"])
 def test_retry_only_publishes_current_attempt(service, env, status):
-    env.helpers = HELPERS[:2]
+    make_nothing(env)
     env.status = status
     start(service, "one")
     service.wait_for_jobs("one", 3)
@@ -1193,6 +1201,7 @@ def test_retry_only_publishes_current_attempt(service, env, status):
     assert [(r["name"], r["data"]) for r in after] == [
         ("policy.loaded", {"helper": HELPERS[1]}),
         ("download.cut", {"helper": HELPERS[1]}),
+        *[("card.rebuilt", dict(card=f"c{n + 8}", replaces=f"c{n}")) for n in range(1, 7)],
         ("receipt.ready", {"status": "complete"}),
     ]
     assert service.receipt("one")["state"] == "done"
@@ -1327,7 +1336,7 @@ def test_a_teardown_record_with_a_bad_origin_is_refused(service, env, tmp_path, 
 
 
 def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_path):
-    env.helpers = HELPERS[:1]
+    make_nothing(env)
     start(service, "one")
     service.wait_for_jobs("one", 3)
     result = service.take_back("one")
@@ -1342,7 +1351,7 @@ def test_a_crash_after_a_completed_take_back_keeps_its_ledger(service, env, tmp_
         wait_for_eviction(restarted, "one")
     assert ledger.is_file() and not record.exists()
     with closing(Ledger(ledger)) as kept:
-        assert kept.accounting(DIGEST, result["revision"])["N"] == 0
+        assert kept.accounting(DIGEST, result["revision"])["N"] == 6
 
 
 def test_the_record_exists_before_the_picture_is_stored(service, monkeypatch):
@@ -1440,7 +1449,7 @@ def test_a_failed_record_write_leaves_no_pending_id(service, monkeypatch):
 def test_a_failed_completion_record_publishes_no_result(service, env, monkeypatch):
     from services.workshop.service import _Workshop
 
-    env.helpers = HELPERS[:1]
+    make_nothing(env)
     start(service, "one")
     service.wait_for_jobs("one", 3)
     real_save = _Workshop.save_teardown
@@ -1492,7 +1501,7 @@ def test_unlink_does_not_block_another_upload(tmp_path, env, monkeypatch):
 
 
 def test_recovery_keeps_completed_evidence_without_counting_again(service, env):
-    env.helpers = HELPERS[:1]
+    make_nothing(env)
     start(service, "one")
     service.wait_for_jobs("one", 3)
     result = service.take_back("one")
@@ -1521,7 +1530,7 @@ def test_recovery_keeps_completed_evidence_without_counting_again(service, env):
         assert restarted.numbers()["takebacks_completed"] == 0
         assert env.path.is_file() and not record.exists()
         with closing(Ledger(env.path)) as ledger:
-            assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
+            assert ledger.accounting(DIGEST, result["revision"])["N"] == 6
 
 
 @pytest.mark.parametrize("status", ["pending", "failed"])
@@ -1688,7 +1697,7 @@ def test_expiry_during_worker_start(service, env):
 
 
 def test_take_back_checks_state_under_lock(service, env, monkeypatch):
-    env.helpers = HELPERS[:1]
+    make_nothing(env)
     start(service, "one")
     service.wait_for_jobs("one", 3)
     room = service._room("one")

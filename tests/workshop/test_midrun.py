@@ -99,37 +99,42 @@ def test_take_back_during_download(workshop_pair, caplog, monkeypatch):
     assert not any(r["name"] in {"card.made", "card.released"} for r in rows)
 
 
-def test_take_back_waits_for_boot(workshop_pair, monkeypatch):
+@pytest.mark.parametrize("late", ["helpers", "error"])
+def test_take_back_never_waits_for_a_start(workshop_pair, late):
     service, env = workshop_pair
-    waiting, resume = Event(), Event()
+    began, resume = Event(), Event()
     boot = env.boot
 
     def paused_boot():
+        began.set()
         assert resume.wait(5)
+        if late == "error":
+            raise OSError("no start")
         return boot()
 
     env.boot = paused_boot
     start(service, "one")
     room = service._room("one")
-    wait = room.changed.wait
-
-    def observe_wait(timeout=None):
-        waiting.set()
-        return wait(timeout)
-
-    monkeypatch.setattr(room.changed, "wait", observe_wait)
-    with ThreadPoolExecutor(1) as pool:
-        take_back = pool.submit(service.take_back, "one")
-        try:
-            assert waiting.wait(1)
-            assert not take_back.done()
-            assert service.receipt("one")["state"] == "granting"
-        finally:
-            resume.set()
-        assert take_back.result(timeout=3)["status"] == "complete"
-    assert [c[-1] for c in env.calls if c[0] == "take_back"] == [env.helpers]
-    assert service.receipt("one")["state"] == "done"
+    path = service.origin._path(room.origin_id)
+    try:
+        assert began.wait(1)
+        assert path.read_bytes() == PNG
+        result = service.take_back("one")
+        assert room.worker.is_alive()
+        assert result["status"] == "no_helpers" and not path.exists()
+        before = events(service)
+        assert [(r["name"], r["data"]) for r in before] == [
+            ("takeback.committed", {"revision": result["revision"]}),
+            ("receipt.ready", {"status": "no_helpers"}),
+        ]
+    finally:
+        resume.set()
+    room.worker.join(timeout=3)
     assert not room.worker.is_alive()
+    # A start that ends later makes no card, asks for nothing and changes no result.
+    assert events(service) == before
+    assert service.receipt("one")["takeback"] == "no_helpers"
+    assert not any(c[0] in ("make", "take_back") for c in env.calls)
 
 
 @pytest.mark.parametrize("status", ["incomplete", "superseded", "error"])

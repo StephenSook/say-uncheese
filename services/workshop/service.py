@@ -21,7 +21,7 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
-from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.service import UnknownCard, UnknownRequest, WrongState
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.takeback import current_facts, current_progress
@@ -160,6 +160,7 @@ class _Workshop:
         self.made = 0
         self.completed = False
         self.result = {}
+        self.queued = False  # True once a helper can be given the picture.
         self.boot_result: Future[list[str]] | None = None
         self.worker = Thread(target=self.run, daemon=True)
 
@@ -244,6 +245,7 @@ class _Workshop:
             with self.changed:
                 if not self.can_make_cards():
                     return
+                self.queued = True
                 for index, helper in enumerate(self.helpers):
                     jobs[helper] = []
                     for offset in range(2):
@@ -484,12 +486,6 @@ class _Workshop:
 
     def take_back(self):
         with self.changed:
-            if self.state == "granting" and not self.helpers:
-                if not self.changed.wait_for(
-                    lambda: self.helpers or self.state != "granting" or self.expired,
-                    min(_TAKEBACK_WAIT, self.remaining()),
-                ):
-                    raise Busy
             self.require("granting", "ready", "failed")
             midrun = self.state == "granting"
             fallback = "failed" if midrun else self.state
@@ -503,7 +499,9 @@ class _Workshop:
                 self.in_flight.clear()
                 self.changed.notify_all()
         try:
-            if not self.helpers:
+            # No card was queued, so no helper had the picture's address. Never wait for a
+            # start that may hang. The closed state stops this room from queueing one later.
+            if not self.queued:
                 return self.withdraw_without_helpers()
             outcome = self.env.take_back(
                 self.digest, self.origin_id, self.helpers.copy(), self.show
