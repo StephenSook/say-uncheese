@@ -322,15 +322,18 @@ export function mount(root: HTMLElement) {
       panel.append(links);
       for (const [index, tile] of state.tiles.entries()) {
         if (!tile.released) continue;
-        const blob = await api.card(tile.id);
-        if (signal.aborted || !panel.contains(links)) return;
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        urls.add(link.href);
-        link.target = "_blank";
-        link.rel = "noopener";
-        link.textContent = words.receipt.card + " " + (index + 1);
-        links.append(link);
+        const slot = document.createComment("");
+        links.append(slot);
+        void api.card(tile.id).then(blob => {
+          if (signal.aborted || !panel.contains(links)) return;
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          urls.add(link.href);
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = words.receipt.card + " " + (index + 1);
+          slot.replaceWith(link);
+        }).catch(() => slot.remove());
       }
     } catch (error) {
       if (signal.aborted || state.screen !== "receipt") return;

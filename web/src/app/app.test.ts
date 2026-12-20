@@ -811,6 +811,33 @@ test("keep helper checks when the visitor opens the receipt and reloads it", asy
   expect(counts()).toEqual(expected);
 });
 
+test("show receipt links in card order while other downloads hang or fail", async () => {
+  const tiles = ["c1", "c2", "c3", "c4"].map(id => ({ id, released: true, picture: true, stamps: [] }));
+  const { Api } = await stream({ ...cards, tiles, ready: true, screen: "receipt" });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "done" });
+  let first!: (blob: Blob) => void;
+  let third!: (blob: Blob) => void;
+  vi.spyOn(Api.prototype, "card")
+    .mockImplementationOnce(() => new Promise(resolve => { first = resolve; }))
+    .mockRejectedValueOnce(new Error("unavailable"))
+    .mockImplementationOnce(() => new Promise(resolve => { third = resolve; }))
+    .mockResolvedValueOnce(new Blob());
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:last").mockReturnValue("blob:third");
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const links = () => [...root.querySelectorAll("a")].map(a => [a.textContent, a.href]);
+  await visit();
+  expect(links()).toEqual([["Open card 4", "blob:last"]]);
+  third(new Blob());
+  await tick();
+  expect(links()).toEqual([["Open card 3", "blob:third"], ["Open card 4", "blob:last"]]);
+  window.dispatchEvent(new Event("pagehide"));
+  first(new Blob());
+  await tick();
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(revoke).toHaveBeenCalledWith("blob:last");
+  expect(revoke).toHaveBeenCalledWith("blob:third");
+});
+
 test("restore the full ledger without opening a new stream", async () => {
   const { Api, events } = await stream({ ...cards, ready: true, screen: "receipt" });
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({
