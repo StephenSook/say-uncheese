@@ -2,6 +2,21 @@ import XCTest
 @testable import SayUncheese
 
 final class ReceiptTests: XCTestCase {
+    func testMissingReplacementUsesTheRowUnlessTheCardHasAResult() throws {
+        let rows: [[String: Any]] = ["passed", "failed", "pending", "unverified", "passed", "other"]
+            .enumerated().map { index, status in
+                ["old_version_id": index + 1, "replacement_version_id": index + 8,
+                 "withdrawal_revision": 2, "status": status]
+            }
+        let cards = (1...7).map { ["card": "c\($0)", "state": "failed"] }
+            + [["card": "c12", "state": "not_rebuilt"]]
+        let data = try JSONSerialization.data(withJSONObject: ["state": "failed", "rows": rows, "cards": cards])
+        let summary = ReceiptSummary(try JSONDecoder().decode(Receipt.self, from: data))
+        XCTAssertEqual(summary.cards.map(\.kind), [.rebuilt, .notRebuilt, nil, nil, .notRebuilt, nil, .notMade])
+        XCTAssertEqual(summary.cards.filter { $0.kind == nil }.map(\.detail),
+                       [Words.receipt.pending, Words.receipt.unverified, Words.receipt.unknown])
+    }
+
     func testNumberOnlyOriginalCardsAndKeepTheirStamps() throws {
         let cards = #"[{"card":"c7","state":"sent"},{"card":"c9","state":"rebuilt"},{"card":"c3","state":"not_rebuilt"}]"#
         let rows = #"[{"old_version_id":3,"replacement_version_id":9,"withdrawal_revision":2,"status":"failed"}]"#
