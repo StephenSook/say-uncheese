@@ -14,7 +14,7 @@ import subprocess
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -480,6 +480,15 @@ class LiveEnvironment:
         failures = {}
         with ThreadPoolExecutor(max_workers=count) as pool:
             turns = {h: pool.submit(self._warm, h, failures) for h in helpers}
+            # A turn clears its stop when it begins, so a stop sent just before then is
+            # lost. Once a start has failed, ask again each second until every start ends.
+            pending = set(turns.values())
+            while pending:
+                _, pending = wait(
+                    pending, timeout=1.0 if failures else None, return_when=FIRST_COMPLETED
+                )
+                if failures:
+                    self.stop_turns()
 
         # Each warm turn registers its sandbox. Keep one delete per name.
         boxes = self.gateway.sandboxes
