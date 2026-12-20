@@ -146,6 +146,7 @@ KNOWN_EVENTS = {
 RESERVED = frozenset({"event", "workshop", "asset", "revision", "time"})
 WHOLE_POLICY = "(whole policy)"
 LOADED_LINE = re.compile(r"(?:\u2713\s+)?Policy version (\d+) loaded \(active version: (\d+)\)")
+ACTIVE_WAIT = 5.0  # seconds to wait for the gateway's second write after "loaded"
 EVIDENCE_LIMIT = 16 * 1024  # bytes of JSON per observation; larger evidence is summarised
 LOCK_TIMEOUT = 120.0
 
@@ -1017,7 +1018,7 @@ class GatewayPolicies:
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
         if len(loads) == 1:
             version, active = loads.pop()
-            if active >= version:
+            if active >= version or self._active(sandbox, version):
                 if len(submitted) == 1:
                     pair = submitted.pop()
                     if pair[0] == version:
@@ -1026,6 +1027,33 @@ class GatewayPolicies:
         raise subprocess.CalledProcessError(
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
+
+    def _active(self, sandbox: str, version: int) -> bool:
+        """Ask until the gateway names this version, or a newer one, as the active one.
+
+        The gateway marks a version loaded, then moves the active version in a second
+        write. The CLI reads once a second and stops at "loaded", so it can stop between
+        the two writes and report the old active version (live run, 2026-12-20).
+        """
+        from services.guard.gen import datamodel_pb2 as dm
+        from services.guard.gen import openshell_pb2 as osh
+        from services.guard.gen import openshell_pb2_grpc as rpc
+
+        query = osh.GetSandboxPolicyStatusRequest(
+            sandbox=sandbox,
+            version=version,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
+        )
+        end = time.monotonic() + ACTIVE_WAIT
+        with self.gateway.channel() as channel:
+            stub = rpc.OpenShellStub(channel)
+            while True:
+                got = stub.GetSandboxPolicyStatus(query, timeout=5.0)
+                if got.revision.version == version and got.active_version >= version:
+                    return True
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(0.05)
 
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm
