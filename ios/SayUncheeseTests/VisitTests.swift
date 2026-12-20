@@ -2,6 +2,30 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    func testOnlyOneRequestAndCheckAfterCommitInEitherOrder() throws {
+        for late in [false, true] {
+            var wall = WallState()
+            XCTAssertTrue(wall.beginRequest())
+            XCTAssertFalse(wall.beginRequest())
+            if !late { try send(&wall, "takeback.committed", ["revision": 2]) }
+            wall.failure = .takeback
+            wall.sending = false
+            if late {
+                XCTAssertFalse(wall.checking)
+                try send(&wall, "takeback.committed", ["revision": 2])
+            }
+            XCTAssertTrue(wall.checking)
+            XCTAssertFalse(wall.beginRequest())
+            wall.failure = .stuck
+            var retry = wall
+            XCTAssertTrue(retry.beginRequest())
+            XCTAssertFalse(retry.beginRequest())
+            try send(&wall, "receipt.ready", ["status": "complete"])
+            XCTAssertNil(wall.failure)
+            XCTAssertFalse(wall.checking)
+        }
+    }
+
     func testSecondPolicyDropsOnlyThatHelpersFacts() throws {
         var wall = WallState()
         for event in try events().prefix(29) { wall.apply(event) }

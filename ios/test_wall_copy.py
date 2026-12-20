@@ -28,6 +28,14 @@ def test_empty_wall_reports_start_failure_without_hiding_the_hold():
     assert "Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)" in wall
 
 
+def test_hold_and_retries_share_the_gate_and_watch_for_late_commits():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    assert ".task(id: wall.checking)" in wall
+    assert wall.count("guard wall.beginRequest()") == 2
+    assert "Text(Words.receipt.incomplete)" in wall
+    assert "Button(Words.common.retry) { retry(.receipt) }" in wall
+
+
 def test_each_pending_request_gets_a_paper_strip():
     wall, prompt = (APP / "Screens/WallView.swift").read_text().split("struct ApprovalPrompt:")
     assert "ForEach(wall.requests.filter { !decided.contains($0.id) })" in wall

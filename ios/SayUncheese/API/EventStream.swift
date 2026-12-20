@@ -7,7 +7,7 @@ struct EventStream: Sendable {
     enum Action { case follow, hold, card, receipt, recover }
 
     enum Failure: Error {
-        case receipt, takeback, broken, expired, checking, stuck
+        case receipt, takeback, broken, expired, stuck
 
         static func classify(_ error: Error, fallback: Self) -> Self {
             let code = (error as? APIError)?.status
@@ -47,10 +47,15 @@ struct EventStream: Sendable {
             }
         }
         try Task.checkCancellation()
+        var ready = false
+        let apply: @MainActor @Sendable (WorkshopEvent) -> Void = { event in
+            if case .receipt = event.data { ready = true }
+            receive(event)
+        }
         // Events arrive while the POST is running. Keep both tasks in the same visit.
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                do { try await follow(after: after, receive: receive) }
+                do { try await follow(after: after, receive: apply) }
                 catch { throw Failure.classify(error, fallback: .broken) }
             }
             if action != .follow {
@@ -60,7 +65,12 @@ struct EventStream: Sendable {
                     catch { throw Failure.classify(error, fallback: .takeback) }
                 }
             }
-            for try await _ in group {}
+            do {
+                for try await _ in group {}
+            } catch Failure.takeback where ready {
+                // The receipt arrived before the connection dropped.
+                group.cancelAll()
+            }
         }
         return try await read()
     }

@@ -39,6 +39,19 @@ struct WallState: Equatable {
     private(set) var revision: Int?
     private(set) var receiptStatus: String?
 
+    var failure: EventStream.Failure?
+    var sending = false
+    // A failed reply and the commit can arrive in either order.
+    var checking: Bool { failure == .takeback && revision != nil }
+    var busy: Bool { sending || checking }
+
+    mutating func beginRequest() -> Bool {
+        guard !busy else { return false }
+        sending = true
+        failure = nil
+        return true
+    }
+
     mutating func apply(_ event: WorkshopEvent) {
         guard event.seq == lastSeq + 1 else { return }
         lastSeq = event.seq
@@ -112,6 +125,7 @@ struct WallState: Equatable {
             tiles[i].state = .notRebuilt
         case .receipt(let result):
             receiptStatus = result.status
+            failure = nil
         case .unknown:
             break
         }

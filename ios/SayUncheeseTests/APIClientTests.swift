@@ -69,9 +69,13 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                 }
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
                                                             httpVersion: nil, headerFields: nil))
-                if url.host == "ready.slow.invalid", url.lastPathComponent == "takeback" {
+                if url.host?.contains(".slow.") == true, url.lastPathComponent == "takeback" {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [self] in
                         Self.requests.mark("reply")
+                        if state == "failed" {
+                            client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                            return
+                        }
                         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                         client?.urlProtocol(self, didLoad: body)
                         client?.urlProtocolDidFinishLoading(self)
@@ -222,6 +226,19 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
         }
+    }
+
+    @MainActor
+    func testReceiptEventWinsOverALatePostFailure() async throws {
+        let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let stream = EventStream(api: client("failed.slow"), workshop: workshop)
+        defer { _ = Stub.requests.take() }
+        var received = false
+        let receipt = try await stream.load(.receipt, after: 39) { event in
+            if case .receipt = event.data { received = true }
+        }
+        XCTAssertTrue(received)
+        XCTAssertEqual(receipt.takeback, "complete")
     }
 
     @MainActor
