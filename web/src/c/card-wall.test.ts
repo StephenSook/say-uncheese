@@ -220,3 +220,27 @@ test("drop a helper's facts when its policy loads again", () => {
   expect(wallState(log).tiles.map(t => t.stamps)).toEqual([[], ["refused"]]);
   expect(wallState([...log, event("download.not_cut", { helper }, 11)]).tiles[0]!.stamps).toEqual(["not_cut"]);
 });
+
+test.each(["card.not_rebuilt", "card.rebuilt"] as const)("replace an earlier rebuild with %s for the original card", name => {
+  const s = setup(true);
+  try {
+    const log = [first, made, back, rebuilt];
+    log.forEach(s.apply);
+    expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
+    const next = event(name, { replaces: "c1", card: "c4", reason: "render_failed" }, 14);
+    s.apply(next);
+    const failed = name === "card.not_rebuilt";
+    const current = failed ? "c1" : "c4";
+    const state = failed ? "not_rebuilt" : "rebuilt";
+    expect.soft(wallState([...log, next]).tiles).toMatchObject([{ current, state, stamps: [state] }]);
+    const tile = s.root.querySelector("li")!;
+    expect.soft(tile.dataset.card).toBe(current);
+    expect.soft(tile.dataset.state).toBe(state);
+    if (failed) expect.soft(tile.textContent).toContain("render failed");
+    const stamp = tile.querySelector("[data-stamp]");
+    s.apply(next);
+    s.apply({ ...next, seq: 15 });
+    expect(tile.querySelector("[data-stamp]")).toBe(stamp);
+    expect(s.root.querySelectorAll("[data-stamp]")).toHaveLength(1);
+  } finally { s.destroy(); }
+});

@@ -104,8 +104,8 @@ export function createSweeper(getTile: (id: string) => Tile | undefined) {
         return;
       }
       if (destroyed || name !== "card.rebuilt" || typeof replaces !== "string" ||
-          typeof card !== "string" || !card || !replaces || seen.has(replaces)) return;
-      seen.add(replaces);
+          typeof card !== "string" || !card || !replaces || seen.has(card)) return;
+      seen.add(card);
       queue.push({ replaces, card });
       drain();
     },

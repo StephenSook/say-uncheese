@@ -118,16 +118,18 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
       tile.state = "sent";
       tile.current = id;
       delete tile.reason;
-    } else if (target === tile.current && tile.state !== "rebuilt") {
+    } else if (target === tile.id) {
       if (name === "card.rebuilt" && !versions.has(id)) {
         tile.state = "rebuilt";
         tile.current = id;
         versions.set(id, tile);
+        delete tile.failedVersion;
         delete tile.reason;
       } else if (name === "card.not_rebuilt") {
         tile.state = "not_rebuilt";
-        if (!versions.has(id)) tile.failedVersion = id;
-        if (typeof data.reason === "string") tile.reason = data.reason.replaceAll("_", " ");
+        tile.current = tile.id;
+        tile.failedVersion = versions.has(id) ? undefined : id;
+        tile.reason = typeof data.reason === "string" ? data.reason.replaceAll("_", " ") : undefined;
       } else if (tile.state === "queued" || tile.state === "fetching") {
         if (name === "card.fetching") tile.state = "fetching";
         if (name === "card.made") {
@@ -187,6 +189,7 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
     show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
       currentVersion = current;
       item.dataset.state = state;
+      if (state === "not_rebuilt" && item.dataset.card !== current) swap(current);
       // No helper makes an item without the picture, and a verdict ends the wait for a card.
       const waiting = (state === "queued" || state === "fetching") && !(plan && (plainName || next.length));
       const word = waiting || state === "not_made" || (state === "made" && !(plan && plainName)) ? words.wall[state] : "";
