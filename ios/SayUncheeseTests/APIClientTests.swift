@@ -264,7 +264,7 @@ final class APIClientTests: XCTestCase {
         for event in try events().prefix(29) { wall.apply(event) }
         _ = try await stream.load(.receipt, after: wall.lastSeq) { wall.apply($0) }
         XCTAssertEqual(wall.receiptStatus, "complete")
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.refused, .rebuilt])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.rebuilt])
         let calls = Stub.requests.take()
         XCTAssertEqual(calls.filter { !$0.hasSuffix("wait=20") }.prefix(5),
                        ["receipt", "lost", "receipt", "after=29&wait=0", "after=30&wait=0"])

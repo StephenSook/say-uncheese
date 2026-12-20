@@ -20,6 +20,7 @@ final class SnapshotTests: XCTestCase {
         for (index, facts) in groups.enumerated() {
             let wall = try example(index, facts)
             for tile in wall.tiles { kinds.formUnion(wall.stamps(for: tile)) }
+            for results in wall.facts.values { kinds.formUnion(results.compactMap(\.verdict)) }
         }
         XCTAssertEqual(kinds, Set(Verdict.allCases))
     }

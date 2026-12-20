@@ -105,6 +105,37 @@ final class VisitTests: XCTestCase {
         }
     }
 
+    func testOnlyTheNewestRoutineResultShowsUntilRebuild() throws {
+        var wall = WallState()
+        for event in try events().prefix(29) { wall.apply(event) }
+        let helper = ["helper": "helper-1"]
+        try send(&wall, "download.none_open", helper)
+        XCTAssertTrue(wall.stamps(for: wall.tiles[1]).isEmpty)
+        for fact in [HelperFact.denied, .refused, .denied] {
+            try send(&wall, fact.rawValue, helper)
+            XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [try XCTUnwrap(fact.verdict)])
+        }
+        try send(&wall, "card.rebuilt", ["card": "c9", "replaces": "c2"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.rebuilt])
+    }
+
+    func testWarningsSurviveNotMadeAndBothRebuildResults() throws {
+        var wall = WallState()
+        for event in try events().prefix(3) { wall.apply(event) }
+        try send(&wall, "takeback.committed", ["revision": 2])
+        let helper = ["helper": "helper-1"]
+        try send(&wall, "fetch.could_not_check", helper)
+        XCTAssertTrue(wall.stamps(for: wall.tiles[0]).contains(.unchecked))
+        try send(&wall, "download.not_cut", helper)
+        try send(&wall, "regrant.allowed", helper)
+        try send(&wall, "card.rebuilt", ["card": "c9", "replaces": "c1"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.unchecked, .notCut, .allowed, .rebuilt])
+        try send(&wall, "fetch.not_denied", helper)
+        try send(&wall, "regrant.could_not_check", helper)
+        try send(&wall, "card.not_rebuilt", ["card": "c10", "replaces": "c2", "reason": "failed"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.notCut, .notDenied, .unchecked, .notRebuilt])
+    }
+
     func testSecondPolicyDropsOnlyThatHelpersFacts() throws {
         var wall = WallState()
         for event in try events().prefix(29) { wall.apply(event) }
@@ -113,7 +144,7 @@ final class VisitTests: XCTestCase {
             try send(&wall, fact, first)
         }
         try send(&wall, "regrant.refused", ["helper": "helper-2"])
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.denied, .refused])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.refused])
         try send(&wall, "policy.loaded", first)
         XCTAssertEqual(wall.facts["helper-1"], [.policy])
         XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [])
@@ -139,9 +170,9 @@ final class VisitTests: XCTestCase {
         XCTAssertEqual(wall.tiles.map(wall.stamps), [[.cut, .denied], [.notMade]])
         XCTAssertEqual(speech.deliver(wall), ["Card 1, Stopped by OpenShell", "Card 1, Blocked"])
         try send(&wall, "card.rebuilt", ["card": "c9", "replaces": "c2"])
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.denied, .rebuilt])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.rebuilt])
         try send(&wall, "card.not_rebuilt", ["card": "c10", "replaces": "c1", "reason": "failed"])
-        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.cut, .denied, .notRebuilt])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.cut, .notRebuilt])
     }
 
     private func send(_ wall: inout WallState, _ name: String, _ data: [String: Any]) throws {
@@ -174,7 +205,7 @@ final class VisitTests: XCTestCase {
         try send(&wall, "card.made", ["helper": "helper-1", "card": "c2"])
         try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])
         try send(&wall, "takeback.committed", ["revision": 2])
-        for fact in [HelperFact.cut, .notCut, .noneOpen] {
+        for fact in [HelperFact.cut, .notCut] {
             try send(&wall, fact.rawValue, helper)
             XCTAssertTrue(wall.stamps(for: wall.tiles[0]).contains(try XCTUnwrap(fact.verdict)))
             XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [])
@@ -234,9 +265,7 @@ final class VisitTests: XCTestCase {
         XCTAssertTrue(wall.requests.isEmpty)
         XCTAssertEqual(wall.tiles.map(\.version), ["c1", "c9", "c10", "c11", "c12", "c6", "c7", "c8"])
         XCTAssertEqual(wall.tiles.map(wall.stamps), [
-            [.photo, .sent], [.noneOpen, .denied, .refused, .rebuilt],
-            [.denied, .refused, .rebuilt], [.cut, .denied, .refused, .rebuilt],
-            [.noneOpen, .denied, .refused, .rebuilt], [.noneOpen, .denied, .refused, .notRebuilt], [], []
+            [.photo, .sent], [.rebuilt], [.rebuilt], [.cut, .rebuilt], [.rebuilt], [.notRebuilt], [], []
         ])
         let json = #"""
         {"state":"done","takeback":"complete","N":5,"K":4,"F":1,"pending":0,"unverified":0,"S":1,"D":0,"U":2,

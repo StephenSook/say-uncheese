@@ -110,11 +110,8 @@ struct WallState: Equatable {
                 receiptStatus = nil
             }
             if fact == .policy { facts[source.helper] = nil }
-            guard facts[source.helper]?.last != fact else { return }
-            if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
-                facts[source.helper]?[index] = fact
-                return
-            }
+            // Keep each check once, in event order.
+            facts[source.helper]?.removeAll { $0.group == fact.group }
             facts[source.helper, default: []].append(fact)
         case .rebuilt(let replacement):
             guard revision != nil, Receipt.validID(replacement.card), !hasCard(replacement.card),

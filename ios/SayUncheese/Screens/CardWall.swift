@@ -23,23 +23,26 @@ extension WallState {
 
     func stamps(for tile: Tile) -> [Verdict] {
         guard tile.queue.picture else { return [] }
-        if tile.state == .sent { return tile.sticker == .kept ? [.photo, .sent] : [.sent] }
-        if tile.sticker == .placed { return [.photo] }
-        var kinds = [Verdict]()
+        var kinds: [Verdict] = tile.sticker == .placed || tile.sticker == .kept ? [.photo] : []
+        var routine: Verdict?
         for fact in facts[tile.queue.helper] ?? [] {
             if fact == .cut && tile.originalMade { continue }
-            if [.cut, .notCut, .noneOpen].contains(fact),
+            guard let kind = fact.verdict, kind != .noneOpen else { continue }
+            if kind == .denied || kind == .refused {
+                routine = kind
+                continue
+            }
+            if kind == .cut || kind == .notCut,
                let target = stopped[tile.queue.helper], target != tile.id { continue }
-            if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }
+            if !kinds.contains(kind) { kinds.append(kind) }
         }
         switch tile.state {
-        case .notMade:
-            if !kinds.contains(.cut) && !kinds.contains(.notCut) {
-                return kinds.contains(.noneOpen) ? [.noneOpen, .notMade] : [.notMade]
-            }
+        case .sent: kinds.append(.sent)
+        case .notMade where !kinds.contains(.cut) && !kinds.contains(.notCut):
+            kinds.append(.notMade)
         case .rebuilt: kinds.append(.rebuilt)
         case .notRebuilt: kinds.append(.notRebuilt)
-        default: break
+        default: if let routine { kinds.append(routine) }
         }
         return kinds
     }
