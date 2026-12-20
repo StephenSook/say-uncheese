@@ -124,6 +124,17 @@ test("announce each helper stamp once across tiles and replays, including reduce
   expect(s.root.childElementCount).toBe(0);
 });
 
+test.each([false, true])("show the rebuilt card at once on a late queue event (reduced motion %s)", reduce => {
+  const s = setup(reduce);
+  try {
+    [made, back, rebuilt, first].forEach(s.apply);
+    const tile = s.root.querySelector("li")!;
+    expect(tile.querySelector("[data-stamp=rebuilt]")).toBeTruthy();
+    expect(tile.dataset.card).toBe("c3");
+    expect(tile.querySelector("strong")?.textContent).toBe("c3");
+  } finally { s.destroy(); }
+});
+
 test("late releases never peel or sweep, even with legacy ids and a later rebuild", () => {
   const s = setup();
   [first, made, back].forEach(s.apply);

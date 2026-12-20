@@ -298,13 +298,14 @@ export function createCardWall(root: HTMLElement, options: Options) {
     const current = new Set<string>();
     for (const tile of tiles) {
       let view = views.get(tile.id);
+      const lateQueue = !view && event?.name === "card.queued";
       if (!view) {
         view = makeTile(tile, options, views.size);
         views.set(tile.id, view);
         list.append(view.item);
       }
       view.show(tile, !event, done);
-      if (receipt && tile.state === "rebuilt") view.swap(tile.current);
+      if ((receipt || lateQueue) && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
         const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
         current.add(key);
