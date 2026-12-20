@@ -463,11 +463,15 @@ class LiveEnvironment:
                 runner = self._runner(helper, ledger, None)
                 attempt = Attempt(runner.evidence_root, helper)
                 step = f"warm {helper}"
+                if failures:
+                    raise GatewayError("Another helper did not start.")
                 return runner.warm(f"agent:main:{helper}", attempt)
         except Exception:
             if attempt is not None and self._host_refused(attempt):
                 step += " model host refused"
             failures[helper] = step
+            # A workshop needs every helper. Never wait minutes for a turn that cannot help.
+            self.stop_turns()
             raise
 
     def _warm_helpers(self):
@@ -489,17 +493,19 @@ class LiveEnvironment:
                     error.boot_step = f"warm {helper}"
                     raise error
             except BaseException as exc:
-                if first is None:
-                    first = (helper, exc)
+                first = first or exc
                 continue
             self.bindings[helper] = (box, node)
             self.warm_turns[helper] = warm
             self.versions[helper] = []
-        if first is not None:
-            helper, error = first
-            if helper in failures:
-                error.boot_step = failures[helper]
+        if failures:
+            # The first one that failed. The others may have been stopped because of it.
+            helper = next(iter(failures))
+            error = turns[helper].exception()
+            error.boot_step = failures[helper]
             raise error
+        if first is not None:
+            raise first
 
     def boot(self) -> list[str]:
         if self._booted:

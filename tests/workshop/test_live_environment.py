@@ -765,10 +765,13 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
     partial = step in ("second warm", "shared sandbox")
     if partial:
         first = ("box-1", NODE, {})
+        started = Event()
 
         def warm(runner, session, attempt):
             if step == "second warm" and session.endswith("2"):
+                assert started.wait(3)
                 raise error
+            started.set()
             return first
 
         monkeypatch.setattr(live.HelperRunner, "warm", warm)
@@ -786,10 +789,9 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
             assert failure.value.__cause__.boot_step == "warm helper-2"
         else:
             assert failure.value is error
-            assert error.boot_step == {
-                "Ledger": "ledger",
-                "HelperRunner.warm": "warm helper-1",
-            }.get(step, "profile helper-1")
+            # Both helpers fail here, and either one can be the first.
+            name = {"Ledger": "ledger", "HelperRunner.warm": "warm"}.get(step, "profile")
+            assert error.boot_step in (name, f"{name} helper-1", f"{name} helper-2")
         stack.proxy_server.serve_forever.assert_called_once()
         stack.proxy_server.shutdown.assert_called_once()
         stack.proxy_server.server_close.assert_called_once()
@@ -1702,7 +1704,7 @@ def test_quarantine_repush_needs_new_load_and_denial(stack, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("failures", [(), (1,), (1, 3), (1, 2, 3), ("box",), ("node",)])
-def test_parallel_boot_keeps_order_and_first_failure(stack, monkeypatch, failures):
+def test_parallel_boot_keeps_order_and_reports_the_first_failure(stack, monkeypatch, failures):
     from dataclasses import replace
     from threading import Barrier, get_ident
 
@@ -1751,8 +1753,8 @@ def test_parallel_boot_keeps_order_and_first_failure(stack, monkeypatch, failure
                 assert env.gateway.state is None
                 error = caught.value
             if 1 in failures:
-                assert str(error) == "helper-1"
-                assert error.boot_step == "warm helper-1"
+                assert str(error) in [f"helper-{i}" for i in failures]
+                assert error.boot_step == f"warm {error}"
             else:
                 assert isinstance(error, GatewayError)
                 assert error.boot_step == "warm helper-2"
@@ -1791,6 +1793,36 @@ def test_stop_turns_ends_every_first_turn(stack, monkeypatch):
         with pytest.raises(OSError, match="stopped"):
             boot.result(timeout=3)
     assert env.gateway.state is None and not env.healthy()
+
+
+def test_one_failed_start_ends_the_others(stack, monkeypatch):
+    from dataclasses import replace
+
+    env = LiveEnvironment("", stack.path, replace(stack.settings, helper_count=3))
+    running, failed = Event(), Event()
+
+    def build(profile):
+        if profile.name == "helper-3":
+            assert failed.wait(3)
+
+    def warm(runner, session, attempt):
+        helper = runner.profile.name
+        if helper == "helper-1":
+            runner.profile._stop.clear()
+            running.set()
+            assert runner.profile._stop.wait(3)
+            failed.set()
+            raise OSError("stopped")
+        assert helper == "helper-2", "helper-3 must not start a turn after a failure"
+        assert running.wait(3)
+        raise OSError("no model")
+
+    monkeypatch.setattr(HelperProfile, "build", build)
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    with pytest.raises(OSError, match="no model") as caught:
+        env.boot()
+    assert caught.value.boot_step == "warm helper-2"
+    assert env.gateway.state is None
 
 
 @pytest.mark.parametrize("own", [None, 200, 402])
