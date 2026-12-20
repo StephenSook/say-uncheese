@@ -219,7 +219,13 @@ class ShellTest {
             compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
             compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
             advance(90, 5)
-            assertNull(model.error)
+            compose.onNodeWithText(Words.common.expired).assertIsDisplayed()
+            compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
+            compose.onNodeWithText(Words.app.receipt).assertDoesNotExist()
+            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithText(Words.common.restart).performClick()
+            compose.onNodeWithText(Words.app.title).assertExists()
+            compose.onNodeWithText(Words.common.expired).assertDoesNotExist()
         } finally {
             model.viewModelScope.cancel()
         }

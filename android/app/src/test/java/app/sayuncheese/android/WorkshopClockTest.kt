@@ -3,6 +3,7 @@ package app.sayuncheese.android
 import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.api.*
 import app.sayuncheese.android.ui.WorkshopModel
+import app.sayuncheese.android.ui.loadPreview
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -201,6 +202,49 @@ class WorkshopClockTest {
             assertEquals("complete", model.wall?.receiptStatus)
             assertNull(model.error)
             assertTrue(model.canReadReceipt)
+        }
+    }
+
+    @Test fun anExpiredCheckInStopsTheStreamAndRejectsOldActions() {
+        for (status in listOf(401, 403)) {
+            var calls = 0
+            visit({ request ->
+                calls++
+                if (request.url.pathSegments.last() == "events") 200 to log.first() else status to "{}"
+            }) { model ->
+                model.checkInWhileVisible(checkNotNull(model.checkInTarget))
+                advanceTimeBy(45_000)
+                runCurrent()
+                val stopped = calls
+                model.withdraw()
+                model.showReceipt()
+                advanceTimeBy(90_000)
+                assertEquals(stopped, calls)
+                assertEquals("Session expired", model.error)
+                assertNull(model.checkInTarget)
+                assertNull(model.wall)
+                model.restart()
+                model.start(byteArrayOf())
+                runCurrent()
+                assertNull(model.error)
+                assertNotNull(model.wall)
+                assertNotNull(model.checkInTarget)
+            }
+        }
+    }
+
+    @Test fun anExpiredPreviewEndsTheVisitWithoutAnotherRead() {
+        var reads = 0
+        visit({ request ->
+            if (request.url.pathSegments.last() == "events") 200 to log.joinToString("\n")
+            else { reads++; 403 to "{}" }
+        }) { model ->
+            launch { loadPreview { model.card("c1") } }
+            advanceTimeBy(1_000)
+            assertEquals(1, reads)
+            assertEquals("Session expired", model.error)
+            assertNull(model.checkInTarget)
+            assertFalse(model.canReadReceipt)
         }
     }
 

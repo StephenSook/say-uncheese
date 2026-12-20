@@ -48,6 +48,14 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
         }
     }
     when {
+        model.error == Words.common.expired -> Page {
+            Label(Words.common.expired, Tokens.Palette.textBerry)
+            Action(Words.common.restart) {
+                intro = true
+                dive = false
+                model.restart()
+            }
+        }
         intro && wall == null -> IntroScreen(onSkip = { intro = false }) {
             dive = true
             intro = false
@@ -65,7 +73,6 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             onPublished = model.verdicts::published) {
             if (!model.busy) {
                 when {
-                    model.error == Words.common.expired -> Unit
                     model.stuck -> Action(Words.common.retry, onClick = model::retryWall)
                     model.streamBroken -> Action(Words.common.retry, onClick = model::showReceipt)
                     model.canReadReceipt -> Action(Words.app.receipt, onClick = model::showReceipt)
