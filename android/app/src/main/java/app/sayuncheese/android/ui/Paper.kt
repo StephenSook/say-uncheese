@@ -7,9 +7,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -18,14 +21,20 @@ import app.sayuncheese.android.design.Tokens.Palette as P
 
 internal val corners = RoundedCornerShape(14.dp, 11.dp, 15.dp, 10.dp)
 
+internal fun Modifier.paperShadow(shape: Shape, x: Int = 4, y: Int = 4) = drawBehind {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    translate(x.dp.toPx(), y.dp.toPx()) { drawOutline(outline, P.inkChimney) }
+}
+
 @Composable
-internal fun Page(footer: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
+internal fun Page(top: Int = 17, footer: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().background(P.paperEggnog).safeDrawingPadding(),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PillBar(scroll)
         Column(
-            Modifier.weight(1f).widthIn(max = 704.dp).fillMaxWidth().verticalScroll(scroll).padding(20.dp),
+            Modifier.weight(1f).widthIn(max = 704.dp).fillMaxWidth().verticalScroll(scroll)
+                .padding(start = 20.dp, end = 20.dp, top = top.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             content = content,
@@ -35,11 +44,11 @@ internal fun Page(footer: @Composable () -> Unit = {}, content: @Composable Colu
 }
 
 @Composable
-internal fun Heading(label: String, color: Color = P.inkChimney) {
+internal fun Heading(label: String, size: TextUnit = 38.sp) {
     val focus = LocalDiveFocus.current
     val modifier = if (focus == null) Modifier else Modifier.focusRequester(focus).focusable(!LocalDiving.current)
-    Text(label, modifier.semantics { heading() }, color, fontFamily = Fonts.display,
-        fontSize = 36.sp, lineHeight = 41.sp)
+    Text(label, modifier.semantics { heading() }, P.inkChimney, fontFamily = Fonts.display,
+        fontSize = size, lineHeight = size * 1.1f, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -49,8 +58,8 @@ internal fun Label(label: String, color: Color = P.inkChimney) {
 }
 
 @Composable
-internal fun Action(label: String, fill: Color = P.inkChimney, onClick: () -> Unit) {
-    SnowButton(label, icicles = fill == P.goldTinsel, onClick = onClick)
+internal fun Action(label: String, fill: Color = P.goldTinsel, onClick: () -> Unit) {
+    SnowButton(label, fill, onClick = onClick)
 }
 
 @Composable
@@ -60,17 +69,8 @@ internal fun RequestStrip(helper: String, decide: (Boolean) -> Unit) {
         .semantics { isTraversalGroup = true }.padding(16.dp), verticalArrangement = gap) {
         Label(Words.approve.question(helper))
         FlowRow(horizontalArrangement = gap, verticalArrangement = gap) {
-            RequestButton(Words.approve.allow, P.goldTinsel) { decide(true) }
-            RequestButton(Words.approve.deny, P.cardSnow) { decide(false) }
+            Action(Words.approve.allow, P.goldTinsel) { decide(true) }
+            Action(Words.approve.deny, P.cardSnow) { decide(false) }
         }
-    }
-}
-
-@Composable
-private fun RequestButton(label: String, fill: Color, onClick: () -> Unit) {
-    Box(Modifier.clip(corners).background(fill).border(3.dp, P.inkChimney, corners)
-        .clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(16.dp, 10.dp),
-        contentAlignment = Alignment.Center) {
-        Label(label)
     }
 }

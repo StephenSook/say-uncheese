@@ -23,7 +23,7 @@ import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w412dp-h915dp-420dpi")
+@Config(qualifiers = "w390dp-h844dp-320dpi")
 class SnapshotTest {
     @get:Rule val compose = createComposeRule()
 
@@ -48,13 +48,13 @@ class SnapshotTest {
 
     @Test fun screens() {
         val done = Json.decodeFromString<Receipt>(fixture("receipt-done.json"))
-        var view by mutableStateOf<@Composable () -> Unit>({ PostmarkPanel(50, false, {}, {}) })
+        var view by mutableStateOf<@Composable () -> Unit>({})
         compose.setContent { CompositionLocalProvider(LocalReducedMotion provides true) { view() } }
         fun show(name: String, block: @Composable () -> Unit) {
             compose.runOnIdle { view = block }
             capture(name)
         }
-        capture("intro")
+        show("intro") { PostmarkPanel(50, false, {}, {}) }
         show("draw") { DrawScreen {} }
         val before = events().take(29).map {
             if (it.event == Event.Made("c2", "helper-1")) it.copy(event = Event.Failed("c2", "helper-1"))

@@ -8,7 +8,6 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -49,7 +48,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
     }
     when {
         model.error == Words.common.expired -> Page {
-            Label(Words.common.expired, Tokens.Palette.textBerry)
+            Heading(Words.common.expired)
             Action(Words.common.restart) {
                 intro = true
                 dive = false
@@ -57,6 +56,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             }
         }
         wall == null && workshop != null && !model.busy -> Page {
+            Heading(Words.wall.cards)
             val error = model.error
             if (error == null) Label(Words.loader.loading)
             else {
@@ -69,7 +69,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             intro = false
         }
         wall == null && dive -> WindowDive(cover = {
-            BoilMarks(Mark.Snowflake, true, Modifier.size(180.dp))
+            WorkshopWindow(Modifier.fillMaxSize())
         }) { DrawScreen(model.busy, model.error, model::start) }
         wall == null -> DrawScreen(model.busy, model.error, model::start)
         receipt != null -> {
@@ -83,7 +83,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
                 when {
                     model.stuck -> Action(Words.common.retry, onClick = model::retryWall)
                     model.streamBroken -> Action(Words.common.retry, onClick = model::showReceipt)
-                    model.canReadReceipt -> Action(Words.app.receipt, onClick = model::showReceipt)
+                    model.canReadReceipt -> Action(Words.receipt.open, Tokens.Palette.blueFrost, model::showReceipt)
                     wall.committed -> Label(Words.loader.loading)
                     else -> HoldButton(model::withdraw)
                 }

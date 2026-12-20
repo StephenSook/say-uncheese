@@ -38,10 +38,10 @@ private fun Counters(summary: Summary) {
     val time = elapsedMillis(values, D.counterRoll + (values.size - 1) * D.counterStagger, still)
     val shape = RoundedCornerShape(6.dp, 10.dp, 5.dp, 8.dp)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        val columns = ((maxWidth.value + 10) / 130).toInt().coerceAtLeast(1)
+        val columns = if (maxWidth >= 250.dp) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             values.entries.chunked(columns).forEachIndexed { row, items ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items.forEachIndexed { col, (label, value) ->
                         val index = row * columns + col
                         val color = when (index) {
@@ -50,13 +50,15 @@ private fun Counters(summary: Summary) {
                             2 -> P.goldTinsel
                             else -> P.cardSnow
                         }
-                        Column(Modifier.weight(1f).background(color, shape).border(3.dp, P.inkChimney, shape)
-                            .semantics(mergeDescendants = true) {}.padding(6.dp, 10.dp),
+                        Column(Modifier.weight(1f).fillMaxHeight().background(color, shape).border(3.dp, P.inkChimney, shape)
+                            .semantics(mergeDescendants = true) {}.padding(7.dp, 11.dp),
+                            verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(rollingValue(value, index, time.intValue, still).toString(),
                                 Modifier.clearAndSetSemantics { contentDescription = value.toString() },
-                                color = P.inkChimney, fontFamily = Fonts.display, fontSize = 48.sp)
+                                color = P.inkChimney, fontFamily = Fonts.display, fontSize = 48.sp, lineHeight = 55.sp)
                             Text(label, color = P.inkChimney, fontFamily = Fonts.body,
+                                fontSize = 16.sp, lineHeight = 24.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                                 textAlign = TextAlign.Center)
                         }
@@ -65,14 +67,14 @@ private fun Counters(summary: Summary) {
             }
         }
     }
-    summary.equation?.let { Label(it) }
+    summary.equation?.let { Text(it, color = P.inkChimney, fontFamily = Fonts.body, fontSize = 16.sp) }
 }
 
 @Composable
 private fun Checks(wall: WallState) {
     val rows = remember(wall.stamps) { wall.checks() }
     if (rows.isEmpty()) return
-    Label(Words.receipt.checks)
+    Text(Words.receipt.checks, color = P.inkChimney, fontFamily = Fonts.display, fontSize = 16.sp)
     for ((label, counts) in rows) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -97,13 +99,18 @@ fun ReceiptScreen(
     val summary = remember(data) { Summary(data) }
     val context = LocalContext.current
     Page {
+        Box(Modifier.padding(vertical = 8.dp)) { Heading(Words.receipt.title) }
         val shape = RoundedCornerShape(16.dp, 13.dp, 4.dp, 6.dp)
-        Column(Modifier.widthIn(max = 544.dp).fillMaxWidth().drawBehind {
-            drawRoundRect(P.inkChimney, Offset(5.dp.toPx(), 6.dp.toPx()), size, CornerRadius(9.dp.toPx()))
-        }.background(P.paperEggnog, shape).border(3.dp, P.inkChimney, shape).padding(3.dp),
+        Column(Modifier.widthIn(max = 544.dp).fillMaxWidth().paperShadow(shape, 5, 6)
+            .background(P.paperEggnog, shape).border(3.dp, P.inkChimney, shape).padding(3.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.fillMaxWidth().background(P.nightSpruce, RoundedCornerShape(13.dp, 10.dp, 0.dp, 0.dp))
-                .padding(10.dp, 19.dp), Alignment.Center) { Heading(summary.headline, P.paperEggnog) }
+            Box(Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                .background(P.greenPine, RoundedCornerShape(13.dp, 10.dp, 0.dp, 0.dp))
+                .drawBehind { drawRect(P.inkChimney, Offset(0f, size.height - 3.dp.toPx()), Size(size.width, 3.dp.toPx())) }
+                .padding(10.dp, 20.dp), Alignment.Center) {
+                Text(summary.headline, color = P.inkChimney, fontFamily = Fonts.display,
+                    fontSize = 35.sp, lineHeight = 40.sp, textAlign = TextAlign.Center)
+            }
             if (!busy && summary.retry) Action(Words.common.retry, P.goldTinsel, retry)
             if (data.takeback == "no_helpers") Label(Words.receipt.guide)
             if (summary.headline == Words.receipt.unknown) data.takeback?.let { Label(it) }
@@ -116,10 +123,8 @@ fun ReceiptScreen(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
                 }.padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                     val item = plainItem(card.template)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (item != null) PlainArt(item, Modifier.size(36.dp))
-                        Label(item ?: "${Words.wall.card} ${index + 1}")
-                    }
+                    Text(item ?: "${Words.wall.card} ${index + 1}", Modifier.padding(vertical = 9.dp),
+                        color = P.inkChimney, fontFamily = Fonts.body, fontSize = 16.sp)
                     Stamp(cardVerdict(card.state, item != null))
                 }
             }
@@ -137,7 +142,7 @@ fun ReceiptScreen(
                     context.startActivity(Intent.createChooser(send, Words.app.share))
                 }
             }
-            Action(Words.wall.cards, P.blueFrost, back)
+            Action(Words.wall.cards, onClick = back)
         }
     }
 }

@@ -3,6 +3,8 @@ package app.sayuncheese.android.ui
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import app.sayuncheese.android.design.Studio
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -74,13 +76,15 @@ internal fun PostmarkPanel(percent: Int, stalled: Boolean, retry: () -> Unit, sk
     val still = reducedMotion()
     val target = .62f + .38f * percent / 100
     val opacity by animateFloatAsState(target, tween(postmarkDuration(still), easing = Curve.easeSnap))
-    BoxWithConstraints(Modifier.fillMaxSize().background(P.paperEggnog).safeDrawingPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(P.blueFrost).safeDrawingPadding()) {
+        WorkshopWindow(Modifier.align(Alignment.Center).size(minOf(maxWidth * .65f, maxHeight * .54f, 416.dp)))
         val font = (minOf(maxWidth, maxHeight) * .13f).coerceIn(48.dp, 128.dp)
-        Box(Modifier.align(Alignment.TopEnd).padding(top = maxHeight * .07f, end = maxWidth * .06f)
+        Box(Modifier.align(Alignment.TopEnd).padding(top = maxOf(72.dp, maxHeight * .07f), end = maxWidth * .06f)
             .size(font * 1.9f + 16.dp).graphicsLayer {
                 rotationZ = 9f
                 alpha = if (still) target else opacity
             }.drawBehind {
+                drawCircle(P.pinkCandy)
                 val line = Stroke(3.dp.toPx())
                 for (inset in listOf(1.5.dp, 6.5.dp)) {
                     drawCircle(P.inkChimney, size.minDimension / 2 - inset.toPx(), style = line)
@@ -95,7 +99,7 @@ internal fun PostmarkPanel(percent: Int, stalled: Boolean, retry: () -> Unit, sk
             }, Alignment.Center) {
             Text(percent.toString(), color = P.inkChimney, fontSize = font.value.sp, fontFamily = Fonts.display)
         }
-        HeadingAtCenter()
+        Box(Modifier.fillMaxWidth().background(P.paperEggnog)) { PillBar(rememberScrollState(), asHeading = true) }
         FlowRow(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 12.dp)) {
@@ -112,6 +116,8 @@ internal fun PostmarkPanel(percent: Int, stalled: Boolean, retry: () -> Unit, sk
 }
 
 @Composable
-private fun BoxScope.HeadingAtCenter() {
-    Box(Modifier.align(Alignment.Center)) { Heading(Words.app.title) }
+internal fun WorkshopWindow(modifier: Modifier) {
+    val arch = RoundedCornerShape(50, 50, 9, 9)
+    Studio(modifier.paperShadow(arch, 7, 8).background(P.paperEggnog, arch)
+        .border(3.dp, P.inkChimney, arch), window = true)
 }

@@ -43,10 +43,11 @@ internal fun WindowDive(
     var finished by remember { mutableStateOf(still || target?.isEmpty == true) }
     val focus = remember { FocusRequester() }
     val skip = remember { FocusRequester() }
-    BoxWithConstraints(Modifier.fillMaxSize().background(P.paperEggnog)) {
+    val background = if (target == null && !finished && !still) P.blueFrost else P.paperEggnog
+    BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
-        val side = minOf(w, h) * .64f
+        val side = minOf(w * .65f, h * .54f, with(LocalDensity.current) { 416.dp.toPx() })
         val box = target ?: Rect((w - side) / 2, (h - side) / 2, (w + side) / 2, (h + side) / 2)
         val playing = !finished && !still && !box.isEmpty
         val zoom = if (playing) 1.06f * maxOf(w / box.width, h / box.height) else 1f

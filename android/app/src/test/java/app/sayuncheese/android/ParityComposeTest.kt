@@ -121,11 +121,11 @@ class ParityComposeTest {
         guide.assertDoesNotExist()
         canvas.performKeyInput { withKeyDown(Key.ShiftLeft) { pressKey(Key.DirectionRight) } }
         guide.assertExists()
-        compose.onNodeWithText(Words.app.make).assertExists()
+        compose.onNodeWithText(Words.app.make).assertIsEnabled()
         compose.onNodeWithText(Words.draw.clear).performScrollTo().performClick()
-        compose.onNodeWithText(Words.app.make).assertDoesNotExist()
+        compose.onNodeWithText(Words.app.make).assertIsNotEnabled()
         canvas.performScrollTo().performTouchInput { click() }
-        compose.onNodeWithText(Words.app.make).assertExists()
+        compose.onNodeWithText(Words.app.make).assertIsEnabled()
         guide.assertDoesNotExist()
         canvas.assert(spoken)
     }

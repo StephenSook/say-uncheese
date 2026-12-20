@@ -5,8 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,13 +140,11 @@ fun HoldButton(onConfirm: () -> Unit) {
                     if (active == down.id) reset()
                 }
             }
-        }.drawBehind {
-            val radius = CornerRadius(16.dp.toPx())
-            drawRoundRect(P.redHolly, Offset(0f, 4.dp.toPx()), size, radius)
-            if (focused) drawRoundRect(P.goldTinsel, cornerRadius = radius, style = Stroke(6.dp.toPx()))
-        }.background(P.inkChimney, RoundedCornerShape(16.dp))) {
-            Text(Words.hold.guide, Modifier.padding(25.dp, 17.dp), P.paperEggnog,
-                fontSize = 22.sp, fontFamily = Fonts.display)
+        }.heightIn(min = 48.dp).paperShadow(corners).drawBehind {
+            if (focused) drawRoundRect(P.goldTinsel, cornerRadius = CornerRadius(14.dp.toPx()),
+                style = Stroke(6.dp.toPx()))
+        }.background(P.redHolly, corners).border(3.dp, P.inkChimney, corners)) {
+            ButtonText(Words.hold.guide)
             Canvas(Modifier.matchParentSize().padding(4.dp)) {
                 val outline = Path().apply {
                     addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(11.dp.toPx())))
@@ -156,18 +152,18 @@ fun HoldButton(onConfirm: () -> Unit) {
                 val measure = PathMeasure().apply { setPath(outline, true) }
                 val segment = Path()
                 measure.getSegment(0f, measure.length * ringProgress(elapsed, still), segment, true)
-                drawPath(segment, P.goldTinsel, style = Stroke(4.dp.toPx()))
+                drawPath(segment, P.inkChimney, style = Stroke(4.dp.toPx()))
             }
         }
         val request = pending
         if (request != null) {
-            Box(Modifier.focusRequester(offer).onFocusChanged { ownsFocus = it.isFocused }
-                .background(P.inkChimney, corners).clickable(role = Role.Button) {
-                    if (pending === request) {
-                        dismiss()
-                        hold.confirm()
-                    }
-                }.padding(16.dp, 12.dp)) { Label(Words.hold.confirm, P.paperEggnog) }
+            SnowButton(Words.hold.confirm, P.goldTinsel,
+                modifier = Modifier.focusRequester(offer).onFocusChanged { ownsFocus = it.isFocused }) {
+                if (pending === request) {
+                    dismiss()
+                    hold.confirm()
+                }
+            }
             LaunchedEffect(request) {
                 offer.requestFocus()
                 delay(WebTiming.confirmWindow.toLong())

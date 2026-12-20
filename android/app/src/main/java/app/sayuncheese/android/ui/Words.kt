@@ -4,7 +4,7 @@ object Words {
     object app {
         const val unavailable = "Card unavailable"
         const val title = "Say Uncheese"
-        const val receipt = "View receipt"
+        const val receipt = Words.receipt.open
         const val make = "Make cards"
         const val doodle = "Use a doodle"
         const val share = "Share"

@@ -18,7 +18,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.unit.sp
+import app.sayuncheese.android.design.Studio
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import app.sayuncheese.android.design.Tokens.Palette as P
 import java.io.ByteArrayOutputStream
@@ -141,48 +145,56 @@ private class Drawing {
 @Composable
 fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray) -> Unit) {
     val drawing = remember { Drawing() }
-    Page {
-        val still = reducedMotion()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BoilMarks(Mark.Star, still, Modifier.size(32.dp))
-            Heading(Words.draw.label)
+    Page(top = 0) {
+        Row(Modifier.widthIn(max = 512.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // As on the web, the extra marks only appear in wide layouts.
+            if (LocalConfiguration.current.screenWidthDp > 768) {
+                BoilMarks(Mark.Star, reducedMotion(), Modifier.size(32.dp))
+            }
+            Box(Modifier.weight(1f).padding(end = 8.dp).offset(y = 4.dp).rotate(-2f),
+                contentAlignment = Alignment.Center) {
+                Heading(Words.draw.label, 33.sp)
+            }
+            Studio(Modifier.width(77.dp).height(70.dp))
         }
-        val shape = RoundedCornerShape(8.dp, 13.dp, 6.dp, 10.dp)
-        Canvas(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).border(3.dp, P.inkChimney, shape)
-                .semantics {
-                    contentDescription = Words.draw.label
-                    stateDescription = Words.draw.guide
-                }
-                .onKeyEvent {
-                    if (busy || it.type != KeyEventType.KeyDown) return@onKeyEvent false
-                    val delta = when (it.key) {
-                        Key.DirectionUp -> Offset(0f, -8f)
-                        Key.DirectionDown -> Offset(0f, 8f)
-                        Key.DirectionLeft -> Offset(-8f, 0f)
-                        Key.DirectionRight -> Offset(8f, 0f)
-                        else -> return@onKeyEvent false
+        Board {
+            val shape = RoundedCornerShape(10.dp, 14.dp, 7.dp, 12.dp)
+            Canvas(
+                Modifier.fillMaxSize().clip(shape).border(3.dp, P.inkChimney, shape)
+                    .semantics {
+                        contentDescription = Words.draw.label
+                        stateDescription = Words.draw.guide
                     }
-                    drawing.move(delta, it.isShiftPressed)
-                    true
-                }.focusable()
-                .pointerInput(busy) {
-                    if (busy) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        val scale = SIDE.toFloat() / size.width
-                        drawing.begin(down.position * scale)
-                        do {
-                            val point = awaitPointerEvent().changes.find { it.id == down.id } ?: break
-                            point.consume()
-                            drawing.extend(point.position * scale)
-                        } while (point.pressed)
+                    .onKeyEvent {
+                        if (busy || it.type != KeyEventType.KeyDown) return@onKeyEvent false
+                        val delta = when (it.key) {
+                            Key.DirectionUp -> Offset(0f, -8f)
+                            Key.DirectionDown -> Offset(0f, 8f)
+                            Key.DirectionLeft -> Offset(-8f, 0f)
+                            Key.DirectionRight -> Offset(8f, 0f)
+                            else -> return@onKeyEvent false
+                        }
+                        drawing.move(delta, it.isShiftPressed)
+                        true
+                    }.focusable()
+                    .pointerInput(busy) {
+                        if (busy) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            val scale = SIDE.toFloat() / size.width
+                            drawing.begin(down.position * scale)
+                            do {
+                                val point = awaitPointerEvent().changes.find { it.id == down.id } ?: break
+                                point.consume()
+                                drawing.extend(point.position * scale)
+                            } while (point.pressed)
+                        }
                     }
-                }
-        ) {
-            if (drawing.strokes > 0) drawImage(drawing.image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
-            else drawRect(P.cardSnow)
+            ) {
+                if (drawing.strokes > 0) drawImage(drawing.image, dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+                else drawRect(P.cardSnow)
+            }
         }
         // Keep the changing server estimate outside the live region.
         val notice = if (busy && error != null) Words.draw.busy else drawing.hint
@@ -194,13 +206,31 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
             Label(error ?: Words.loader.loading)
         } else {
             if (error != null) Label(error, P.textBerry)
-            if (drawing.strokes > 0) {
-                Action(if (error == null) Words.app.make else Words.common.retry, P.goldTinsel) {
-                    submit(drawing.png())
+            val gap = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)
+            FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = gap,
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Action(Words.draw.clear, P.cardSnow, drawing::clear)
+                if (error == null) {
+                    SnowButton(Words.draw.make, P.redHolly, enabled = drawing.strokes > 0) {
+                        if (drawing.strokes > 0) submit(drawing.png())
+                    }
+                } else if (drawing.strokes > 0) {
+                    Action(Words.common.retry) { submit(drawing.png()) }
                 }
             }
-            Action(Words.app.doodle, P.blueFrost, drawing::doodle)
-            Action(Words.draw.clear, onClick = drawing::clear)
+            Box(Modifier.padding(top = 8.dp)) { Action(Words.app.doodle, onClick = drawing::doodle) }
         }
+    }
+}
+
+@Composable
+private fun Board(content: @Composable () -> Unit) {
+    val board = RoundedCornerShape(24.dp, 14.dp, 22.dp, 16.dp)
+    Box(Modifier.widthIn(max = 512.dp).fillMaxWidth().aspectRatio(1f)) {
+        Box(Modifier.matchParentSize().rotate(1.5f).paperShadow(board, 7, 7)
+            .background(P.blueFrost, board).border(3.dp, P.inkChimney, board))
+        Box(Modifier.matchParentSize().padding(13.dp)) { content() }
+        Box(Modifier.align(Alignment.TopCenter).offset(y = (-8).dp).fillMaxWidth(.315f)
+            .height(30.dp).rotate(-3f).background(P.goldTinsel).border(3.dp, P.inkChimney))
     }
 }
