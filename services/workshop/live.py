@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -400,11 +401,10 @@ class LiveEnvironment:
         self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
         self.proxy_thread.start()
 
-    def _host_refused(self, offset):
+    def _host_refused(self, attempt):
         """Only use the last request from this warm turn. Old rows have no tries."""
         try:
-            with self.proxy.lock, self.proxy.record.open("rb") as log:
-                log.seek(offset)
+            with (attempt.path / "model-requests.jsonl").open("rb") as log:
                 last = deque(log, maxlen=1)
             if not last:
                 return False
@@ -414,6 +414,63 @@ class LiveEnvironment:
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
+
+    def _warm(self, helper, failures):
+        step = "ledger"
+        attempt = None
+        try:
+            with closing(Ledger(self.path)) as ledger:
+                step = f"profile {helper}"
+                profile = HelperProfile(
+                    self.gateway,
+                    self.settings.model_route,
+                    self.settings.image,
+                    self.base,
+                    name=helper,
+                    proxy_port=self.settings.model_proxy_port,
+                )
+                self.profiles[helper] = profile
+                profile.build()
+                runner = self._runner(helper, ledger, None)
+                attempt = Attempt(runner.evidence_root, helper)
+                step = f"warm {helper}"
+                return runner.warm(f"agent:main:{helper}", attempt)
+        except Exception:
+            if attempt is not None and self._host_refused(attempt):
+                step += " model host refused"
+            failures[helper] = step
+            raise
+
+    def _warm_helpers(self):
+        count = self.settings.helper_count
+        helpers = [f"helper-{i}" for i in range(1, count + 1)]
+        failures = {}
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            turns = {h: pool.submit(self._warm, h, failures) for h in helpers}
+
+        # Each warm turn registers its sandbox. Keep one delete per name.
+        boxes = self.gateway.sandboxes
+        boxes[:] = dict.fromkeys(boxes)
+        first = None
+        for helper, turn in turns.items():
+            try:
+                box, node, warm = turn.result()
+                if any(box == s or node == n for s, n in self.bindings.values()):
+                    error = GatewayError("Warm sessions share a sandbox.")
+                    error.boot_step = f"warm {helper}"
+                    raise error
+            except BaseException as exc:
+                if first is None:
+                    first = (helper, exc)
+                continue
+            self.bindings[helper] = (box, node)
+            self.warm_turns[helper] = warm
+            self.versions[helper] = []
+        if first is not None:
+            helper, error = first
+            if helper in failures:
+                error.boot_step = failures[helper]
+            raise error
 
     def boot(self) -> list[str]:
         step = "openshell cli"
@@ -431,38 +488,11 @@ class LiveEnvironment:
         try:
             step = "listeners"
             self._start_listeners()
-            step = "ledger"
-            with closing(Ledger(self.path)) as ledger:
-                for number in range(1, self.settings.helper_count + 1):
-                    helper = f"helper-{number}"
-                    step = f"profile {helper}"
-                    self.profiles[helper] = HelperProfile(
-                        self.gateway,
-                        self.settings.model_route,
-                        self.settings.image,
-                        self.base,
-                        name=helper,
-                        proxy_port=self.settings.model_proxy_port,
-                    )
-                    self.profiles[helper].build()
-                    runner = self._runner(helper, ledger, None)
-                    attempt = Attempt(runner.evidence_root, helper)
-                    step = f"warm {helper}"
-                    try:
-                        offset = self.proxy.record.stat().st_size
-                    except OSError:
-                        offset = 0
-                    box, node, warm = runner.warm(f"agent:main:{helper}", attempt)
-                    if any(box == s or node == n for s, n in self.bindings.values()):
-                        raise GatewayError("Warm sessions share a sandbox.")
-                    self.bindings[helper] = (box, node)
-                    self.warm_turns[helper] = warm
-                    self.versions[helper] = []
+            step = "helpers"
+            self._warm_helpers()
             return list(self.bindings)
         except BaseException as exc:
-            if isinstance(exc, Exception):
-                if step.startswith("warm ") and self._host_refused(offset):
-                    step += " model host refused"
+            if isinstance(exc, Exception) and not hasattr(exc, "boot_step"):
                 exc.boot_step = step
             if self.bindings:
                 # Keep the gateway and bound helpers available for withdrawal.

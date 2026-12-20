@@ -610,12 +610,12 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     else:
         with pytest.raises(OSError) as error:
             env.boot()
-        if failure == "second":
-            assert isinstance(error.value, PartialBoot) and error.value.helpers == [HELPER]
+        if failure in ("first", "second"):
+            other = "helper-2" if failure == "first" else HELPER
+            assert isinstance(error.value, PartialBoot) and error.value.helpers == [other]
     report = env.teardown()
-    assert report["sandboxes_deleted"] == (
-        ["box-helper-1"] if failure in ("second", "card", "push") else []
-    )
+    expected = ["box-helper-1"] if failure in ("second", "card", "push") else []
+    assert report["sandboxes_deleted"] == (["box-helper-2"] if failure == "first" else expected)
     assert not env.teardown()["sandboxes_deleted"]
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
 
@@ -759,8 +759,13 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
     partial = step in ("second warm", "shared sandbox")
     if partial:
         first = ("box-1", NODE, {})
-        results = [first, error if step == "second warm" else first]
-        monkeypatch.setattr(live.HelperRunner, "warm", Mock(side_effect=results))
+
+        def warm(runner, session, attempt):
+            if step == "second warm" and session.endswith("2"):
+                raise error
+            return first
+
+        monkeypatch.setattr(live.HelperRunner, "warm", warm)
     else:
         monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=error))
     try:
@@ -1653,5 +1658,99 @@ def test_quarantine_repush_needs_new_load_and_denial(stack, tmp_path, monkeypatc
                 retry = env.take_back(DIGEST, ASSET, helpers)
                 assert retry.status == "complete"
                 assert not stack.app._path(ASSET).exists()
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("failures", [(), (1,), (1, 3), (1, 2, 3), ("box",), ("node",)])
+def test_parallel_boot_keeps_order_and_first_failure(stack, monkeypatch, failures):
+    from dataclasses import replace
+    from threading import Barrier, get_ident
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=3))
+    together = Barrier(3, timeout=1)
+    done = [Event() for _ in range(4)]
+    done[3].set()
+    finished = []
+    builds = {}
+    connections = {}
+
+    def build(profile):
+        builds[profile.name] = get_ident()
+
+    def warm(runner, session, attempt):
+        helper = runner.profile.name
+        number = int(helper[-1])
+        assert builds[helper] == get_ident()
+        assert session == f"agent:main:{helper}"
+        assert attempt.path.name.endswith(helper)
+        connections[helper] = runner.ledger.db
+        assert runner.ledger.revision > 0
+        together.wait()
+        assert done[number].wait(1)
+        finished.append(number)
+        done[number - 1].set()
+        if number in failures:
+            raise OSError(helper)
+        box = 1 if "box" in failures and number == 2 else number
+        node = 1 if "node" in failures and number == 2 else number
+        return f"box-{box}", f"node-{node}", {"helper": helper}
+
+    monkeypatch.setattr(HelperProfile, "build", build)
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    expected = [f"helper-{i}" for i in (1, 2, 3) if i not in failures]
+    if "box" in failures or "node" in failures:
+        expected.remove("helper-2")
+    try:
+        if failures:
+            with pytest.raises(PartialBoot if expected else OSError) as caught:
+                env.boot()
+            if expected:
+                assert caught.value.helpers == expected
+                error = caught.value.__cause__
+            else:
+                assert env.gateway.state is None
+                error = caught.value
+            if 1 in failures:
+                assert str(error) == "helper-1"
+                assert error.boot_step == "warm helper-1"
+            else:
+                assert isinstance(error, GatewayError)
+                assert error.boot_step == "warm helper-2"
+        else:
+            assert env.boot() == expected
+        assert finished == [3, 2, 1]
+        assert len(set(connections.values())) == len(set(builds.values())) == 3
+        assert list(env.bindings) == list(env.warm_turns) == list(env.versions) == expected
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("own", [None, 200, 402])
+def test_parallel_boot_refusal_belongs_to_failing_turn(stack, monkeypatch, own):
+    from dataclasses import replace
+    from threading import Barrier
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    together = Barrier(2, timeout=1)
+
+    def warm(runner, session, attempt):
+        if session.endswith("1") and own:
+            (attempt.path / "model-requests.jsonl").write_text(
+                json.dumps({"tries": [{"status": own}]})
+            )
+        if session.endswith("2"):
+            env.proxy.record.write_text(json.dumps({"tries": [{"status": 402}]}))
+        together.wait()
+        if session.endswith("1"):
+            raise OSError()
+        return "box", "node", {}
+
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    try:
+        with pytest.raises(PartialBoot) as caught:
+            env.boot()
+        suffix = " model host refused" if own == 402 else ""
+        assert caught.value.__cause__.boot_step == "warm helper-1" + suffix
     finally:
         env.teardown()
