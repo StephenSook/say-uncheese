@@ -131,23 +131,31 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {
     // The wall keeps a replacement in its first card's place, so the receipt does too.
-    const replacements = new Map<string, string>(Array.isArray(receipt.rows)
-      ? receipt.rows.map(row => ["c" + row?.replacement_version_id, "c" + row?.old_version_id]) : []);
-    // A helper can stop before it finishes a card. The result is then that of the replacement.
-    const results = new Map(receipt.cards.map(card => [replacements.get(card?.card ?? card?.card_id), card?.state]));
+    const replacements = new Set<string>();
+    const results = new Map<string, string>();
+    const states = new Map(receipt.cards.map(card => [card?.card ?? card?.card_id, card?.state]));
+    for (const row of Array.isArray(receipt.rows) ? receipt.rows : []) {
+      const id = "c" + row?.replacement_version_id;
+      replacements.add(id);
+      const status = row?.status;
+      const fallback = status === "passed" ? "rebuilt" : status === "failed" ? "not_rebuilt" :
+        status === "pending" || status === "unverified" ? status : "unknown";
+      results.set("c" + row?.old_version_id, states.get(id) ?? fallback);
+    }
     for (const card of receipt.cards) {
       const id = card?.card ?? card?.card_id;
       if (typeof id !== "string" || !id || replacements.has(id)) continue;
       const row = document.createElement("li");
       const item = plainItem(card.template);
       row.textContent = item ? words.wall[item] : words.wall.card + " " + (list.childElementCount + 1);
-      const state = card.state === "failed" ? results.get(id) ?? "failed" : card.state;
+      const state: unknown = card.state === "failed" ? results.get(id) ?? "failed" : card.state;
       const kind = item && state === "unknown" ? "unchecked" : verdict(state);
       if (kind) {
         const stamp = createStamp(kind);
         row.append(stamp.el);
         stamps.push(stamp);
-      } else row.append(state === "failed" ? words.wall.not_made : labels.unknown);
+      } else if (state === "pending" || state === "unverified") row.append(labels[state]);
+      else row.append(state === "failed" ? words.wall.not_made : labels.unknown);
       list.append(row);
     }
   }

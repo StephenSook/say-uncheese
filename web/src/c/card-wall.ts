@@ -118,16 +118,18 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
       tile.state = "sent";
       tile.current = id;
       delete tile.reason;
-    } else if (target === tile.current && tile.state !== "rebuilt") {
+    } else if (target === tile.id) {
       if (name === "card.rebuilt" && !versions.has(id)) {
         tile.state = "rebuilt";
         tile.current = id;
         versions.set(id, tile);
+        delete tile.failedVersion;
         delete tile.reason;
       } else if (name === "card.not_rebuilt") {
         tile.state = "not_rebuilt";
-        if (!versions.has(id)) tile.failedVersion = id;
-        if (typeof data.reason === "string") tile.reason = data.reason.replaceAll("_", " ");
+        tile.current = tile.id;
+        tile.failedVersion = versions.has(id) ? undefined : id;
+        tile.reason = typeof data.reason === "string" ? data.reason.replaceAll("_", " ") : undefined;
       } else if (tile.state === "queued" || tile.state === "fetching") {
         if (name === "card.fetching") tile.state = "fetching";
         if (name === "card.made") {
@@ -139,10 +141,13 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   }
   if (receipt) reconcile(tiles, receipt, versions);
   for (const tile of tiles) {
-    const open = stopped.get(tile.helper) ?? tile.id;
-    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())]
-      .filter(s => open === tile.id || (s !== "cut" && s !== "not_cut"));
     const { state } = tile;
+    const open = stopped.get(tile.helper);
+    const unfinished = tile.picture && (state === "queued" || state === "fetching");
+    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())].filter(s => {
+      if (open) return open === tile.id || (s !== "cut" && s !== "not_cut");
+      return s !== "cut" || unfinished;
+    });
     if (state === "sent" || state === "rebuilt" || state === "not_rebuilt") tile.stamps.push(state);
   }
   return { tiles, noneUnsent: [...none] };
@@ -184,9 +189,10 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
   swap(model.id);
   return {
     item, tile: face, swap, hasStamp: true,
-    show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
+    show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean, done: boolean) {
       currentVersion = current;
       item.dataset.state = state;
+      if (state === "not_rebuilt" && item.dataset.card !== current) swap(current);
       // No helper makes an item without the picture, and a verdict ends the wait for a card.
       const waiting = (state === "queued" || state === "fetching") && !(plan && (plainName || next.length));
       const word = waiting || state === "not_made" || (state === "made" && !(plan && plainName)) ? words.wall[state] : "";
@@ -224,11 +230,13 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
       }
       if (state === "not_rebuilt") {
         reason.textContent = plan ? "" : why ?? "";
+        if (!reason.parentNode) item.append(reason);
+      } else reason.remove();
+      if (state === "not_rebuilt" && !done) {
         retry.onclick = onRetry;
-        if (!retry.parentNode) item.append(reason, retry);
+        if (!retry.parentNode) item.append(retry);
       } else {
         retry.onclick = null;
-        reason.remove();
         retry.remove();
       }
     },
@@ -266,8 +274,12 @@ export function createCardWall(root: HTMLElement, options: Options) {
     render(event);
   }
 
-  function render(event?: WallEvent, model: { tiles: WallTile[]; noneUnsent: string[] } = wallState(history, receipt)) {
+  function render(event?: WallEvent, model: { tiles: WallTile[]; noneUnsent: string[] } = wallState(history, receipt),
+    status?: string) {
     const { tiles, noneUnsent } = model;
+    const complete = (value: unknown) => value === "complete" || value === "already_taken_back";
+    const done = complete(status) || receipt?.state === "done" ||
+      history.some(e => e.name === "receipt.ready" && complete(e.data.status));
     const current = new Set<string>();
     for (const tile of tiles) {
       let view = views.get(tile.id);
@@ -276,7 +288,7 @@ export function createCardWall(root: HTMLElement, options: Options) {
         views.set(tile.id, view);
         list.append(view.item);
       }
-      view.show(tile, !event);
+      view.show(tile, !event, done);
       if (receipt && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
         const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
@@ -316,8 +328,8 @@ export function createCardWall(root: HTMLElement, options: Options) {
   return {
     apply,
     // A restored snapshot has no new event to animate.
-    show(tiles: WallTile[], event?: WorkshopEvent) {
-      if (!destroyed) render(event, { tiles, noneUnsent: [] });
+    show(tiles: WallTile[], event?: WorkshopEvent, status?: string) {
+      if (!destroyed) render(event, { tiles, noneUnsent: [] }, status);
     },
     reconcile(latest: Receipt) {
       if (destroyed) return;

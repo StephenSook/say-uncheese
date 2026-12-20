@@ -17,10 +17,14 @@ import "./app.css";
 
 type Saved = { origin: string; workshop: Workshop; state: State; events?: WorkshopEvent[] };
 const screens: State["screen"][] = ["draw", "upload", "cards", "takeback", "receipt"];
-const stamps: Stamp[] = [
-  words.wall.photo, words.wall.not_made, words.stamp.rebuilt, words.stamp.not_rebuilt,
-  words.stamp.cut, words.stamp.refused,
-];
+// Check every saved label against the flow's Stamp union, including its two plain-only labels.
+const stamps = {
+  [words.wall.photo]: true, [words.wall.not_made]: true,
+  [words.stamp.rebuilt]: true, [words.stamp.not_rebuilt]: true,
+  [words.stamp.cut]: true, [words.stamp.refused]: true,
+  [words.stamp.not_cut]: true, [words.stamp.not_denied]: true,
+  "Not refused": true, "Couldn't check": true,
+} satisfies Record<Stamp, true>;
 
 function valid(saved: unknown): saved is Saved {
   if (!saved || typeof saved !== "object") return false;
@@ -35,7 +39,7 @@ function valid(saved: unknown): saved is Saved {
   if (!Array.isArray(state.tiles) || !state.tiles.every(tile =>
     typeof tile?.id === "string" && typeof tile.released === "boolean" &&
     (tile.helper === undefined || typeof tile.helper === "string") &&
-    Array.isArray(tile.stamps) && tile.stamps.every(stamp => stamps.includes(stamp)))) return false;
+    Array.isArray(tile.stamps) && tile.stamps.every(stamp => typeof stamp === "string" && Object.hasOwn(stamps, stamp)))) return false;
   return events === undefined || (Array.isArray(events) && events.every(event => parseEvent(JSON.stringify(event))));
 }
 
@@ -62,6 +66,30 @@ function wallEvent({ name, time, seq, data }: WorkshopEvent) {
   return { name, time, seq, data: { card, helper, template, picture, replaces, reason } };
 }
 
+// Only a clean, empty poll started after the room stopped can rule out a backlog.
+class WallApi extends WorkshopApi {
+  // Wake settle on the next event or the first confirmed empty poll.
+  onProgress?: () => void;
+
+  override async events(after: number, signal: AbortSignal) {
+    const quiet = this.onProgress;
+    if (!quiet) return super.events(after, signal);
+    const body = await super.events(after, signal).catch(error => {
+      // An empty 200 can arrive without a body.
+      if (!signal.aborted && error instanceof ApiError && error.status === 200) quiet();
+      throw error;
+    });
+    let empty = true;
+    return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (chunk.length) empty = false;
+        controller.enqueue(chunk);
+      },
+      flush() { if (empty && !signal.aborted) quiet(); },
+    }));
+  }
+}
+
 export function mount(root: HTMLElement) {
   const saved = restore();
   let state = saved?.state ?? initial;
@@ -75,7 +103,7 @@ export function mount(root: HTMLElement) {
   let intro: ReturnType<typeof welcome>;
   let cursor: ReturnType<typeof showSuccessCursor> | undefined;
   let photo: string | undefined;
-  let retrying = false;
+  let takingBack = false;
   let stuck = false;
   const urls = new Set<string>();
   const main = document.createElement("div");
@@ -99,7 +127,7 @@ export function mount(root: HTMLElement) {
   const waiting = document.createElement("div");
   waiting.className = "studio";
   waiting.append(art("helper"), art("table"));
-  const api = new WorkshopApi(saved?.workshop, signal, {
+  const api = new WallApi(saved?.workshop, signal, {
     busy(fix, first) {
       // The estimate can change on each check. Only the notice is live.
       estimate.textContent = fix;
@@ -136,6 +164,7 @@ export function mount(root: HTMLElement) {
   function close() {
     if (signal.aborted) return;
     page.abort();
+    api.onProgress?.();
     prompts.show([]);
     stream?.abort();
     intro?.destroy();
@@ -168,21 +197,23 @@ export function mount(root: HTMLElement) {
   }
 
   async function takeBack() {
-    if (!wall || wall.hold.disabled || signal.aborted) return;
+    if (!wall || wall.hold.disabled || takingBack || signal.aborted) return;
+    takingBack = true;
     wall.hold.disabled = true;
     alert.textContent = "";
     try {
       await api.takeBack();
+      if (state.screen === "upload") state = advance(state, "grant");
       if (signal.aborted || state.screen !== "cards" || state.ready) return;
       state = advance(state, "takeback");
       showCards();
     } catch (error) {
       if (signal.aborted || state.ready) return;
       if (state.screen === "takeback") return settle(error);
-      if (state.screen !== "cards") return;
+      if (state.screen !== "cards" && state.screen !== "upload") return;
       wall.hold.disabled = false;
       fail(error);
-    }
+    } finally { takingBack = false; }
   }
 
   /** The request can end before the take-back does. Offer another try only after the room stops. */
@@ -199,10 +230,13 @@ export function mount(root: HTMLElement) {
       if (lost) return fail(lost);
       if (room?.state === "ready" || room?.state === "failed") {
         if (before?.ready && state.after === before.after) {
-          // This try changed nothing, so the earlier result still holds.
-          stream?.abort();
-          state = { ...before, screen: "takeback" };
-        } else stuck = true;
+          // The stream can still be delivering this attempt after the POST failed.
+          await new Promise<void>(resolve => { api.onProgress = resolve; });
+          api.onProgress = undefined;
+          if (!going()) return;
+          if (state.after === before.after) state = { ...before, screen: "takeback" };
+        }
+        stuck = !state.ready;
         showCards();
         fail(error);
         if (stuck && !signal.aborted) alert.textContent = words.receipt.incomplete;
@@ -213,9 +247,9 @@ export function mount(root: HTMLElement) {
   }
 
   async function retry() {
-    if (retrying || signal.aborted) return;
+    if (takingBack || signal.aborted) return;
     const source = wall;
-    retrying = true;
+    takingBack = true;
     alert.textContent = "";
     try {
       const latest = await api.receipt();
@@ -233,7 +267,7 @@ export function mount(root: HTMLElement) {
       connect();
       await api.takeBack().catch(error => settle(error, before));
     } catch (error) { fail(error); }
-    finally { retrying = false; }
+    finally { takingBack = false; }
   }
 
   async function open() {
@@ -276,6 +310,7 @@ export function mount(root: HTMLElement) {
   }
 
   function showCards(event?: WorkshopEvent) {
+    if (state.screen !== "upload") makeAgain.remove();
     if (!wall) {
       draw?.destroy();
       draw = undefined;
@@ -307,14 +342,23 @@ export function mount(root: HTMLElement) {
         updates.textContent = stalled ? words.wall.broken + ". " + words.wall.retrying : "";
       },
       onSkip(after) {
+        api.onProgress?.();
         state = { ...state, after };
         save();
       },
       onEvent(event) {
+        api.onProgress?.();
         if (state.screen === "upload") state = advance(state, "grant");
+        const wasOnCards = state.screen === "cards";
         state = receive(state, event);
         events.push(wallEvent(event));
-        if (event.name === "takeback.committed") cursor = showSuccessCursor();
+        if (event.name === "takeback.committed") {
+          cursor = showSuccessCursor();
+          if (wasOnCards && !takingBack) {
+            alert.textContent = "";
+            void settle();
+          }
+        }
         if (state.ready && stuck) {
           stuck = false;
           alert.textContent = "";
@@ -335,25 +379,22 @@ export function mount(root: HTMLElement) {
     panel.replaceChildren(loading, waiting);
   }
 
-  function retryGrant() {
-    main.dataset.screen = "upload";
-    title.textContent = words.wall.cards;
-    panel.replaceChildren(action(words.draw.make, grant));
-    connect();
-  }
+  const makeAgain = action(words.draw.make, grant);
 
   async function grant() {
     if (signal.aborted) return;
-    uploading();
+    makeAgain.remove();
+    alert.textContent = "";
+    showCards();
+    connect();
     try {
       await api.grant();
       if (signal.aborted || state.screen !== "upload") return;
       state = advance(state, "grant");
       showCards();
-      connect();
     } catch (error) {
       if (signal.aborted || state.screen !== "upload") return;
-      retryGrant();
+      panel.append(makeAgain);
       fail(error);
     }
   }
@@ -391,14 +432,25 @@ export function mount(root: HTMLElement) {
       main.dataset.screen = "draw";
       draw = drawing(title, panel, make);
       intro = welcome(main, title);
-    } else if (state.screen === "upload") retryGrant();
-    else if (state.screen === "receipt") void open();
+    } else if (state.screen === "receipt") void open();
     else {
       showCards();
+      if (state.screen === "upload") panel.append(makeAgain);
       connect();
       if (state.screen === "takeback") void settle();
     }
-    api.startCheckIns(() => state.screen);
+    const checkIn = window.setInterval(async () => {
+      if (document.visibilityState !== "visible" || !api.workshop || state.screen === "receipt") return;
+      const room = await api.receipt().catch(() => undefined);
+      if (signal.aborted || room?.state !== "failed" || state.ready || state.tiles.length) return;
+      if (state.screen === "upload" && wall) {
+        state = advance(state, "grant");
+        alert.textContent = "";
+        showCards();
+      }
+      if (state.screen === "cards") wall?.failedStart();
+    }, 45_000);
+    signal.addEventListener("abort", () => window.clearInterval(checkIn), { once: true });
     window.addEventListener("offline", () => stream?.abort(), { signal });
     window.addEventListener("online", connect, { signal });
     return close;

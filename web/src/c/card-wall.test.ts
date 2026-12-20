@@ -56,7 +56,7 @@ test("follow reported stages and match replacement and helper facts in sequence 
   const result = wallState(complete);
   expect(result.tiles).toMatchObject([
     { id: "c1", current: "c3", helper, picture: true, template: "globe", state: "rebuilt",
-      stamps: ["cut", "denied", "refused", "rebuilt"] },
+      stamps: ["denied", "refused", "rebuilt"] },
     { id: "c2", current: "c2", state: "sent", stamps: ["sent"] },
   ]);
   expect(result.noneUnsent).toEqual([other]);
@@ -89,7 +89,8 @@ test("announce each helper stamp once across tiles and replays, including reduce
   const events = [...complete.slice(0, -1), queue("c4", 14), event("card.none_unsent", { helper: "helper-3" }, 15)];
   events.forEach(s.apply);
   events.forEach(s.apply);
-  expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(2);
+  expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(1);
+  expect(s.root.querySelector("[data-card=c4] [data-stamp=cut]")).toBeTruthy();
   expect(s.root.querySelectorAll("[data-stamp=rebuilt]")).toHaveLength(1);
   expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
   expect(s.root.textContent).toContain("Nothing unsent");
@@ -210,7 +211,7 @@ test("put a stopped download on the card that its helper never finished", () => 
   const before = [first, queue("c2", 2), event("card.failed", { card: "c1", helper }, 3),
     event("card.made", { card: "c2", helper }, 4), back, event("download.cut", { helper }, 7)];
   // An earlier failure says nothing about a download that is open now.
-  expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], ["cut"]]);
+  expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], []]);
 });
 
 test("drop a helper's facts when its policy loads again", () => {
@@ -219,4 +220,41 @@ test("drop a helper's facts when its policy loads again", () => {
     event("policy.loaded", { helper }, 10)];
   expect(wallState(log).tiles.map(t => t.stamps)).toEqual([[], ["refused"]]);
   expect(wallState([...log, event("download.not_cut", { helper }, 11)]).tiles[0]!.stamps).toEqual(["not_cut"]);
+});
+
+test.each(["card.not_rebuilt", "card.rebuilt"] as const)("replace an earlier rebuild with %s for the original card", name => {
+  const s = setup(true);
+  try {
+    const log = [first, made, back, rebuilt];
+    log.forEach(s.apply);
+    expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
+    const next = event(name, { replaces: "c1", card: "c4", reason: "render_failed" }, 14);
+    s.apply(next);
+    const failed = name === "card.not_rebuilt";
+    const current = failed ? "c1" : "c4";
+    const state = failed ? "not_rebuilt" : "rebuilt";
+    expect.soft(wallState([...log, next]).tiles).toMatchObject([{ current, state, stamps: [state] }]);
+    const tile = s.root.querySelector("li")!;
+    expect.soft(tile.dataset.card).toBe(current);
+    expect.soft(tile.dataset.state).toBe(state);
+    if (failed) expect.soft(tile.textContent).toContain("render failed");
+    const stamp = tile.querySelector("[data-stamp]");
+    s.apply(next);
+    s.apply({ ...next, seq: 15 });
+    expect(tile.querySelector("[data-stamp]")).toBe(stamp);
+    expect(s.root.querySelectorAll("[data-stamp]")).toHaveLength(1);
+  } finally { s.destroy(); }
+});
+
+test("retire a card retry when the workshop is done", () => {
+  const s = setup(true);
+  try {
+    [first, back, event("card.not_rebuilt", { card: "c4", replaces: "c1" }, 7)].forEach(s.apply);
+    const retry = s.root.querySelector("button")!;
+    s.apply(event("receipt.ready", { status: "complete" }, 8));
+    expect(s.root.textContent).toContain("Not rebuilt yet");
+    expect(s.root.querySelector("button")).toBeNull();
+    retry.click();
+    expect(s.onRetry).not.toHaveBeenCalled();
+  } finally { s.destroy(); }
 });

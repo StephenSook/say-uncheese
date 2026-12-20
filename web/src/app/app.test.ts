@@ -126,6 +126,7 @@ test.each([
   ["unsafe cursor", { state: { ...cards, after: Number.MAX_SAFE_INTEGER + 1 } }],
   ["missing tiles", { state: { ...cards, tiles: undefined } }],
   ["missing stamps", { state: { ...cards, tiles: [{ id: tile.id, released: false }] } }],
+  ["object stamp", { state: { ...cards, tiles: [{ ...tile, stamps: [["Rebuilt"]] }] } }],
   ["unknown stamp", { state: { ...cards, tiles: [{ ...tile, stamps: ["other"] }] } }],
   ["invalid tile ID", { state: { ...cards, tiles: [{ ...tile, id: 1 }] } }],
   ["invalid release flag", { state: { ...cards, tiles: [{ ...tile, released: "false" }] } }],
@@ -293,20 +294,63 @@ test("save the current origin when the workshop advances", async () => {
   expect(JSON.parse(sessionStorage.getItem("workshop")!).origin).toBe(location.origin);
 });
 
-test("announce the wait after grant and offer the hold only once a card arrives", async () => {
+test("offer the hold from grant while waiting for the first card", async () => {
   const { send, Api } = await stream(advance(initial, "upload"));
   vi.spyOn(Api.prototype, "grant").mockResolvedValue({});
   await visit();
   button("Make cards").click();
   await tick();
   expect(root.querySelector('[data-screen=cards]')).toBeTruthy();
-  expect.soft(root.querySelector(".hold-button")).toBeNull();
+  expect.soft(button("Hold to take it back")?.disabled).toBe(false);
   expect.soft(root.querySelector('output[aria-live=polite]')?.textContent).toBe("Making cards...");
   await send("grant.loaded", { request: "draft-helper-1", helper: "helper-1" });
-  expect(root.querySelector(".hold-button")).toBeNull();
+  expect(button("Hold to take it back").disabled).toBe(false);
   await send("card.queued", queue("c1"));
   expect(root.textContent).not.toContain("Making cards...");
   expect(button("Hold to take it back")).toBeTruthy();
+});
+
+test.each(["pending", "rejected"])("allow take-back while the grant reply is %s", async reply => {
+  const { Api, grant } = await drawingSession();
+  if (reply === "pending") grant.mockImplementation(() => new Promise(() => {}));
+  else grant.mockRejectedValue(new Error("worker failed"));
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  button("Make cards").click();
+  await tick();
+  expect(grant).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")?.disabled).toBe(false);
+  if (reply === "rejected") {
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(root.querySelector("output")?.textContent).toBe("Not finished");
+    expect(button("Make cards")).toBeUndefined();
+  }
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")).toBeUndefined();
+});
+
+test("check for a failed start and open the receipt without helpers", async () => {
+  const { send, Api } = await stream();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  await visit();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(check).toHaveBeenCalledOnce();
+  expect(root.querySelector("output")?.textContent).toBe("Not finished");
+  expect(root.textContent).not.toContain("Making cards...");
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")).toBeUndefined();
+  await send("receipt.ready", { status: "no_helpers" });
+  check.mockResolvedValue({ state: "failed", takeback: "no_helpers", cards: [],
+    N: 0, K: 0, F: 0, pending: 0, unverified: 0 });
+  button("Open receipt").click();
+  await tick();
+  expect(root.querySelector(".card-receipt")?.textContent).toContain("No helper started");
+  expect(root.querySelector("li")).toBeNull();
 });
 
 test("take back the first queued card while the room is still granting", async () => {
@@ -314,7 +358,7 @@ test("take back the first queued card while the room is still granting", async (
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
   const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   await visit();
-  expect(root.querySelector(".hold-button")).toBeNull();
+  expect(button("Hold to take it back").disabled).toBe(false);
   await send("card.queued", queue("c1"));
   const hold = button("Hold to take it back");
   expect(hold.disabled).toBe(false);
@@ -492,7 +536,7 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   await send("receipt.ready", { status: "complete" });
   audit.disconnect();
   expect(added).toEqual(["Has your photo", "Has your photo", "Has your photo",
-    "Stopped by OpenShell", "Refused", "Rebuilt", "Rebuilt"]);
+    "Refused", "Rebuilt", "Rebuilt"]);
   expect(stamp("Has your photo")).toHaveLength(1);
   expect(root.querySelectorAll(".sticker")).toHaveLength(1);
   expect(root.querySelector(".rebuild-cover,.landing,.peeling,.postmark-loader")).toBeNull();
@@ -763,13 +807,17 @@ test("show the steps of a retry while its request still runs", async () => {
   expect(root.querySelector("[role=alert]")?.textContent).toBe("");
 });
 
-test("keep the earlier receipt when a retry changed nothing", async () => {
-  const { Api } = await unfinished();
+test.each(["empty stream", "empty response"])("keep the earlier receipt when a retry changed nothing (%s)", async kind => {
+  const { Api, events } = await unfinished();
   const { ApiError } = await import("../api/client");
+  events.mockResolvedValueOnce(new Response("").body!).mockRejectedValueOnce(new Error("offline"));
+  if (kind === "empty stream") events.mockResolvedValueOnce(new Response("").body!);
+  else events.mockRejectedValueOnce(new ApiError(200, "response", ""));
   vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new ApiError(500, "server", "Server detail"));
   button("Try again").click();
-  await tick();
-  await tick();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(button("Open receipt")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(500);
   expect(root.querySelector("[role=alert]")?.textContent).toBe("Try again");
   button("Open receipt").click();
   await tick();
@@ -846,4 +894,113 @@ test("clear an expired session and offer a local restart message", async () => {
   expect(button("Start over")).toBeTruthy();
   expect(sessionStorage.getItem("workshop")).toBeNull();
   expect(root.querySelector(".card-wall,.hold-button")).toBeNull();
+});
+
+test.each(["wall", "receipt"])("block a retry from the %s until the hold request ends", async source => {
+  const { Api, send } = await stream();
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({
+    state: "failed", takeback: "incomplete", N: 1, K: 0, F: 1, pending: 0, unverified: 0,
+  });
+  let finish!: () => void;
+  const post = vi.spyOn(Api.prototype, "takeBack").mockImplementationOnce(() =>
+    new Promise(resolve => { finish = () => resolve({}); })).mockResolvedValue({});
+  await visit();
+  await send("card.queued", queue("c1"));
+  await holdToTakeBack();
+  await send("takeback.committed");
+  await send("card.not_rebuilt", { card: "c2", replaces: "c1" });
+  await send("receipt.ready", { status: "incomplete" });
+  if (source === "receipt") {
+    button("Open receipt").click();
+    await tick();
+  }
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledOnce();
+  finish();
+  await tick();
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+test("check a late commit after the hold request failed", async () => {
+  const { Api, send } = await stream();
+  vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "taking_back" })
+    .mockResolvedValue({ state: "failed" });
+  await visit();
+  await send("card.queued", queue("c1"));
+  await holdToTakeBack();
+  expect(button("Hold to take it back").disabled).toBe(false);
+  expect(check).not.toHaveBeenCalled();
+  await send("takeback.committed");
+  expect(check).toHaveBeenCalledOnce();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  expect(button("Try again")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(button("Try again")).toBeTruthy();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("Not finished");
+});
+
+test.each(["download.not_cut", "regrant.allowed", "fetch.not_denied",
+  "fetch.could_not_check", "regrant.could_not_check"] as const)("resume after saving %s", async name => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("takeback.committed");
+  await send(name, { helper: "helper-1" });
+  const saved = JSON.parse(sessionStorage.getItem("workshop")!).state;
+  expect(saved.tiles[0].stamps).toHaveLength(1);
+  window.dispatchEvent(new Event("pagehide"));
+  vi.resetModules();
+  const { Api } = await import("../api/client");
+  const events = vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
+  await visit();
+  expect(events.mock.calls[0]?.[0]).toBe(saved.after);
+  expect(root.querySelector("[data-card=c1]")).toBeTruthy();
+});
+
+test("limit an unattributed stop to the unfinished cards of that helper", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("card.queued", queue("c2"));
+  await send("card.queued", queue("c3", true, "helper-2"));
+  await send("card.queued", { card: "c4", picture: true, helper: "helper-1" });
+  for (const card of ["c1", "c4"]) await send("card.made", { card, helper: "helper-1" });
+  await send("takeback.committed");
+  await send("download.cut", { helper: "helper-1" });
+  expect(root.querySelector("[data-card=c2]")?.textContent).toContain("Stopped by OpenShell");
+  expect(stamp("Stopped by OpenShell")).toHaveLength(1);
+});
+
+test.each(["complete", "already_taken_back"])("keep the failure stamp without retry after %s", async status => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("takeback.committed");
+  await send("card.not_rebuilt", { card: "c2", replaces: "c1", reason: "render_failed" });
+  expect(button("Try again")).toBeTruthy();
+  await send("receipt.ready", { status });
+  expect(stamp("Not rebuilt yet")).toHaveLength(1);
+  expect(root.textContent).toContain("render failed");
+  expect(button("Open receipt")).toBeTruthy();
+  expect(button("Try again")).toBeUndefined();
+});
+
+test("keep late retry events after a lost reply and a stopped room", async () => {
+  const { Api, send } = await unfinished();
+  vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  button("Try again").click();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(button("Open receipt")).toBeUndefined();
+  await send("regrant.refused", { helper: "helper-1" });
+  expect(stamp("Refused")).toHaveLength(1);
+  await send("card.rebuilt", { replaces: "c1", card: "c3" });
+  await send("receipt.ready", { status: "complete" });
+  expect(stamp("Rebuilt")).toHaveLength(1);
+  expect(button("Open receipt")).toBeTruthy();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  expect(JSON.parse(sessionStorage.getItem("workshop")!).state.status).toBe("complete");
 });
