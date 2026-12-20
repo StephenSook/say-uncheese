@@ -147,29 +147,41 @@ class LiveFacts:
             return dict(_NEVER_SERVED)
         return dict(row)
 
-    def before_push(self, helper: HelperBinding) -> None:
-        if helper.sandbox in self.policies.submitted:
+    def before_push(self, helper: HelperBinding, *, repush=False) -> None:
+        if not repush and helper.sandbox in self.policies.submitted:
             return
-        self._before.pop(helper.sandbox, None)
+        previous = self._before.pop(helper.sandbox, None)
+        if repush:
+            self.cuts.discard(helper.helper_id)
         try:
             report = self._report()
             before = self._row(helper, report)
-            self._closed[helper.sandbox] = self._row(helper, report["at_takeback"])
+            closed = self._row(helper, report["at_takeback"])
+            if repush and (previous is None or closed != self._closed[helper.sandbox]):
+                return
+            self._closed[helper.sandbox] = closed
             with self._sandbox_snapshot(helper) as root:
                 records = collect(root)
             prior = facts.latest_load_ms(records, helper.helper_id)
-            if prior is not None and any(
+            if prior is None or not any(
                 row.get("sandbox_message", "").startswith("Acknowledged initial policy revision")
                 for row in _loads(records, helper.helper_id)
             ):
-                self._before[helper.sandbox] = before, prior
+                return
+            if repush:
+                # A delayed first load must never count as the new one.
+                self._load_hash(helper, records, previous[1])
+            # A new load must postdate even the latest denial or closure already seen.
+            for row in records:
+                if row.get("origin") == "sandbox" and row["event"] in ("allow", "deny"):
+                    prior = max(prior, row["time_ms"], row.get("sandbox_time_ms", 0))
+            self._before[helper.sandbox] = before, prior
         except Exception:
             # Do not block the withdrawal. The missing baseline prevents confirmation.
             return
 
-    def _picture(self, helper, records):
-        before, prior = self._before[helper.sandbox]
-        version, prefix = self.policies.submitted[helper.sandbox]
+    def _load_hash(self, helper, records, prior):
+        _, prefix = self.policies.submitted[helper.sandbox]
         matches = [
             tag
             for row in _loads(records, helper.helper_id)
@@ -179,10 +191,14 @@ class LiveFacts:
         ]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous load")
+        return matches[0]
+
+    def _picture(self, helper, records):
+        before, prior = self._before[helper.sandbox]
         return dict(
             helper_id=helper.helper_id,
             host=self.host,
-            loaded_hash=matches[0],
+            loaded_hash=self._load_hash(helper, records, prior),
             prior_load_ms=prior,
             before=before,
             after=self._row(helper, self._report()),

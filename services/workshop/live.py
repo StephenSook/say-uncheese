@@ -541,7 +541,7 @@ class LiveEnvironment:
         bindings = [HelperBinding(h, self.bindings[h][0], self.base) for h in helpers]
         gw = self.gateway
         policies = GatewayPolicies(gw)
-        quarantine = settle.for_gateway(gw, policies, _grants, gw.state / "gateway.log")
+        by_sandbox = {binding.sandbox: binding for binding in bindings}
         rule = dict(host=self.host, port=443, method="GET", path="/p/" + origin_id)
         with closing(_DeliveryLedger(self.path, self.delivered)) as ledger:
             rebuilt = False
@@ -571,6 +571,13 @@ class LiveEnvironment:
                 cuts=self.cuts[origin_id],
                 failed=self.failed,
                 core_scene_background=self.core_scene_background,
+            )
+            quarantine = settle.for_gateway(
+                gw,
+                policies,
+                _grants,
+                gw.state / "gateway.log",
+                before_repush=lambda box: facts.before_push(by_sandbox[box], repush=True),
             )
             broker = TakeBack(
                 self.workshop_id,

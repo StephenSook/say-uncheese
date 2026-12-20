@@ -1565,3 +1565,65 @@ def test_warm_journal_uses_last_request_only(stack, monkeypatch, last):
     if last is ConnectionRefusedError:
         # Every thread shares this clock. Count only the proxy's own pause.
         assert [c.args for c in pause.call_args_list].count((2,)) == 1
+
+
+@pytest.mark.parametrize("proof", ["fresh", "old", "skew", "missing", "ambiguous", "lagging"])
+def test_quarantine_repush_needs_new_load_and_denial(stack, tmp_path, monkeypatch, proof):
+    env = stack.env
+    helpers = env.boot()
+    try:
+        assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+        first_deny = LOAD_MS + (15 if proof == "skew" else 1)
+        (tmp_path / "denied").write_text(at(DENY, first_deny))
+        grants = live_module._grants
+        late = True
+
+        def restore_once(policy, rules):
+            nonlocal late
+            if not late:
+                return grants(policy, rules)
+            late = False
+            load = at(LOAD, LOAD_MS + 10)
+            if proof == "missing":
+                load = ""
+            elif proof == "ambiguous":
+                load += "\n" + at(LOAD, LOAD_MS + 11)
+            elif proof == "lagging":
+                # The old load is absent at refresh, then reappears by itself.
+                (tmp_path / "logs").write_text(INITIAL + "\n")
+                load = LOAD
+            (tmp_path / "load").write_text(load)
+            denial = "" if proof in ("old", "skew") else at(DENY, LOAD_MS + 12)
+            (tmp_path / "denied").write_text(denial)
+            return ["picture"]
+
+        monkeypatch.setattr(live_module, "_grants", restore_once)
+        outcome = env.take_back(DIGEST, ASSET, helpers)
+        names = [r["event"] for r in outcome.events]
+        latest = outcome.events[names.index("quarantine.repushed") + 1 :]
+        assert "fetch.denied" in names[: names.index("quarantine.repushed")]
+        assert check_order(outcome.events, helpers) == []
+        if proof == "fresh":
+            assert outcome.status == "complete"
+            assert not stack.app._path(ASSET).exists()
+            for name in ("download.none_open", "fetch.denied"):
+                (fact,) = [r["evidence"] for r in latest if r["event"] == name]
+                assert fact["load"]["time_ms"] == LOAD_MS + 10
+        else:
+            assert outcome.status == "incomplete"
+            assert stack.app._path(ASSET).exists()
+            assert not {"fetch.denied", "download.cut"} & {r["event"] for r in latest}
+            if proof == "skew":
+                # Even a new attempt must not reuse the earlier denial.
+                (tmp_path / "load").write_text(at(LOAD, LOAD_MS + 13))
+                retry = env.take_back(DIGEST, ASSET, helpers)
+                assert retry.status == "incomplete"
+                assert stack.app._path(ASSET).exists()
+            if proof == "old":
+                (tmp_path / "load").write_text(at(LOAD, LOAD_MS + 20))
+                (tmp_path / "denied").write_text(at(DENY, LOAD_MS + 21))
+                retry = env.take_back(DIGEST, ASSET, helpers)
+                assert retry.status == "complete"
+                assert not stack.app._path(ASSET).exists()
+    finally:
+        env.teardown()

@@ -163,6 +163,7 @@ class Settle:
     max_pushes: int = 3
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    before_repush: Callable[[str], None] | None = None
 
     def _remaining(self, end: float) -> float:
         left = end - self.clock()
@@ -278,12 +279,13 @@ class Settle:
                 if pushes >= self.max_pushes:
                     record("quarantine.could_not_settle", reason="the grant keeps coming back")
                     return NOT_SETTLED
-                remaining = end - self.clock()
-                if remaining <= 0:
+                if self.clock() >= end:
                     break
                 try:
+                    if self.before_repush is not None:
+                        self.before_repush(sandbox)
                     version = self.policies.push(
-                        sandbox, policy_path, timeout=min(remaining, 120.0)
+                        sandbox, policy_path, timeout=min(self._remaining(end), 120.0)
                     )
                 except Exception as error:  # recorded; the helper stays held
                     record("quarantine.could_not_settle", reason=f"push failed: {error!r}")
