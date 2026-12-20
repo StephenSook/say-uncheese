@@ -89,8 +89,12 @@ for name in session-key requesty-api-key; do
 done
 check "worker venv imports" 'sudo -u uncheese-gw "$PREFIX/venv/bin/python" -I -B -c "import grpc, yaml, PIL, numpy, cv2"'
 check "caddy active" 'systemctl is-active --quiet caddy'
-check "only 22 and 443 listening publicly" \
-  '[ -z "$(ss -Hltn | awk "{print \$4}" | grep -v -E "^(127\.|\[::1\]|\[::ffff:127\.)" | grep -v -E ":(22|443)$")" ]'
+check_listeners() {
+  local listeners
+  listeners=$(ss -Hltn) || return 1
+  awk '$4 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ && $4 !~ /:(22|443)$/ && NF {exit 1}' <<< "$listeners"
+}
+check "only 22 and 443 listening publicly" 'check_listeners'
 
 echo "check_worker: $fails failure(s)"
 [ "$fails" -eq 0 ]

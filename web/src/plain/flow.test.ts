@@ -89,6 +89,25 @@ test("put a stopped download on the card that its helper never finished", () => 
   ]);
 });
 
+test.each([
+  "policy.loaded", "download.none_open", "fetch.denied", "card.none_unsent", "regrant.allowed",
+] as const)("clear all earlier helper facts once when replay reaches %s", first => {
+  let state = send(cards, "card.made", { card: "c1", helper });
+  state = send(state, "card.made", { card: "c2", helper: "helper-2" });
+  state = send(state, "takeback.committed", { revision: 1 });
+  state = send(state, "regrant.refused", { helper });
+  state = send(state, "fetch.not_denied", { helper: "helper-2" });
+  state = send(state, "card.rebuilt", { card: "c3", replaces: "c2" });
+  state = send(state, "receipt.ready", { status: "incomplete" });
+  expect(state.tiles[1]?.stamps).toEqual(["Not blocked", "Rebuilt"]);
+  state = send(state, first, { helper });
+  const stamps = first === "regrant.allowed" ? ["Has your photo", "Not refused"] : ["Has your photo"];
+  expect(state.tiles.map(t => [t.id, t.stamps])).toEqual([["c1", stamps], ["c3", ["Rebuilt"]]]);
+  state = send(state, "fetch.not_denied", { helper });
+  state = send(state, "policy.loaded", { helper: "helper-2" });
+  expect(state.tiles[0]?.stamps).toEqual([...stamps, "Not blocked"]);
+});
+
 test("drop a helper's facts when its policy loads again", () => {
   let state = send(cards, "card.made", { card: "c1", helper });
   state = send(state, "card.made", { card: "c2", helper: "helper-2" });

@@ -292,3 +292,16 @@ def test_unknown_error():
 
     with pytest.raises(ValueError):
         decode_reply(b'{"error":{"type":"Other","message":"private detail"}}\n')
+
+
+@pytest.mark.parametrize(("op", "timeout"), [("take_back", 900), ("grant", 120), ("status", 120)])
+def test_worker_reply_timeout(monkeypatch, op, timeout):
+    from unittest.mock import MagicMock
+
+    from services.api import remote
+
+    sock = MagicMock()
+    sock.__enter__.return_value = sock
+    monkeypatch.setattr(socket, "socket", lambda _: sock)
+    with remote._exchange("rpc", op, {}):
+        sock.settimeout.assert_called_with(timeout)

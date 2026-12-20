@@ -3,10 +3,11 @@
 import json
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 
 import grpc
 
@@ -69,6 +70,10 @@ class LiveFacts:
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
+    # A helper that goes on after its picture was cut must not hold up the receipt.
+    stop_turn: Callable[[str], object] = lambda helper: None
+    turn_grace_seconds: float = 45
+    clock: Callable[[], float] = time.monotonic
     # Helpers with a proven cut of this picture, kept for a retry of the take-back.
     cuts: set[str] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
@@ -76,6 +81,7 @@ class LiveFacts:
     core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
     _closed: dict[str, dict] = field(default_factory=dict, init=False)
+    _grace_ends: float | None = field(default=None, init=False)
 
     @property
     def gateway(self):
@@ -147,29 +153,45 @@ class LiveFacts:
             return dict(_NEVER_SERVED)
         return dict(row)
 
-    def before_push(self, helper: HelperBinding) -> None:
-        if helper.sandbox in self.policies.submitted:
+    def before_push(
+        self, helper: HelperBinding, *, repush=False, late: Event | None = None
+    ) -> None:
+        if not repush and helper.sandbox in self.policies.submitted:
             return
-        self._before.pop(helper.sandbox, None)
+        previous = self._before.pop(helper.sandbox, None)
+        if repush:
+            self.cuts.discard(helper.helper_id)
         try:
             report = self._report()
             before = self._row(helper, report)
-            self._closed[helper.sandbox] = self._row(helper, report["at_takeback"])
+            closed = self._row(helper, report["at_takeback"])
+            if repush and (previous is None or closed != self._closed[helper.sandbox]):
+                return
+            self._closed[helper.sandbox] = closed
             with self._sandbox_snapshot(helper) as root:
                 records = collect(root)
             prior = facts.latest_load_ms(records, helper.helper_id)
-            if prior is not None and any(
+            if prior is None or not any(
                 row.get("sandbox_message", "").startswith("Acknowledged initial policy revision")
                 for row in _loads(records, helper.helper_id)
             ):
+                return
+            if repush:
+                # A delayed first load must never count as the new one.
+                self._load_hash(helper, records, previous[1])
+            # A new load must postdate even the latest denial or closure already seen.
+            for row in records:
+                if row.get("origin") == "sandbox" and row["event"] in ("allow", "deny"):
+                    prior = max(prior, row["time_ms"], row.get("sandbox_time_ms", 0))
+            # A read that outlived its time may already show the second push.
+            if late is None or not late.is_set():
                 self._before[helper.sandbox] = before, prior
         except Exception:
             # Do not block the withdrawal. The missing baseline prevents confirmation.
             return
 
-    def _picture(self, helper, records):
-        before, prior = self._before[helper.sandbox]
-        version, prefix = self.policies.submitted[helper.sandbox]
+    def _load_hash(self, helper, records, prior):
+        _, prefix = self.policies.submitted[helper.sandbox]
         matches = [
             tag
             for row in _loads(records, helper.helper_id)
@@ -179,14 +201,25 @@ class LiveFacts:
         ]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous load")
+        return matches[0]
+
+    def _picture(self, helper, records):
+        before, prior = self._before[helper.sandbox]
         return dict(
             helper_id=helper.helper_id,
             host=self.host,
-            loaded_hash=matches[0],
+            loaded_hash=self._load_hash(helper, records, prior),
             prior_load_ms=prior,
             before=before,
             after=self._row(helper, self._report()),
         )
+
+    def _stop_unfinished(self):
+        # The next helpers are checked later, but their time is up as well.
+        for helper_id, attempt in self.attempts.items():
+            if not (attempt / "summary.json").is_file():
+                with suppress(Exception):
+                    self.stop_turn(helper_id)
 
     def cut(self, helper: HelperBinding) -> Observation:
         try:
@@ -197,10 +230,17 @@ class LiveFacts:
             names = ("job.json", "summary.json", "log-settle.json")
             # A mid-run take-back cuts the helper inside its turn; its records appear only
             # once it has replied. Wait for them in short steps, never past turn_wait_seconds.
+            # All helpers lost the picture together, so they share one grace period.
+            if self._grace_ends is None:
+                self._grace_ends = self.clock() + self.turn_grace_seconds
             waited = 0.0
+            stopped = False
             while not all((attempt / name).is_file() for name in names):
                 if waited >= self.turn_wait_seconds:
                     raise ValueError("Missing picture job")
+                if not stopped and self.clock() >= self._grace_ends:
+                    stopped = True
+                    self._stop_unfinished()
                 time.sleep(_TURN_POLL)
                 waited += _TURN_POLL
             records = self._records(helper)

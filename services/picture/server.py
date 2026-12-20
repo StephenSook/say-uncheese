@@ -1,5 +1,8 @@
-"""Take-back refuses new picture requests and leaves admitted downloads running.
-An OpenShell policy push cuts an open transfer, which can finish without the push.
+"""Take-back refuses new picture requests and never ends an admitted download.
+
+An OpenShell policy push cuts an open transfer, which can finish without the push. A sandbox
+asks for its policy only every 10 s, so the origin can hold open transfers back for a few
+seconds: almost nothing more leaves, and none can finish before the new policy loads.
 """
 
 import hmac
@@ -24,6 +27,9 @@ _ASSET = r"[A-Za-z0-9_-]{22,100}"
 # Keep previously issued IDs addressable for withdrawal and existing downloads.
 _STORED = rf"(?:{_ASSET}|[A-Za-z0-9][A-Za-z0-9_.-]{{0,99}})"
 _HELPER = r"[A-Za-z0-9_-]{1,64}"
+# While a download is held, one byte at a time still shows whether its reader has gone.
+HELD_PAUSE = 0.5
+_CONNECTION = "say_uncheese.connection"
 _HELP = b"Set X-Helper-Id to 1-64 ASCII letters, digits, underscores or hyphens."
 
 
@@ -38,6 +44,18 @@ def _headers(size, content_type):
 def _response(start_response, status, data=b"", content_type="text/plain"):
     start_response(status, _headers(len(data), content_type))
     return [data] if data else []
+
+
+def _left(connection):
+    """Whether the reader closed its side. It sends nothing after its request."""
+    if connection is None:
+        return False
+    try:
+        return not connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 @dataclass
@@ -93,10 +111,12 @@ class _Helpers:
 
 
 class _Download:
-    """Keep an immutable snapshot. Never check withdrawal after admission."""
+    """Keep an immutable snapshot. A withdrawal can slow this download but never end it."""
 
-    def __init__(self, origin, data, counts):
+    def __init__(self, origin, asset_id, data, counts, connection=None):
         self.origin = origin
+        self.connection = connection
+        self.asset_id = asset_id
         self.data = data
         self.counts = counts
         self.offset = 0
@@ -108,10 +128,25 @@ class _Download:
         if not data:
             counts.completed += 1
 
+    def _held(self):
+        return time.monotonic() < self.origin.held.get(self.asset_id, 0)
+
     def _deliver(self, write):
-        if self.offset and self.pause:
-            time.sleep(self.pause)
-        chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
+        pause = self.pause if self.offset else 0.0
+        if pause:
+            time.sleep(pause)
+        size = self.origin.chunk_size
+        if self._held():
+            time.sleep(max(0.0, HELD_PAUSE - pause))
+            size = 1
+            # The last byte completes the picture, so it waits until the hold is over.
+            # Nothing is written meanwhile, so look for a reader that left. Its end must be dated
+            # when it happens: a later date could look like a cut by OpenShell.
+            while self.offset + 1 >= len(self.data) and self._held():
+                if _left(self.connection):
+                    raise ConnectionResetError
+                time.sleep(HELD_PAUSE)
+        chunk = self.data[self.offset : self.offset + size]
         write(chunk)
         with self.origin.lock:
             self.offset += len(chunk)
@@ -163,6 +198,7 @@ class Origin:
         chunk_size=65536,
         delay=0.0,
         max_transfer_seconds: float = 0.0,
+        hold_seconds: float = 0.0,
     ):
         if not isinstance(chunk_size, int) or chunk_size <= 0:
             raise ValueError("Use a positive chunk_size in bytes.")
@@ -170,6 +206,8 @@ class Origin:
             raise ValueError("Use a finite, nonnegative delay in seconds.")
         if max_transfer_seconds < 0 or not math.isfinite(max_transfer_seconds):
             raise ValueError("Use a finite, nonnegative max_transfer_seconds.")
+        if hold_seconds < 0 or not math.isfinite(hold_seconds):
+            raise ValueError("Use a finite, nonnegative hold_seconds.")
         self.directory = Path(root) / self.kind
         # A link swap must not change the version of a still-running process.
         try:
@@ -180,11 +218,13 @@ class Origin:
         self.chunk_size = chunk_size
         self.delay = delay
         self.max_transfer_seconds = max_transfer_seconds
+        self.hold_seconds = hold_seconds
         self.lock = Lock()
         self.counts = defaultdict(_Helpers)
         # A restart forgets every count. A new name tells a reader not to trust a zero.
         self.run = secrets.token_hex(16)
         self.closed = {}  # Each picture's counts at the moment it stopped being served.
+        self.held = {}  # Each withdrawn picture's end of the hold, on the monotonic clock.
 
     def _path(self, asset_id):
         # Hex keeps IDs distinct even on case-insensitive disks.
@@ -240,6 +280,7 @@ class Origin:
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
                     "max_transfer_seconds": self.max_transfer_seconds,
+                    "hold_seconds": self.hold_seconds,
                     **self.counts[asset_id].report(),
                 }
                 data = json.dumps(report).encode()
@@ -258,6 +299,8 @@ class Origin:
                 raise
             with file:
                 os.fsync(file.fileno())
+            if action == "takeback":
+                self.held[asset_id] = time.monotonic() + self.hold_seconds
             if action == "purge":
                 path.unlink(missing_ok=True)
             directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -303,7 +346,8 @@ class Origin:
                 data = source.read_bytes()
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
-            stream = _Download(self, data, self.counts[asset_id].row(helper))
+            counts = self.counts[asset_id].row(helper)
+            stream = _Download(self, asset_id, data, counts, environ.get(_CONNECTION))
         stream.send(start_response)
         return []
 
@@ -323,6 +367,9 @@ class _IPv6Server(_ThreadedServer):
 
 
 class _QuietHandler(WSGIRequestHandler):
+    def get_environ(self):
+        return super().get_environ() | {_CONNECTION: self.connection}
+
     def log_message(self, format, *args):
         # Request lines can contain credentials sent in the wrong place.
         pass

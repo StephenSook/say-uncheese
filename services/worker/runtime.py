@@ -14,7 +14,18 @@ def live_workshops():
 
 
 def stop_workshops(service):
-    service.close()
+    try:
+        service.close()
+    except BaseException as error:
+        try:
+            _wait_for_cleanup(service)
+        except Exception as cleanup:
+            error.add_note(f"Cleanup also failed ({type(cleanup).__name__}).")
+        raise
+    _wait_for_cleanup(service)
+
+
+def _wait_for_cleanup(service):
     # close() bounds its own wait so the service can retry slow cleanup.
     service._cleaner.join(timeout=1800)
     if service._cleaner.is_alive():

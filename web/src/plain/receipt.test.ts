@@ -35,6 +35,17 @@ test.each([{ N: 2 }, { D: 1 }, { pending: undefined }])("warn above the counts f
   expect(view.textContent).toContain("rebuilt 1");
 });
 
+test("finish without a retry when the picture was withdrawn before helpers started", async () => {
+  const api = new Api();
+  vi.spyOn(api, "receipt").mockResolvedValue({
+    state: "failed", takeback: "no_helpers", N: 0, K: 0, F: 0, pending: 0, unverified: 0, D: 0,
+  });
+  const again = document.createElement("button");
+  const view = await receipt(api, [], new AbortController().signal, "incomplete", again);
+  expect(view.contains(again)).toBe(false);
+  expect(view.firstElementChild?.textContent).toBe("Already taken back");
+});
+
 test("keep partial totals visible without treating them as a full ledger", async () => {
   const api = new Api();
   vi.spyOn(api, "receipt").mockResolvedValue({ totals: { rebuilt: 2, already_sent: 1 } });

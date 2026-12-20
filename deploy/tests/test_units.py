@@ -58,16 +58,19 @@ def test_service(kind):
     # the background download (another host) is the control that must keep running.
     # The env file may override the defaults (systemd applies EnvironmentFile after Environment).
     var = kind.upper()
+    # Only the picture can be taken back, so only its origin holds open downloads.
+    hold = " --hold-seconds ${PICTURE_HOLD_SECONDS}" if kind == "picture" else ""
     assert shlex.split(service["ExecStart"]) == shlex.split(
         f"/usr/bin/python3 -B -m services.{kind} serve "
         f"--root {state} --host 127.0.0.1 --port {KINDS[kind]}"
         f" --delay ${{{var}_DELAY}} --chunk-size ${{{var}_CHUNK_SIZE}}"
-        f" --max-transfer-seconds ${{{var}_MAX_TRANSFER_SECONDS}}"
+        f" --max-transfer-seconds ${{{var}_MAX_TRANSFER_SECONDS}}{hold}"
     )
     assert shlex.split(service["Environment"]) == [
         f"{var}_DELAY=0.5",
         f"{var}_CHUNK_SIZE=2048",
         f"{var}_MAX_TRANSFER_SECONDS=20",
+        *(["PICTURE_HOLD_SECONDS=15"] if hold else []),
     ]
     assert unit["Install"]["WantedBy"] == "multi-user.target"
 
@@ -102,7 +105,12 @@ def test_paced_download_fits_inside_the_card_worker_deadline(tmp_path, monkeypat
         return sum(pauses)
 
     assert pacing(ASSET, 60_000) >= 10
-    assert pacing(SECOND, app.max_bytes) + 10 <= int(deadline)
+    # A take-back adds the hold once. A worker that gave up first would hide who cut the line.
+    hold = float(env["PICTURE_HOLD_SECONDS"])
+    assert pacing(SECOND, app.max_bytes) + hold + 10 <= int(deadline)
+    # A sandbox asks for its policy every 10 s. The slowest load measured on the live site
+    # came 11.2 s after the take-back.
+    assert hold >= 11.2 + 3
 
 
 @pytest.fixture

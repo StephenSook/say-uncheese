@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import pytest
 
 from services.broker import settle as st
 from services.broker import takeback as tb
+from services.guard.gen import openshell_pb2 as osh
 from services.guard.gen import sandbox_pb2 as sb
 from services.ledger.ledger import Denied, Ledger
 
@@ -178,7 +181,7 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     )
     # Nothing was deleted or pushed before the ledger and the origin had both moved.
     assert log[0] == ("origin.takeback", ORIGIN) and log[-1] == ("origin.purge", ORIGIN)
-    assert policies.pushes == [(h.sandbox, "helper.base.yaml") for h in hs]
+    assert sorted(policies.pushes) == [(h.sandbox, "helper.base.yaml") for h in hs]
     saved = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
     assert [e["event"] for e in saved] == ev
 
@@ -365,9 +368,10 @@ SET_OUTPUT = (
 
 
 class FakeGateway:
-    def __init__(self, stdout, version=3):
-        self.stdout, self.calls, self.requests = stdout, [], []
+    def __init__(self, stdout, version=3, active=()):
+        self.stdout, self.calls, self.requests, self.waits = stdout, [], [], []
         self.version = version
+        self.active = list(active)  # one active version per status read; the last one stays
 
     def run(self, *args, timeout=120.0, **kw):
         self.calls.append(args)
@@ -386,6 +390,12 @@ class FakeGateway:
             def unary_unary(self, path, request_serializer=None, response_deserializer=None, **kw):
                 def call(request, timeout=None, **kw):
                     gateway.requests.append((path, request))
+                    if path.endswith("/GetSandboxPolicyStatus"):
+                        gateway.waits.append(timeout)
+                        active = gateway.active.pop(0) if gateway.active[1:] else gateway.active[0]
+                        reply = osh.GetSandboxPolicyStatusResponse(active_version=active)
+                        reply.revision.version = request.version
+                        return reply
                     reply = sb.GetSandboxConfigResponse(
                         version=gateway.version,
                         configuration_admitted=True,
@@ -418,6 +428,47 @@ def test_push_accepts_the_confirmation_on_stderr(tmp_path):
     gw = FakeGateway("")
     gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", SET_OUTPUT)
     assert tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml") == 2
+
+
+# The gateway marks a version loaded before it moves the active version. The CLI read the
+# status between those two writes and stopped (live run, 2026-12-20).
+EARLY = (
+    "\u2713 Policy version 3 submitted (hash: 41b3ac09213d)\n"
+    "\u2713 Policy version 3 loaded (active version: 2)\n"
+)
+
+
+@pytest.mark.parametrize("active", [(3,), (2, 2, 3), (2, 4)])
+def test_push_asks_again_when_the_active_version_is_one_write_behind(tmp_path, active):
+    gw = FakeGateway(EARLY, active=active)
+    policies = tb.GatewayPolicies(gw, workspace="w1")
+    assert policies.push("sb-0", tmp_path / "p.yaml") == 3
+    assert policies.submitted == {"sb-0": (3, "41b3ac09213d")}
+    assert len(gw.calls) == 1  # the policy itself is sent once
+    assert len(gw.requests) == len(active)
+    path, request = gw.requests[0]
+    assert path.endswith("/GetSandboxPolicyStatus")
+    assert (request.sandbox, request.version) == ("sb-0", 3)
+    assert request.workspace_scope.workspace == "w1"
+
+
+def test_push_fails_when_the_active_version_never_moves(tmp_path, monkeypatch):
+    monkeypatch.setattr(tb, "ACTIVE_WAIT", 0.2)
+    gw = FakeGateway(EARLY, active=(2,))
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert len(gw.requests) > 1
+    assert policies.submitted == {}
+
+
+def test_push_asks_again_only_inside_the_time_its_caller_gave(tmp_path):
+    gw = FakeGateway(EARLY, active=(2,))
+    started = time.monotonic()
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml", timeout=0.3)
+    assert time.monotonic() - started < tb.ACTIVE_WAIT / 2
+    assert gw.waits and all(0 < wait <= 0.3 for wait in gw.waits)
 
 
 def test_push_without_a_loaded_line_is_an_error(tmp_path):
@@ -456,7 +507,7 @@ def test_a_retry_after_a_crash_resumes_and_finishes(tmp_path, ledger):
     policies.fail_push = None
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.changed and report.status == "complete"
-    assert policies.pushes == [(h.sandbox, "helper.base.yaml") for h in hs]
+    assert sorted(policies.pushes) == [(h.sandbox, "helper.base.yaml") for h in hs]
     assert log.count(("origin.takeback", ORIGIN)) == 2 and log[-1] == ("origin.purge", ORIGIN)
     events = saved(tmp_path)
     assert "takeback.resumed" in [e["event"] for e in events]
@@ -688,8 +739,9 @@ def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
         ("loaded (active version: 7)\n", "Policy version 7 \n"),
     ],
 )
-def test_push_accepts_only_a_whole_loaded_line(tmp_path, stdout, stderr):
-    gw = FakeGateway(stdout)
+def test_push_accepts_only_a_whole_loaded_line(tmp_path, monkeypatch, stdout, stderr):
+    monkeypatch.setattr(tb, "ACTIVE_WAIT", 0)
+    gw = FakeGateway(stdout, active=(6,))
     gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, stdout, stderr)
     with pytest.raises(subprocess.CalledProcessError):
         tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
@@ -963,6 +1015,72 @@ def test_a_torn_start_row_never_hides_the_next_attempt_from_a_later_retry(tmp_pa
         fresh.run(ASSET, ORIGIN, RULE, hs[:1])
     again = fresh.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
+
+
+def test_every_helper_gets_its_policy_at_the_same_time(tmp_path, ledger):
+    # A sandbox asks for a new policy only now and then. Helpers that wait in turn
+    # let the last one download for that whole time.
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push, together = policies.push, threading.Barrier(3)
+
+    def push(sandbox, path):
+        together.wait(timeout=5)  # breaks unless all three pushes run at once
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert [e["helper"] for e in report.events if e["event"] == "policy.loaded"] == [
+        h.helper_id for h in hs
+    ]
+
+
+def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push = policies.push
+
+    def push(sandbox, path):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert {sandbox for sandbox, _ in policies.pushes} == {h.sandbox for h in hs[1:]}
+    # The next try finds those two downloads closed. It needs the proof of who closed them.
+    cuts = [e["helper"] for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cuts == [h.helper_id for h in hs[1:]]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+    policies.push = real_push
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+
+
+def test_one_failed_readback_keeps_the_proof_of_every_cut(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_effective = policies.effective
+
+    def effective(sandbox, **kw):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_effective(sandbox, **kw)
+
+    policies.effective = effective
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError, match="gateway went away"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    cuts = [e["helper"] for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cuts == [h.helper_id for h in hs]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+    policies.effective = real_effective
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
 
 
 # --- Codex review round 3 on PR 21 -------------------------------------------------
@@ -2103,7 +2221,7 @@ def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "complete"
     assert "takeback.resumed" in names(report)
-    assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
+    assert sorted(pushed) == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
 
 
 def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, ledger):
@@ -2128,7 +2246,8 @@ def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, l
     assert "quarantine.repushed" in names(report)
     restored = [e for e in report.events if e["event"] == "policy.copy_restored"]
     assert [e["helper"] for e in restored] == ["helper-0"]
-    assert [sandbox for sandbox, _ in pushed] == ["sb-0", "sb-1", "sb-0"]
+    order = [sandbox for sandbox, _ in pushed]
+    assert sorted(order[:2]) == ["sb-0", "sb-1"] and order[2:] == ["sb-0"]
     assert all(data == original for _, data in pushed)
     (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
     assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)

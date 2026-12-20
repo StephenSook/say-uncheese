@@ -12,6 +12,7 @@ import pytest
 
 from services.broker import helpers as hp
 from services.broker.grants import Approved, Refused, Shown
+from services.broker.openclaw_profile import TurnStopped
 from services.ledger.ledger import Ledger
 
 PICTURE = b"\x89PNG drawing bytes"
@@ -434,6 +435,27 @@ def test_make_card_keeps_the_agent_transcript(tmp_path, ledger, fail):
     else:
         assert rows == [{"session_id": "sess-1", "seq": 1, "event": {"tool": "exec"}}]
     assert result.errors == ["the intake holds no card for this job"]
+
+
+def test_a_stopped_turn_still_saves_its_records(tmp_path, ledger):
+    # The receipt reads these files to prove the cut, whatever the helper does next.
+    def stopped():
+        raise TurnStopped("the host stopped this turn after the take-back")
+
+    profile = TranscriptProfile(stopped)
+    run = runner(tmp_path, ledger, profile, FakeIntake(tmp_path))
+    run.warm_turn = {"meta": {"agentMeta": {"sessionId": "sess-1"}}}
+    version = ledger.queue("globe-v1", [PICTURE_SHA], ledger.revision)
+    run.gateway.sandboxes.append("sb-1")
+    with pytest.raises(TurnStopped):
+        run.make_card(job(), stamp="S3", prepared=(version, "sb-1", NODE))
+    attempt = tmp_path / "attempts" / "S3-card-a-1"
+    for name in ("job.json", "summary.json", "log-settle.json", "ocsf-events.json"):
+        assert (attempt / name).stat().st_size > 0
+    summary = json.loads((attempt / "summary.json").read_text())
+    assert summary["sandbox"] == "sb-1" and summary["reply"] == ""
+    assert summary["errors"][0] == ("TurnStopped: the host stopped this turn after the take-back")
+    assert json.loads((attempt / "transcript.jsonl").read_text())["session_id"] == "sess-1"
 
 
 def test_make_card_without_a_transcript_reader_writes_none(tmp_path, ledger):
