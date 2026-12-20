@@ -56,6 +56,10 @@ data class WallState(
             if (word == stamp.cut && tile.photo) continue
             if (word != wall.none_unsent && word !in this) add(word)
         }
+        if (tile.word == wall.not_made && stamp.cut !in this && stamp.not_cut !in this) {
+            clear()
+            add(wall.not_made)
+        }
         if (tile.word == stamp.rebuilt || tile.word == stamp.not_rebuilt) add(tile.word)
     }
 
@@ -101,14 +105,21 @@ data class WallState(
             val tile = tiles[event.card]
             if (committed || tile == null || !tile.draft.picture ||
                 tile.draft.helper != event.helper || tile.word == stamp.sent) this
-            else copy(stopped = stopped + (event.helper to event.card))
+            else update(tile.copy(word = wall.not_made, photo = false)).copy(
+                stopped = stopped + (event.helper to event.card),
+                requests = requests.filterValues { it.helper != event.helper },
+            )
         }
         is Event.Released -> {
             val original = tiles[event.card] ?: tiles.values.find { it.version == event.card }
             if (original == null || !original.draft.picture || original.word == stamp.sent) this
             else update(original.copy(version = event.card, word = stamp.sent, reason = null))
         }
-        is Event.Committed -> copy(committed = true, requests = emptyMap())
+        is Event.Committed -> copy(committed = true, requests = emptyMap(), tiles = tiles.mapValues { (_, tile) ->
+            if (tile.draft.picture && (tile.word == wall.queued || tile.word == wall.fetching))
+                tile.copy(word = wall.not_made)
+            else tile
+        })
         is Event.Helper -> record(event)
         is Event.Rebuilt -> replace(event.replaces, event.card, stamp.rebuilt)
         is Event.NotRebuilt -> replace(event.replaces, event.card, stamp.not_rebuilt, event.reason)

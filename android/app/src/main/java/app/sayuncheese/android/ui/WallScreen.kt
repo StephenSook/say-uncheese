@@ -139,7 +139,7 @@ private fun WallTile(
             }
             Column(Modifier.padding(16.dp)) {
                 Text(shown, color = P.inkChimney, fontFamily = Fonts.display, fontSize = 32.sp)
-                if (tile.word !in marks) Label(tile.word)
+                if (tile.word != Words.wall.not_made && tile.word !in marks) Label(tile.word)
             }
             Sticker(tile.sticker(still), Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 22.dp))
             if (sweep != null) RebuildSweep(sweep, Modifier.matchParentSize())
