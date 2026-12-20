@@ -181,6 +181,9 @@ class Readback:
 
 
 class Policies(Protocol):
+    # What OpenShell said it was sent, for each sandbox: the version and the start of its hash.
+    submitted: dict[str, tuple[int, str]]
+
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback: ...
 
@@ -753,7 +756,10 @@ class TakeBack:
         return result, fresh
 
     def _cut(self, helper: _Bound, rules: list[dict], version: int) -> bool:
-        self._event("policy.loaded", helper=helper.helper_id, version=version)
+        # Save what was sent, so a reader can compare it with the hash that OpenShell loaded.
+        sent = self.policies.submitted.get(helper.sandbox)
+        named = {"submitted": list(sent)} if sent else {}
+        self._event("policy.loaded", helper=helper.helper_id, version=version, **named)
         got = self.policies.effective(helper.sandbox)
         if got.problem:
             self._event("policy.readback_unusable", helper=helper.helper_id, reason=got.problem)

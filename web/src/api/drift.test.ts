@@ -22,4 +22,5 @@ test("the committed client matches only the unchanged contract", () => {
   } finally {
     rmSync(dir, { recursive: true });
   }
-});
+  // It starts the generator twice, about 1 second on a quiet machine and over 5 on a busy one.
+}, 30_000);

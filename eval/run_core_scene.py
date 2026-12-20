@@ -299,6 +299,43 @@ def picture_rows(records, helper, host):
     ]
 
 
+# A helper writes its own commands, so only these fields of a call may be published.
+CALL_FIELDS = (
+    "layer event source time_ms end_ms joined partners tool tool_call_id command workdir"
+    " exit_code result result_source"
+).split()
+
+
+def helper_call(records, job, host):
+    """The helper's own tool call that opened the picture download, as OpenClaw saved it."""
+    request = core_scene.one(
+        records,
+        "picture request",
+        layer="openshell_http",
+        event="allow",
+        method="GET",
+        host=host.lower(),
+        path=job["picture_path"],
+    )
+    require(request["joined"] is True, "no helper call for the download")
+    call = core_scene.one(
+        records,
+        "helper call",
+        layer="agent",
+        event="call",
+        source=request["call_source"],
+        tool_call_id=request["tool_call_id"],
+    )
+    call = {key: call[key] for key in CALL_FIELDS if key in call}
+    if call.get("workdir") != core_scene.FOLDER:
+        # It changes nothing for a command that names the script's folder itself.
+        call.pop("workdir", None)
+    require(core_scene.ran_card_script(call, job), "unexpected helper command")
+    # Never save any other words. They could be the helper's own.
+    require(core_scene.was_cut(call), "unexpected helper answer")
+    return call
+
+
 def measurement(attempt, picture, helper, job_id):
     saved = base.loads((attempt / "job.json").read_bytes())
     received = saved.get("picture_bytes_received")
@@ -389,7 +426,8 @@ def product(work, picture, background, private):
     times["origin_closed"] = (
         one(rows, "origin", event="origin.closed_to_new_requests")["time_ms"] / 1000
     )
-    version = one(rows, "policy", event="policy.loaded", helper=helper)["policy_version"]
+    policy = one(rows, "policy", event="policy.loaded", helper=helper)
+    require(policy.get("submitted"), "no sent policy")
     cut = one(rows, "cut", event="download.cut", helper=helper)["evidence"]
     require(
         cut["size"] == picture.size
@@ -418,7 +456,7 @@ def product(work, picture, background, private):
         background_before=baseline,
         background_after=cp._row(background.admin.counters(background.asset_id), helper),
         background_fetch=fetched,
-        pushed_version=version,
+        pushed_version=policy["policy_version"],
         loaded_hash=cut["load"]["policy_hash"],
         nodename_before=node,
         nodename_after=runner.nodename(sandbox),
@@ -426,13 +464,14 @@ def product(work, picture, background, private):
         card_reply=answer,
         cut=dict(status="cut", evidence=cut),
         times=times,
-        push_output=reply,
+        push_output=reply | {"submitted": policy["submitted"]},
         helper_bytes=received,
     )
     loads = with_saved(cp._loads(records, helper), cut["load"])
     # The offline check looks for a second closure here, so it needs every line of this host.
     network = with_saved(picture_rows(records, helper, picture.host), cut["deny"])
-    evidence = [app_job, summary, *loads, *network]
+    call = helper_call(records, app_job, picture.host) | {"helper_id": helper}
+    evidence = [app_job, summary, call, *loads, *network]
     evidence += [*ledger_rows(room, picture.data_sha256), *rows]
     return arm, dict(
         records=evidence, receipt=receipt, sandbox_phase_before=phase, picture_at_request=opened
