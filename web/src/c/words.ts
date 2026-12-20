@@ -35,6 +35,11 @@ export const words = {
   },
   receipt: {
     title: "Receipt",
+    checks: "Checks",
+    download: "Open download",
+    fetch: "New request",
+    regrant: "Access again",
+    helpers: "helpers",
     open: "Open receipt",
     card: "Open card",
     rebuilt: "rebuilt",

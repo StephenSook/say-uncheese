@@ -84,15 +84,17 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (!Number.isSafeInteger(seq) || seq <= last) continue;
     last = seq;
+    const helper = data.helper;
+    const hasHelper = typeof helper === "string" && helper;
+    const helperStep = hasHelper && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name));
+    if (finished && (name === "takeback.committed" || name === "receipt.ready" || helperStep)) {
+      helpers.clear();
+      none.clear();
+      finished = false;
+    }
     if (name === "takeback.committed") committed = true;
     if (name === "receipt.ready") finished = true;
-    const helper = data.helper;
-    if (committed && typeof helper === "string" && helper) {
-      if (finished && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name))) {
-        helpers.clear();
-        none.clear();
-        finished = false;
-      }
+    if (committed && hasHelper) {
       // A second policy makes the helper's earlier facts old.
       if (name === "policy.loaded") helpers.delete(helper);
       if (name === "card.none_unsent") none.add(helper);
@@ -347,7 +349,9 @@ export function createCardWall(root: HTMLElement, options: Options) {
     reconcile(latest: Receipt) {
       if (destroyed) return;
       receipt = latest;
-      render();
+      const model = wallState(history, receipt);
+      render(undefined, model);
+      return model.helpers;
     },
     destroy() {
       destroyed = true;

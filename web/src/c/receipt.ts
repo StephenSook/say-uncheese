@@ -1,5 +1,5 @@
 import type { Api, Receipt } from "../api/client";
-import { createCardWall, plainItem } from "./card-wall";
+import { createCardWall, plainItem, type wallState } from "./card-wall";
 import { durations } from "../base/tokens.gen";
 import { watchMotion } from "./motion";
 import { createStamp } from "./verdict-stamp";
@@ -76,10 +76,47 @@ function verdict(state: unknown) {
   }
 }
 
-export function createReceipt(root: HTMLElement, receipt: Receipt, options: { onRetry?(): void } = {}) {
+type Helpers = ReturnType<typeof wallState>["helpers"];
+
+function checks(panel: HTMLElement, helpers?: Helpers) {
+  if (!helpers?.size) return;
+  const block = document.createElement("section");
+  block.className = "receipt-checks";
+  const heading = document.createElement("h3");
+  heading.textContent = labels.checks;
+  block.append(heading);
+  const results = [...helpers.values()];
+  for (const [check, kinds] of [
+    ["download", ["cut", "not_cut", "none_open"]],
+    ["fetch", ["denied", "not_denied", "unchecked"]],
+    ["regrant", ["refused", "allowed", "unchecked"]],
+  ] as const) {
+    const row = document.createElement("div");
+    const label = document.createElement("strong");
+    label.textContent = labels[check];
+    row.append(label);
+    for (const kind of kinds) {
+      const n = results.filter(facts => facts.get(check) === kind).length;
+      if (!n) continue;
+      const { el } = createStamp(kind);
+      if (n === 1) row.append(el);
+      else {
+        const group = document.createElement("span");
+        group.setAttribute("role", "img");
+        group.setAttribute("aria-label", words.stamp[kind] + ", " + n + " " + labels.helpers);
+        group.append(el, " x" + n);
+        row.append(group);
+      }
+    }
+    if (row.childElementCount > 1) block.append(row);
+  }
+  if (block.childElementCount > 1) panel.append(block);
+}
+
+export function createReceipt(root: HTMLElement, receipt: Receipt, options: { onRetry?(): void; helpers?: Helpers } = {}) {
   const panel = document.createElement("section");
   panel.className = "card-receipt";
-  // The compact ledger reports counts only. It makes no claim about helper checks.
+  // Even on a compact receipt, only helper events supply checks.
   const compact = receipt.totals ?? receipt;
   if (!("N" in receipt) && compact && typeof compact === "object" &&
       "rebuilt" in compact && count(compact.rebuilt) &&
@@ -89,6 +126,7 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
       row.textContent = labels[key] + " " + compact[key];
       panel.append(row);
     }
+    checks(panel, options.helpers);
     root.append(panel);
     return { destroy() { panel.remove(); } };
   }
@@ -127,6 +165,7 @@ export function createReceipt(root: HTMLElement, receipt: Receipt, options: { on
   }
   if (detail.textContent) panel.append(detail);
   const stop = counters(panel, receipt, values);
+  checks(panel, options.helpers);
   const list = document.createElement("ul");
   const stamps: ReturnType<typeof createStamp>[] = [];
   if (Array.isArray(receipt.cards)) {
@@ -189,9 +228,9 @@ export function createTakebackWall(root: HTMLElement, api: Api) {
 
   function show(latest: Receipt) {
     if (destroyed) return;
-    wall.reconcile(latest);
+    const helpers = wall.reconcile(latest);
     receipt?.destroy();
-    receipt = createReceipt(root, latest, { onRetry });
+    receipt = createReceipt(root, latest, { onRetry, helpers });
   }
 
   // The POST publishes its receipt before returning. Drain that attempt,

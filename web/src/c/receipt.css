@@ -40,6 +40,16 @@
 .card-receipt dl > div:nth-child(3) { background: var(--c-gold-tinsel); }
 .card-receipt dd { margin: 0; font: 3rem/1.15 "Protest Riot", sans-serif; }
 .card-receipt dt { font-weight: 650; }
+.receipt-checks h3 { font-size: inherit; margin: 1rem 0 .4rem; }
+.receipt-checks > div {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  flex-wrap: wrap;
+  padding: .3rem .2rem;
+}
+.receipt-checks strong { margin-right: auto; }
+.receipt-checks [role="img"] { display: inline-flex; align-items: center; gap: .38rem; }
 .card-receipt [role="alert"] { color: var(--c-text-berry); font-weight: 750; }
 .card-receipt ul { list-style: none; padding: 0; margin-bottom: 0; }
 .card-receipt li {

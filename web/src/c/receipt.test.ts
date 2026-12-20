@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { durations } from "../base/tokens.gen";
 import { Api } from "../api/client";
+import { wallState } from "./card-wall";
 import { createReceipt, createTakebackWall } from "./receipt";
 import { event, media } from "./test-support";
 
@@ -12,6 +13,55 @@ const base = {
   ],
   takeback: "incomplete", state: "complete",
 };
+
+function checks(...facts: [string, Parameters<typeof event>[0]][]) {
+  return wallState([event("takeback.committed", {}),
+    ...facts.map(([helper, name], i) => event(name, { helper }, i + 2))]).helpers;
+}
+
+test("count each helper once per check and keep unchecked results in their own rows", () => {
+  media(true);
+  const root = document.createElement("div");
+  const helpers = checks(
+    ["c", "fetch.denied"], ["b", "fetch.denied"], ["a", "fetch.denied"], ["c", "fetch.denied"],
+    ["a", "download.cut"], ["b", "download.not_cut"], ["c", "download.none_open"],
+    ["d", "fetch.not_denied"], ["e", "fetch.could_not_check"],
+    ["b", "regrant.refused"], ["c", "regrant.allowed"], ["e", "regrant.could_not_check"],
+  );
+  const view = createReceipt(root, base, { helpers });
+  try {
+    const block = root.querySelector("small + section")!;
+    expect(block?.querySelector("h3")?.textContent).toBe("Checks");
+    expect(block.nextElementSibling?.tagName).toBe("UL");
+    const rows = [...block.querySelectorAll(":scope > div")];
+    expect(rows.map(row => row.firstChild?.textContent)).toEqual(["Open download", "New request", "Access again"]);
+    expect(rows.map(row => [...row.querySelectorAll("[data-stamp]")].map(s => s.textContent))).toEqual([
+      ["Stopped by OpenShell", "Not stopped", "Nothing open"],
+      ["Blocked", "Not blocked", "Not checked"],
+      ["Refused", "Let back in", "Not checked"],
+    ]);
+    const counted = block.querySelector('[role="img"][aria-label="Blocked, 3 helpers"]');
+    expect(counted?.textContent).toContain("x3");
+    expect(counted?.querySelector('[data-shape="circle"] svg')).toBeTruthy();
+    expect(block.textContent).not.toContain("x1");
+  } finally { view.destroy(); }
+});
+
+test("a new receipt without any helper results clears the earlier checks", () => {
+  const helpers = checks(["a", "fetch.denied"], ["a", "receipt.ready"], ["a", "receipt.ready"]);
+  expect(helpers.size).toBe(0);
+});
+
+test("show only reported checks from the newest attempt, even on a compact receipt", () => {
+  media(true);
+  const root = document.createElement("div");
+  const helpers = checks(["a", "download.cut"], ["b", "fetch.denied"], ["a", "receipt.ready"],
+    ["a", "policy.loaded"], ["a", "regrant.allowed"], ["a", "policy.loaded"],
+    ["a", "fetch.not_denied"], ["a", "fetch.denied"]);
+  const view = createReceipt(root, { rebuilt: 4, already_sent: 1 }, { helpers });
+  expect(root.querySelector("section section")?.textContent).toBe("ChecksNew requestBlocked");
+  view.destroy();
+});
 
 test.each(["N", "K", "F", "pending", "unverified"])("require a non-null %s", key => {
   media(true);
@@ -70,6 +120,7 @@ test("show final counts without motion and stamp only explicit card outcomes", (
   ]);
   expect(text("dd")).toEqual(["12", "6", "3", "1", "2", "4", "77", "0"]);
   expect(root.textContent).toContain("6 + 3 + 1 + 2 = 12");
+  expect(root.textContent).not.toContain("Checks");
   expect(root.textContent).not.toContain("Other items changed");
   expect(text("li [data-stamp]")).toEqual(["Sent (demo)", "Rebuilt", "Not rebuilt yet"]);
   const rows = [...root.querySelectorAll("li")].map(el => el.firstChild?.textContent);
@@ -260,7 +311,10 @@ for (const selector of [".card-receipt", ".card-wall"]) {
     if (state !== "done") expected.push("POST " + path + "takeback",
       "GET " + path + "events?after=4&wait=20", "GET " + path + "receipt");
     expect(requests).toEqual(expected);
-    if (state !== "done") expect(root.querySelector("[data-stamp=not_cut]")).toBeTruthy();
+    if (state !== "done") {
+      expect(root.querySelector(".card-wall [data-stamp=not_cut]")).toBeTruthy();
+      expect(root.querySelector(".card-receipt [data-stamp=not_cut]")).toBeTruthy();
+    }
     expect(root.querySelector("[data-card=c14]")).toBeTruthy();
     view.destroy();
   });
