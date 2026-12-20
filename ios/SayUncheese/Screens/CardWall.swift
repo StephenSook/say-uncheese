@@ -31,6 +31,10 @@ extension WallState {
             if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }
         }
         switch tile.state {
+        case .notMade:
+            if !kinds.contains(.cut) && !kinds.contains(.notCut) {
+                return kinds.contains(.noneOpen) ? [.noneOpen, .notMade] : [.notMade]
+            }
         case .rebuilt: kinds.append(.rebuilt)
         case .notRebuilt: kinds.append(.notRebuilt)
         default: break

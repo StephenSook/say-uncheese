@@ -16,7 +16,7 @@ enum PlainItem {
 
 struct WallState: Equatable {
     struct Tile: Identifiable, Equatable {
-        enum State { case queued, fetching, made, sent, rebuilt, notRebuilt }
+        enum State { case queued, fetching, made, notMade, sent, rebuilt, notRebuilt }
         let queue: WorkshopEvent.Queue
         let number: Int
         var plain: PlainItem? { PlainItem(queue.template) }
@@ -58,6 +58,8 @@ struct WallState: Equatable {
                   tiles[i].queue.picture, [.queued, .fetching].contains(tiles[i].state) else { return }
             if case .failed = event.data {
                 stopped[item.helper] = item.card
+                tiles[i].state = .notMade
+                requests.removeAll { $0.helper == item.helper }
             } else if case .made = event.data {
                 stopped[item.helper] = nil
                 tiles[i].state = .made
@@ -75,8 +77,9 @@ struct WallState: Equatable {
         case .committed(let commit):
             guard revision != commit.revision else { return }
             revision = commit.revision
-            for i in tiles.indices where tiles[i].sticker == .placed {
-                tiles[i].sticker = .peeled
+            for i in tiles.indices where tiles[i].queue.picture {
+                if tiles[i].sticker == .placed { tiles[i].sticker = .peeled }
+                if [.queued, .fetching].contains(tiles[i].state) { tiles[i].state = .notMade }
             }
             facts.removeAll()
             requests.removeAll()

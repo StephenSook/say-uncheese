@@ -2,6 +2,28 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    @MainActor
+    func testNotMadeIsSpokenOnceAndReplacedByTheResult() throws {
+        var wall = WallState()
+        let speech = WallAnnouncements()
+        for event in try events().prefix(3) { wall.apply(event) }
+        try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])
+        XCTAssertEqual(speech.deliver(wall), ["Card 1, Not made"])
+        try send(&wall, "takeback.committed", ["revision": 2])
+        XCTAssertEqual(wall.tiles.map(wall.stamps), [[.notMade], [.notMade]])
+        XCTAssertEqual(speech.deliver(wall), ["Card 2, Not made"])
+        try send(&wall, "policy.loaded", ["helper": "helper-1"])
+        XCTAssertTrue(speech.deliver(wall).isEmpty)
+        try send(&wall, "download.cut", ["helper": "helper-1"])
+        try send(&wall, "fetch.denied", ["helper": "helper-1"])
+        XCTAssertEqual(wall.tiles.map(wall.stamps), [[.cut, .denied], [.notMade]])
+        XCTAssertEqual(speech.deliver(wall), ["Card 1, Stopped by OpenShell", "Card 1, Blocked"])
+        try send(&wall, "card.rebuilt", ["card": "c9", "replaces": "c2"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.denied, .rebuilt])
+        try send(&wall, "card.not_rebuilt", ["card": "c10", "replaces": "c1", "reason": "failed"])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.cut, .denied, .notRebuilt])
+    }
+
     private func send(_ wall: inout WallState, _ name: String, _ data: [String: Any]) throws {
         let row: [String: Any] = ["seq": wall.lastSeq + 1, "time": Date().ISO8601Format(),
                                   "name": name, "data": data]
@@ -14,8 +36,8 @@ final class VisitTests: XCTestCase {
         var wall = WallState()
         for event in try events().prefix(9) { wall.apply(event) }
         let helper = ["helper": "helper-1"]
-        try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])
         var later = wall
+        try send(&later, "card.failed", ["helper": "helper-1", "card": "c1"])
         try send(&later, "card.made", ["helper": "helper-1", "card": "c2"])
         try send(&later, "takeback.committed", ["revision": 2])
         try send(&later, "download.cut", helper)
