@@ -360,6 +360,9 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     elif type(after.get("closed_ms")) is not int or after["closed_ms"] <= _last(load):
         # It ended by itself. The stale denial was about another connection of this helper.
         reason = "the download did not end under the new policy"
+    elif after["closed_ms"] < _last(deny):
+        # OpenShell names the stale tunnel first and then closes it.
+        reason = "the download ended before the denial"
     elif gap:
         return Fact("not_cut", evidence | gap)
     else:

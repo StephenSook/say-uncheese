@@ -28,7 +28,7 @@ LOAD_MS = int(LOAD[1:].partition("]")[0].replace(".", ""))
 SHORT = OPEN | {
     "closed_first": "client",
     "closed_client": 1,
-    "closed_ms": LOAD_MS + 1,
+    "closed_ms": LOAD_MS + 3,
     "bytes_sent": OPEN["bytes_sent"] + 1,
 }
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
@@ -948,9 +948,9 @@ OTHER_HOST = STALE.replace(HOST, "other.example.test")
         (CONFIG_LOAD, [at(LOAD, LOAD_MS - 2)]),
         (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5).replace(HASH, "f" * 64)]),
         (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5), at(LOAD, LOAD_MS + 9)]),
-        (NET, [at(OTHER_HOST, LOAD_MS + 9)]),
-        (NET, [at(STALE, LOAD_MS + 9).replace(":443", ":444")]),
-        (NET | {"action": "Allowed"}, [at(STALE, LOAD_MS + 9)]),
+        (CLOSURE, [at(OTHER_HOST, LOAD_MS + 9)]),
+        (CLOSURE, [at(STALE, LOAD_MS + 9).replace(":443", ":444")]),
+        (CLOSURE | {"action": "Allowed"}, [at(STALE, LOAD_MS + 9)]),
         (
             CLOSURE,
             [at(STALE, LOAD_MS + 9).replace("captured_generation:4", "captured_generation:3")],
@@ -1015,10 +1015,22 @@ def test_a_late_line_keeps_an_unread_line_in_its_place(tmp_path):
 def test_a_record_in_conflict_takes_no_late_line(tmp_path):
     first = CONFIG_LOAD | {"metadata": {"uid": "one"}}
     records = copies(
-        tmp_path, (first, []), (first | {"time": LOAD_MS + 1}, [at(LOAD, LOAD_MS + 9)])
+        tmp_path, (first, []), (first | {"time": LOAD_MS + 100}, [at(LOAD, LOAD_MS + 109)])
     )
     assert not any("sandbox_source" in r for r in records)
     assert any(r.get("gap") == "conflicting_uid" for r in records)
+
+
+@pytest.mark.parametrize("end,status", [(10, "not_cut"), (19, "not_cut"), (20, "cut"), (60, "cut")])
+def test_the_denial_comes_before_the_end_of_the_download(tmp_path, end, status):
+    """A download that had already ended was not cut by a later denial. In the 10 real cuts
+    saved by 2026-12-20 the denial came 50 to 901 ms before the end."""
+    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
+    after = SHORT | {"closed_ms": LOAD_MS + end}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == status
+    if status == "not_cut":
+        assert result.evidence["reason"] == "the download ended before the denial"
 
 
 @pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])

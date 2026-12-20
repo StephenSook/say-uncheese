@@ -173,7 +173,7 @@ def plant(folder, case="valid"):
     # The saved pairs are older than this counter.
     for counts in (push["picture_before"], cut["before"], push["picture_after"], cut["after"]):
         counts["closed_ms"] = 0
-    push["picture_after"]["closed_ms"] = cut["after"]["closed_ms"] = start + 2
+    push["picture_after"]["closed_ms"] = cut["after"]["closed_ms"] = cut["deny"]["time_ms"] + 2
     saved = int(push["background_fetch"]["ended"] * 1000) + 1
     deny = dict(
         layer="openshell_network",

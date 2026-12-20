@@ -39,7 +39,7 @@ HELPER = "helper-1"
 SESSION = "fixture-" + "x" * 40
 OPEN = cp.EMPTY | dict(requests=1, bytes_sent=8192)
 LOAD = base.loads(PAIR.read_bytes())["push"]["cut"]["evidence"]["load"]["time_ms"]
-AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 2)
+AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 50)
 PACE = dict(chunk_size=2048, delay=0.5, max_transfer_seconds=20, hold_seconds=15)
 
 
