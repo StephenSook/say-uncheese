@@ -29,9 +29,11 @@ import verify_evidence as base  # noqa: E402
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 # The folder of the card script that starts the worker, and the ways to run the script.
 FOLDER = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
-SKILL = r"(?:/sandbox/workspace/\.openclaw/sandbox-skills/)?skills/make-card"
-SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? {SKILL}/)make_card\.py"
-INSIDE = r"python3(?: -B)? make_card\.py"
+PYTHON = r"python3(?: -B)? "
+# The script by its full path, from the workspace, and from its own folder.
+FULL = rf"(?:cd {re.escape(FOLDER)} && {PYTHON}|{PYTHON}{re.escape(FOLDER)}/)make_card\.py"
+SHORT = rf"(?:cd skills/make-card && {PYTHON}|{PYTHON}skills/make-card/)make_card\.py"
+INSIDE = rf"{PYTHON}make_card\.py"
 CUT = "CUT\n\n(Command exited with code 8)"  # The script's answer when a download is cut.
 LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
@@ -174,7 +176,7 @@ def ran_card_script(call, job):
     """This call ran the card script for this job and nothing else. All its text is fixed."""
     args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
     folder = call.get("workdir")
-    script = SCRIPT if folder is None else f"(?:{SCRIPT}|{INSIDE})"
+    script = f"(?:{FULL}|{SHORT if folder is None else INSIDE})"
     return (
         call["tool"] == "exec"
         and folder in (None, FOLDER)
@@ -262,6 +264,7 @@ class Scene:
         need(
             call["helper_id"] == self.helper
             and call["joined"] is True
+            and "unjoined_reason" not in call
             and ran_card_script(call, job)
             and was_cut(call)
             and base.text(call["result_source"]),
@@ -283,6 +286,7 @@ class Scene:
             need(
                 "unjoined_reason" not in row
                 and row.get("helper_id", self.helper) == self.helper
+                and row.get("sandbox_host", self.host) == self.host
                 and sources <= set(call["partners"]),
                 "the command and the download do not name each other",
             )
