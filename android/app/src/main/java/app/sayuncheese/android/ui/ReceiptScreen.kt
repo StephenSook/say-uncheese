@@ -72,7 +72,7 @@ private fun Counters(summary: Summary) {
 private fun Checks(wall: WallState) {
     val rows = remember(wall.stamps) { wall.checks() }
     if (rows.isEmpty()) return
-    Label(Words.app.checks)
+    Label(Words.receipt.checks)
     for ((label, counts) in rows) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {

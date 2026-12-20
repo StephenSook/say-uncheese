@@ -50,9 +50,9 @@ data class WallState(
             val words = stamps.values.mapNotNull { facts -> facts.entries.find { matches(it.key) }?.value }
             if (words.isNotEmpty()) put(label, words.groupingBy { it }.eachCount())
         }
-        row(Words.app.open_download) { it == "download" }
-        row(Words.app.new_request) { it == "fetch" }
-        row(Words.app.access_again) { it == "regrant" }
+        row(Words.receipt.download) { it == "download" }
+        row(Words.receipt.fetch) { it == "fetch" }
+        row(Words.receipt.regrant) { it == "regrant" }
     }
 
     internal fun marks(tile: Tile): List<String> = buildList {

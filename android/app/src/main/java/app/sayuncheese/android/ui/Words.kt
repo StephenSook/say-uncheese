@@ -8,12 +8,8 @@ object Words {
         const val make = "Make cards"
         const val doodle = "Use a doodle"
         const val share = "Share"
-        const val checks = "Checks"
-        const val open_download = "Open download"
-        const val new_request = "New request"
-        const val access_again = "Access again"
         fun times(count: Int) = "x$count"
-        fun helpers(word: String, count: Int) = "$word, $count helpers"
+        fun helpers(word: String, count: Int) = "$word, $count ${Words.receipt.helpers}"
         const val offline = "Could not reach the workshop. Try again."
         const val denied = "The workshop did not approve this request."
     }
@@ -58,6 +54,11 @@ object Words {
     }
     object receipt {
         const val title = "Receipt"
+        const val checks = "Checks"
+        const val download = "Open download"
+        const val fetch = "New request"
+        const val regrant = "Access again"
+        const val helpers = "helpers"
         const val open = "Open receipt"
         const val card = "Open card"
         const val rebuilt = "rebuilt"
