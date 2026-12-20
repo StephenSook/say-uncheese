@@ -1726,6 +1726,34 @@ def test_parallel_boot_keeps_order_and_first_failure(stack, monkeypatch, failure
         env.teardown()
 
 
+def test_stop_start_ends_every_first_turn(stack, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+
+    env = LiveEnvironment("", stack.path, replace(stack.settings, helper_count=3))
+    running = Barrier(4, timeout=3)
+    monkeypatch.setattr(HelperProfile, "build", lambda profile: None)
+
+    def warm(runner, session, attempt):
+        # A real turn clears an older request first. Only a later one may end it.
+        runner.profile._stop.clear()
+        running.wait()
+        assert runner.profile._stop.wait(3)
+        raise OSError("stopped")
+
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    env.stop_start()  # Nothing has started. This must not fail.
+    with ThreadPoolExecutor(1) as pool:
+        boot = pool.submit(env.boot)
+        running.wait()
+        assert not boot.done()
+        env.stop_start()
+        with pytest.raises(OSError, match="stopped"):
+            boot.result(timeout=3)
+    assert env.gateway.state is None and not env.healthy()
+
+
 @pytest.mark.parametrize("own", [None, 200, 402])
 def test_parallel_boot_refusal_belongs_to_failing_turn(stack, monkeypatch, own):
     from dataclasses import replace

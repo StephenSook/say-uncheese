@@ -308,6 +308,11 @@ class LiveEnvironment:
         self._unused = False
         self.workshop_id = workshop_id
 
+    def stop_start(self) -> None:
+        """Ask the helpers' first turns to end, so boot() fails and teardown can run."""
+        for profile in list(self.profiles.values()):
+            profile.stop_turn()
+
     def healthy(self) -> bool:
         try:
             gw = self.gateway
