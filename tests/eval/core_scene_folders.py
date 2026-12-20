@@ -49,6 +49,9 @@ CASES = {
     "connection-to-another-port": "started",
     "request-to-another-port": "started",
     "request-in-doubt": "started",
+    "call-in-doubt": "started",
+    "connection-seen-for-another-host": "started",
+    "relative-path-inside-folder": "started",
     "connection-copied-after-take-back": "started",
     "request-before-connection": "started",
     "connection-from-another-record": "started",
@@ -421,6 +424,13 @@ def plant(folder, case="valid"):
         (opened if case.startswith("connection") else asked)["helper_id"] = "helper-9"
     elif case in ("connection-to-another-port", "request-to-another-port"):
         (opened if case.startswith("connection") else asked)["port"] = 80
+    elif case == "call-in-doubt":
+        call["unjoined_reason"] = "missing_or_ambiguous_partner"
+    elif case == "connection-seen-for-another-host":
+        opened["sandbox_host"] = "other.example"
+    elif case == "relative-path-inside-folder":
+        call["workdir"] = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
+        assert "cd skills/make-card &&" in call["command"]
     elif case == "request-in-doubt":
         asked["unjoined_reason"] = "overlapping_calls"
     elif case == "connection-copied-after-take-back":
