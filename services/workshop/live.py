@@ -324,7 +324,7 @@ class LiveEnvironment:
             gw = self.gateway
             if not self._booted or gw.proc.poll() is not None or not gw.guard_alive():
                 return False
-            names = self._listed(timeout=1.0)
+            names = self._listed(timeout=1.0, ready=True)
             return names is not None and all(box in names for box, _ in self.bindings.values())
         except Exception:
             return False
@@ -682,13 +682,22 @@ class LiveEnvironment:
                     if thread.is_alive():
                         raise GatewayError("Listener did not stop.")
 
-    def _listed(self, timeout=30.0):
-        """The sandboxes this room's gateway holds, or None when it did not send them all."""
+    def _listed(self, timeout=30.0, ready=False):
+        """The sandboxes this room's gateway holds, or None when it did not send them all.
+
+        A stopped or broken sandbox stays on the list. Set `ready` to leave it out.
+        """
         query = api.ListSandboxesRequest()
         query.workspace_scope.workspace = "default"
         with self.gateway.channel() as channel:
             page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=timeout)
-        return None if page.next_page_token else [s.metadata.name for s in page.sandboxes]
+        if page.next_page_token:
+            return None
+        return [
+            s.metadata.name
+            for s in page.sandboxes
+            if not ready or s.status.phase == api.SANDBOX_PHASE_READY
+        ]
 
     def _sandbox_gone(self, name, timeout=30.0):
         # A delete can succeed before its reply times out. Check the gateway,

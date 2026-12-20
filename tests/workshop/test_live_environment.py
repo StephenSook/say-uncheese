@@ -138,6 +138,7 @@ def stack(tmp_path, monkeypatch):
         app=app,
         server=server,
         boxes={},
+        phase=live_module.api.SANDBOX_PHASE_READY,
         profile_methods={
             name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
         },
@@ -245,7 +246,10 @@ def stack(tmp_path, monkeypatch):
         def ListSandboxes(self, query, timeout):
             return SimpleNamespace(
                 sandboxes=[
-                    SimpleNamespace(metadata=SimpleNamespace(name=name))
+                    SimpleNamespace(
+                        metadata=SimpleNamespace(name=name),
+                        status=SimpleNamespace(phase=case.phase),
+                    )
                     for names in case.boxes.values()
                     for name in names
                     if not (tmp_path / ("deleted-" + name)).exists()
@@ -1851,6 +1855,11 @@ def test_ready_health_checks_process_guard_and_all_sandboxes(stack, monkeypatch)
             patch.setattr(env, "_listed", Mock(side_effect=[None, [], ["other"], OSError]))
             for _ in range(4):
                 assert not env.healthy()
+        # A sandbox that stopped or broke is still on the list, and cannot make a card.
+        for phase in ("UNSPECIFIED", "ERROR", "STOPPED", "SUSPENDED", "DELETING"):
+            stack.phase = getattr(live_module.api, f"SANDBOX_PHASE_{phase}")
+            assert not env.healthy()
+            assert env._listed() == ["box-helper-1"]
     finally:
         env.teardown()
 
