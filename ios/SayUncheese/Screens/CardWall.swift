@@ -19,7 +19,7 @@ extension HelperFact {
 }
 
 extension WallState {
-    var needsRetry: Bool { tiles.contains { $0.state == .notRebuilt } }
+    var needsRetry: Bool { !complete && tiles.contains { $0.state == .notRebuilt } }
 
     func stamps(for tile: Tile) -> [Verdict] {
         guard tile.queue.picture else { return [] }
@@ -97,6 +97,7 @@ struct CardWall: View {
     nonisolated static func press(_ reduced: Bool) -> Double { Verdict.press(reduced) }
 
     var body: some View {
+        let retry = wall.needsRetry ? self.retry : nil
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 272), spacing: 22)], spacing: 22) {
             ForEach(Array(wall.tiles.enumerated()), id: \.element.id) { index, tile in
                 CardTile(tile: tile, pink: index % 2 == 1, stamps: wall.stamps(for: tile),
@@ -119,7 +120,7 @@ struct CardTile: View {
     let pink: Bool
     let stamps: [Verdict]
     let start: ContinuousClock.Instant?
-    let retry: () -> Void
+    let retry: (() -> Void)?
     let open: (OpenedCard) -> Void
     let load: (String) async throws -> Data
     @ViewState private var artwork: UIImage?
@@ -174,7 +175,7 @@ struct CardTile: View {
             }
             if tile.state == .notRebuilt {
                 if let reason = tile.reason { Text(reason) }
-                Button(Words.common.retry, action: retry)
+                if let retry { Button(Words.common.retry, action: retry) }
             }
         }
         .padding(13)

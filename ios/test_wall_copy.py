@@ -3,6 +3,18 @@
 from scripts.check_words_parity import APP
 
 
+def test_expired_visit_offers_only_a_local_restart():
+    view = (APP / "Screens/WorkshopView.swift").read_text()
+    expired = view.split("else if expired {")[1].split("else if let workshop")[0]
+    assert "Text(Words.common.expired)" in expired
+    assert "Button(Words.common.restart)" in expired
+    assert expired.count("Button(") == 1
+    assert "expired = false" in expired
+    reset = view.split("func sessionExpired() {")[1].split("}")[0]
+    for name in ("openRoom", "workshop", "receipt"):
+        assert f"{name} = nil" in reset
+
+
 def test_card_button_says_what_it_opens():
     source = (APP / "Screens/CardWall.swift").read_text()
     assert "open(OpenedCard(id: tile.version" in source
@@ -21,6 +33,7 @@ def test_pending_approvals_leave_the_hold_reachable():
 
 def test_empty_wall_reports_start_failure_without_hiding_the_hold():
     wall = (APP / "Screens/WallView.swift").read_text()
+    assert "try await api.grant(workshop)" in wall
     inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
     assert "HoldButton(confirm: withdraw)" in inset
     assert "tiles" not in inset and "startFailed" not in inset

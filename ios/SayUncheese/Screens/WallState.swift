@@ -38,6 +38,9 @@ struct WallState: Equatable {
     private(set) var stopped = [String: String]()
     private(set) var revision: Int?
     private(set) var receiptStatus: String?
+    var complete: Bool {
+        receiptStatus == "complete" || receiptStatus == "already_taken_back" || receiptStatus == "done"
+    }
 
     var failure: EventStream.Failure?
     var sending = false
@@ -117,8 +120,10 @@ struct WallState: Equatable {
                   let i = unsent(replacement.replaces) else { return }
             markRebuilt(i, version: replacement.card)
         case .notRebuilt(let item):
-            guard revision != nil, Receipt.validID(item.card), !hasCard(item.card),
-                  let i = unsent(item.replaces) else { return }
+            guard revision != nil, Receipt.validID(item.card), item.card != item.replaces,
+                  let i = unsent(item.replaces),
+                  tiles[i].version == item.card || !hasCard(item.card) else { return }
+            tiles[i].version = item.replaces
             tiles[i].failedVersion = item.card
             let reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].reason = reason == "failed" ? nil : reason.prefix(1).uppercased() + reason.dropFirst()
@@ -133,6 +138,7 @@ struct WallState: Equatable {
 
     // A retry can return the new receipt before the stream resumes.
     mutating func reconcile(_ receipt: Receipt) {
+        if receipt.state == "done" && !complete { receiptStatus = receipt.state }
         var states = [String: String]()
         for card in receipt.cards ?? [] {
             guard Receipt.validID(card.card), states[card.card] == nil else { return }
@@ -167,6 +173,6 @@ struct WallState: Equatable {
     }
 
     private func unsent(_ id: String) -> Int? {
-        tiles.firstIndex { $0.version == id && $0.state != .sent && $0.queue.picture }
+        tiles.firstIndex { $0.id == id && $0.state != .sent && $0.queue.picture }
     }
 }

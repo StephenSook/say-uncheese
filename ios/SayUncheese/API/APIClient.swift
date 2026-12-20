@@ -3,6 +3,7 @@ import Foundation
 struct APIClient: Sendable {
     let baseURL: URL
     let session: URLSession
+    var onExpiry: (@MainActor @Sendable () -> Void)?
 
     init(baseURL: URL, session: URLSession = URLSession(configuration: .ephemeral)) {
         self.baseURL = baseURL
@@ -50,9 +51,13 @@ struct APIClient: Sendable {
         let (bytes, response) = try await session.bytes(for: call)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if !(200..<300).contains(http.statusCode) {
+            if http.statusCode == 401 || http.statusCode == 403 {
+                bytes.task.cancel()
+                throw await failure(http.statusCode, Data())
+            }
             var body = Data()
             for try await byte in bytes.prefix(8192) { body.append(byte) }
-            throw failure(http.statusCode, body)
+            throw await failure(http.statusCode, body)
         }
         return bytes
     }
@@ -73,7 +78,8 @@ struct APIClient: Sendable {
         return call
     }
 
-    private func failure(_ status: Int, _ body: Data) -> APIError {
+    private func failure(_ status: Int, _ body: Data) async -> APIError {
+        if status == 401 || status == 403 { await onExpiry?() }
         var error = (try? JSONDecoder().decode(APIError.self, from: body))
             ?? APIError(error: "response", fix: nil)
         error.status = status
@@ -83,7 +89,7 @@ struct APIClient: Sendable {
     private func send(_ request: URLRequest) async throws -> Data {
         let (body, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        guard (200..<300).contains(http.statusCode) else { throw failure(http.statusCode, body) }
+        guard (200..<300).contains(http.statusCode) else { throw await failure(http.statusCode, body) }
         return body
     }
 

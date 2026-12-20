@@ -48,12 +48,14 @@ struct EventStream: Sendable {
         }
         try Task.checkCancellation()
         var ready = false
+        var cursor = after
         let apply: @MainActor @Sendable (WorkshopEvent) -> Void = { event in
+            cursor = event.seq
             if case .receipt = event.data { ready = true }
             receive(event)
         }
         // Events arrive while the POST is running. Keep both tasks in the same visit.
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        let lostReply = try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 do { try await follow(after: after, receive: apply) }
                 catch { throw Failure.classify(error, fallback: .broken) }
@@ -67,18 +69,30 @@ struct EventStream: Sendable {
             }
             do {
                 for try await _ in group {}
-            } catch Failure.takeback where ready {
-                // The receipt arrived before the connection dropped.
+                return false
+            } catch Failure.takeback {
                 group.cancelAll()
+                return true
+            }
+        }
+        if lostReply && !ready {
+            guard action == .card || action == .receipt else { throw Failure.takeback }
+            let room = try await settle()
+            // Only a fresh poll after the room stops can rule out a late result.
+            do { try await follow(after: cursor, backlogOnly: true, receive: apply) }
+            catch { throw Failure.classify(error, fallback: .broken) }
+            if !ready {
+                guard room.state == "done" else { throw Failure.stuck }
+                return room
             }
         }
         return try await read()
     }
 
     @MainActor
-    func follow(after: Int, receive: @MainActor (WorkshopEvent) -> Void) async throws {
+    func follow(after: Int, backlogOnly: Bool = false, receive: @MainActor (WorkshopEvent) -> Void) async throws {
         var last = after
-        var checkingBacklog = false
+        var checkingBacklog = backlogOnly
         var failures = 0
         let decoder = JSONDecoder()
         while !Task.isCancelled {
@@ -94,7 +108,7 @@ struct EventStream: Sendable {
                     receive(event)
                     last = event.seq
                     failures = 0
-                    checkingBacklog = false
+                    checkingBacklog = backlogOnly
                     if case .receipt(let result) = event.data {
                         if ["complete", "already_taken_back", "no_helpers"].contains(result.status) { return }
                         // An earlier receipt may have a retry already in the log.

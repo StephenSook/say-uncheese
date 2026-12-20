@@ -96,6 +96,18 @@ private final class Stub: URLProtocol, @unchecked Sendable {
             case "events":
                 let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
                 let after = try XCTUnwrap(query?.first { $0.name == "after" }?.value)
+                if url.host == "lost.invalid" {
+                    Self.requests.mark(url.query ?? "")
+                    if url.query == "after=29&wait=0" {
+                        body = try testEvent(30, "regrant.refused", ["helper": "helper-1"])
+                    } else if url.query == "after=30&wait=0" {
+                        body = try testEvent(31, "card.rebuilt", ["card": "c9", "replaces": "c2"])
+                            + Data([10]) + testEvent(32, "receipt.ready", ["status": "complete"])
+                    } else {
+                        body = Data()
+                    }
+                    break
+                }
                 XCTAssertEqual(query?.first { $0.name == "wait" }?.value, after == "31" ? "0" : "20")
                 let lines = try fixture("events.ndjson").split(separator: 10)
                 switch after {
@@ -146,8 +158,15 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/png")
                 body = try fixture("picture.json")
             case "takeback":
+                if url.host == "lost.invalid" {
+                    Self.requests.mark("lost")
+                    throw URLError(.networkConnectionLost)
+                }
                 code = 409
                 body = try fixture("error-409.json")
+            case "receipt" where url.host == "lost.invalid":
+                Self.requests.mark("receipt")
+                body = Data(#"{"state":"failed"}"#.utf8)
             default:
                 throw URLError(.badURL)
             }
@@ -226,6 +245,34 @@ final class APIClientTests: XCTestCase {
             XCTAssertEqual(error.status, 409)
             XCTAssertEqual(error.error, "wrong_state")
         }
+    }
+
+    @MainActor
+    func testLostRetryChecksTheBacklogAfterTheRoomStops() async throws {
+        let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let stream = EventStream(api: client("lost"), workshop: workshop)
+        defer { _ = Stub.requests.take() }
+        var wall = WallState()
+        for event in try events().prefix(29) { wall.apply(event) }
+        _ = try await stream.load(.receipt, after: wall.lastSeq) { wall.apply($0) }
+        XCTAssertEqual(wall.receiptStatus, "complete")
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.refused, .rebuilt])
+        let calls = Stub.requests.take()
+        XCTAssertEqual(calls.filter { !$0.hasSuffix("wait=20") }.prefix(5),
+                       ["receipt", "lost", "receipt", "after=29&wait=0", "after=30&wait=0"])
+    }
+
+    @MainActor
+    func testLostRetryWithNoEventsNeedsAFreshEmptyPoll() async throws {
+        let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let stream = EventStream(api: client("lost"), workshop: workshop)
+        defer { _ = Stub.requests.take() }
+        do {
+            _ = try await stream.load(.card, after: 32) { _ in XCTFail() }
+            XCTFail()
+        } catch EventStream.Failure.stuck {}
+        XCTAssertEqual(Stub.requests.take().filter { !$0.hasSuffix("wait=20") },
+                       ["receipt", "lost", "receipt", "after=32&wait=0"])
     }
 
     @MainActor

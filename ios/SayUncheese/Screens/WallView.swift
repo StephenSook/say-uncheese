@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct WallView: View {
+    private enum Grant { case start, sent, retry }
+    @ViewState private var grant = Grant.start
     let api: APIClient
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -12,7 +14,6 @@ struct WallView: View {
     @ViewState private var attempt = 0
     @Binding var receipt: ReceiptSummary?
     let startFailed: Bool
-    let expire: () -> Void
 
     var body: some View {
         PillScroll(title: Words.wall.cards) {
@@ -35,6 +36,9 @@ struct WallView: View {
                 case nil:
                     if wall.tiles.isEmpty && receipt == nil {
                         Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
+                        if grant == .retry && !startFailed && wall.lastSeq == 0 && !wall.busy {
+                            Button(Words.draw.make) { grant = .start }
+                        }
                     }
                 }
                 // Keep the hold reachable while a helper waits for an answer.
@@ -95,6 +99,16 @@ struct WallView: View {
         .overlay {
             if let opened { CardDetail(card: opened) { self.opened = nil } }
         }
+        // Keep the hold and the stream live even if the grant reply never arrives.
+        .task(id: grant) {
+            guard grant == .start else { return }
+            do {
+                try await api.grant(workshop)
+                grant = .sent
+            } catch {
+                if !Task.isCancelled { grant = .retry }
+            }
+        }
         .task(id: wall.checking) {
             guard wall.checking else { return }
             do {
@@ -110,8 +124,6 @@ struct WallView: View {
                     wall.failure = nil
                 }
                 attempt += 1
-            } catch EventStream.Failure.expired {
-                if !Task.isCancelled { expire() }
             } catch {}
         }
         .task(id: attempt) {
@@ -138,10 +150,10 @@ struct WallView: View {
                 try Task.checkCancellation()
                 show(result)
             } catch let issue as EventStream.Failure {
-                guard !Task.isCancelled else { return }
-                if issue == .expired { expire() }
-                else if issue == .takeback {
-                    wall.failure = .takeback
+                guard !Task.isCancelled, issue != .expired else { return }
+                if issue == .takeback || issue == .stuck {
+                    if issue == .stuck && receipt != nil { return }
+                    wall.failure = issue
                     attempt += 1
                 } else if !wall.checking && wall.failure != .stuck { wall.failure = issue }
             } catch {
@@ -185,9 +197,9 @@ struct WallView: View {
                 _ = try await api.takeback(workshop)
             } catch {
                 guard receipt == nil, wall.receiptStatus == nil else { return }
-                let issue = EventStream.Failure.classify(error, fallback: .takeback)
-                if issue == .expired { expire() }
-                else { wall.failure = .takeback }
+                if EventStream.Failure.classify(error, fallback: .takeback) != .expired {
+                    wall.failure = .takeback
+                }
             }
         }
     }

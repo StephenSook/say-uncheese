@@ -49,7 +49,7 @@ struct ReceiptView: View {
                     Text(card.label)
                     Spacer()
                     if let kind = card.kind { VerdictStamp(kind) }
-                    else { Text(Words.receipt.unknown) }
+                    else { Text(card.detail) }
                 }
                 .padding(.top, 12)
                 .overlay(alignment: .top) {

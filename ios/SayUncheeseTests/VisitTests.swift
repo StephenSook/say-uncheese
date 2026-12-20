@@ -2,6 +2,53 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    func testCompletedVisitKeepsTheFailureWithoutOfferingAnotherTry() throws {
+        var wall = WallState()
+        for event in try events().prefix(2) { wall.apply(event) }
+        try send(&wall, "takeback.committed", ["revision": 2])
+        try send(&wall, "card.not_rebuilt", ["card": "c9", "replaces": "c1", "reason": "render_failed"])
+        try send(&wall, "receipt.ready", ["status": "incomplete"])
+        XCTAssertTrue(wall.needsRetry)
+        for status in ["complete", "already_taken_back"] {
+            var finished = wall
+            try send(&finished, "receipt.ready", ["status": status])
+            XCTAssertFalse(finished.needsRetry)
+            XCTAssertEqual(finished.stamps(for: finished.tiles[0]), [.notRebuilt])
+            XCTAssertEqual(finished.tiles[0].reason, "Render failed")
+        }
+        wall.reconcile(try JSONDecoder().decode(Receipt.self, from: Data(#"{"state":"done"}"#.utf8)))
+        XCTAssertFalse(wall.needsRetry)
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.notRebuilt])
+    }
+
+    func testNewResultReplacesThePreviewOnTheOriginalTile() throws {
+        var wall = WallState()
+        for event in try events().prefix(3) { wall.apply(event) }
+        try send(&wall, "takeback.committed", ["revision": 2])
+        for version in ["c9", "c10"] {
+            let result = ["card": version, "replaces": "c1"]
+            try send(&wall, "card.rebuilt", result)
+            XCTAssertEqual(wall.tiles[0].version, version)
+            XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.rebuilt])
+            let before = wall.tiles
+            try send(&wall, "card.rebuilt", result)
+            XCTAssertEqual(wall.tiles, before)
+        }
+        for version in ["c10", "c11"] {
+            let failed = ["card": version, "replaces": "c1", "reason": "render_failed"]
+            try send(&wall, "card.not_rebuilt", failed)
+            XCTAssertEqual(wall.tiles[0].version, "c1")
+            XCTAssertEqual(wall.tiles[0].reason, "Render failed")
+            XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.notRebuilt])
+            let before = wall.tiles
+            try send(&wall, "card.not_rebuilt", failed)
+            XCTAssertEqual(wall.tiles, before)
+        }
+        try send(&wall, "card.rebuilt", ["card": "c12", "replaces": "c1"])
+        XCTAssertNil(wall.tiles[0].reason)
+        XCTAssertEqual(wall.tiles.map(\.version), ["c12", "c2"])
+    }
+
     func testOnlyOneRequestAndCheckAfterCommitInEitherOrder() throws {
         for late in [false, true] {
             var wall = WallState()

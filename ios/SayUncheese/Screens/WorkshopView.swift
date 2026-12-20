@@ -20,10 +20,15 @@ struct WorkshopView: View {
             if loading {
                 PostmarkLoader(ready: { loading = false }, skip: { skip = true; loading = false })
             } else if expired {
-                Text(Words.common.expired)
+                VStack {
+                    Text(Words.common.expired)
+                    Button(Words.common.restart) {
+                        skip = true
+                        expired = false
+                    }
+                }
             } else if let workshop {
-                WallView(api: api, workshop: workshop, receipt: $receipt,
-                         startFailed: startFailed, expire: sessionExpired)
+                WallView(api: visitAPI, workshop: workshop, receipt: $receipt, startFailed: startFailed)
             } else {
                 WindowDive(target: skip || seen && !started ? .zero : nil) {
                     IntroView()
@@ -43,8 +48,22 @@ struct WorkshopView: View {
         }
     }
 
+    private var visitAPI: APIClient {
+        var client = api
+        let id = workshop?.workshop_id
+        client.onExpiry = {
+            // Ignore late replies from a visit the user already left.
+            if workshop?.workshop_id == id { sessionExpired() }
+        }
+        return client
+    }
+
     private func sessionExpired() {
         openRoom = nil
+        workshop = nil
+        receipt = nil
+        notice = nil
+        startFailed = false
         expired = true
     }
 
@@ -53,9 +72,10 @@ struct WorkshopView: View {
     private var drawing: some View {
         DrawView(notice: notice) { png in
             defer { if workshop == nil { openRoom = nil } }
-            workshop = try await api.startDrawing(png, opened: { openRoom = $0 }, notice: { notice = $0 }) {
+            let room = try await visitAPI.startDrawing(png, opened: { openRoom = $0 }, notice: { notice = $0 }) {
                 AccessibilityNotification.Announcement($0).post()
             }
+            if !expired { workshop = room }
         }
     }
 }
