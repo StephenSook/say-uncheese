@@ -209,6 +209,27 @@ final class WorkshopTests: XCTestCase {
         XCTAssertEqual(script.calls, ["receipt"])
     }
 
+    func testWallGetsTheWorkshopBeforeGrantCanFail() async throws {
+        let api = try script.client([
+            (201, fixture("create.json")), (200, fixture("picture.json")), (500, Data()),
+            (200, Data(#"{"state":"failed"}"#.utf8))
+        ])
+        let room = try await api.startDrawing(Data([1, 2, 3]), notice: { _ in }, announce: { _ in })
+        XCTAssertEqual(script.calls, ["workshops", "picture"])
+        do {
+            try await api.grant(room)
+            XCTFail()
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 500)
+        }
+        let check = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        var failed = false
+        await check.run(api: api, sleep: { _ in
+            if self.script.calls.last == "receipt" { throw CancellationError() }
+        }, startFailed: { failed = $0 })
+        XCTAssertTrue(failed)
+    }
+
     func testBusyOnlyRetriesCreationAndAnnouncesOnce() async throws {
         let api = try script.client([
             busy, (503, Data(#"{"error":"busy","fix":"closing"}"#.utf8)),
@@ -217,11 +238,12 @@ final class WorkshopTests: XCTestCase {
         var elapsed = Duration.zero
         var notices = [String?]()
         var speech = [String]()
-        _ = try await api.startDrawing(Data([1, 2, 3]), sleep: { interval in
+        let room = try await api.startDrawing(Data([1, 2, 3]), sleep: { interval in
             elapsed += interval
             XCTAssertEqual(elapsed, .seconds(10 * self.script.calls.count))
             XCTAssertEqual(notices.count, self.script.calls.count)
         }, notice: { notices.append($0) }, announce: { speech.append($0) })
+        try await api.grant(room)
         XCTAssertEqual(elapsed, .seconds(20))
         XCTAssertEqual(notices, [Words.draw.busy + "\nwait", Words.draw.busy + "\nclosing", nil])
         XCTAssertEqual(speech, [Words.draw.busy])
@@ -250,8 +272,9 @@ final class WorkshopTests: XCTestCase {
         })
         let drawings = [Data([1, 2, 3]), Data([4, 5, 6])]
         for png in drawings {
-            _ = try await api.startDrawing(png, sleep: { _ in XCTFail() },
-                                           notice: { _ in XCTFail() }, announce: { _ in XCTFail() })
+            let room = try await api.startDrawing(png, sleep: { _ in XCTFail() },
+                                                  notice: { _ in XCTFail() }, announce: { _ in XCTFail() })
+            try await api.grant(room)
         }
         XCTAssertEqual(script.calls, ["workshops", "picture", "grant", "workshops", "picture", "grant"])
         XCTAssertEqual(script.pictures, [first.workshop_id: drawings[0], second.workshop_id: drawings[1]])

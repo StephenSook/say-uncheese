@@ -11,8 +11,6 @@ extension APIClient {
         opened(room)
         _ = try await picture(png, in: room)
         try Task.checkCancellation()
-        try await grant(room)
-        try Task.checkCancellation()
         return room
     }
 

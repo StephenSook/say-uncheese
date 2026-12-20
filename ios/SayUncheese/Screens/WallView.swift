@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct WallView: View {
+    private enum Grant { case start, sent, retry }
+    @ViewState private var grant = Grant.start
     let api: APIClient
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -35,6 +37,9 @@ struct WallView: View {
                 case nil:
                     if wall.tiles.isEmpty && receipt == nil {
                         Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
+                        if grant == .retry && !startFailed && wall.lastSeq == 0 && !wall.busy {
+                            Button(Words.draw.make) { grant = .start }
+                        }
                     }
                 }
                 // Keep the hold reachable while a helper waits for an answer.
@@ -94,6 +99,18 @@ struct WallView: View {
         .accessibilityHidden(opened != nil)
         .overlay {
             if let opened { CardDetail(card: opened) { self.opened = nil } }
+        }
+        // Keep the hold and the stream live even if the grant reply never arrives.
+        .task(id: grant) {
+            guard grant == .start else { return }
+            do {
+                try await api.grant(workshop)
+                grant = .sent
+            } catch {
+                guard !Task.isCancelled else { return }
+                if EventStream.Failure.classify(error, fallback: .broken) == .expired { expire() }
+                else { grant = .retry }
+            }
         }
         .task(id: wall.checking) {
             guard wall.checking else { return }

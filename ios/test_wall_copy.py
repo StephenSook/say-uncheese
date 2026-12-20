@@ -21,6 +21,7 @@ def test_pending_approvals_leave_the_hold_reachable():
 
 def test_empty_wall_reports_start_failure_without_hiding_the_hold():
     wall = (APP / "Screens/WallView.swift").read_text()
+    assert "try await api.grant(workshop)" in wall
     inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
     assert "HoldButton(confirm: withdraw)" in inset
     assert "tiles" not in inset and "startFailed" not in inset
