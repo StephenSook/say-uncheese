@@ -248,6 +248,41 @@ def test_none_open_reads_past_routine_sandbox_lines(tmp_path):
     assert facts.cut(records, **params).status == "none_open"
 
 
+OLD_CHUNK = "a5b031d4-02af-4a5a-be2e-d6e39f1489db"
+NEW_CHUNK = "174e6460-0015-4a98-96ad-f66e2a76c492"
+# OpenShell 0.1.12 writes this when a draft the helper waits on is rejected. A newer draft
+# for the same host replaced it. The sandbox's line never names an actor; the gateway's does.
+REASON = f"superseded by chunk {NEW_CHUNK}"
+SUPERSEDED = (
+    f"[1797604650.430] [sandbox] [OCSF ] [ocsf] CONFIG:REJECTED [LOW] chunk:{OLD_CHUNK} "
+    f'rejected on {HOST}:443 [GET {PATH}] by {WORKER} reason:"{REASON}" '
+    f"[chunk_id:{OLD_CHUNK} rejection_reason:{REASON.replace(' ', '\\u{20}')}]"
+)
+
+
+def test_none_open_reads_a_superseded_draft(tmp_path):
+    # A live visit's receipt said "Not stopped" for a download that had finished, because
+    # this line was taken for one that could hide a transfer (2026-12-20).
+    params = CUT | {"before": DONE, "after": DONE}
+    assert facts.cut(attempt(tmp_path, LOAD, SUPERSEDED), **params).status == "none_open"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (f"[chunk_id:{OLD_CHUNK} ", f"[chunk_id:{NEW_CHUNK} "),
+        ("rejection_reason:superseded", "rejection_reasons:superseded"),
+        (f"chunk:{OLD_CHUNK} rejected on", f"chunk:{OLD_CHUNK} rejected at"),
+        (f"\\u{{20}}{NEW_CHUNK}]", f"\\u{{20}}{NEW_CHUNK}] actor:x"),
+    ],
+)
+def test_a_changed_superseded_line_is_still_a_gap(tmp_path, old, new):
+    assert SUPERSEDED.count(old) == 1
+    params = CUT | {"before": DONE, "after": DONE}
+    result = facts.cut(attempt(tmp_path, LOAD, SUPERSEDED.replace(old, new)), **params)
+    assert result.status == "not_cut" and result.evidence["reason"] == "sandbox log gap"
+
+
 @pytest.mark.parametrize(
     "text",
     [
