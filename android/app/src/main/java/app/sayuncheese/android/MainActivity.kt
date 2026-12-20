@@ -56,6 +56,14 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
                 model.restart()
             }
         }
+        wall == null && workshop != null && !model.busy -> Page {
+            val error = model.error
+            if (error == null) Label(Words.loader.loading)
+            else {
+                Label(error, Tokens.Palette.textBerry)
+                Action(Words.common.retry, onClick = model::retryStart)
+            }
+        }
         intro && wall == null -> IntroScreen(onSkip = { intro = false }) {
             dive = true
             intro = false

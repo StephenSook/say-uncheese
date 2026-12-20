@@ -27,6 +27,34 @@ import org.robolectric.Shadows.shadowOf
 class ShellTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun retryStartsHelpersOnTheSameUploadInsteadOfOfferingTheHold() {
+        var uploads = 0
+        var grants = 0
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> { uploads++; 200 to fixture("picture.json") }
+                "grant" -> if (++grants == 1) 500 to """{"error":"start","fix":"Try later"}""" else 200 to "{}"
+                "events" -> 200 to ""
+                "receipt" -> 200 to """{"state":"picture"}"""
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            compose.onNodeWithText("Try later").assertIsDisplayed()
+            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithText(Words.loader.loading).assertDoesNotExist()
+            compose.onNodeWithText(Words.common.retry).performClick()
+            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed()
+            assertEquals(1, uploads)
+            assertEquals(2, grants)
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
     @Test fun holdIsAvailableBeforeGrantReturns() {
         var calls = 0
         var grant: Runnable? = null

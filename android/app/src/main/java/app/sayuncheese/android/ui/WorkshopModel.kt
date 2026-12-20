@@ -142,17 +142,39 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         stuck = false
         wall = WallState()
         // The room accepts a withdrawal while the helpers are starting.
-        viewModelScope.launch {
-            attempt {
-                try {
-                    api.grant(workshop)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    if (session === workshop && (e.expired() || wall?.last == 0L)) throw e
-                }
-            }
-        }
+        viewModelScope.launch { attempt { grant(workshop) } }
         if (session === workshop) follow(workshop)
+    }
+
+    internal fun retryStart() {
+        val workshop = session ?: return
+        if (wall != null || error == null) return
+        error = null
+        if (reader?.isActive != true) follow(workshop)
+        viewModelScope.launch { attempt { grant(workshop) } }
+    }
+
+    private suspend fun grant(workshop: Workshop) {
+        try {
+            api.grant(workshop)
+        } catch (e: Exception) {
+            if (e is CancellationException || e.expired()) throw e
+            if (session !== workshop || (wall?.last ?: 0) > 0) return
+            // The upload alone does not let us withdraw. Check for a lost grant reply.
+            wall = null
+            error = (e as? ApiError)?.fix ?: Words.app.offline
+            val room = try {
+                api.receipt(workshop)
+            } catch (check: Exception) {
+                if (check is CancellationException || check.expired()) throw check
+                return
+            }
+            if (room.state == "picture" || room.state == "new") return
+        }
+        if (session === workshop && wall == null) {
+            error = null
+            wall = WallState()
+        }
     }
 
     internal fun checkInWhileVisible(workshop: Workshop) = viewModelScope.launch {
@@ -180,11 +202,11 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
 
     private fun follow(workshop: Workshop) {
         streamBroken = false
-        val cursor = checkNotNull(wall).last
+        val cursor = wall?.last ?: 0L
         reader = viewModelScope.launch {
             attempt {
                 stream.follow(workshop, cursor).collect { entry ->
-                    wall = wall?.reduce(entry)
+                    wall = (wall ?: WallState()).reduce(entry)
                     stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) recoverLateCommit()
                     if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null

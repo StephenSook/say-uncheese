@@ -47,6 +47,67 @@ class WorkshopClockTest {
     private val log = fixture("events.ndjson").trim().lines()
     private val committed = log.take(29).joinToString("\n")
 
+    @Test fun lostGrantReplyChecksWhetherTheRoomStarted() {
+        for (state in listOf("picture", "granting")) {
+            clock({ request ->
+                when (request.url.pathSegments.last()) {
+                    "workshops" -> 201 to fixture("create.json")
+                    "picture" -> 200 to fixture("picture.json")
+                    "grant" -> throw java.io.IOException()
+                    "events" -> 200 to ""
+                    "receipt" -> 200 to """{"state":"$state"}"""
+                    else -> error("Unexpected request")
+                }
+            }) { model ->
+                model.start(byteArrayOf())
+                runCurrent()
+                assertFalse(model.busy)
+                if (state == "picture") {
+                    assertEquals("Could not reach the workshop. Try again.", model.error)
+                    assertNull(model.wall)
+                } else {
+                    assertNotNull(model.wall)
+                    assertNull(model.error)
+                }
+            }
+        }
+    }
+
+    @Test fun firstEventEnablesTheHoldWhileTheRetriedGrantIsPending() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var hold = false
+        var pending: Runnable? = null
+        val model = testWorkshop(dispatch = {
+            if (hold && pending == null) pending = it else it.run()
+        }) { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 500 to "{}"
+                "receipt" -> 200 to """{"state":"picture"}"""
+                "events" -> 200 to if (pending == null) "" else log.first()
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            model.start(byteArrayOf())
+            runCurrent()
+            hold = true
+            model.retryStart()
+            advanceTimeBy(501)
+            assertNotNull(pending)
+            assertEquals(1L, model.wall?.last)
+            assertFalse(model.busy)
+            checkNotNull(pending).run()
+            runCurrent()
+            assertNull(model.error)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
         var posts = 0
         var reads = 0
