@@ -75,11 +75,16 @@ def closure(row):
     )
 
 
-def native(row, helper, host):
+def native(row, helper, host, *, by_host=False):
+    """The host starts some fetches itself. Their lines need no matching tool call."""
+    doubt = row.get("unjoined_reason")
     need(
         row["origin"] == "sandbox"
         and base.text(row["source"])
-        and "unjoined_reason" not in row
+        and (
+            "unjoined_reason" not in row
+            or (by_host and doubt in ("overlapping_calls", "mirror_outside_window"))
+        )
         and row.get("helper_id", helper) == helper,
         "missing native sandbox evidence",
     )
@@ -320,7 +325,7 @@ class Scene:
     def denial(self):
         cut, fetch, grant = (row["evidence"] for row in self.steps[1:4])
         deny = fetch["deny"]
-        native(deny, self.helper, self.host)
+        native(deny, self.helper, self.host, by_host=True)
         need(
             fetch["load"] == cut["load"]
             and fetch["host"] == grant["host"] == self.host
