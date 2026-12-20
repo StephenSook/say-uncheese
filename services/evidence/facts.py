@@ -369,6 +369,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
         if (
             row["event"] == "deny"
             and row.get("port") == _PORT
+            # A refused tunnel names no method. The proxy saw only the host and the port.
+            and row.get("method") in (None, "GET")
             and row.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
             and _last(row) < end
         ):
