@@ -24,7 +24,7 @@ struct WallView: View {
         PillScroll(title: Words.wall.cards) {
             VStack(spacing: 20) {
                 if let receipt, !wall.busy {
-                    ReceiptView(summary: receipt, retry: { retry(.receipt) })
+                    ReceiptView(summary: receipt, checks: wall.checks, retry: { retry(.receipt) })
                 }
                 switch wall.failure {
                 case .receipt, .broken:

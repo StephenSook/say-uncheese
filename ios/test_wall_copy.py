@@ -97,3 +97,15 @@ def test_older_requests_cannot_unlock_a_newer_retry():
     assert "let owner = attempt" in hold
     assert "guard owner == attempt" in hold
     assert "if request != .follow && owner == attempt" in wall
+
+
+def test_receipt_checks_use_live_stamps_between_numbers_and_cards():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    receipt = (APP / "Screens/ReceiptView.swift").read_text()
+    assert "checks: wall.checks" in wall
+    middle = receipt.split("Text(check).font(.script)")[1].split("ForEach(summary.cards")[0]
+    assert "if !checks.isEmpty" in middle
+    assert "Text(Words.native.checks)" in middle
+    assert "VerdictStamp(stamp.kind)" in middle
+    assert ".accessibilityLabel(stamp.label)" in middle
+    assert 'static let checks = "Checks"' in (APP / "Words.swift").read_text()

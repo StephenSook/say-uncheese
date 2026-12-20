@@ -9,6 +9,7 @@ enum ReceiptRoll {
 
 struct ReceiptView: View {
     let summary: ReceiptSummary
+    let checks: [WallState.Check]
     let retry: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var start: Date?
@@ -42,6 +43,25 @@ struct ReceiptView: View {
                 }
                 .onChange(of: reduced) { _, still in if still { start = nil } }
                 Text(check).font(.script)
+            }
+            if !checks.isEmpty {
+                Text(Words.native.checks).bold().accessibilityAddTraits(.isHeader)
+                ForEach(checks, id: \.label) { row in
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text(row.label)
+                        StampRows {
+                            ForEach(row.stamps, id: \.kind) { stamp in
+                                HStack(spacing: 6) {
+                                    VerdictStamp(stamp.kind)
+                                    if let count = stamp.multiplier { Text(count).fixedSize() }
+                                }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(stamp.label)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
             }
             ForEach(summary.cards, id: \.label) { card in
                 HStack {

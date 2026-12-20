@@ -226,6 +226,33 @@ final class VisitTests: XCTestCase {
         XCTAssertFalse(wall.stamps(for: wall.tiles[1]).contains { $0.word == Words.wall.photo })
     }
 
+    func testChecksUseOnlyCurrentHelperFacts() throws {
+        var wall = WallState()
+        for event in try events().prefix(29) { wall.apply(event) }
+        XCTAssertTrue(wall.checks.isEmpty)
+        let first = ["helper": "helper-1"]
+        let second = ["helper": "helper-2"]
+        try send(&wall, "fetch.denied", first)
+        try send(&wall, "fetch.not_denied", first)
+        try send(&wall, "fetch.not_denied", first)
+        try send(&wall, "fetch.could_not_check", second)
+        try send(&wall, "regrant.could_not_check", first)
+        try send(&wall, "regrant.allowed", second)
+        try send(&wall, "download.not_cut", second)
+        XCTAssertEqual(wall.checks.map { $0.stamps.map(\.label) }, [
+            ["Not stopped"], ["Not blocked", "Not checked"], ["Let back in", "Not checked"]
+        ])
+        try send(&wall, "policy.loaded", second)
+        XCTAssertEqual(wall.checks.map(\.label), ["New request", "Access again"])
+        try send(&wall, "receipt.ready", ["status": "incomplete"])
+        try send(&wall, "regrant.could_not_check", second)
+        XCTAssertEqual(wall.checks.map(\.label), ["Access again"])
+        XCTAssertEqual(wall.checks.first?.stamps.map(\.label), ["Not checked"])
+        try send(&wall, "policy.loaded", second)
+        wall.reconcile(try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json")))
+        XCTAssertTrue(wall.checks.isEmpty)
+    }
+
     func testScriptedVisit() throws {
         // tests/web/scripted_api.py with all drafts approved in order.
         var wall = WallState()
@@ -287,6 +314,12 @@ final class VisitTests: XCTestCase {
         let summary = ReceiptSummary(receipt)
         XCTAssertEqual(summary.headline, Words.common.takenBack)
         XCTAssertEqual(summary.check, "4 + 1 = 5")
+        XCTAssertEqual(wall.checks.map(\.label), ["Open download", "New request", "Access again"])
+        XCTAssertEqual(wall.checks.map { $0.stamps.map(\.label) }, [
+            ["Stopped by OpenShell", "Nothing open, 2 helpers"], ["Blocked, 3 helpers"], ["Refused, 3 helpers"]
+        ])
+        XCTAssertNil(wall.checks[0].stamps.first?.multiplier)
+        XCTAssertEqual(wall.checks[1].stamps.first?.multiplier, "x3")
         XCTAssertEqual(summary.cards.map(\.label), wall.tiles.map(\.label))
         XCTAssertEqual(summary.cards.map(\.kind),
                        [.sent, .rebuilt, .rebuilt, .rebuilt, .rebuilt, .notRebuilt, .unchanged, .unchanged])

@@ -20,7 +20,7 @@ final class SnapshotTests: XCTestCase {
         for (index, facts) in groups.enumerated() {
             let wall = try example(index, facts)
             for tile in wall.tiles { kinds.formUnion(wall.stamps(for: tile)) }
-            for results in wall.facts.values { kinds.formUnion(results.compactMap(\.verdict)) }
+            for check in wall.checks { kinds.formUnion(check.stamps.map(\.kind)) }
         }
         XCTAssertEqual(kinds, Set(Verdict.allCases))
     }
@@ -47,8 +47,10 @@ final class SnapshotTests: XCTestCase {
             }
         }
         var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
+        var wall = WallState()
+        for event in try events() { wall.apply(event) }
         for name in ["receipt-pass", "receipt-warning"] {
-            try await folder.save(name, ScrollView { ReceiptView(summary: ReceiptSummary(receipt), retry: {}).padding() })
+            try await folder.save(name, ScrollView { ReceiptView(summary: ReceiptSummary(receipt), checks: wall.checks, retry: {}).padding() })
             receipt.pending = 1
         }
     }
