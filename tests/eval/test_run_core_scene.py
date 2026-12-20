@@ -240,7 +240,8 @@ class Product:
 
         event("takeback.committed", self.load - 3, bindings={HELPER: BOX, "helper-2": "other"})
         event("origin.closed_to_new_requests", self.load - 2, origin_id=ASSET)
-        event("policy.loaded", self.load + 1, helper=HELPER, version=77)
+        sent = dict(version=77, submitted=[77, self.cut["load"]["policy_hash"][:12]])
+        event("policy.loaded", self.load + 1, helper=HELPER, **sent)
         event("download.cut", end, helper=HELPER, evidence=self.cut)
         event("fetch.denied", end + 4, helper=HELPER, evidence=fetch)
         event("regrant.refused", end + 5, helper=HELPER, evidence=grant)
@@ -377,6 +378,10 @@ def test_public_run(case):
     assert pair["evidence"]["push"]["job_id"] == case.job.job_id
     assert pair["evidence"]["push"]["pushed_version"] == 77
     assert pair["evidence"]["push"]["push_output"]["status"] == "complete"
+    assert pair["evidence"]["push"]["push_output"]["submitted"] == [
+        77,
+        case.cut["load"]["policy_hash"][:12],
+    ]
     assert len(data["attempts.jsonl"].splitlines()) == 1
     assert any(r.get("policy_version") == 77 for r in rows)
     for secret in (SESSION, ASSET, OTHER, BACKGROUND, WID, str(case.room)):
