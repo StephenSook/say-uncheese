@@ -310,22 +310,48 @@ test("offer the hold from grant while waiting for the first card", async () => {
   expect(button("Hold to take it back")).toBeTruthy();
 });
 
-test.each(["pending", "rejected"])("allow take-back while the grant reply is %s", async reply => {
+test("offer only Make cards when the grant failed before the helpers started", async () => {
+  const { Api, ApiError, grant, put } = await drawingSession();
+  grant.mockRejectedValueOnce(new ApiError(0, "network", ""));
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "picture" });
+  button("Make cards").click();
+  await tick();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("Check your connection");
+  expect(root.textContent).not.toContain("Making cards...");
+  expect(button("Hold to take it back")).toBeUndefined();
+  button("Make cards").click();
+  await tick();
+  expect(put).toHaveBeenCalledOnce();
+  expect(grant).toHaveBeenCalledTimes(2);
+  expect(root.textContent).toContain("Making cards...");
+  expect(button("Hold to take it back").disabled).toBe(false);
+});
+
+test("wait for proof of a start after reloading an upload", async () => {
+  const { Api, send } = await stream(advance(initial, "upload"));
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "picture" });
+  await visit();
+  expect(button("Make cards")).toBeTruthy();
+  expect(button("Hold to take it back")).toBeUndefined();
+  expect(root.textContent).not.toContain("Making cards...");
+  await send("workshop.ready", { helpers: ["helper-1"] });
+  expect(button("Make cards")).toBeUndefined();
+  expect(root.textContent).toContain("Making cards...");
+  expect(button("Hold to take it back").disabled).toBe(false);
+});
+
+test.each(["pending", "lost"])("allow take-back when the room is granting and the reply is %s", async reply => {
   const { Api, grant } = await drawingSession();
   if (reply === "pending") grant.mockImplementation(() => new Promise(() => {}));
-  else grant.mockRejectedValue(new Error("worker failed"));
-  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  else grant.mockRejectedValue(new Error("lost reply"));
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
   const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   button("Make cards").click();
   await tick();
   expect(grant).toHaveBeenCalledOnce();
   expect(button("Hold to take it back")?.disabled).toBe(false);
-  if (reply === "rejected") {
-    await vi.advanceTimersByTimeAsync(45_000);
-    expect(root.querySelector("output")?.textContent).toBe("Not finished");
-    expect(button("Make cards")).toBeUndefined();
-  }
+  expect(button("Make cards")).toBeUndefined();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
   await holdToTakeBack();
   expect(post).toHaveBeenCalledOnce();
   expect(button("Hold to take it back")).toBeUndefined();

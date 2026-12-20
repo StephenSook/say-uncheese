@@ -381,11 +381,29 @@ export function mount(root: HTMLElement) {
 
   const makeAgain = action(words.draw.make, grant);
 
+  async function checkRoom() {
+    const room = await api.receipt().catch(() => undefined);
+    if (signal.aborted || state.ready || state.tiles.length) return;
+    if (state.screen === "upload" && wall &&
+        (room?.state === "granting" || room?.state === "ready" || room?.state === "failed")) {
+      state = advance(state, "grant");
+      alert.textContent = "";
+      showCards();
+    }
+    if (state.screen === "cards" && room?.state === "failed") wall?.failedStart();
+  }
+
+  function retryGrant() {
+    wall?.awaitGrant();
+    panel.append(makeAgain);
+    void checkRoom();
+  }
+
   async function grant() {
     if (signal.aborted) return;
     makeAgain.remove();
     alert.textContent = "";
-    showCards();
+    if (!wall) showCards();
     connect();
     try {
       await api.grant();
@@ -394,8 +412,8 @@ export function mount(root: HTMLElement) {
       showCards();
     } catch (error) {
       if (signal.aborted || state.screen !== "upload") return;
-      panel.append(makeAgain);
       fail(error);
+      if (!signal.aborted) retryGrant();
     }
   }
 
@@ -435,20 +453,13 @@ export function mount(root: HTMLElement) {
     } else if (state.screen === "receipt") void open();
     else {
       showCards();
-      if (state.screen === "upload") panel.append(makeAgain);
+      if (state.screen === "upload") retryGrant();
       connect();
       if (state.screen === "takeback") void settle();
     }
-    const checkIn = window.setInterval(async () => {
+    const checkIn = window.setInterval(() => {
       if (document.visibilityState !== "visible" || !api.workshop || state.screen === "receipt") return;
-      const room = await api.receipt().catch(() => undefined);
-      if (signal.aborted || room?.state !== "failed" || state.ready || state.tiles.length) return;
-      if (state.screen === "upload" && wall) {
-        state = advance(state, "grant");
-        alert.textContent = "";
-        showCards();
-      }
-      if (state.screen === "cards") wall?.failedStart();
+      void checkRoom();
     }, 45_000);
     signal.addEventListener("abort", () => window.clearInterval(checkIn), { once: true });
     window.addEventListener("offline", () => stream?.abort(), { signal });

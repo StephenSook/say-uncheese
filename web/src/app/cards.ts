@@ -77,6 +77,10 @@ export function cards(panel: HTMLElement, actions: Actions) {
 
   return {
     hold,
+    awaitGrant() {
+      row.replaceChildren();
+      count.textContent = "";
+    },
     failedStart() {
       if (count.textContent !== words.receipt.incomplete) count.textContent = words.receipt.incomplete;
     },
