@@ -128,6 +128,17 @@ def test_turn_record_keeps_raw_output_and_parses_the_reply():
     assert "reply" not in raw and raw["stderr"] == "boom" and raw["returncode"] == 1
 
 
+def test_warm_turn_without_a_payload_list_still_binds_the_sandbox(tmp_path, ledger):
+    raw = '{"payloads":true}'
+    profile = FakeProfile(lambda: done(raw))
+    r = runner(tmp_path, ledger, profile, FakeIntake(tmp_path))
+    attempt = hp.Attempt(tmp_path, "warm")
+    box, node, turn = r.warm(job().session_key, attempt, hp.greeting_message(job().recipe_id))
+    assert (box, node) == ("sb-1", NODE)
+    assert turn["stdout"] == raw and not turn.get("reply")
+    assert len(profile.turns) == 1
+
+
 class FakeApprover:
     def __init__(self, pending, results=None):
         self._pending = pending

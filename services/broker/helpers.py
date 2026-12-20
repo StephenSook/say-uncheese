@@ -147,7 +147,9 @@ def turn_record(out) -> dict:
     except (TypeError, ValueError):
         parsed = None
     if isinstance(parsed, dict):
-        payloads = parsed.get("payloads") or []
+        payloads = parsed.get("payloads")
+        if not isinstance(payloads, list):
+            payloads = []
         record["reply"] = "\n".join(
             p["text"] for p in payloads if isinstance(p, dict) and isinstance(p.get("text"), str)
         )
