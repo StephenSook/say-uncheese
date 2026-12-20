@@ -103,7 +103,8 @@ export function mount(root: HTMLElement) {
   let intro: ReturnType<typeof welcome>;
   let cursor: ReturnType<typeof showSuccessCursor> | undefined;
   let photo: string | undefined;
-  let takingBack = false;
+  let attempt = 0;
+  let takingBack = 0;
   let stuck = false;
   const urls = new Set<string>();
   const main = document.createElement("div");
@@ -198,27 +199,31 @@ export function mount(root: HTMLElement) {
 
   async function takeBack() {
     if (!wall || wall.hold.disabled || takingBack || signal.aborted) return;
-    takingBack = true;
+    const id = ++attempt;
+    takingBack = id;
     wall.hold.disabled = true;
     alert.textContent = "";
     try {
       await api.takeBack();
+      if (takingBack !== id) return;
       if (state.screen === "upload") state = advance(state, "grant");
       if (signal.aborted || state.screen !== "cards" || state.ready) return;
       state = advance(state, "takeback");
       showCards();
     } catch (error) {
-      if (signal.aborted || state.ready) return;
-      if (state.screen === "takeback") return settle(error);
+      if (signal.aborted || takingBack !== id || state.ready) return;
       if (state.screen !== "cards" && state.screen !== "upload") return;
       wall.hold.disabled = false;
       fail(error);
-    } finally { takingBack = false; }
+    } finally {
+      if (takingBack === id) takingBack = 0;
+    }
   }
 
   /** The request can end before the take-back does. Offer another try only after the room stops. */
   async function settle(error?: unknown, before?: State) {
-    const going = () => !signal.aborted && state.screen === "takeback" && !state.ready;
+    const id = attempt;
+    const going = () => id === attempt && !signal.aborted && state.screen === "takeback" && !state.ready;
     if (before && going()) fail(error);
     let lost: ApiError | undefined;
     while (going()) {
@@ -247,6 +252,7 @@ export function mount(root: HTMLElement) {
             return showCards();
           }
         }
+        takingBack = 0;
         stuck = true;
         showCards();
         alert.textContent = words.receipt.incomplete;
@@ -259,11 +265,12 @@ export function mount(root: HTMLElement) {
   async function retry() {
     if (takingBack || signal.aborted) return;
     const source = wall;
-    takingBack = true;
+    const id = ++attempt;
+    takingBack = id;
     alert.textContent = "";
     try {
       const latest = await api.receipt();
-      if (signal.aborted || wall !== source) return;
+      if (signal.aborted || wall !== source || takingBack !== id) return;
       if (latest.state !== "ready" && latest.state !== "failed") {
         if (state.ready) await open();
         return;
@@ -275,9 +282,14 @@ export function mount(root: HTMLElement) {
       state = { ...state, ready: false, screen: "takeback" };
       showCards();
       connect();
-      await api.takeBack().catch(error => settle(error, before));
-    } catch (error) { fail(error); }
-    finally { takingBack = false; }
+      await api.takeBack().catch(error => {
+        if (takingBack === id) return settle(error, before);
+      });
+    } catch (error) {
+      if (takingBack === id) fail(error);
+    } finally {
+      if (takingBack === id) takingBack = 0;
+    }
   }
 
   async function open() {
@@ -365,17 +377,15 @@ export function mount(root: HTMLElement) {
           alert.textContent = "";
         }
         if (state.screen === "upload") state = advance(state, "grant");
-        const wasOnCards = state.screen === "cards";
         state = receive(state, event);
         events.push(wallEvent(event));
         if (event.name === "takeback.committed") {
           cursor = showSuccessCursor();
-          if (wasOnCards && !takingBack) {
-            alert.textContent = "";
-            void settle();
-          }
+          alert.textContent = "";
+          void settle();
         }
         if (state.ready) {
+          takingBack = 0;
           stuck = false;
           alert.textContent = "";
         }

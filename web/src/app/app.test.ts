@@ -951,14 +951,31 @@ test("clear an expired session and offer a local restart message", async () => {
   expect(root.querySelector(".card-wall,.hold-button")).toBeNull();
 });
 
-test.each(["wall", "receipt"])("block a retry from the %s until the hold request ends", async source => {
+test("offer a working retry after commit even if the hold reply never arrives", async () => {
+  const { Api, send } = await stream();
+  const post = vi.spyOn(Api.prototype, "takeBack").mockReturnValue(new Promise(() => {}));
+  const room = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
+  await visit();
+  await holdToTakeBack();
+  room.mockResolvedValue({ state: "taking_back" });
+  await send("takeback.committed");
+  expect(button("Try again")).toBeUndefined();
+  room.mockResolvedValue({ state: "failed" });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("Not finished");
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+test.each(["wall", "receipt"])("let the %s retry after receipt.ready while the hold reply hangs", async source => {
   const { Api, send } = await stream();
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({
     state: "failed", takeback: "incomplete", N: 1, K: 0, F: 1, pending: 0, unverified: 0,
   });
   let finish!: () => void;
   const post = vi.spyOn(Api.prototype, "takeBack").mockImplementationOnce(() =>
-    new Promise(resolve => { finish = () => resolve({}); })).mockResolvedValue({});
+    new Promise(resolve => { finish = () => resolve({}); })).mockReturnValue(new Promise(() => {}));
   await visit();
   await send("card.queued", queue("c1"));
   await holdToTakeBack();
@@ -971,12 +988,17 @@ test.each(["wall", "receipt"])("block a retry from the %s until the hold request
   }
   button("Try again").click();
   await tick();
-  expect(post).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenCalledTimes(2);
   finish();
   await tick();
+  // The old reply must not release the new request.
   button("Try again").click();
   await tick();
   expect(post).toHaveBeenCalledTimes(2);
+  await send("receipt.ready", { status: "incomplete" });
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledTimes(3);
 });
 
 test("check a late commit after the hold request failed", async () => {
