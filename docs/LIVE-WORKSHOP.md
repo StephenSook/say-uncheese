@@ -28,10 +28,28 @@ SAY_UNCHEESE_LOCAL_MODEL=granite4:small-h
 OPENCLAW_BIN=/path/to/openclaw/bin/openclaw
 SAY_UNCHEESE_OPENCLAW_EXTENSIONS=/path/to/extensions
 SAY_UNCHEESE_HELPER_COUNT=3
+SAY_UNCHEESE_READY_ROOM=0
+SAY_UNCHEESE_READY_ROOM_SECONDS=21600
 SAY_UNCHEESE_WORKSHOPS_MAX=1
 SAY_UNCHEESE_APPROVAL_TIMEOUT=120
 SAY_UNCHEESE_LIVE=0
 ```
+
+## Keep a room ready
+
+Set `SAY_UNCHEESE_READY_ROOM=1` to start helpers before a visitor arrives.
+The deployed worker enables this setting. Warmup uses model calls even if nobody visits.
+The worker starts one unused room after recovery or cleanup when the registry is empty.
+Only one visitor can take that room. The visitor gets a new session clock.
+
+The worker replaces an unused room after `SAY_UNCHEESE_READY_ROOM_SECONDS`.
+Use 600 to 86400 whole seconds. The default is 21600 seconds.
+After a failed start, the worker waits 60 seconds before trying again.
+Each failure doubles the wait up to 1800 seconds. A success resets the delay.
+
+To pause warmup, create `ready-room.off` in `SAY_UNCHEESE_EVIDENCE_ROOT` as the worker user.
+The worker cleans up the unused room and leaves a visitor's room alone.
+Remove the file to allow warmup again. The core scene script handles this pause itself.
 
 ## Before the first workshop
 
