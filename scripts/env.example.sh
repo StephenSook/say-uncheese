@@ -53,6 +53,8 @@ export SAY_UNCHEESE_EVIDENCE_ROOT=""
 export SAY_UNCHEESE_GATEWAY_CLI=""
 export SAY_UNCHEESE_GATEWAY_ENDPOINT="https://127.0.0.1:17691"
 export SAY_UNCHEESE_HELPER_COUNT="3"
+export SAY_UNCHEESE_READY_ROOM="0"
+export SAY_UNCHEESE_READY_ROOM_SECONDS="21600"
 # Set this to an empty string to turn off hosted fallbacks.
 export SAY_UNCHEESE_HOSTED_FALLBACKS="nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,nvidia/nemotron-3.5-lightning-30b-a3b"
 # Leave empty to use nvidia/nemotron-3-ultra-550b-a55b.
