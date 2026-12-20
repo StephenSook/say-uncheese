@@ -27,7 +27,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
-LATE_MS = 50  # The log copy of an event may come this much later than the event.
 
 
 class Problem(ValueError):
@@ -67,7 +66,7 @@ def time_ms(row):
 def bounds(row):
     stamp = time_ms(row)
     mirror = count(row.get("sandbox_time_ms", stamp))
-    need(-1 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
+    need(abs(mirror - stamp) <= 1, "inconsistent sandbox clocks")
     return min(stamp, mirror), max(stamp, mirror)
 
 
