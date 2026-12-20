@@ -51,7 +51,7 @@ def _busy(error=None):
             f"you can try again in about {duration}.",
             "session": f"The workshop is in use. This session ends in at most {duration}.",
             "cleanup": f"The last workshop is closing. Check again in about {duration}.",
-            "starting": f"Another workshop is starting. Check again in about {duration}.",
+            "starting": f"The workshop is getting ready. Check again in about {duration}.",
         }[error.reason]
     return _error(503, "busy", message, (("Retry-After", str(seconds)),))
 

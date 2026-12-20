@@ -41,10 +41,13 @@ Set `SAY_UNCHEESE_READY_ROOM=1` to start helpers before a visitor arrives.
 The deployed worker enables this setting. Warmup uses model calls even if nobody visits.
 The worker starts one unused room after recovery or cleanup when the registry is empty.
 Only one visitor can take that room. The visitor gets a new session clock.
+A visitor who arrives while the room is still starting is asked to check again.
+A start that takes longer than 300 seconds is stopped, so it cannot keep the slot.
 
 The worker replaces an unused room after `SAY_UNCHEESE_READY_ROOM_SECONDS`.
 Use 600 to 86400 whole seconds. The default is 21600 seconds.
-After a failed start, the worker waits 60 seconds before trying again.
+After a failed start or a failed gateway check, the worker waits 60 seconds before
+trying again. A visitor who comes during that wait gets a new room of their own.
 Each failure doubles the wait up to 1800 seconds. A success resets the delay.
 
 To pause warmup, create `ready-room.off` in `SAY_UNCHEESE_EVIDENCE_ROOT` as the worker user.

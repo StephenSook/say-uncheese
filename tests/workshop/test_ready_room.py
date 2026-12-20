@@ -48,6 +48,8 @@ class Factory:
             env.cleaning.set()
             assert self.remove.wait(3)
 
+        # Only the host can end a start that hangs.
+        env.stop_start.side_effect = self.go.set
         env.boot.side_effect = boot
         env.teardown.side_effect = teardown
         env.healthy.return_value = True
@@ -143,29 +145,91 @@ def test_spare_is_private_and_passes_to_one_visitor(setup):
     assert len(factory.envs) == 2
 
 
-@pytest.mark.parametrize("error", [None, PartialBoot(HELPERS[1:])])
-def test_adopt_during_boot_waits_for_same_turn(setup, monkeypatch, error):
+def test_a_starting_spare_is_never_given_away(setup):
     start, factory, clock, root = setup
     factory.go.clear()
-    factory.error = error
     rooms = start()
     room = spare(rooms)
-    rooms.create("visitor", None)
+    for _ in range(2):
+        with pytest.raises(SlotBusy) as caught:
+            rooms.create("visitor", None)
+        assert (caught.value.reason, caught.value.retry_after) == ("starting", 10)
+    assert rooms._rooms == {"": room} and not room.expired and room.state == "spare"
     room.env.healthy.assert_not_called()
-    with monkeypatch.context() as patch:
-        prepare = Mock(return_value={})
-        patch.setattr(room, "prepare", prepare)
-        rooms.put_picture("visitor", PNG)
-        rooms.grant("visitor")
-        assert room.worker.is_alive()
-        assert not room.helpers
-        factory.go.set()
-        rooms.wait_for_jobs("visitor", 2)
-        room.env.boot.assert_called_once()
-        assert room.helpers == (error.helpers if error else HELPERS)
-        assert room.state == ("failed" if error else "ready")
-        assert prepare.call_count == int(error is None)
-        assert len(factory.envs) == 1
+    room.env.adopt.assert_not_called()
+    room.env.stop_start.assert_not_called()
+    factory.go.set()
+    room.boot_result.result(timeout=1)
+    rooms.create("visitor", None)
+    assert rooms._room("visitor") is room
+    room.env.boot.assert_called_once()
+
+
+def test_a_start_that_hangs_gives_up_the_slot(setup):
+    start, factory, clock, root = setup
+    factory.go.clear()
+    factory.error = PartialBoot(HELPERS[1:])
+    rooms = start()
+    room = spare(rooms)
+    clock.now += 299
+    with rooms._lock:
+        rooms._wake()
+        assert not rooms._lock.wait_for(lambda: room.expired, 0.1)
+    room.env.stop_start.assert_not_called()
+    clock.now += 1
+    wait(rooms, lambda: not rooms._rooms)
+    room.env.stop_start.assert_called()
+    room.env.teardown.assert_called_once()
+    assert not room.path.exists()
+    # The next try waits, so a visitor gets a room of their own meanwhile.
+    assert rooms._retry_at == clock.now + 60
+    rooms.create("visitor", None)
+    assert rooms._room("visitor").env is factory.envs[-1] and len(factory.envs) == 2
+    factory.envs[-1].boot.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["none", "age", "switch", "close", "removed"])
+def test_the_gateway_check_never_holds_the_registry(setup, event):
+    start, factory, clock, root = setup
+    rooms = start()
+    room = spare(rooms)
+    room.boot_result.result(timeout=1)
+    checking, answer = Event(), Event()
+
+    def slow():
+        checking.set()
+        assert answer.wait(3)
+        return True
+
+    room.env.healthy.side_effect = slow
+    with ThreadPoolExecutor(2) as pool:
+        visit = pool.submit(rooms.create, "first", None)
+        try:
+            assert checking.wait(1)
+            # Other requests answer at once, and nobody can claim the same room.
+            assert pool.submit(rooms.status).result(timeout=1) == {"workshops_open": 0}
+            with pytest.raises(SlotBusy) as caught:
+                pool.submit(rooms.create, "second", None).result(timeout=1)
+            assert caught.value.reason == "starting"
+            if event == "switch":
+                (root / "ready-room.off").touch()
+            elif event in ("age", "removed"):
+                clock.now += 600
+            elif event == "close":
+                pool.submit(rooms.close).result(timeout=2)
+            if event == "removed":
+                wait(rooms, lambda: rooms._rooms.get("") is not room)
+        finally:
+            answer.set()
+        if event == "none":
+            visit.result(timeout=1)
+            assert rooms._room("first") is room
+            return
+        with pytest.raises(SlotBusy):
+            visit.result(timeout=1)
+    room.env.adopt.assert_not_called()
+    wait(rooms, lambda: room not in rooms._rooms.values())
+    assert not room.path.exists()
 
 
 @pytest.mark.parametrize("reason", ["failed", "unhealthy", "age", "switch"])
@@ -191,6 +255,13 @@ def test_unusable_spare_reserves_cleanup_only(setup, reason):
     assert room.env.cleaning.wait(1)
     room.env.adopt.assert_not_called()
     assert rooms.numbers()["workshops_open"] == 0
+    if reason == "unhealthy":
+        # The visitor who comes back must not meet another spare that is still starting.
+        factory.remove.set()
+        wait(rooms, lambda: not rooms._rooms)
+        assert rooms._retry_at == clock.now + 60
+        rooms.create("visitor", None)
+        assert rooms._room("visitor") is not room and len(factory.envs) == 2
 
 
 def test_age_and_switch_work_without_page_reads(setup):
@@ -269,10 +340,8 @@ def test_close_during_spare_boot_waits_to_tear_down(setup):
     room = spare(rooms)
     with ThreadPoolExecutor(1) as pool:
         closing_room = pool.submit(rooms.close)
-        wait(rooms, lambda: rooms._closed)
-        room.env.teardown.assert_not_called()
-        factory.go.set()
         closing_room.result(timeout=2)
+        room.env.stop_start.assert_called()
     assert not room.path.exists() and len(factory.envs) == 1
     room.env.teardown.assert_called_once()
 
@@ -297,7 +366,6 @@ def test_finished_boot_is_used_once_and_switch_leaves_visitor_alone(setup, monke
     rooms = start()
     room = spare(rooms)
     room.boot_result.result(timeout=1)
-    assert rooms._busy().reason == "cleanup"
     rooms.create("visitor", None)
     room.env.healthy.assert_called_once()
     (root / "ready-room.off").touch()

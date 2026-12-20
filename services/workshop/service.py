@@ -63,6 +63,8 @@ _TEARDOWN_TIMEOUT = 0.1
 _RETRY_DELAY = 0.5
 # Bound each wait for helper startup or shutdown on the visitor's request.
 _TAKEBACK_WAIT = 2.0
+# An unused room that has not started by now is stopped, so it cannot hold the only slot.
+_SPARE_START = 300.0
 
 _HELPERS = {"helper-1", "helper-2", "helper-3"}
 # What a helper's tile can show while the take-back runs.
@@ -637,9 +639,7 @@ class Workshops:
             with self._lock:
                 self._delay_spare(exc)
                 room.boot_result.set_exception(exc)
-                # A visitor who arrived during boot can still take back their picture.
-                if room.state == "spare":
-                    room.expired = True
+                room.expired = True
                 self._wake()
         else:
             with self._lock:
@@ -673,6 +673,7 @@ class Workshops:
                 self._wake()
                 return
             room.boot_result = Future()
+            room.start_by = self.clock() + _SPARE_START
             Thread(target=self._warm_spare, args=(room,), daemon=True).start()
         except Exception as exc:
             self._delay_spare(exc)
@@ -721,7 +722,7 @@ class Workshops:
     def _expire(self):
         with self._lock:
             for room in self._rooms.values():
-                paused = room.state == "spare" and self._switch.exists()
+                paused = not room.wid and self._switch.exists()
                 if room.expired or room.remaining() <= 0 or paused:
                     room.expired = True
                     self._wake()
@@ -740,6 +741,9 @@ class Workshops:
 
     def _evict(self, room):
         if room.boot_result is not None and not room.boot_result.done():
+            # Teardown must not race the start. Ask for its end on each pass, since a
+            # helper can begin its turn after the last request.
+            room.env.stop_start()
             return
         with room.changed:
             starting = room.state == "granting" and room.worker.ident is None
@@ -791,8 +795,10 @@ class Workshops:
                 retry = watch or any(room.expired for room in self._rooms.values())
                 self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
                 spare = self._rooms.get("")
-                if spare and (self._switch.exists() or spare.remaining() <= 0):
-                    spare.expired = True
+                if spare and spare.boot_result is not None:
+                    late = not spare.boot_result.done() and self.clock() >= spare.start_by
+                    if late or self._switch.exists() or spare.remaining() <= 0:
+                        spare.expired = True
                 self._requested = False
                 rooms = [room for room in self._rooms.values() if room.expired]
             for room in rooms:
@@ -831,7 +837,8 @@ class Workshops:
             if room.expired:
                 waits.append((10, "cleanup"))
                 continue
-            if room.state == "spare":
+            if not room.wid:
+                waits.append((10, "starting"))
                 continue
             session = room.remaining()
             idle = room.idle_until - self.clock()
@@ -840,7 +847,7 @@ class Workshops:
             elif idle > 0:  # An overdue one is only still here because another slot is closing.
                 waits.append((idle, "idle"))
         # With no estimate left, a workshop ran out of idle time after the last check.
-        default = (0, "idle") if self._rooms.keys() - {""} else (10, "cleanup")
+        default = (0, "idle") if self._rooms else (10, "cleanup")
         seconds, reason = min(waits, default=default)
         return SlotBusy(reason, max(1, math.ceil(seconds)))
 
@@ -854,27 +861,36 @@ class Workshops:
             raise self._busy()
 
     def _adopt(self, room, wid, sender, remaining):
-        if room.expired:
-            raise self._busy()
+        # The caller claimed this room under the lock. The gateway check is slow, so it
+        # runs without the lock. Nobody else can claim the room meanwhile.
         try:
-            result = room.boot_result
-            if result.done() and (result.exception() or not room.env.healthy()):
-                raise WrongState
-            if room.remaining() <= 0 or self._switch.exists():
-                raise WrongState
-            room.env.adopt(wid)
-            room.wid = wid
-            room.save_teardown()
+            healthy = room.env.healthy()
         except Exception:
-            room.wid = ""
-            room.expired = True
-            self._wake()
-            raise self._busy() from None
-        del self._rooms[""]
-        room.sender = sender
-        room.remaining = remaining
-        room.state = "new"
-        self._admit(room)
+            healthy = False
+        with self._lock:
+            # It can have expired during the check. Cleanup may already have removed it.
+            if room.expired:
+                raise self._busy()
+            try:
+                if not healthy:
+                    raise WrongState
+                if room.remaining() <= 0 or self._switch.exists():
+                    raise WrongState
+                room.env.adopt(wid)
+                room.wid = wid
+                room.save_teardown()
+            except Exception as exc:
+                room.wid = ""
+                # A visitor who comes back gets a new room, not another bad spare.
+                self._delay_spare(exc)
+                room.expired = True
+                self._wake()
+                raise self._busy() from None
+            del self._rooms[""]
+            room.sender = sender
+            room.remaining = remaining
+            room.state = "new"
+            self._admit(room)
 
     def create(self, workshop_id, sender_name, *, remaining=None):
         if remaining is None:
@@ -893,12 +909,20 @@ class Workshops:
             ):
                 raise self._busy()
             spare = self._rooms.get("")
-            if spare is not None and spare.state == "spare":
-                return self._adopt(spare, workshop_id, sender_name, remaining)
-            if len(self._rooms) + len(self._creating) >= self.config.workshops_max:
+            if spare is not None:
+                # A start needs the consent rule of an unused room until its end. Never give
+                # a starting room to a visitor.
+                started = spare.boot_result is not None and spare.boot_result.done()
+                if spare.expired or spare.state != "spare" or not started:
+                    raise self._busy()
+                spare.state = "claimed"
+            elif len(self._rooms) + len(self._creating) >= self.config.workshops_max:
                 self._release_idle()
                 raise self._busy()
-            self._creating.add(workshop_id)
+            else:
+                self._creating.add(workshop_id)
+        if spare is not None:
+            return self._adopt(spare, workshop_id, sender_name, remaining)
         try:
             room = self._new_room(workshop_id, sender_name, remaining)
         except BaseException:
@@ -1016,7 +1040,7 @@ class Workshops:
             return dict(room.result, sender_name=room.sender, state=room.state)
 
     def _open_count(self):
-        return sum(not r.expired and r.state != "spare" for r in self._rooms.values())
+        return sum(bool(r.wid) and not r.expired for r in self._rooms.values())
 
     def status(self):
         self._expire()
