@@ -8,6 +8,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import time
 from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
@@ -576,6 +577,32 @@ def test_complete_run(stack):
     delete = next(i for i, c in enumerate(calls) if c[:2] == ["sandbox", "delete"])
     assert turns[-1] < before < push < after < probe < delete
     assert not list(stack.path.parent.rglob("*.png"))
+
+
+def test_a_failed_start_stops_a_turn_that_begins_after_the_stop(stack, monkeypatch):
+    # Helper 2 passes the "did another helper fail" check, then helper 1 fails and asks
+    # every turn to stop. Helper 2's turn only begins after that and clears the stop, as
+    # HelperProfile.run does. Boot must still end promptly instead of waiting out the turn.
+    monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
+    stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    peer_waiting = Event()
+
+    def turn(profile, session, *args):
+        if session.endswith("1"):
+            assert peer_waiting.wait(10)
+            raise OSError("interrupted")
+        peer_waiting.set()
+        assert profile._stop.wait(10)  # Helper 1's stop has landed.
+        profile._stop.clear()  # The turn starts now and clears it.
+        if profile._stop.wait(10):
+            raise OSError("stopped")
+        raise AssertionError("the stop was lost")
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    start = time.monotonic()
+    with pytest.raises(OSError, match="interrupted"):
+        stack.env.boot()
+    assert time.monotonic() - start < 5
 
 
 @pytest.mark.parametrize(
