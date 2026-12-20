@@ -248,6 +248,52 @@ class Policy:
         return result
 
 
+def already_loaded(policy, rule):
+    """Say whether the sandbox's loaded policy holds the rule this request would add.
+
+    A helper can lose the answer to its first request and ask again. Nobody approves the
+    second one, so it would wait until the limit. A name can be filed with other contents,
+    so each part of the rule must stand on a line of its own under that name. This answer
+    only lets the helper try the card worker again. OpenShell still decides on the worker's
+    own request.
+    """
+    try:
+        state = policy.call("/v1/policy/current")
+    except (PolicyError, *NETWORK_ERRORS):
+        return False  # Ask as usual.
+    text = state.get("policy_yaml")
+    if state.get("format") != "yaml" or not isinstance(text, str):
+        return False
+    section = key = None
+    held = []
+    for line in text.splitlines():
+        if line[:1].strip():
+            section = line.rstrip()
+        elif line.startswith("  ") and line[2:3].strip():
+            key = line.rstrip()
+        elif section == "network_policies:" and key == f"  {rule['name']}:":
+            held.append(line.strip())
+    (endpoint,), (binary,) = rule["endpoints"], rule["binaries"]
+    (allow,) = (entry["allow"] for entry in endpoint["rules"])
+    # OpenShell writes a plain value without quotes. Any other form means ask as usual.
+    return sorted(held) == sorted(
+        [
+            f"name: {rule['name']}",
+            "endpoints:",
+            f"- host: {endpoint['host']}",
+            f"port: {endpoint['port']}",
+            f"protocol: {endpoint['protocol']}",
+            f"enforcement: {endpoint['enforcement']}",
+            "rules:",
+            "- allow:",
+            f"method: {allow['method']}",
+            f"path: {allow['path']}",
+            "binaries:",
+            f"- path: {binary['path']}",
+        ]
+    )
+
+
 def check_rule(response, expected):
     """Check every supplied rule field, including fields on an embedded chunk."""
     found = False
@@ -465,6 +511,9 @@ def run(a):
     if len(data) > 65536:
         raise Refused("shorten --intent or --path. The proposal exceeds 64 KiB")
     policy = Policy()
+    if already_loaded(policy, request["operations"][0]["addRule"]["rule"]):
+        print("The rule for this picture is already loaded. No new request was filed.")
+        return "APPROVED_AND_RELOADED (the broker confirms the rule)"
     check_denials(policy, a)
     deadline = time.monotonic() + a.wait
     for _ in range(RESUBMITS):

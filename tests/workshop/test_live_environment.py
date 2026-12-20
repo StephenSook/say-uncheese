@@ -49,12 +49,12 @@ from tests.evidence.test_facts import (
     DECISION,
     DENY,
     FIXTURES,
-    HASH,
     HOST,
     JOB,
     LOAD,
     LOAD_MS,
     at,
+    record,
 )
 from tests.workshop.test_live_facts import INITIAL, LOADED, SUBMIT
 
@@ -232,12 +232,7 @@ def stack(tmp_path, monkeypatch):
         Gateway,
         "supervisor_ocsf_events",
         lambda self, box: [
-            dict(
-                class_name="Device Config State Change",
-                state="Loaded",
-                time=LOAD_MS - 100,
-                unmapped={"policy_hash": HASH},
-            )
+            record(x) for x in (tmp_path / "logs").read_text().splitlines() if "[OCSF" in x
         ],
     )
     monkeypatch.setattr(HelperProfile, "build", lambda self: setattr(self, "dir", tmp_path))

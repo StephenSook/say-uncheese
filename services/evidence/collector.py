@@ -16,6 +16,11 @@ NETWORK = "openshell_network"
 HTTP = "openshell_http"
 CONFIG = "openshell_policy"
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# OpenClaw gives each helper its skills here.
+_SKILLS = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
+# These tools are finished when they answer, and they leave no program running. OpenClaw
+# gives their answers no exit code, and a status only when they fail.
+_READERS = ("ls", "read")
 _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
@@ -281,14 +286,19 @@ def _transcript(source, row):
                 if block["type"] != "toolCall":
                     raise _Invalid("non_call_block")
                 command = block.get("arguments", {}).get("command")
+                workdir = block.get("arguments", {}).get("workdir")
                 name = block["name"]
                 if (
                     not isinstance(name, str)
                     or not name.strip()
                     or (command is not None and not isinstance(command, str))
+                    or (workdir is not None and not isinstance(workdir, str))
                 ):
                     raise _Invalid("invalid_call")
-                records.append(entry("call", block["id"], tool=name, command=command, result=None))
+                call = entry("call", block["id"], tool=name, command=command, result=None)
+                if workdir is not None:
+                    call["workdir"] = workdir
+                records.append(call)
         except (_Invalid, KeyError, TypeError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, _Invalid) else "invalid_block"
             gap = _gap(source, reason, time) | {"block_index": index}
@@ -313,6 +323,12 @@ def _transcript(source, row):
     return records or [_gap(source, "empty_message", time)]
 
 
+def _finished(result):
+    if result["result_tool"] in _READERS and result["status"] in (None, "error"):
+        return True
+    return result["status"] == "completed" and type(result["exit_code"]) is int
+
+
 def _calls(rows):
     counts = Counter(
         (r["session"], r["tool_call_id"], r["event"]) for r in rows if r["event"] != "gap"
@@ -325,9 +341,7 @@ def _calls(rows):
         key = row.pop("session"), row["tool_call_id"]
         if not key[0] or not key[0].strip():
             reason = "missing_session"
-        elif row["event"] == "result" and (
-            row["status"] != "completed" or type(row["exit_code"]) is not int
-        ):
+        elif row["event"] == "result" and not _finished(row):
             reason = "incomplete_result"
         elif counts[*key, "call"] != 1 or counts[*key, "result"] != 1:
             row["unjoined_reason"] = "missing_or_ambiguous_partner"
@@ -363,6 +377,28 @@ def _active(call, time):
     return call["time_ms"] <= time <= call.get("end_ms", time)
 
 
+def _commands(skill, script, args):
+    """The ways a helper may write this command: from any folder, and by its own folder."""
+    home, short = _SKILLS + skill, f"skills/{skill}"
+    full = {f"cd {home} && python3 {script} {args}", f"python3 {home}/{script} {args}"}
+    workspace = {f"cd {short} && python3 {script} {args}", f"python3 {short}/{script} {args}"}
+    # A call without a folder starts in the workspace.
+    return full, {None: workspace, home: {f"python3 {script} {args}"}}
+
+
+def _command(call):
+    return (call.get("command") or "").replace("python3 -B ", "python3 ", 1)
+
+
+def _ran(call, commands):
+    """The call ran this one script with exactly these arguments, by any of its paths."""
+    full, by_folder = commands
+    folder = call.get("workdir")
+    folder = folder and folder.removesuffix("/")
+    known = full | by_folder.get(folder, set())
+    return call.get("tool") == "exec" and _command(call) in known
+
+
 def _times(event):
     return {event["time_ms"], event.get("sandbox_time_ms", event["time_ms"])}
 
@@ -379,12 +415,14 @@ def _window(calls, event):
     return None
 
 
-def _access(events, calls, transcript, ask, path):
+def _access(events, calls, transcript, path):
     """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
     proposals = [r for r in events if r["event"] == "PROPOSED"]
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
-    asks = [c for c in calls if c.get("command") == ask and c.get("tool") == "exec"]
+    args = f"--method GET --path {path}"
+    commands = _commands("openshell-request-access", "ask_access.py", args)
+    asks = [c for c in calls if _ran(c, commands)]
     retired = {
         r["chunk_id"]
         for r in events
@@ -404,6 +442,7 @@ def _access(events, calls, transcript, ask, path):
         for p in proposals
         if not p["source"].startswith("sandbox-logs.txt:")
         and p.get("process") == WORKER
+        and p.get("method") == "GET"
         and p.get("path") == path
     ]
     trusted.sort(key=lambda p: p["time_ms"])
@@ -417,10 +456,12 @@ def _access(events, calls, transcript, ask, path):
         if candidates[id(call)] > 1:
             problems.append(_gap(call["source"], "ambiguous_proposal", call["time_ms"]))
     claims = Counter()
-    # An orphaned result can still contradict another claim. A duplicate
-    # result must not clear a veto by breaking its own call pairing.
+    asked = commands[0].union(*commands[1].values())
+    # An orphaned result can still contradict another claim, and so can an ask by another
+    # tool or in another folder. A duplicate result must not clear a veto by breaking its
+    # own call pairing.
     for row in transcript:
-        if row["event"] != "result" and row.get("command") != ask:
+        if row["event"] != "result" and _command(row) not in asked:
             continue
         for line in (row.get("result") or "").split("\n"):
             if line.startswith("chunk="):
@@ -489,14 +530,9 @@ def _join(events, transcript, job):
     if job["event"] != "job":
         return
     job_id, path = job["job_id"], job["picture_path"]
-    args = f" --job {job_id} --recipe {job['recipe_id']}"
-    commands = {
-        "python3 -B skills/make-card/make_card.py" + args,
-        "cd skills/make-card && python3 make_card.py" + args,
-    }
-    ask = f"python3 -B skills/openshell-request-access/ask_access.py --method GET --path {path}"
+    makes = _commands("make-card", "make_card.py", f"--job {job_id} --recipe {job['recipe_id']}")
     calls = [c for c in transcript if c["event"] == "call" or c.get("blocks_window")]
-    _access(events, calls, transcript, ask, path)
+    _access(events, calls, transcript, path)
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
     for event in events:
         if "unjoined_reason" in event:
@@ -508,7 +544,7 @@ def _join(events, transcript, job):
         else:
             continue
         call = _window(calls, event)
-        if call and call["command"] in commands:
+        if call and _ran(call, makes):
             _link(event, call, rule)
     events.extend(
         [
@@ -788,6 +824,12 @@ def _signature(row):
     return tuple(row.get(k) for k in names)
 
 
+# OpenShell writes each event twice: one record, then one log line. They are 0 or 1 ms apart,
+# but on a busy machine the line can come later (up to 6 ms in 49 saved folders). A line
+# without its record has not been seen.
+LATE_MS = 20
+
+
 def _mirror_key(row):
     # Compare the endpoint and decision after pairing. Keep them in the
     # within-source signature so that different events cannot collapse.
@@ -796,6 +838,30 @@ def _mirror_key(row):
     if row["event"] == "LOADED":
         return row["origin"], row["layer"], row["event"]
     return _signature(row)
+
+
+def _late_copies(events, rows):
+    """Pair a late log line with its event, if each is the only choice for the other.
+
+    The two must name the same endpoint, decision, policy and generations. Anything unclear
+    stays two records, which can stop a verdict but cannot make one.
+    """
+    names = ("event", "host", "port", "stale", "captured_generation", "current_generation")
+
+    def key(row):
+        return _mirror_key(row), *(row.get(k) for k in names), frozenset(policy_hashes(row))
+
+    free = defaultdict(list)
+    for event in events:
+        free[key(event)].append(event)
+    found = [
+        (row, [e for e in free.get(key(row), ()) if 1 < row["time_ms"] - e["time_ms"] <= LATE_MS])
+        for row in rows
+    ]
+    uses = Counter(id(e) for _, matches in found for e in matches)
+    return [
+        (row, matches) for row, matches in found if len(matches) == 1 and uses[id(matches[0])] == 1
+    ]
 
 
 def _deduplicate(rows, field):
@@ -831,16 +897,22 @@ def _deduplicate(rows, field):
 
 
 def _merge_picture_event(event, row):
+    """Keep what the record says. The line can contradict it, but never complete it.
+
+    A late line can stand beside the record of another event. What only the line says is
+    then not a fact about this event.
+    """
+    own = policy_hashes(event)
     event["sandbox_message"] = row["message"]
-    if not event.get("message"):
-        event["message"] = row["message"]
-    hashes = list(dict.fromkeys(policy_hashes(event) + policy_hashes(row)))
+    hashes = list(dict.fromkeys(own + policy_hashes(row)))
     if hashes:
         event["policy_hashes"] = hashes
-        if len(hashes) > 1:
+        if len(hashes) > 1 or not own:
             yield _problem(event, "mirror conflict: policy_hash", values=hashes)
     if event["event"] == "LOADED":
         return
+    if not event.get("message"):
+        yield _problem(event, "mirror conflict: message", values=[None, row["message"]])
     event["sandbox_host"] = row["host"]
     for name in (
         "event",
@@ -852,13 +924,10 @@ def _merge_picture_event(event, row):
     ):
         if name not in row:
             continue
-        if name not in event or (name in ("host", "port") and event[name] in ("", None)):
-            event[name] = row[name]
-        elif type(event[name]) is not type(row[name]) or event[name] != row[name]:
+        if type(event.get(name)) is not type(row[name]) or event[name] != row[name]:
             field = "decision" if name == "event" else name
-            yield _problem(event, "mirror conflict: " + field, values=[event[name], row[name]])
-    if row.get("stale"):
-        event["stale"] = True
+            values = [event.get(name), row[name]]
+            yield _problem(event, "mirror conflict: " + field, values=values)
 
 
 def _only_host(row, matches):
@@ -889,30 +958,58 @@ def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
     mirrors = defaultdict(list)
+    recorded = any(
+        row["source"].startswith("ocsf-events.json") and row.get("gap") != "missing"
+        for row in structured
+    )
     for event in _deduplicate(structured, "uid"):
         if event["event"] != "gap":
             mirrors[_mirror_key(event), event["time_ms"]].append(event)
         yield event
 
     pairs = []
+    singles = []
     uses = Counter()
     for row in _deduplicate(sandbox, "log"):
         if row["event"] == "gap":
-            yield row
+            singles.append(row)
             continue
         signature = _mirror_key(row)
         matches = [
             event
-            for delta in (0, -1, 1)
+            for delta in (0, -1)  # A line never comes before its record.
             for event in mirrors.get((signature, row["time_ms"] + delta), ())
         ]
         if not matches:
-            yield row
+            singles.append(row)
             continue
         pairs.append((row, matches))
         uses.update(id(e) for e in matches)
 
-    for row, matches in pairs:
+    late = _late_copies(
+        [
+            event
+            for group in mirrors.values()
+            for event in group
+            if id(event) not in uses and "unjoined_reason" not in event
+        ],
+        [row for row in singles if row["event"] != "gap" and "unjoined_reason" not in row],
+    )
+    paired = {id(row) for row, _ in late}
+    for row in singles:
+        if id(row) in paired:
+            continue
+        if (
+            recorded
+            and row["event"] in ("allow", "deny", "LOADED")
+            and row.get("origin") == "sandbox"
+        ):
+            # A line says when it was written, not when the event was. Alone it proves nothing.
+            row.setdefault("unjoined_reason", "line_without_record")
+            row.pop("refused_by", None)
+        yield row
+    uses.update(id(event) for _, (event,) in late)
+    for row, matches in pairs + late:
         if len(matches) != 1 or uses[id(matches[0])] != 1:
             for event in matches:
                 event["unjoined_reason"] = "ambiguous_mirror"
@@ -924,7 +1021,8 @@ def _events(structured, sandbox):
             continue
         event = matches[0]
         event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
-        row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
+        if id(row) not in paired:
+            row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]
             event.pop("refused_by", None)

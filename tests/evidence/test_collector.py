@@ -104,7 +104,7 @@ def test_current_broker_fields_and_http_refusal(attempt):
     approvals.write_text(json.dumps(row))
     (attempt / "log-settle.json").write_text('{"waited":true,"reads":1,"allow_lines":0}')
     events = attempt / "ocsf-events.json"
-    http = json.loads(events.read_text())[-1]
+    http = json.loads(events.read_text())[3]
     http["action"] = "Denied"
     events.write_text(json.dumps([http]))
     (attempt / "sandbox-logs.txt").write_text("")
@@ -345,6 +345,154 @@ def test_require_real_commands(attempt, bad):
     assert not first["joined"] and not retry["joined"]
 
 
+HOME = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
+CARD = "python3 -B skills/make-card/make_card.py "
+
+
+@pytest.mark.parametrize(
+    ("command", "workdir", "linked"),
+    [
+        (f"python3 {HOME}make-card/make_card.py ", None, True),
+        (f"python3 -B {HOME}make-card/make_card.py ", "/sandbox", True),
+        (f"cd {HOME}make-card && python3 make_card.py ", None, True),
+        ("cd skills/make-card && python3 -B make_card.py ", None, True),
+        ("python3 make_card.py ", HOME + "make-card", True),
+        ("python3 make_card.py ", HOME + "make-card/", True),
+        ("python3 make_card.py ", None, False),
+        ("python3 make_card.py ", "/tmp", False),
+        ("cd skills/make-card && python3 make_card.py ", "/tmp", False),
+        ("cd skills/make-card && python3 make_card.py ", "workspace", False),
+        ("cd skills/make-card && python3 make_card.py ", "", False),
+        (f"python3 /tmp{HOME}make-card/make_card.py ", None, False),
+        (f"python3 {HOME}other/make_card.py ", None, False),
+        (f"uname -n; python3 {HOME}make-card/make_card.py ", None, False),
+    ],
+)
+def test_a_helper_may_reach_the_card_script_by_any_of_its_paths(attempt, command, workdir, linked):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    arguments = data[-2]["event"]["message"]["content"][0]["arguments"]
+    assert CARD in arguments["command"]
+    arguments["command"] = arguments["command"].replace(CARD, command)
+    if workdir is not None:
+        arguments["workdir"] = workdir
+    write_rows(path, data)
+    records = collect(attempt)
+    (http,), retry = layer(records, "openshell_http"), layer(records, "agent")[-1]
+    assert http["joined"] is retry["joined"] is linked
+    assert retry.get("workdir") == workdir
+
+
+@pytest.mark.parametrize("tail", ["", " --method GET", "; uname -n"])
+def test_a_helper_may_ask_for_access_by_the_full_path(attempt, tail):
+    replace(
+        attempt / "transcript.jsonl",
+        "python3 -B skills/openshell-request-access/",
+        f"python3 {HOME}openshell-request-access/",
+    )
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[4]["event"]["message"]["content"][0]["arguments"]["command"] += tail
+    write_rows(path, data)
+    proposed, approved, *_ = layer(collect(attempt), "openshell_policy")
+    assert proposed["joined"] is approved["joined"] is (not tail)
+
+
+@pytest.mark.parametrize("change", ["folder", "tool"])
+def test_an_ask_that_cannot_be_linked_still_contradicts_another(attempt, change):
+    """Two calls print the same chunk. One of them is not a clean ask, but it stays a doubt."""
+    path = attempt / "transcript.jsonl"
+    data, (call, result) = rows(path), rows(path)[4:6]
+    (block,), message = call["event"]["message"]["content"], result["event"]["message"]
+    assert "ask_access.py" in block["arguments"]["command"] and "chunk=" in str(message)
+    block["id"] = message["toolCallId"] = "other"
+    call["created_at"], result["created_at"] = 1, 2
+    if change == "folder":
+        block["arguments"]["workdir"] = "/sandbox/workspace"
+    else:
+        block["name"] = message["toolName"] = "write"
+    write_rows(path, [call, result, *data])
+    records = collect(attempt)
+    proposed, approved, *_ = layer(records, "openshell_policy")
+    assert not proposed["joined"] and not approved["joined"]
+    assert "conflicting_output" in [r["gap"] for r in records if r["event"] == "gap"]
+
+
+@pytest.mark.parametrize(("method", "linked"), [("GET", True), ("POST", False)])
+def test_only_a_proposal_to_read_is_linked_to_an_ask(attempt, method, linked):
+    path, log = attempt / "ocsf-events.json", attempt / "sandbox-logs.txt"
+    events = json.loads(path.read_text())
+    chunk = events[1]["message"].split("chunk:")[1].split(" ")[0]
+    target = json.loads((attempt / "job.json").read_text())["picture_path"]
+    events[1]["message"] = (
+        f"gateway proposed draft chunk {chunk}: add-rule allow_picture endpoints="
+        f"[pictures.example.test:443 allow=[{method} {target}]] binaries=[{WORKER}]"
+    )
+    path.write_text(json.dumps(events))
+    lines = log.read_text().split("\n")
+    log.write_text("\n".join(x for x in lines if "agent_authored proposal" not in x))
+    (proposed,) = [r for r in collect(attempt) if r["event"] == "PROPOSED"]
+    assert proposed["method"] == method and proposed["joined"] is linked
+
+
+def add_read(path, tool="read", **details):
+    """Put one call and its answer before the helper asks for access."""
+    data, (call, result) = rows(path), rows(path)[2:4]
+    (block,), message = call["event"]["message"]["content"], result["event"]["message"]
+    block.update(id="read-1", name=tool, arguments={"path": HOME + "make-card/SKILL.md"})
+    message.update(toolCallId="read-1", toolName=tool, details=details)
+    result["created_at"] = call["created_at"] = data[2]["created_at"] - 1
+    write_rows(path, [*data[:2], call, result, *data[2:]])
+    return call, result
+
+
+@pytest.mark.parametrize("tool", ["read", "ls"])
+@pytest.mark.parametrize("details", [{"kind": "text"}, {"status": "error", "error": "x"}])
+def test_a_finished_read_does_not_hide_later_calls(attempt, tool, details):
+    """OpenClaw gives the answer of a read no exit code, and a status only for an error."""
+    path = attempt / "transcript.jsonl"
+    before = collect(attempt)
+    _, result = add_read(path, tool, **details)
+    records = collect(attempt)
+    links = [[r["joined"] for r in layer(rs, "openshell_network")] for rs in (before, records)]
+    assert links == [[True, True], [True, True]]
+    read = next(r for r in layer(records, "agent") if r["tool_call_id"] == "read-1")
+    assert read["end_ms"] == result["created_at"] and not read["joined"]
+    assert gaps(records, path.name) == gaps(before, path.name)
+
+
+@pytest.mark.parametrize(
+    ("tool", "details"),
+    [("read", {"status": "running"}), ("write", {}), ("exec", {}), ("process", {})],
+)
+def test_a_call_that_may_still_run_hides_later_calls(attempt, tool, details):
+    add_read(attempt / "transcript.jsonl", tool, **details)
+    records = collect(attempt)
+    assert "incomplete_result" in [r["gap"] for r in gaps(records, "transcript.jsonl")]
+    for event in layer(records, "openshell_network"):
+        assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
+
+
+@pytest.mark.parametrize("name", [[], {}, 7, None])
+def test_a_tool_name_that_is_not_text_never_stops_the_reader(attempt, name):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[1]["event"]["message"]["toolName"] = name
+    write_rows(path, data)
+    assert "tool_mismatch" in [r["gap"] for r in gaps(collect(attempt), path.name)]
+
+
+def test_an_unanswered_read_still_hides_later_calls(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    call = rows(path)[2]
+    (block,) = call["event"]["message"]["content"]
+    block.update(id="read-1", name="read", arguments={"path": "SKILL.md"})
+    write_rows(path, [*data[:2], call, *data[2:]])
+    for event in layer(collect(attempt), "openshell_network"):
+        assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
+
+
 def test_provenance_does_not_need_agent_output(attempt):
     replace(attempt / "transcript.jsonl", "chunk=", "omitted=")
     proposed, approved, rejected, loaded = layer(collect(attempt), "openshell_policy")
@@ -406,13 +554,14 @@ def test_two_asks_same_chunk(attempt):
     assert not proposed["joined"] and not approved["joined"]
 
 
-@pytest.mark.parametrize("case", ["origin", "process", "delta", "case"])
+@pytest.mark.parametrize("case", ["origin", "process", "delta", "early", "case"])
 def test_mirror_identity(attempt, case):
     path = attempt / "sandbox-logs.txt"
     old, new = {
         "origin": ("[sandbox]", "[gateway]"),
         "process": (WORKER, "/tmp/card-worker"),
-        "delta": ("4645.178", "4645.180"),
+        "delta": ("4645.178", "4645.199"),
+        "early": ("4645.178", "4645.175"),
         "case": ("pictures.example.test", "PICTURES.EXAMPLE.TEST"),
     }[case]
     if case == "case":
@@ -432,7 +581,7 @@ def test_partial_overlap_and_outside(attempt):
     data = rows(path)
     call, result = json.loads(json.dumps(data[-2:]).replace("call_kaja61ft", "other"))
     events = json.loads((attempt / "ocsf-events.json").read_text())
-    call["created_at"] = events[-1]["time"]
+    call["created_at"] = events[3]["time"]
     result["created_at"] += 1
     write_rows(path, data + [call, result])
     records = collect(attempt)
@@ -570,7 +719,7 @@ def test_bad_lines_keep_following_rows(attempt, name):
 
 def test_unknown_events_and_log_gaps(attempt):
     events = attempt / "ocsf-events.json"
-    net, proposal, _, http = json.loads(events.read_text())
+    net, proposal, _, http, _ = json.loads(events.read_text())
     events.write_text(
         json.dumps(
             [
@@ -1128,7 +1277,7 @@ def test_sandbox_approval_mirror(attempt):
     records = collect(attempt)
     (event,) = [r for r in records if r["time_ms"] == approval["time"]]
     assert event["joined"] and event["sandbox_source"] == "sandbox-logs.txt:8"
-    assert event["source"] == "ocsf-events.json:5"
+    assert event["source"] == "ocsf-events.json:6"
     assert event["sandbox_source"] in layer(records, "agent")[2]["partners"]
 
 
@@ -1145,10 +1294,25 @@ def test_bad_block_keeps_call(attempt, bad):
     assert gap["block_index"] == 1 and gap["source"] == "transcript.jsonl:7"
 
 
+@pytest.mark.parametrize("late", [1, 2, 6])
+def test_a_late_line_outside_its_tool_call_is_not_joined(attempt, late):
+    """The call must hold both times, however late the line is."""
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    event = json.loads((attempt / "ocsf-events.json").read_text())[3]
+    ends = [r for r in data if r["created_at"] >= event["time"]]
+    ends[0]["created_at"] = event["time"]
+    write_rows(path, data)
+    replace(attempt / "sandbox-logs.txt", "4653.339", f"4653.{event['time'] % 1000 + late}")
+    (http,) = layer(collect(attempt), "openshell_http")
+    assert http["sandbox_time_ms"] == event["time"] + late
+    assert not http["joined"] and http["unjoined_reason"] == "mirror_outside_window"
+
+
 def test_gap_after_rounded_mirror(attempt):
     path = attempt / "sandbox-logs.txt"
     lines = path.read_text().splitlines()
-    lines[0] = lines[0].replace("4645.178", "4645.177")
+    lines[0] = lines[0].replace("4645.178", "4645.179")
     lines.insert(1, "bad")
     path.write_text("\n".join(lines))
     records = collect(attempt)
@@ -1576,15 +1740,15 @@ def test_mirror_boundary(attempt, target):
     log = attempt / "sandbox-logs.txt"
     if target == "http":
         replace(log, "4653.339", "4653.340")
-        call["created_at"] = events[-1]["time"] + 1
+        call["created_at"] = events[3]["time"] + 1
     else:
-        replace(log, "4648.485", "4648.484")
-        call["created_at"] = events[1]["time"]
+        replace(log, "4648.485", "4648.486")
+        call["created_at"] = events[1]["time"] + 1
     write_rows(path, rows(path) + [call])
     records = collect(attempt)
     event = layer(records, "openshell_http" if target == "http" else "openshell_policy")[0]
     assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
-    assert event["sandbox_time_ms"] - event["time_ms"] == (1 if target == "http" else -1)
+    assert event["sandbox_time_ms"] - event["time_ms"] == 1
 
 
 @pytest.mark.parametrize("case", ["extra", "actor", "host", "process", "ambiguous", "no_actor"])
@@ -1602,7 +1766,7 @@ def test_rejection_details(attempt, case):
         )
     if case == "no_actor":
         del fields["actor"]
-    others = [event | {"time": 1001}] if case == "ambiguous" else []
+    others = [event | {"time": 999}] if case == "ambiguous" else []
     write_rows(path, [event, *others])
     actor = "gateway:other" if case == "actor" else "gateway:auto"
     (attempt / "sandbox-logs.txt").write_text(
@@ -1696,7 +1860,7 @@ def test_mirror_cannot_clear_output_conflict(attempt):
 def test_mirror_outside_call_counts_gap(attempt):
     path = attempt / "transcript.jsonl"
     data = rows(path)
-    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[-1]["time"]
+    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[3]["time"]
     write_rows(path, data)
     replace(attempt / "sandbox-logs.txt", "4653.339", "4653.340")
     records = collect(attempt)

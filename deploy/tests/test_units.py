@@ -113,6 +113,21 @@ def test_paced_download_fits_inside_the_card_worker_deadline(tmp_path, monkeypat
     assert hold >= 11.2 + 3
 
 
+def test_the_card_intake_waits_longer_than_the_worker_may_take():
+    """The worker opens the hand-in connection before the picture connection, the plan and the
+    download. If the intake hung up first, a finished download could not become a card."""
+    from services.card_intake.server import IntakeApp
+
+    sandbox = DEPLOY.parent / "sandbox"
+    (limit,) = re.findall(r'ARG TIMEOUT_SECONDS="(\d+)"', (sandbox / "Dockerfile").read_text())
+    (plan,) = re.findall(
+        r"const PLAN_TIMEOUT: Duration = Duration::from_secs\((\d+)\)",
+        (sandbox / "card-worker/src/lib.rs").read_text(),
+    )
+    connect = download = int(limit)
+    assert IntakeApp("unused").request_wait >= connect + int(plan) + download + 10
+
+
 @pytest.fixture
 def provision(tmp_path):
     script = (DEPLOY / "provision.sh").read_text()

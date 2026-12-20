@@ -35,6 +35,7 @@ LOADED = {
 PENDING = {"chunk_id": "c1", "status": "pending", "timed_out": True}
 WAIT = "/v1/proposals/c1/wait?timeout="
 DENIALS = "/v1/denials"
+CURRENT = "/v1/policy/current"
 NET = "NET:OPEN [MED] DENIED /bin/other(12) -> images.example:443"
 HTTP = "HTTP:GET [MED] DENIED GET https://images.example/items [reason:L7]"
 EVENT = {
@@ -47,6 +48,15 @@ EVENT = {
 DRAFT = """Chunk: other
 Status: pending
 Endpoints: images.example:443 [L4, no HTTP method/path filter]
+"""
+# The shape OpenShell 0.1.12 returned from /v1/policy/current on 2026-12-20.
+BASE_POLICY = """version: 1
+network_policies:
+  card_intake:
+    name: card_intake
+    endpoints:
+      - host: host.openshell.internal
+        port: 8091
 """
 WORDS = {
     "APPROVED_AND_RELOADED",
@@ -91,6 +101,8 @@ def server(monkeypatch, tmp_path):
     rules.write_text(DRAFT)
     state = SimpleNamespace(
         calls=[],
+        policy_reads=[],
+        policy=(200, {"format": "yaml", "policy_yaml": BASE_POLICY}),
         replies=[(202, ACCEPT), (200, LOADED)],
         lookup=(200, {"denials": [], "log_available": True}),
         config=config,
@@ -101,11 +113,25 @@ def server(monkeypatch, tmp_path):
         main=ask_access.main,
     )
 
+    def reply(status, data):
+        if isinstance(data, Exception):
+            raise data
+        raw = io.BytesIO(data if isinstance(data, bytes) else json.dumps(data).encode())
+        raw.status, raw.reason = status, "policy"
+        return raw
+
     def request(conn, method, path, body, headers, **kwargs):
         assert conn.host == (state.proxy or "policy.local")
         if state.proxy:
             assert path.startswith("http://policy.local/")
             path = path.removeprefix("http://policy.local")
+        if path == CURRENT:
+            # Counted apart from calls, so each test below still reads as one request story.
+            assert method == "GET" and body is None
+            state.policy_reads.append(conn.host)
+            status, data = state.policy
+            conn.reply = reply(status, data)
+            return
         state.calls.append((method, path, headers, body, conn.host))
         if path == DENIALS:
             assert method == "GET" and body is None
@@ -115,12 +141,7 @@ def server(monkeypatch, tmp_path):
             status, data = state.replies.pop(0)
         if path.startswith(WAIT) and state.later_snapshot:
             state.rules.write_text(state.later_snapshot)
-        if isinstance(data, Exception):
-            raise data
-        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
-        conn.reply = io.BytesIO(raw)
-        conn.reply.status = status
-        conn.reply.reason = "policy"
+        conn.reply = reply(status, data)
 
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"):
         monkeypatch.delenv(name, raising=False)
@@ -563,6 +584,178 @@ def test_matching_rule_and_hashes(run, server):
 def test_refuse_non_get(run, server, method):
     assert run(method=method) == "REFUSED_LOCAL"
     assert "--method" in server.output and "GET" in server.output and not server.calls
+
+
+def loaded_policy(name, path="/items"):
+    """As OpenShell 0.1.12 wrote an approved rule on 2026-12-20."""
+    return f"""{BASE_POLICY}  {name}:
+    name: {name}
+    endpoints:
+      - host: images.example
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: {path}
+    binaries:
+      - path: {BINARY}
+"""
+
+
+def test_a_rule_that_is_already_loaded_is_not_asked_for_twice(run, server):
+    """A helper that missed the answer to its first request asks again. The first approval
+    already covers the job, nobody approves a second one, and it would wait for 300 seconds."""
+    assert run() == "APPROVED_AND_RELOADED"
+    name = rule(server)["name"]
+    server.calls.clear()
+    server.policy = (200, {"format": "yaml", "policy_yaml": loaded_policy(name)})
+    assert run(intent="Another note") == "APPROVED_AND_RELOADED"
+    assert "already loaded" in server.output
+    assert server.calls == []
+    assert server.policy_reads == ["policy.local"] * 2
+
+
+@pytest.mark.parametrize("change", ["path", "host", "port", "worker"])
+def test_another_loaded_rule_does_not_answer_for_this_one(run, server, tmp_path, change):
+    assert run() == "APPROVED_AND_RELOADED"
+    name = rule(server)["name"]
+    server.calls.clear()
+    server.replies[:] = [(202, ACCEPT), (200, LOADED)]
+    server.policy = (200, {"format": "yaml", "policy_yaml": loaded_policy(name)})
+    if change == "path":
+        assert run(path="/other") == "APPROVED_AND_RELOADED"
+    else:
+        other = {"host": ("picture_host", "other.example"), "port": ("port", 8443)}
+        key, value = other.get(change, ("worker_binary", None))
+        if change == "worker":
+            value = str((tmp_path / "worker").resolve())
+            Path(value).write_text("")
+            os.chmod(value, 0o755)
+        server.config.write_text(json.dumps(dict(CONFIG, **{key: value})))
+        assert run() == "APPROVED_AND_RELOADED"
+    assert "already loaded" not in server.output
+    assert [c[0] for c in server.calls] == ["GET", "POST", "GET"]
+
+
+def ask_again_with(run, server, text):
+    """Ask once to learn the rule name, then ask with this text as the loaded policy."""
+    assert run() == "APPROVED_AND_RELOADED"
+    name = rule(server)["name"]
+    server.calls.clear()
+    server.replies[:] = [(202, ACCEPT), (200, LOADED)]
+    server.policy = (200, {"format": "yaml", "policy_yaml": text(name)})
+    assert run() == "APPROVED_AND_RELOADED"
+    return "already loaded" in server.output
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda text, name: text.replace(f"  {name}:", f"  # {name}:"),
+        lambda text, name: text.replace(f"  {name}:", f"  {name}_wide:"),
+        lambda text, name: text.replace(f"  {name}:", "  other:"),
+        lambda text, name: text.replace("network_policies:", "other:"),
+        lambda text, name: text.replace(f"  {name}:", f"other:\n  {name}:"),
+    ],
+    ids=["comment", "longer_key", "other_key", "other_section", "later_section"],
+)
+def test_the_whole_rule_under_another_key_does_not_count(run, server, change):
+    def text(name):
+        changed = change(loaded_policy(name), name)
+        assert changed != loaded_policy(name)
+        return changed
+
+    assert not ask_again_with(run, server, text)
+    assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("images.example", "other.example"),
+        ("port: 443", "port: 8443"),
+        ("protocol: rest", "protocol: tcp"),
+        ("enforcement: enforce", "enforcement: audit"),
+        ("method: GET", "method: '*'"),
+        ("path: /items", "path: /items/**"),
+        (f"- path: {BINARY}", "- path: /usr/bin/python3.12"),
+    ],
+)
+def test_each_part_of_the_rule_is_compared(run, server, old, new):
+    assert loaded_policy("x").count(old) == 1
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name).replace(old, new))
+
+
+def test_the_name_alone_is_not_the_rule(run, server):
+    """The broker does not recompute the name, so a helper could file it with another path."""
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name, path="/other"))
+    assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["host: images", "port: 443", "protocol", "enforcement", "method: GET", "path: /items",
+     "- path: "],
+)  # fmt: skip
+def test_a_rule_with_a_missing_part_is_not_loaded(run, server, line):
+    def text(name):
+        rows = loaded_policy(name).splitlines()
+        start = rows.index(f"  {name}:")
+        left = [r for i, r in enumerate(rows) if i < start or line not in r]
+        assert len(left) == len(rows) - 1
+        return "\n".join(left) + "\n"
+
+    assert not ask_again_with(run, server, text)
+
+
+def test_a_rule_with_an_added_part_is_not_this_rule(run, server):
+    more = "      - path: /usr/bin/python3.12\n"
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name) + more)
+
+
+def test_a_rule_that_is_cut_short_is_not_loaded(run, server):
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name).split("rules:")[0])
+
+
+def test_a_quoted_text_is_not_a_rule(run, server):
+    def text(name):
+        return f"""version: 1
+network_policies:
+  other:
+    name: "a text that runs on
+  {name}:
+    and ends here"
+"""
+
+    assert not ask_again_with(run, server, text)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        (404, {"error": "policy_unavailable"}),
+        (500, {}),
+        (200, b"{"),
+        (200, {}),
+        (200, {"format": "yaml", "policy_yaml": None}),
+        (200, {"format": "json", "policy_yaml": "BY NAME"}),
+        (0, TimeoutError()),
+    ],
+    ids=["missing", "error", "broken", "empty", "null", "format", "timeout"],
+)
+def test_an_unreadable_policy_means_ask_as_before(run, server, answer):
+    assert run() == "APPROVED_AND_RELOADED"
+    name = rule(server)["name"]
+    server.calls.clear()
+    server.replies[:] = [(202, ACCEPT), (200, LOADED)]
+    status, data = answer
+    if isinstance(data, dict) and data.get("policy_yaml") == "BY NAME":
+        data = dict(data, policy_yaml=loaded_policy(name))
+    server.policy = (status, data)
+    assert run() == "APPROVED_AND_RELOADED"
+    assert "already loaded" not in server.output and len(server.calls) == 3
 
 
 def test_reload_then_stop(run, server):

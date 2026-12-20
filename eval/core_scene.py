@@ -27,6 +27,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# The folder of the card script that starts the worker, and the ways to run the script.
+FOLDER = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
+SKILL = r"(?:/sandbox/workspace/\.openclaw/sandbox-skills/)?skills/make-card"
+SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? {SKILL}/)make_card\.py"
+INSIDE = r"python3(?: -B)? make_card\.py"
+CUT = "CUT\n\n(Command exited with code 8)"  # The script's answer when a download is cut.
+LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
 
 class Problem(ValueError):
@@ -66,8 +73,13 @@ def time_ms(row):
 def bounds(row):
     stamp = time_ms(row)
     mirror = count(row.get("sandbox_time_ms", stamp))
-    need(abs(mirror - stamp) <= 1, "inconsistent sandbox clocks")
+    need(0 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
     return min(stamp, mirror), max(stamp, mirror)
+
+
+def wordless(row):
+    """A denial whose record has no message. It could be a closure or a fresh refusal."""
+    return row["event"] == "deny" and not base.text(row.get("message"))
 
 
 def closure(row):
@@ -158,6 +170,24 @@ def check_arm(arm, name, size, host):
         )
 
 
+def ran_card_script(call, job):
+    """This call ran the card script for this job and nothing else. All its text is fixed."""
+    args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
+    folder = call.get("workdir")
+    script = SCRIPT if folder is None else f"(?:{SCRIPT}|{INSIDE})"
+    return (
+        call["tool"] == "exec"
+        and folder in (None, FOLDER)
+        and re.fullmatch(script + args, call["command"]) is not None
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", call["tool_call_id"]) is not None
+    )
+
+
+def was_cut(call):
+    """The card script gave its fixed answer for a download that was cut."""
+    return type(call["exit_code"]) is int and (call["exit_code"], call["result"]) == (8, CUT)
+
+
 class Scene:
     def __init__(self, folder):
         self.run, self.rows, self.data = base.read_folder(folder)
@@ -199,6 +229,7 @@ class Scene:
         self.card = one(cards, "rebuild", helper=h)
         self.steps = [self.loaded, self.download, self.fetch, self.refusal, self.card]
         for row in self.steps:
+            need(row["layer"] == self.commit["layer"] == "broker", "fact from another source")
             need(
                 all(row[k] == self.commit[k] for k in ("revision", "workshop", "asset"))
                 and row.get("sandbox", self.sandbox) == self.sandbox
@@ -224,6 +255,45 @@ class Scene:
             "missing fact identity",
         )
 
+    def started(self):
+        """The helper's own command opened the download and was still running at the cut."""
+        job, stale = self.job, self.download["evidence"]["deny"]
+        call = one(self.rows, "helper command", layer="agent", event="call")
+        need(
+            call["helper_id"] == self.helper
+            and call["joined"] is True
+            and ran_card_script(call, job)
+            and was_cut(call)
+            and base.text(call["result_source"]),
+            "the helper did not run the card script, or its download was not cut",
+        )
+        mine = dict(event="allow", host=self.host, port=443, origin="sandbox", joined=True)
+        mine |= {"tool_call_id": call["tool_call_id"], "call_source": call["source"]}
+        opened = one(self.rows, "connection", layer="openshell_network", process=WORKER, **mine)
+        asked = one(
+            self.rows,
+            "picture request",
+            layer="openshell_http",
+            method="GET",
+            path=job["picture_path"],
+            **mine,
+        )
+        for row in (opened, asked):
+            sources = {row["source"], row.get("sandbox_source", row["source"])}
+            need(
+                "unjoined_reason" not in row
+                and row.get("helper_id", self.helper) == self.helper
+                and sources <= set(call["partners"]),
+                "the command and the download do not name each other",
+            )
+        # The log copy of the closing can come after the answer. The event itself cannot.
+        need(
+            count(call["time_ms"]) <= bounds(opened)[0] <= bounds(asked)[0]
+            and max(bounds(opened)[1], bounds(asked)[1]) < time_ms(self.commit)
+            and bounds(stale)[0] <= count(call["end_ms"]),
+            "the download did not start in the helper's command before the take-back",
+        )
+
     def order(self):
         saved = [saved_us(r) for r in [self.commit, *self.steps]]
         need(
@@ -232,14 +302,14 @@ class Scene:
         )
         commit, _, download, denied, refused, _ = (t // 1000 for t in saved)
         cut = self.download["evidence"]
-        load, closure = cut["load"], cut["deny"]
+        load, stale = cut["load"], cut["deny"]
         fetch, refusal = self.fetch["evidence"], self.refusal["evidence"]
         first, last = bounds(fetch["deny"])
         decision, request = time_ms(refusal["guard"]), time_ms(refusal["gateway"])
         need(
             commit < bounds(load)[0]
-            and bounds(load)[1] < bounds(closure)[0]
-            and bounds(closure)[1] <= download < first
+            and bounds(load)[1] < bounds(stale)[0]
+            and bounds(stale)[1] <= download < first
             and last <= denied
             and last < decision <= request <= refused,
             "native events out of order",
@@ -259,6 +329,16 @@ class Scene:
                 need(
                     bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > last,
                     "ambiguous policy during closure or denial",
+                )
+            if (
+                row.get("origin") == "sandbox"
+                and (closure(row) or row["layer"] == "openshell_network" and wordless(row))
+                and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
+                and row != stale
+            ):
+                need(
+                    bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > download,
+                    "a second stale denial before the saved cut",
                 )
             if row["event"] == "quarantine.repushed" and row.get("helper") == self.helper:
                 raise Problem("repush invalidates the cut")
@@ -287,21 +367,22 @@ class Scene:
             and count(arm["times"]["prior_load_ms"]) < bounds(load)[0],
             "wrong policy load",
         )
-        if "submitted" in arm["push_output"]:
-            version, prefix = arm["push_output"]["submitted"]
-            need(
-                version == arm["pushed_version"]
-                and re.fullmatch("[a-f0-9]{8,64}", prefix)
-                and arm["loaded_hash"].startswith(prefix),
-                "submission differs from loaded policy",
-            )
+        version, prefix = arm["push_output"]["submitted"]
+        need(
+            self.loaded["submitted"] == [version, prefix]
+            and count(version) == count(self.loaded["submitted"][0])
+            and version == count(arm["pushed_version"]) == count(self.loaded["policy_version"])
+            and re.fullmatch("[a-f0-9]{8,64}", prefix)
+            and arm["loaded_hash"].startswith(prefix),
+            "submission differs from loaded policy",
+        )
         need(
             deny["layer"] == "openshell_network"
             and deny["stale"] is True
             and count(deny["current_generation"]) > count(deny["captured_generation"])
             and not deny.get("process")
             and deny.get("pid") is None
-            and closure(deny),
+            and closure({"message": deny["message"]}),
             "missing stale tunnel closure",
         )
         after = cut["after"]
@@ -314,8 +395,9 @@ class Scene:
             and after["closed_first"] == "client"
             and after["closed_client"] == 1
             and count(after.get("closed_ms")) > bounds(load)[1]
+            and after["closed_ms"] >= bounds(deny)[0]
             and 0 < count(self.pair["helper_bytes"]["push"]) <= after["bytes_sent"] < self.size,
-            "expected two short byte counts and a client closure after the load",
+            "expected two short byte counts and a client closure after the load and the denial",
         )
         bg = arm["background_fetch"]
         need(
@@ -340,7 +422,8 @@ class Scene:
             and not deny.get("stale")
             and "current_generation" not in deny
             and "captured_generation" not in deny
-            and not closure(deny),
+            and not closure(deny)
+            and not wordless(deny),
             "missing fresh denial for this picture",
         )
         need(
@@ -370,7 +453,8 @@ class Scene:
                 and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
                 and row.get("path", fetch["path"]) == fetch["path"]
                 and not closure(row)
-                and start < bounds(row)[0] < end
+                and bounds(fetch["load"])[0] <= bounds(row)[1]
+                and bounds(row)[0] < end
             ):
                 raise Problem("OpenShell allowed access to this picture")
         guard, gateway = grant["guard"], grant["gateway"]
@@ -495,6 +579,7 @@ def verify(folder):
         return result | {"control": "missing or malformed cut-pair control"}
     for check in (
         scene.facts,
+        scene.started,
         scene.order,
         scene.cleanup,
         scene.cut,

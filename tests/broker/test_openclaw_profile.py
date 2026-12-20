@@ -41,6 +41,17 @@ def test_rendered_profile_passes_the_isolation_check():
         assert cfg["plugins"]["entries"][plugin] == {"enabled": False}
 
 
+def test_a_helper_command_runs_to_its_end():
+    """OpenClaw answers "Command still running" after 10 seconds when the process tool is on.
+
+    Asking for access takes about that long, and a card download takes longer. On 2026-12-20 a
+    helper lost its approval that way and asked again. With the tool off, exec waits for the end.
+    """
+    tools = op.render(VALUES)["tools"]
+    assert tools["sandbox"]["tools"]["allow"] == ["exec", "read", "write", "ls"]
+    assert "process" in tools["deny"]
+
+
 def test_value_cannot_inject_configuration():
     hostile = dict(VALUES, GATEWAY_NAME='x", "autoProviders": true, "y": "')
     cfg = op.render(hostile)
@@ -68,6 +79,8 @@ def test_unknown_and_empty_values_refused():
         (lambda c: c["agents"]["defaults"]["sandbox"].update(backend="docker"), "sandboxed"),
         (lambda c: c["agents"]["defaults"]["sandbox"].update(scope="shared"), "sandboxed"),
         (lambda c: c["tools"]["sandbox"]["tools"]["allow"].append("edit"), "exactly"),
+        (lambda c: c["tools"]["sandbox"]["tools"]["allow"].append("process"), "exactly"),
+        (lambda c: c["tools"]["deny"].remove("process"), "process"),
         (lambda c: c["tools"]["deny"].remove("group:web"), "group:web"),
         (lambda c: c["tools"]["deny"].remove("group:plugins"), "group:plugins"),
         (lambda c: c["tools"]["deny"].remove("secrets"), "secrets"),
@@ -713,9 +726,12 @@ def test_a_child_outside_the_group_cannot_hold_the_turn_open(tmp_path, monkeypat
 
 
 def test_a_turn_that_finished_first_stands(tmp_path):
-    prof = talking_profile(tmp_path, "echo '{}'\n")
-    late = Mock(is_set=Mock(side_effect=[False, True]))
+    ended = tmp_path / "ended"
+    prof = talking_profile(tmp_path, f"echo '{{}}'\n: > '{ended}'\n")
+    # The stop comes when the turn is over. A slow start on a busy machine is not a stop.
+    late = Mock(is_set=ended.exists)
     out = op._run_turn([str(prof.openclaw)], stop=late, timeout=10)
+    assert late.is_set()
     assert (out.returncode, out.stdout) == (0, "{}\n")
 
 
