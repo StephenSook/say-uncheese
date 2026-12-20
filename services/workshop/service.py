@@ -750,6 +750,9 @@ class Workshops:
             if starting or room.state == "taking_back":
                 return
         if room.worker.ident is not None:
+            if room.worker.is_alive():
+                # The session is over. A helper's turn could hold the slot for minutes.
+                room.env.stop_turns()
             room.worker.join(timeout=_WORKER_TIMEOUT)
             if room.worker.is_alive():
                 _LOG.warning("Workshop worker still running. Retrying cleanup.")

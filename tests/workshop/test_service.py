@@ -626,6 +626,8 @@ def test_slow_worker_does_not_strand_cleanup(tmp_path, env, caplog):
                 assert other.stopped.wait(1)
                 assert "worker still running" in caplog.text
                 assert not env.stopped.is_set()
+                # The session is over, so the helpers' turns are ended, not waited for.
+                assert env.stops and not other.stops
             finally:
                 finish.set()
         assert env.stopped.wait(2)
