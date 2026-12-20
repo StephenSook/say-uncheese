@@ -83,7 +83,7 @@ fun WallScreen(
                                 val wait = waits[tile.version]
                                 val sweep = if (wait != null) rebuildFrame(tile.version, wait, still) else null
                                 WallTile(tile, i * columns + j, state.marks(tile),
-                                    sweep, still, busy || streamBroken, load, retry, Modifier.weight(1f))
+                                    sweep, still, busy || streamBroken || state.complete, load, retry, Modifier.weight(1f))
                             }
                         }
                         if (row.size < columns) Spacer(Modifier.weight(1f))
@@ -107,7 +107,7 @@ fun WallScreen(
 
 @Composable
 private fun WallTile(
-    tile: Tile, index: Int, marks: List<String>, sweep: SweepFrame?, still: Boolean, busy: Boolean,
+    tile: Tile, index: Int, marks: List<String>, sweep: SweepFrame?, still: Boolean, retryDisabled: Boolean,
     load: (suspend (String) -> ByteArray)?, retry: () -> Unit, modifier: Modifier,
 ) {
     val shape = RoundedCornerShape(13.dp, 8.dp, 11.dp, 7.dp)
@@ -158,7 +158,7 @@ private fun WallTile(
             tile.reason?.takeUnless { it == "failed" }?.let { reason ->
                 Label(reason.replaceFirstChar { it.uppercase() })
             }
-            if (!busy) Action(Words.common.retry, onClick = retry)
+            if (!retryDisabled) Action(Words.common.retry, onClick = retry)
         }
         if (load != null && sweep?.swapped != false) {
             tile.previewKey()?.let { Preview(it, load) }

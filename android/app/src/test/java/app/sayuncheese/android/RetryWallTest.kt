@@ -22,6 +22,13 @@ class RetryWallTest {
         assertEquals(rebuilt.tiles, rebuilt.send(next).tiles)
     }
 
+    @Test fun aDoneReceiptRetiresRetryBeforeTheStreamCatchesUp() {
+        val wall = WallState(committed = true)
+        assertFalse(wall.withReceipt(Receipt("taking_back")).complete)
+        assertTrue(wall.withReceipt(Receipt("done", takeback = "complete")).complete)
+        assertTrue(wall.withReceipt(Receipt("done")).complete)
+    }
+
     @Test fun receiptRecoversTheReplacementIdAfterASkippedEvent() {
         val before = events().takeWhile { it.event !is Event.Rebuilt }.fold(WallState(), WallState::reduce)
         val receipt = Json.decodeFromString<Receipt>(fixture("receipt-done.json"))

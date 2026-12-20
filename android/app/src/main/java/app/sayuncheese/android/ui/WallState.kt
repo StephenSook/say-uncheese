@@ -23,6 +23,8 @@ data class Tile(
     val pendingVersion: String? = null,
 )
 
+private fun String?.isComplete() = this == "complete" || this == "already_taken_back"
+
 data class WallState(
     val last: Long = 0,
     val tiles: Map<String, Tile> = emptyMap(),
@@ -31,6 +33,7 @@ data class WallState(
     val committed: Boolean = false,
     val receiptStatus: String? = null,
     val stopped: Map<String, String> = emptyMap(),
+    val complete: Boolean = receiptStatus.isComplete(),
 ) {
     fun reduce(entry: Entry): WallState {
         if (entry.seq != last + 1) return this
@@ -89,7 +92,8 @@ data class WallState(
         }
         // An early receipt must not stop the stream before receipt.ready.
         val status = receiptStatus?.let { receipt.takeback ?: it }
-        return copy(tiles = updated, receiptStatus = status)
+        return copy(tiles = updated, receiptStatus = status,
+            complete = complete || receipt.state == "done" || receipt.takeback.isComplete())
     }
 
     private fun applyEvent(event: Event): WallState = when (event) {
@@ -123,7 +127,8 @@ data class WallState(
         is Event.Helper -> record(event)
         is Event.Rebuilt -> replace(event.replaces, event.card, stamp.rebuilt)
         is Event.NotRebuilt -> replace(event.replaces, event.card, stamp.not_rebuilt, event.reason)
-        is Event.ReceiptReady -> copy(receiptStatus = event.status, requests = emptyMap())
+        is Event.ReceiptReady -> copy(receiptStatus = event.status, requests = emptyMap(),
+            complete = complete || event.status.isComplete())
         is Event.Ready, is Event.Unknown -> this
     }
 

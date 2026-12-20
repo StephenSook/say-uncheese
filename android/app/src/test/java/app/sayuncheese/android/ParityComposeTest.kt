@@ -89,12 +89,16 @@ class ParityComposeTest {
 
     @Test fun retryAndReasonBelongToTheFailedTile() {
         val base = events().take(29).fold(WallState(), WallState::reduce)
-        val state = base.reduce(Entry(30, "", "", Event.NotRebuilt("c9", "c2", "not_ready")))
+        var state by mutableStateOf(base.reduce(Entry(30, "", "", Event.NotRebuilt("c9", "c2", "not_ready"))))
         var retries = 0
         compose.setContent { WallScreen(state, retry = { retries++ }) }
         compose.onNodeWithText("Not ready").assertExists()
         compose.onNodeWithText(Words.common.retry).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(1, retries) }
+        compose.runOnIdle { state = state.reduce(Entry(31, "", "", Event.ReceiptReady("complete"))) }
+        compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
+        compose.onNodeWithText(Words.stamp.not_rebuilt).assertExists()
+        compose.onNodeWithText("Not ready").assertExists()
     }
 
     @Test fun failedReasonLeavesOnlyTheStampAndRetry() {

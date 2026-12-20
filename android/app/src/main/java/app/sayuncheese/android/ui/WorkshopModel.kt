@@ -257,7 +257,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
 
     fun retryWall() = action {
         val current = wall ?: return@action
-        if (!current.committed || (!stuck && current.tiles.values.none { it.word == Words.stamp.not_rebuilt })) return@action
+        if (!current.committed || current.complete) return@action
+        if (!stuck && current.tiles.values.none { it.word == Words.stamp.not_rebuilt }) return@action
         readReceipt(retry = true)
     }
 

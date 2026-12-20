@@ -144,6 +144,25 @@ class WorkshopClockTest {
             check(model)
         }
 
+    @Test fun aCompletedVisitIgnoresAnOldCardRetry() {
+        for (status in listOf("complete", "already_taken_back")) {
+            val finished = log.joinToString("\n").replace("complete", status)
+                .replace("card.rebuilt", "card.not_rebuilt")
+                .replace("\"replaces\":", "\"reason\":\"failed\",\"replaces\":")
+            var reads = 0
+            visit({ request ->
+                if (request.url.pathSegments.last() == "events") 200 to finished
+                else { reads++; 200 to fixture("receipt-done.json") }
+            }) { model ->
+                assertEquals("Not rebuilt yet", model.wall?.tiles?.get("c2")?.word)
+                model.retryWall()
+                runCurrent()
+                assertEquals(0, reads)
+                assertTrue(model.canReadReceipt)
+            }
+        }
+    }
+
     @Test fun failedPostChecksUntilRetryAndFollowsTheSameRoom() {
         var reads = 0
         var posts = 0
