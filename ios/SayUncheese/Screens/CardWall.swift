@@ -26,6 +26,7 @@ extension WallState {
         if tile.state == .sent { return [.sent] }
         var kinds = [Verdict]()
         for fact in facts[tile.queue.helper] ?? [] {
+            if fact == .cut && tile.originalMade { continue }
             if [.cut, .notCut, .noneOpen].contains(fact),
                let target = stopped[tile.queue.helper], target != tile.id { continue }
             if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }

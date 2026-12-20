@@ -10,7 +10,7 @@ final class VisitTests: XCTestCase {
             try send(&wall, fact, first)
         }
         try send(&wall, "regrant.refused", ["helper": "helper-2"])
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.cut, .denied, .refused])
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.denied, .refused])
         try send(&wall, "policy.loaded", first)
         XCTAssertEqual(wall.facts["helper-1"], [.policy])
         XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [])
@@ -58,7 +58,15 @@ final class VisitTests: XCTestCase {
         try send(&later, "card.made", ["helper": "helper-1", "card": "c2"])
         try send(&later, "takeback.committed", ["revision": 2])
         try send(&later, "download.cut", helper)
-        XCTAssertEqual(later.tiles.prefix(2).map(later.stamps), [[.cut], [.cut]])
+        XCTAssertEqual(later.tiles.prefix(2).map(later.stamps), [[.cut], []])
+
+        var noFailure = wall
+        try send(&noFailure, "card.made", ["helper": "helper-1", "card": "c1"])
+        try send(&noFailure, "takeback.committed", ["revision": 2])
+        try send(&noFailure, "download.cut", helper)
+        XCTAssertEqual(noFailure.tiles.prefix(2).map(noFailure.stamps), [[], [.cut]])
+        try send(&noFailure, "card.rebuilt", ["card": "c9", "replaces": "c1"])
+        XCTAssertEqual(noFailure.stamps(for: noFailure.tiles[0]), [.rebuilt])
 
         try send(&wall, "card.made", ["helper": "helper-1", "card": "c2"])
         try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])

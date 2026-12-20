@@ -25,6 +25,7 @@ struct WallState: Equatable {
         var version: String
         var failedVersion: String?
         var state = State.queued
+        var originalMade = false
         var reason: String?
         var sticker = StickerState.none
     }
@@ -62,6 +63,7 @@ struct WallState: Equatable {
                 requests.removeAll { $0.helper == item.helper }
             } else if case .made = event.data {
                 stopped[item.helper] = nil
+                tiles[i].originalMade = true
                 tiles[i].state = .made
                 if revision == nil { tiles[i].sticker = .placed }
             } else { tiles[i].state = .fetching }
