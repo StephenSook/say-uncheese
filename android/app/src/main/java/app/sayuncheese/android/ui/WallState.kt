@@ -45,6 +45,16 @@ data class WallState(
         return next.copy(last = entry.seq)
     }
 
+    internal fun checks() = buildMap<String, Map<String, Int>> {
+        fun row(label: String, matches: (String) -> Boolean) {
+            val words = stamps.values.mapNotNull { facts -> facts.entries.find { matches(it.key) }?.value }
+            if (words.isNotEmpty()) put(label, words.groupingBy { it }.eachCount())
+        }
+        row(Words.app.open_download) { it == "download" }
+        row(Words.app.new_request) { it == "fetch" }
+        row(Words.app.access_again) { it == "regrant" }
+    }
+
     internal fun marks(tile: Tile): List<String> = buildList {
         if (!tile.draft.picture) return@buildList
         if (tile.photo && (!committed || (tile.word == stamp.sent && tile.version == tile.draft.card))) {

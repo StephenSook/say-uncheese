@@ -69,7 +69,31 @@ private fun Counters(summary: Summary) {
 }
 
 @Composable
-fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Unit, back: () -> Unit) {
+private fun Checks(wall: WallState) {
+    val rows = remember(wall.stamps) { wall.checks() }
+    if (rows.isEmpty()) return
+    Label(Words.app.checks)
+    for ((label, counts) in rows) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Label(label)
+            for ((word, count) in counts) {
+                if (count == 1) Stamp(word)
+                else Row(Modifier.clearAndSetSemantics {
+                    contentDescription = Words.app.helpers(word, count)
+                }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.weight(1f, fill = false)) { Stamp(word) }
+                    Label(Words.app.times(count))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReceiptScreen(
+    data: Receipt, busy: Boolean, error: String?, retry: () -> Unit, back: () -> Unit, wall: WallState? = null,
+) {
     val summary = remember(data) { Summary(data) }
     val context = LocalContext.current
     Page {
@@ -84,6 +108,7 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
             if (data.takeback == "no_helpers") Label(Words.receipt.guide)
             if (summary.headline == Words.receipt.unknown) data.takeback?.let { Label(it) }
             if (data.takeback == null) summary.guide?.let { Label(it) } else Counters(summary)
+            if (wall != null) Checks(wall)
             for ((index, card) in data.wallCards().withIndex()) {
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp).drawBehind {
                     val dash = 6.dp.toPx()
