@@ -1800,21 +1800,21 @@ def test_one_failed_start_ends_the_others(stack, monkeypatch):
 
     env = LiveEnvironment("", stack.path, replace(stack.settings, helper_count=3))
     running, failed = Event(), Event()
+    seen = []  # Checked below. boot() keeps an error from a helper's own thread.
 
     def build(profile):
         if profile.name == "helper-3":
-            assert failed.wait(3)
+            seen.append(("helper-1 ended", failed.wait(3)))
 
     def warm(runner, session, attempt):
         helper = runner.profile.name
         if helper == "helper-1":
             runner.profile._stop.clear()
             running.set()
-            assert runner.profile._stop.wait(3)
+            seen.append(("stopped", runner.profile._stop.wait(3)))
             failed.set()
             raise OSError("stopped")
-        assert helper == "helper-2", "helper-3 must not start a turn after a failure"
-        assert running.wait(3)
+        seen.append((helper, running.wait(3)))
         raise OSError("no model")
 
     monkeypatch.setattr(HelperProfile, "build", build)
@@ -1823,6 +1823,8 @@ def test_one_failed_start_ends_the_others(stack, monkeypatch):
         env.boot()
     assert caught.value.boot_step == "warm helper-2"
     assert env.gateway.state is None
+    # helper-3 was not ready yet when helper-2 failed, so it never starts a turn.
+    assert sorted(seen) == [("helper-1 ended", True), ("helper-2", True), ("stopped", True)]
 
 
 @pytest.mark.parametrize("own", [None, 200, 402])
