@@ -62,13 +62,15 @@ test.each([
   state = send(state, "card.released", { card: "c1", recipient: "mock-recipient" });
   state = send(state, "card.made", { card: "c2", helper });
   state = send(state, "card.made", { card: "c3", helper: "helper-2" });
+  state = send(state, "card.queued", { card: "c4", helper, template: "star", picture: true });
   const early = send(advance(state, "takeback"), name, { helper });
   expect(early.tiles).toEqual(state.tiles);
   state = send(early, "takeback.committed", { revision: 1 });
   expect(state.tiles).toEqual(early.tiles);
   state = send(state, name, { helper });
   expect(state.tiles.map(t => t.stamps)).toEqual([
-    ["Has your photo"], ["Has your photo", stamp], ["Has your photo"],
+    ["Has your photo"], name === "download.cut" ? ["Has your photo"] : ["Has your photo", stamp],
+    ["Has your photo"], [stamp],
   ]);
   for (const fact of ["download.none_open", "card.none_unsent", "fetch.denied"] as const) {
     expect(send(state, fact, { helper }).tiles).toEqual(state.tiles);
@@ -102,7 +104,7 @@ test.each([
   { card: "c9", replaces: "c2", reason: "failed" },
   { card: "c2", reason: "failed" },
 ])("keep a failed rebuild on its original tile for %j", failure => {
-  let state = send(cards, "card.made", { card: "c1", helper });
+  let state = send(cards, "card.queued", { card: "c1", helper, template: "star", picture: true });
   state = send(state, "card.made", { card: "c2", helper: "helper-2" });
   state = send(state, "takeback.committed", { revision: 1 });
   state = send(state, "download.cut", { helper });

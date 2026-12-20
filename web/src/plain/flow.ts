@@ -82,8 +82,11 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     // A helper works on one card at a time. If its last card failed, the download belongs to that card.
     const last = mine.filter(t => t.stamps.includes("Not made") || t.stamps.includes("Has your photo")).at(-1);
     const stopped = name.startsWith("download.") && last?.stamps.includes("Not made") ? last : undefined;
+    // A finished card had its whole picture, so a stopped download is never its own.
+    const whole = (tile: Tile) => name === "download.cut" && tile.stamps.includes("Has your photo");
     next.tiles = state.tiles.map(tile =>
-      (stopped ? tile === stopped : mine.includes(tile) && tile.picture) ? add(tile, stamp) : tile);
+      (stopped ? tile === stopped : mine.includes(tile) && tile.picture && !whole(tile))
+        ? add(tile, stamp) : tile);
     return next;
   }
 
