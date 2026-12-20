@@ -105,7 +105,6 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         checkInTarget = workshop
         try {
             api.picture(workshop, png)
-            api.grant(workshop)
             session = workshop
         } finally {
             if (session !== workshop) checkInTarget = null
@@ -116,6 +115,16 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         canReadReceipt = false
         stuck = false
         wall = WallState()
+        // The room accepts a withdrawal while the helpers are starting.
+        viewModelScope.launch {
+            attempt {
+                try {
+                    api.grant(workshop)
+                } catch (e: Exception) {
+                    if (e is CancellationException || (session === workshop && wall?.last == 0L)) throw e
+                }
+            }
+        }
         follow(workshop)
     }
 
@@ -126,7 +135,12 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             if (settling != null) continue
             launch {
                 try {
-                    api.receipt(workshop)
+                    val room = api.receipt(workshop)
+                    val current = wall
+                    if (session === workshop && current != null && current.tiles.isEmpty() &&
+                        !current.committed && !busy && !canReadReceipt && room.state == "failed") {
+                        error = Words.receipt.incomplete
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -144,6 +158,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             attempt {
                 EventStream(api).follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
+                    if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
                     if (entry.event is Event.ReceiptReady) {
                         canReadReceipt = true
                         stuck = false

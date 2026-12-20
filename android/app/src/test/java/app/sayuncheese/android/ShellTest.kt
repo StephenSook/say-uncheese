@@ -27,6 +27,76 @@ import org.robolectric.Shadows.shadowOf
 class ShellTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun holdIsAvailableBeforeGrantReturns() {
+        var calls = 0
+        var grant: Runnable? = null
+        val model = testWorkshop(dispatch = {
+            if (++calls == 3) grant = it else it.run()
+        }) { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                else -> 200 to ""
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            assertNotNull(grant)
+            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed()
+        } finally {
+            model.viewModelScope.cancel()
+            grant?.run()
+        }
+    }
+
+    @Test fun failedStartupLeavesTheEmptyWallReadyForTakeback() {
+        var posted = false
+        val time = events().first().time
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to if (!posted) "" else """
+                    {"seq":1,"name":"takeback.committed","time":"$time","data":{"revision":2}}
+                    {"seq":2,"name":"receipt.ready","time":"$time","data":{"status":"no_helpers"}}
+                """.trimIndent()
+                "takeback" -> {
+                    posted = true
+                    200 to """{"status":"no_helpers","revision":2}"""
+                }
+                else -> 200 to if (!posted) """{"state":"failed"}""" else """{
+                    "state":"failed","takeback":"no_helpers","cards":[],
+                    "N":0,"K":0,"F":0,"pending":0,"unverified":0}"""
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            val hold = compose.onNodeWithContentDescription(Words.hold.label)
+            hold.assertIsDisplayed()
+            compose.onNodeWithText(Words.loader.loading).assertIsDisplayed()
+            shadowOf(Looper.getMainLooper()).idleFor(45, TimeUnit.SECONDS)
+            compose.onNodeWithText("Not finished").assertIsDisplayed()
+            compose.onNodeWithText(Words.loader.loading).assertDoesNotExist()
+            hold.assertIsDisplayed().performTouchInput {
+                down(center)
+                advanceEventTime(Duration.holdConfirm.toLong())
+                up()
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(6, TimeUnit.SECONDS)
+            compose.runOnIdle { assertEquals("no_helpers", model.wall?.receiptStatus) }
+            compose.onNodeWithText(Words.loader.loading).assertDoesNotExist()
+            compose.onNodeWithText(Words.app.receipt).performClick()
+            compose.onNodeWithText("No helper started").assertExists()
+            compose.onNodeWithText("Card 1").assertDoesNotExist()
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
     @Test fun retryReplacesHoldAndALateReceiptClearsIt() {
         var posts = 0
         val lines = fixture("events.ndjson").trim().lines()

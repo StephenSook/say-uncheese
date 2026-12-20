@@ -65,7 +65,8 @@ fun WallScreen(
         }
     }) {
         Heading(Words.wall.cards)
-        if (busy || (!streamBroken && state.tiles.isEmpty())) Label(Words.loader.loading)
+        if (busy || (!streamBroken && error == null && state.tiles.isEmpty() &&
+                !state.committed && state.receiptStatus == null)) Label(Words.loader.loading)
         if (!busy && !streamBroken) {
             for (access in state.requests.values) key(access.request) {
                 RequestStrip(access.helper) { decide(access.request, it) }

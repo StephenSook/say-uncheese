@@ -13,9 +13,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 // Run intercepted calls inline so the test clock controls the whole request.
-internal fun testWorkshop(reply: (Request) -> Pair<Int, String>): WorkshopModel {
+internal fun testWorkshop(
+    dispatch: (Runnable) -> Unit = { it.run() },
+    reply: (Request) -> Pair<Int, String>,
+): WorkshopModel {
     val inline = object : ScheduledThreadPoolExecutor(1) {
-        override fun execute(command: Runnable) = command.run()
+        override fun execute(command: Runnable) = dispatch(command)
     }
     val client = OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
         val (status, body) = reply(chain.request())
@@ -30,7 +33,7 @@ class WorkshopClockTest {
     private fun clock(reply: (Request) -> Pair<Int, String>, check: TestScope.(WorkshopModel) -> Unit) =
         runTest {
             Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-            val model = testWorkshop(reply)
+            val model = testWorkshop(reply = reply)
             try {
                 check(model)
             } finally {
