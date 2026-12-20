@@ -17,6 +17,7 @@ ORIGIN = "http://127.0.0.1:5179"
 TEMPLATES = ("globe-v1", "foil-v1", "post-v1")
 HELPERS = ("helper-1", "helper-2", "helper-3")
 CARDS = dict(zip(HELPERS, ("c1", "c2", "c3"), strict=True))
+OPEN = "c2"  # This download is still open when the visitor takes the picture back.
 WITHDRAWAL = 2  # The grant is revision 1.
 
 
@@ -115,8 +116,9 @@ class ScriptedWorkshops:
             work.approved.add(request_id)
             work.log.append("grant.loaded", {"request": request_id, "helper": helper})
             card = CARDS[helper]
-            for name in ("card.fetching", "card.made"):
-                work.log.append(name, {"card": card, "helper": helper})
+            work.log.append("card.fetching", {"card": card, "helper": helper})
+            if card != OPEN:
+                work.log.append("card.made", {"card": card, "helper": helper})
             if not work.sent:
                 work.sent = card
                 work.log.append("card.released", {"card": card, "recipient": "mock-recipient"})
@@ -132,6 +134,7 @@ class ScriptedWorkshops:
         return {"status": "complete", "revision": WITHDRAWAL}
 
     def _withdraw(self, work):
+        work.log.append("card.failed", {"card": OPEN, "helper": "helper-2"})
         work.log.append("takeback.committed", {"revision": WITHDRAWAL})
         for helper in HELPERS:
             time.sleep(self.delay)

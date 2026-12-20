@@ -405,14 +405,14 @@ class _Workshop:
             self.shown = {k: v for k, v in self.shown.items() if k[1] != helper}
         kind = name.partition(".")[0], helper
         if name in _HELPER_STEPS and not row.get("unsupported") and self.shown.get(kind) != name:
-            self.shown[kind] = name
             self.log.append(name, {"helper": helper})
+            self.shown[kind] = name  # Only after it is written, or the final pass skips it.
 
     def show_commit(self, revision):
         # A try can stop right after the ledger's commit. The next one then finds the withdrawal.
         if self.shown.get(("takeback", revision)) is None:
-            self.shown["takeback", revision] = "takeback.committed"
             self.log.append("takeback.committed", {"revision": revision})
+            self.shown["takeback", revision] = "takeback.committed"
 
     def publish(self, outcome, accounting):
         rows = [

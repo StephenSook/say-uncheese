@@ -92,7 +92,8 @@ FACT_EVENTS = {
         "not_rebuilt": "card.not_rebuilt",
     },
 }
-FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
+_KIND_OF = {name: kind for kind, names in FACT_EVENTS.items() for name in names.values()}
+FACT_NAMES = set(_KIND_OF)
 CONFIRMED = {
     "download.cut",
     "download.none_open",
@@ -301,7 +302,7 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], se
 
 
 def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
-    """Return the latest supported observations after each helper's last load."""
+    """Return the last look of each kind after each helper's last load, if it is supported."""
     attempt = _current_attempt(events)
     kinds, _, _ = _helper_state(attempt)
     loaded = kinds.keys() & set(helper_ids)
@@ -313,8 +314,8 @@ def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
             continue
         if name in LOADS:
             loaded.remove(helper)
-        elif name in FACT_NAMES and (name, helper) not in seen:
-            seen.add((name, helper))
+        elif name in FACT_NAMES and (_KIND_OF[name], helper) not in seen:
+            seen.add((_KIND_OF[name], helper))
             if not row.get("unsupported"):
                 rows.append(row)
     return rows[::-1]

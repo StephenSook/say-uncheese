@@ -245,6 +245,10 @@ def _stale(row):
     )
 
 
+# The line was read. Only the tool call that caused it is unknown.
+_NO_CALL = ("overlapping_calls", "mirror_outside_window")
+
+
 def _unread(row):
     """A sandbox log line that nobody could read, so it could hide a transfer.
 
@@ -256,7 +260,7 @@ def _unread(row):
         row["event"] == "gap"
         and row["source"].partition(":")[0] == "sandbox-logs.txt"
         and row.get("routine") is not True
-        and row["gap"] not in ("overlapping_calls", "mirror_outside_window", "duplicate_log")
+        and row["gap"] not in (*_NO_CALL, "duplicate_log")
     )
 
 
@@ -340,7 +344,10 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
 
 
 def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before, after) -> Fact:
-    """A stale tunnel closure describes the old request, not a new fetch."""
+    """A stale tunnel closure describes the old request, not a new fetch.
+
+    The host starts this fetch itself, so no tool call of the helper has to match it.
+    """
     evidence, events = _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after)
     evidence["path"] = path
     if "reason" in evidence:
@@ -362,7 +369,9 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
         if (
             row["event"] == "deny"
             and row.get("port") == _PORT
-            and "unjoined_reason" not in row
+            # A refused tunnel names no method. The proxy saw only the host and the port.
+            and row.get("method") in (None, "GET")
+            and row.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
             and _last(row) < end
         ):
             evidence["deny"] = row

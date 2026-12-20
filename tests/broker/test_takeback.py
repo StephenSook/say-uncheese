@@ -2159,3 +2159,16 @@ def test_current_facts_after_resume_and_repush():
     ]
     assert tb.current_facts(events, ["a", "b", "c"]) == kept
     assert tb.current_facts(events[4:], ["a", "b"]) == []
+
+
+def test_a_newer_look_replaces_the_older_result_of_the_same_check():
+    def row(name, **fields):
+        return dict(event=name, helper="a", **fields)
+
+    events = [{"event": "takeback.committed"}, row("policy.loaded"), row("download.cut")]
+    denied, unsure = row("fetch.denied"), row("fetch.could_not_check")
+    assert tb.current_facts([*events, denied, unsure], ["a"]) == [events[2], unsure]
+    assert tb.current_facts([*events, unsure, denied], ["a"]) == [events[2], denied]
+    assert tb.current_facts([*events, denied, unsure | dict(unsupported=True)], ["a"]) == [
+        events[2]
+    ]
