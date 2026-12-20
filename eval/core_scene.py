@@ -314,8 +314,9 @@ class Scene:
             and after["closed_first"] == "client"
             and after["closed_client"] == 1
             and count(after.get("closed_ms")) > bounds(load)[1]
+            and after["closed_ms"] >= bounds(deny)[1]
             and 0 < count(self.pair["helper_bytes"]["push"]) <= after["bytes_sent"] < self.size,
-            "expected two short byte counts and a client closure after the load",
+            "expected two short byte counts and a client closure after the load and the denial",
         )
         bg = arm["background_fetch"]
         need(

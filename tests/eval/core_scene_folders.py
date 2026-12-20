@@ -40,6 +40,7 @@ CASES = {
     "full-origin": "cut",
     "origin-first": "cut",
     "early-break": "cut",
+    "break-before-denial": "cut",
     "no-break-time": "cut",
     "no-closure": "cut",
     "wrong-generation": "cut",
@@ -297,6 +298,9 @@ def plant(folder, case="valid"):
         cut["after"]["closed_first"] = push["picture_after"]["closed_first"] = "server"
     elif case == "early-break":
         cut["after"]["closed_ms"] = push["picture_after"]["closed_ms"] = start - 1
+    elif case == "break-before-denial":
+        cut["deny"] |= dict(time_ms=start + 60, sandbox_time_ms=start + 60)
+        cut["after"]["closed_ms"] = push["picture_after"]["closed_ms"] = start + 30
     elif case == "no-break-time":
         del cut["after"]["closed_ms"], push["picture_after"]["closed_ms"]
     elif case == "no-closure":
