@@ -347,6 +347,32 @@ class Scene:
             counters(fetch["before"]) == cut["before"] and counters(fetch["after"]) == cut["after"],
             "origin counters changed on refetch",
         )
+        start = bounds(fetch["load"])[1]
+        native_rows = [
+            row
+            for row in self.rows
+            if row.get("origin") == "sandbox" and row.get("helper_id", self.helper) == self.helper
+        ]
+        end = min(
+            (
+                bounds(row)[0]
+                for row in native_rows
+                if row["layer"] == "openshell_policy"
+                and row["event"] == "LOADED"
+                and bounds(row)[0] > start
+            ),
+            default=float("inf"),
+        )
+        for row in native_rows:
+            if (
+                row["layer"] in ("openshell_network", "openshell_http")
+                and row["event"] == "allow"
+                and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
+                and row.get("path", fetch["path"]) == fetch["path"]
+                and not closure(row)
+                and start < bounds(row)[0] < end
+            ):
+                raise Problem("OpenShell allowed access to this picture")
         guard, gateway = grant["guard"], grant["gateway"]
         if "sandbox" not in guard:
             need(
