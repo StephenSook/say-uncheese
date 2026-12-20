@@ -18,6 +18,14 @@ CONFIG = tomllib.loads((Path(__file__).resolve().parents[1] / "deploy/front.toml
 DIST = Path("web/dist")
 MANIFEST = "front-manifest.json"
 LIMITS = {"/front.json": 4096, "/": 512 * 1024, "/" + MANIFEST: 1024 * 1024}
+# Some hosts add scripts only for requests that look like a browser.
+BROWSER = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/140.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+}
 
 
 def digest(data):
@@ -40,14 +48,22 @@ class Page(HTMLParser):
     def __init__(self):
         super().__init__()
         self.builds = []
+        self.scripts = []
+        self.inline = False
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         if tag == "meta" and values.get("name") == "say-uncheese-build":
             self.builds.append(values.get("content"))
+        if tag == "script":
+            self.scripts.append(values.get("src"))
+
+    def handle_data(self, data):
+        if self.lasttag == "script" and data.strip():
+            self.inline = True
 
 
-def fetch(base, path, mirror, *, limit=None):
+def fetch(base, path, mirror, *, limit=None, browser=False):
     if limit is None:
         limit = LIMITS[path]
     url = urlsplit(base)
@@ -57,7 +73,9 @@ def fetch(base, path, mirror, *, limit=None):
         raise ValueError("unexpected path or query")
     client = HTTPSConnection if url.scheme == "https" else HTTPConnection
     with closing(client(url.hostname, url.port, timeout=10)) as conn:
-        conn.request("GET", path, headers={"Cache-Control": "no-cache"})
+        conn.request(
+            "GET", path, headers={"Cache-Control": "no-cache", **(BROWSER if browser else {})}
+        )
         with conn.getresponse() as response:
             if response.status != 200:
                 raise ValueError(f"HTTP {response.status}")
@@ -93,6 +111,12 @@ def check(base, sha, repair=None):
     page.close()
     if page.builds != [build]:
         raise ValueError("wrong or missing build meta tag")
+    # Every script a browser receives must be one of our own built files.
+    seen = Page()
+    seen.feed(fetch(base, "/", mirror, browser=True).decode("utf-8"))
+    seen.close()
+    if seen.inline or any(src is None or src not in page.scripts for src in seen.scripts):
+        raise ValueError("a script was added for browsers")
     root = repair or DIST
     expected = inventory(root)
     if json.loads((root / MANIFEST).read_bytes()) != expected:
@@ -170,24 +194,39 @@ def selftest():
     asset = "app"
 
     def exercise(
-        label, error="", *, target=1, path="/", body=None, csp=None, status=200, split=False
+        label,
+        error="",
+        *,
+        target=1,
+        path="/",
+        body=None,
+        csp=None,
+        status=200,
+        split=False,
+        added=None,
     ):
         requests = []
         stamp = json.dumps({"sha": sha, "build": "release"})
-        html = '<html><head><meta content="release" name="say-uncheese-build"></head>'
+        html = (
+            '<html><head><meta content="release" name="say-uncheese-build">'
+            '<script type="module" src="/app.js"></script></head>'
+        )
+        if added is not None:
+            body = html + added
 
         def connect(address, *args, **kwargs):
             sock = Mock()
             index = hosts.index(address[0])
 
             def send(data):
+                nonlocal body
                 route = data.split()[1].decode()
                 requests.append((index, route))
                 text = replies[route]
                 if split and index == 1:
                     text = text.replace("release", "other")
                 selected = target == index and route == path
-                if selected and body is not None:
+                if selected and body is not None and (added is None or b"Mozilla" in data):
                     text = json.dumps(body(json.loads(text))) if callable(body) else body
                 rule = [policy, embed][index] if not selected or csp is None else csp
                 reply = f"HTTP/1.1 {status if selected else 200} test\r\n"
@@ -221,7 +260,8 @@ def selftest():
             result = main([*bases, "--sha", sha])
         if result != bool(error) or error not in output.getvalue():
             raise AssertionError(f"{label}: {output.getvalue()}")
-        if not error and sorted(requests) != sorted((i, p) for i in range(2) for p in replies):
+        wanted = [(i, p) for i in range(2) for p in [*replies, "/"]]
+        if not error and sorted(requests) != sorted(wanted):
             raise AssertionError(requests)
         print(f"selftest: {label} returned {result} as expected")
 
@@ -239,6 +279,11 @@ def selftest():
     exercise("bad JSON", "Expecting value", path="/front.json", body="<html>")
     exercise("challenge page", "meta tag", body="<title>Challenge</title>")
     exercise("old HTML", "meta tag", body='<meta name="say-uncheese-build" content="old">')
+    hud = '<script async src="/.netlify/scripts/hud?variant=public"></script>'
+    exercise("host adds a script for browsers", "script was added", added=hud)
+    exercise("host adds an inline script", "script was added", added="<script>x()</script>")
+    exercise("main host adds a script", "script was added", target=0, added=hud)
+    exercise("host adds only a comment", added="<!-- hosted here -->")
     exercise("mirror blocks DEV", "CSP", csp=policy)
     exercise("main allows DEV", "CSP", target=0, csp=embed)
     exercise("wrong parent", "CSP", csp=embed + ".invalid")
