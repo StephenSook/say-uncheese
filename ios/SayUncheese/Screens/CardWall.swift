@@ -23,12 +23,14 @@ extension WallState {
 
     func stamps(for tile: Tile) -> [Verdict] {
         guard tile.queue.picture else { return [] }
+        if tile.state == .sent { return [.sent] }
         var kinds = [Verdict]()
         for fact in facts[tile.queue.helper] ?? [] {
+            if [.cut, .notCut, .noneOpen].contains(fact),
+               let target = stopped[tile.queue.helper], target != tile.id { continue }
             if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }
         }
         switch tile.state {
-        case .sent: kinds.append(.sent)
         case .rebuilt: kinds.append(.rebuilt)
         case .notRebuilt: kinds.append(.notRebuilt)
         default: break

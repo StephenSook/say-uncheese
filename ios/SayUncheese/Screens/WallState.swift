@@ -34,6 +34,7 @@ struct WallState: Equatable {
     private(set) var requests = [AccessRequest]()
     private(set) var tiles = [Tile]()
     private(set) var facts = [String: [HelperFact]]()
+    private(set) var stopped = [String: String]()
     private(set) var revision: Int?
     private(set) var receiptStatus: String?
 
@@ -52,12 +53,15 @@ struct WallState: Equatable {
             requests.append(request)
         case .granted(let grant):
             requests.removeAll { $0.id == grant.request && $0.helper == grant.helper }
-        case .fetching(let item), .made(let item):
+        case .fetching(let item), .made(let item), .failed(let item):
             guard let i = tiles.firstIndex(where: { $0.id == item.card && $0.queue.helper == item.helper }),
-                  [.queued, .fetching].contains(tiles[i].state) else { return }
-            if case .made = event.data {
+                  tiles[i].queue.picture, [.queued, .fetching].contains(tiles[i].state) else { return }
+            if case .failed = event.data {
+                stopped[item.helper] = item.card
+            } else if case .made = event.data {
+                stopped[item.helper] = nil
                 tiles[i].state = .made
-                if revision == nil && tiles[i].queue.picture { tiles[i].sticker = .placed }
+                if revision == nil { tiles[i].sticker = .placed }
             } else { tiles[i].state = .fetching }
         case .released(let release):
             guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card }),

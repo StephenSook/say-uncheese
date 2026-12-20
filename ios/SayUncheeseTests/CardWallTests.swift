@@ -53,7 +53,7 @@ final class CardWallTests: XCTestCase {
             messages += live.deliver(wall)
         }
         let cuts = messages.filter { $0.contains(Words.stamp.cut) }
-        XCTAssertEqual(cuts, ["Card 1, " + Words.stamp.cut, "Card 2, " + Words.stamp.cut])
+        XCTAssertEqual(cuts, ["Card 2, " + Words.stamp.cut])
         XCTAssertEqual(messages.filter { $0.contains(Words.stamp.rebuilt) }.count, 5)
         XCTAssertTrue(messages.contains("Card 2, " + Words.stamp.rebuilt))
         XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.cut, .denied, .refused, .rebuilt])

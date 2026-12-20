@@ -96,7 +96,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
 
     enum Payload: Equatable, Sendable {
         case ready(Helpers), requested(AccessRequest), granted(Grant), queued(Queue)
-        case fetching(Progress), made(Progress), released(Release), committed(Revision)
+        case fetching(Progress), made(Progress), failed(Progress), released(Release), committed(Revision)
         case fact(HelperFact, Helper), rebuilt(Replacement), notRebuilt(Failure), receipt(Result)
         case unknown(String)
     }
@@ -144,6 +144,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
         case "card.queued": return .queued(try body())
         case "card.fetching": return .fetching(try body())
         case "card.made": return .made(try body())
+        case "card.failed": return .failed(try body())
         case "card.released": return .released(try body())
         case "takeback.committed": return .committed(try body())
         case "card.rebuilt": return .rebuilt(try body())
@@ -165,7 +166,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
         case .requested(let v): v
         case .granted(let v): v
         case .queued(let v): v
-        case .fetching(let v), .made(let v): v
+        case .fetching(let v), .made(let v), .failed(let v): v
         case .released(let v): v
         case .committed(let v): v
         case .fact(_, let v): v

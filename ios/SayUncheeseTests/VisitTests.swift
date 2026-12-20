@@ -2,6 +2,103 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    private func send(_ wall: inout WallState, _ name: String, _ data: [String: Any]) throws {
+        let row: [String: Any] = ["seq": wall.lastSeq + 1, "time": Date().ISO8601Format(),
+                                  "name": name, "data": data]
+        let event = try JSONDecoder().decode(WorkshopEvent.self, from: JSONSerialization.data(withJSONObject: row))
+        if case .unknown = event.data { XCTFail(name) }
+        wall.apply(event)
+    }
+
+    func testDownloadFollowsTheLastFailureUntilAnotherCardIsMade() throws {
+        var wall = WallState()
+        for event in try events().prefix(9) { wall.apply(event) }
+        let helper = ["helper": "helper-1"]
+        try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])
+        var later = wall
+        try send(&later, "card.made", ["helper": "helper-1", "card": "c2"])
+        try send(&later, "takeback.committed", ["revision": 2])
+        try send(&later, "download.cut", helper)
+        XCTAssertEqual(later.tiles.prefix(2).map(later.stamps), [[.cut], [.cut]])
+
+        try send(&wall, "card.made", ["helper": "helper-1", "card": "c2"])
+        try send(&wall, "card.failed", ["helper": "helper-1", "card": "c1"])
+        try send(&wall, "takeback.committed", ["revision": 2])
+        for fact in [HelperFact.cut, .notCut, .noneOpen] {
+            try send(&wall, fact.rawValue, helper)
+            XCTAssertTrue(wall.stamps(for: wall.tiles[0]).contains(try XCTUnwrap(fact.verdict)))
+            XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [])
+        }
+    }
+
+    func testScriptedVisit() throws {
+        // tests/web/scripted_api.py with all drafts approved in order.
+        var wall = WallState()
+        let helpers = ["helper-1", "helper-2", "helper-3"]
+        try send(&wall, "workshop.ready", ["helpers": helpers])
+        let templates = ["globe-v1", "foil-v1", "foil-v1", "post-v1", "post-v1", "globe-v1", "envelope-v1", "tag-v1"]
+        for (i, template) in templates.enumerated() {
+            try send(&wall, "card.queued", ["card": "c\(i + 1)", "helper": helpers[i < 6 ? i / 2 : i - 6],
+                                           "template": template, "picture": i < 6])
+        }
+        for helper in helpers {
+            try send(&wall, "access.requested", ["helper": helper, "request": "draft-\(helper)", "method": "GET",
+                                                 "host": "picture.invalid", "path": "/p/drawing", "binary": "/bin/fetch"])
+        }
+        XCTAssertEqual(wall.requests.map(\.helper), helpers)
+        for (helper, cards) in zip(helpers, [["c1", "c2"], ["c3"], ["c5", "c6"]]) {
+            try send(&wall, "grant.loaded", ["helper": helper, "request": "draft-\(helper)"])
+            for card in cards {
+                try send(&wall, "card.fetching", ["helper": helper, "card": card])
+                try send(&wall, "card.made", ["helper": helper, "card": card])
+                if card == "c1" { try send(&wall, "card.released", ["card": card, "recipient": "mock-recipient"]) }
+            }
+        }
+        try send(&wall, "card.failed", ["helper": "helper-2", "card": "c4"])
+        try send(&wall, "takeback.committed", ["revision": 2])
+        for helper in helpers { try send(&wall, "policy.loaded", ["helper": helper]) }
+        for helper in helpers {
+            let download = helper == "helper-2" ? "download.cut" : "download.none_open"
+            for fact in [download, "fetch.denied", "regrant.refused"] { try send(&wall, fact, ["helper": helper]) }
+        }
+        for (old, new) in zip(2...5, 9...12) {
+            try send(&wall, "card.rebuilt", ["card": "c\(new)", "replaces": "c\(old)"])
+        }
+        try send(&wall, "card.not_rebuilt", ["card": "c13", "replaces": "c6", "reason": "failed"])
+        try send(&wall, "receipt.ready", ["status": "complete"])
+        XCTAssertEqual(wall.receiptStatus, "complete")
+        XCTAssertTrue(wall.requests.isEmpty)
+        XCTAssertEqual(wall.tiles.map(\.version), ["c1", "c9", "c10", "c11", "c12", "c6", "c7", "c8"])
+        XCTAssertEqual(wall.tiles.map(wall.stamps), [
+            [.sent], [.noneOpen, .denied, .refused, .rebuilt],
+            [.denied, .refused, .rebuilt], [.cut, .denied, .refused, .rebuilt],
+            [.noneOpen, .denied, .refused, .rebuilt], [.noneOpen, .denied, .refused, .notRebuilt], [], []
+        ])
+        let json = #"""
+        {"state":"done","takeback":"complete","N":5,"K":4,"F":1,"pending":0,"unverified":0,"S":1,"D":0,"U":2,
+         "cards":[{"card":"c1","state":"already_sent"},{"card":"c2","state":"rebuilt"},{"card":"c3","state":"rebuilt"},
+          {"card":"c4","state":"failed"},{"card":"c5","state":"rebuilt"},{"card":"c6","state":"not_rebuilt"},
+          {"card":"c7","state":"unchanged","template":"envelope-v1"},{"card":"c8","state":"unchanged","template":"tag-v1"},
+          {"card":"c9","state":"rebuilt"},{"card":"c10","state":"rebuilt"},{"card":"c11","state":"rebuilt"},
+          {"card":"c12","state":"rebuilt"},{"card":"c13","state":"not_rebuilt"}],
+         "rows":[{"withdrawal_revision":2,"old_version_id":2,"replacement_version_id":9,"status":"passed"},
+          {"withdrawal_revision":2,"old_version_id":3,"replacement_version_id":10,"status":"passed"},
+          {"withdrawal_revision":2,"old_version_id":4,"replacement_version_id":11,"status":"passed"},
+          {"withdrawal_revision":2,"old_version_id":5,"replacement_version_id":12,"status":"passed"},
+          {"withdrawal_revision":2,"old_version_id":6,"replacement_version_id":13,"status":"failed"}]}
+        """#
+        let receipt = try JSONDecoder().decode(Receipt.self, from: Data(json.utf8))
+        let before = wall
+        wall.reconcile(receipt)
+        XCTAssertEqual(wall, before)
+        let summary = ReceiptSummary(receipt)
+        XCTAssertEqual(summary.headline, Words.common.takenBack)
+        XCTAssertEqual(summary.check, "4 + 1 = 5")
+        XCTAssertEqual(summary.cards.map(\.label), wall.tiles.map(\.label))
+        XCTAssertEqual(summary.cards.map(\.kind),
+                       [.sent, .rebuilt, .rebuilt, .rebuilt, .rebuilt, .notRebuilt, .unchanged, .unchanged])
+    }
+
     func testReceiptUsesReplacementResultsAndPlainComparisons() throws {
         let json = #"""
         {"state":"done","rows":[
