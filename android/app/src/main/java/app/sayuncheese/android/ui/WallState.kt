@@ -66,17 +66,23 @@ data class WallState(
         }
         val helper = tile.draft.helper
         val open = stopped[helper] ?: tile.draft.card
+        var routine: String? = null
         for ((kind, word) in stamps[helper].orEmpty()) {
             if (kind == "download" && open != tile.draft.card) continue
             // A made card keeps its photo history even after a rebuild.
             if (word == stamp.cut && tile.photo) continue
-            if (word != wall.none_unsent && word !in this) add(word)
+            when (word) {
+                stamp.denied, stamp.refused -> routine = word
+                stamp.none_open, wall.none_unsent -> continue
+                else -> if (word !in this) add(word)
+            }
         }
         if (tile.word == wall.not_made && stamp.cut !in this && stamp.not_cut !in this) {
             clear()
             add(wall.not_made)
         }
         if (tile.word == stamp.rebuilt || tile.word == stamp.not_rebuilt) add(tile.word)
+        else routine?.let { add(it) }
     }
 
     val announcements get() = buildSet {
@@ -186,7 +192,9 @@ data class WallState(
             "card.none_unsent" -> wall.none_unsent
             else -> return this
         }
-        val facts = stamps[event.helper].orEmpty() + (event.fact.substringBefore('.') to word)
+        // Reinsert a repeated check so iteration follows the latest event order.
+        val kind = event.fact.substringBefore('.')
+        val facts = stamps[event.helper].orEmpty() - kind + (kind to word)
         return copy(stamps = stamps + (event.helper to facts))
     }
 }

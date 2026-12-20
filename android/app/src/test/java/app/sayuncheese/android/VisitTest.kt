@@ -25,6 +25,24 @@ class VisitTest {
         assertEquals(listOf("Has your photo", "Already sent (demo)"), marks("c1"))
     }
 
+    @Test fun newestRoutineCheckYieldsToTheFinalResult() {
+        wall = events().takeWhile { it.event !is Event.Helper }.fold(WallState(), WallState::reduce)
+        fact("download.none_open", 1)
+        assertTrue(marks("c2").isEmpty())
+        fact("fetch.denied", 1)
+        assertEquals(listOf("Blocked"), marks("c2"))
+        fact("regrant.refused", 1)
+        assertEquals(listOf("Refused"), marks("c2"))
+        fact("fetch.denied", 1)
+        assertEquals(listOf("Blocked"), marks("c2"))
+        send("card.not_rebuilt", """"card":"c9","replaces":"c2","reason":"failed"""")
+        fact("regrant.refused", 1)
+        assertEquals(listOf("Not rebuilt yet"), marks("c2"))
+        send("card.rebuilt", """"card":"c10","replaces":"c2"""")
+        assertEquals(listOf("Rebuilt"), marks("c2"))
+        assertEquals(mapOf("Nothing open" to 1), wall.checks()["Open download"])
+    }
+
     @Test fun aNewPolicyDropsOnlyThatHelpersFactsAndPendingSpeech() {
         wall = events().take(9).fold(WallState(), WallState::reduce)
         send("card.made", """"card":"c1","helper":"helper-1"""")
@@ -38,8 +56,8 @@ class VisitTest {
         }
         val reader = VerdictAnnouncements()
         val kept = marks("c3")
-        assertEquals(3, kept.size)
-        assertTrue(reader.prepare(wall).contains("c1" to "Blocked"))
+        assertEquals(listOf("Refused"), kept)
+        assertTrue(reader.prepare(wall).contains("c1" to "Refused"))
         fact("policy.loaded", 1)
         assertTrue(marks("c1").isEmpty())
         assertEquals(kept, marks("c3"))
@@ -52,8 +70,7 @@ class VisitTest {
         wall = events().take(9).fold(WallState(), WallState::reduce)
         send("card.failed", """"card":"c1","helper":"helper-1"""")
         val failed = wall
-        for ((name, word) in listOf("cut" to "Stopped by OpenShell", "not_cut" to "Not stopped",
-            "none_open" to "Nothing open")) {
+        for ((name, word) in listOf("cut" to "Stopped by OpenShell", "not_cut" to "Not stopped")) {
             wall = failed
             send("takeback.committed", """"revision":2""")
             fact("download.$name", 1)
@@ -121,10 +138,14 @@ class VisitTest {
         assertEquals(listOf("c1", "c9", "c10", "c11", "c12", "c6", "c7", "c8"),
             wall.tiles.values.map { it.version })
         assertEquals(listOf("Has your photo", "Already sent (demo)"), marks("c1"))
-        assertEquals(listOf("Blocked", "Refused", "Rebuilt"), marks("c3"))
-        assertEquals(listOf("Stopped by OpenShell", "Blocked", "Refused", "Rebuilt"), marks("c4"))
-        for (id in listOf("c2", "c5", "c6")) assertTrue("Nothing open" in marks(id))
-        assertEquals("Not rebuilt yet", marks("c6").last())
+        for (id in listOf("c2", "c3", "c5")) assertEquals(listOf("Rebuilt"), marks(id))
+        assertEquals(listOf("Stopped by OpenShell", "Rebuilt"), marks("c4"))
+        assertEquals(listOf("Not rebuilt yet"), marks("c6"))
+        assertEquals(mapOf(
+            "Open download" to mapOf("Stopped by OpenShell" to 1, "Nothing open" to 2),
+            "New request" to mapOf("Blocked" to 3),
+            "Access again" to mapOf("Refused" to 3),
+        ), wall.checks())
         assertTrue(marks("c7").isEmpty() && marks("c8").isEmpty())
 
         val receipt = json.decodeFromString<Receipt>("""{

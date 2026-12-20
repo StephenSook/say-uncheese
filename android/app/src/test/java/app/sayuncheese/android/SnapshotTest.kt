@@ -83,12 +83,16 @@ class SnapshotTest {
                 compose.onNodeWithText(word).assertIsDisplayed()
             }
         }
+        val checks = events().fold(WallState(), WallState::reduce)
+        val withIdle = checks.copy(stamps = checks.stamps +
+            ("helper-2" to mapOf("download" to Words.stamp.none_open)))
         show("receipt-items") {
             ReceiptScreen(done.copy(cards = listOf(
                 Card("c7", "unchanged", "envelope-v1"), Card("c8", "changed", "tag-v1"),
-            )), false, null, {}, {})
+            )), false, null, {}, {}, withIdle)
         }
-        for (word in listOf(Words.stamp.unchanged, Words.stamp.changed)) {
+        for (word in listOf(Words.stamp.unchanged, Words.stamp.changed, Words.stamp.denied,
+            Words.stamp.refused, Words.stamp.none_open)) {
             compose.onNodeWithText(word).performScrollTo().assertIsDisplayed()
             covered.add(word)
         }
