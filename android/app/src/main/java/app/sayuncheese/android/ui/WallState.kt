@@ -7,10 +7,16 @@ import app.sayuncheese.android.api.validReplacement
 import app.sayuncheese.android.ui.Words.stamp
 import app.sayuncheese.android.ui.Words.wall
 
+internal fun plainItem(template: String?) = when (template) {
+    "envelope-v1" -> wall.envelope
+    "tag-v1" -> wall.tag
+    else -> null
+}
+
 data class Tile(
     val draft: Event.Queued,
     val version: String = draft.card,
-    val word: String = wall.queued,
+    val word: String = plainItem(draft.template) ?: wall.queued,
     val photo: Boolean = false,
     val reason: String? = null,
     val rebuiltAt: Long = 0,
@@ -37,6 +43,7 @@ data class WallState(
     }
 
     internal fun marks(tile: Tile): List<String> = buildList {
+        if (!tile.draft.picture) return@buildList
         addAll(stamps[tile.draft.helper].orEmpty().values.filter { it != wall.none_unsent }.distinct())
         if (tile.word in listOf(stamp.sent, stamp.rebuilt, stamp.not_rebuilt)) add(tile.word)
     }
@@ -56,7 +63,7 @@ data class WallState(
         val updated = tiles.mapValues { (id, tile) ->
             val version = replacements[id] ?: tile.pendingVersion ?: tile.version
             when {
-                tile.word == stamp.sent || cards[id].orEmpty().size > 1 -> tile
+                !tile.draft.picture || tile.word == stamp.sent || cards[id].orEmpty().size > 1 -> tile
                 states[id] == "already_sent" ->
                     tile.copy(version = id, word = stamp.sent, reason = null, pendingVersion = null)
                 !available(tile, version) || cards[version].orEmpty().size > 1 -> tile
@@ -85,7 +92,8 @@ data class WallState(
         is Event.Made -> progress(event.card, event.helper, wall.made)
         is Event.Released -> {
             val original = tiles[event.card] ?: tiles.values.find { it.version == event.card }
-            if (original == null || original.word == stamp.sent) this else update(original.copy(version = event.card, word = stamp.sent, reason = null))
+            if (original == null || !original.draft.picture || original.word == stamp.sent) this
+            else update(original.copy(version = event.card, word = stamp.sent, reason = null))
         }
         is Event.Committed -> copy(committed = true, requests = emptyMap())
         is Event.Helper -> record(event)
@@ -111,7 +119,7 @@ data class WallState(
 
     private fun replace(original: String, version: String, word: String, reason: String? = null): WallState {
         val tile = tiles[original] ?: return this
-        if (!committed || tile.word == stamp.sent || tile.word == stamp.rebuilt) return this
+        if (!committed || !tile.draft.picture || tile.word == stamp.sent || tile.word == stamp.rebuilt) return this
         if (!available(tile, version)) return this
         if (word == stamp.not_rebuilt) return update(tile.copy(word = word,
             reason = reason?.replace('_', ' '), pendingVersion = version))

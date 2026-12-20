@@ -1,7 +1,7 @@
 package app.sayuncheese.android
 
 import android.graphics.BitmapFactory
-import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -12,6 +12,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import app.sayuncheese.android.api.Entry
 import app.sayuncheese.android.api.Event
+import app.sayuncheese.android.api.Receipt
+import app.sayuncheese.android.api.json
 import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.ui.*
 import java.nio.ByteBuffer
@@ -32,7 +34,13 @@ class ScreenTest {
         assertEquals("Sent (demo)", state.tiles.getValue("c1").word)
         assertEquals(5, state.tiles.values.count { it.word == "Rebuilt" })
         assertEquals("c9", state.tiles.getValue("c2").version)
-        assertEquals("Queued", state.tiles.getValue("c7").word)
+        for ((id, name) in listOf("c7" to "Envelope", "c8" to "Tag")) {
+            val item = state.tiles.getValue(id)
+            assertEquals(name, item.word)
+            assertFalse(item.photo)
+            assertTrue(state.marks(item).isEmpty())
+            assertFalse(VerdictAnnouncements().prepare(state).any { it.first == id })
+        }
         assertEquals(listOf("Stopped by OpenShell", "Blocked", "Refused"),
             state.stamps.getValue("helper-1").values.toList())
         assertTrue(state.requests.isEmpty())
@@ -89,6 +97,24 @@ class ScreenTest {
 @RunWith(RobolectricTestRunner::class)
 class ScreenComposeTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun wallAndReceiptNameTheSameItems() {
+        val state = wall(events().take(9))
+        var showReceipt by mutableStateOf(false)
+        val data = json.decodeFromString<Receipt>(
+            """{"state":"done","cards":[{"card":"c1","state":"already_sent"},
+                {"card":"c7","state":"unchanged","template":"envelope-v1"},
+                {"card":"c8","state":"unchanged","template":"tag-v1"}]}""")
+        compose.setContent {
+            if (showReceipt) ReceiptScreen(data, false, null, {}, {}) else WallScreen(state)
+        }
+        compose.onAllNodesWithText("Queued").assertCountEquals(6)
+        compose.onNodeWithText("Card 6").assertExists()
+        for (receipt in listOf(false, true)) {
+            compose.runOnIdle { showReceipt = receipt }
+            for (name in listOf("Card 1", "Envelope", "Tag")) compose.onNodeWithText(name).assertExists()
+        }
+    }
 
     @Config(qualifiers = "w320dp-h640dp")
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

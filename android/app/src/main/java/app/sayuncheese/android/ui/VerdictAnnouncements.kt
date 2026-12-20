@@ -8,6 +8,7 @@ internal class VerdictAnnouncements {
     fun prepare(wall: WallState): List<Pair<String, String>> {
         for ((subject, word) in wall.announcements) {
             for ((card, tile) in wall.tiles) {
+                if (!tile.draft.picture) continue
                 if (subject != card && subject != tile.draft.helper) continue
                 val verdict = card to word
                 if (verdict !in delivered) pending.add(verdict)
