@@ -21,7 +21,7 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
-from services.api.service import UnknownCard, UnknownRequest, WrongState
+from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.takeback import current_facts, current_progress
@@ -63,6 +63,8 @@ _TEARDOWN_TIMEOUT = 0.1
 _RETRY_DELAY = 0.5
 # Bound each wait for helper startup or shutdown on the visitor's request.
 _TAKEBACK_WAIT = 2.0
+# Queued cards reach their helpers as soon as the two plain items are drawn.
+_HANDOUT_WAIT = 10.0
 # An unused room that has not started by now is stopped, so it cannot hold the only slot.
 _SPARE_START = 300.0
 
@@ -162,7 +164,8 @@ class _Workshop:
         self.made = 0
         self.completed = False
         self.result = {}
-        self.queued = False  # True once a helper can be given the picture.
+        self.queued = False  # True once the cards exist that the helpers will make.
+        self.handed: set[str] = set()  # The helpers that were given a card.
         self.boot_result: Future[list[str]] | None = None
         self.worker = Thread(target=self.run, daemon=True)
 
@@ -278,6 +281,8 @@ class _Workshop:
                     return
                 self.failed.add(job.version)
                 self.in_flight[job.version] = job.helper
+                self.handed.add(job.helper)
+                self.changed.notify_all()
             try:
                 outcome = self.env.make_card(job, partial(self.decide, job.helper))
             except Exception:
@@ -488,6 +493,18 @@ class _Workshop:
 
     def take_back(self):
         with self.changed:
+            if self.state == "granting" and self.queued:
+                # A helper without a first card has no record that the checks could read.
+                # Let each one get it. Until then nobody can have asked for the picture.
+                if not self.changed.wait_for(
+                    lambda: (
+                        self.handed.issuperset(self.helpers)
+                        or self.state != "granting"
+                        or self.expired
+                    ),
+                    min(_HANDOUT_WAIT, self.remaining()),
+                ):
+                    raise Busy
             self.require("granting", "ready", "failed")
             midrun = self.state == "granting"
             fallback = "failed" if midrun else self.state

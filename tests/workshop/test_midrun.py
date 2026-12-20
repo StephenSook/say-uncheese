@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from services.api.service import UnknownCard, WrongState
+from services.api.service import Busy, UnknownCard, WrongState
 from services.ledger import Ledger
 from services.workshop.config import Config
 from services.workshop.service import Workshops
@@ -137,16 +137,51 @@ def test_take_back_never_waits_for_a_start(workshop_pair, late):
     assert not any(c[0] in ("make", "take_back") for c in env.calls)
 
 
-@pytest.mark.parametrize("status", ["incomplete", "superseded", "error"])
-def test_interrupted_take_back_never_resumes_granting(workshop_pair, status):
+def test_take_back_lets_each_helper_get_its_first_card(workshop_pair, monkeypatch):
     service, env = workshop_pair
-    rendering, resume = Event(), Event()
-    render, withdraw = env.render_plain, env.take_back
+    drawing, resume = Event(), Event()
+    render = env.render_plain
 
     def paused_render(template):
-        rendering.set()
+        drawing.set()
         assert resume.wait(5)
         return render(template)
+
+    env.render_plain = paused_render
+    monkeypatch.setattr("services.workshop.service._HANDOUT_WAIT", 0.05)
+    start(service, "one")
+    room = service._room("one")
+    path = service.origin._path(room.origin_id)
+    try:
+        assert drawing.wait(3)
+        # The cards exist, but no helper has one yet. The page can ask again.
+        with pytest.raises(Busy):
+            service.take_back("one")
+        assert service.receipt("one")["state"] == "granting" and path.read_bytes() == PNG
+        assert not any(row["name"] == "takeback.committed" for row in events(service))
+        monkeypatch.setattr("services.workshop.service._HANDOUT_WAIT", 5)
+        with ThreadPoolExecutor(1) as pool:
+            take_back = pool.submit(service.take_back, "one")
+            assert not room.handed
+            resume.set()
+            assert take_back.result(timeout=4)["status"] == "complete"
+    finally:
+        resume.set()
+    assert room.handed == {HELPERS[0]}
+    assert service.receipt("one")["state"] == "done"
+
+
+@pytest.mark.parametrize("status", ["incomplete", "superseded", "error"])
+def test_interrupted_take_back_never_resumes_granting(workshop_pair, monkeypatch, status):
+    service, env = workshop_pair
+    monkeypatch.setattr("services.workshop.service._TAKEBACK_WAIT", 0.05)
+    making, resume = Event(), Event()
+    make, withdraw = env.make_card, env.take_back
+
+    def paused_make(job, decide):
+        making.set()
+        assert resume.wait(5)
+        return make(job, decide)
 
     def interrupt(*args):
         resume.set()
@@ -156,12 +191,12 @@ def test_interrupted_take_back_never_resumes_granting(workshop_pair, status):
             raise OSError("interrupted")
         return withdraw(*args)
 
-    env.render_plain = paused_render
+    env.make_card = paused_make
     env.take_back = interrupt
     env.status = status
     start(service, "one")
     try:
-        assert rendering.wait(3)
+        assert making.wait(3)
         if status == "error":
             with pytest.raises(OSError, match="interrupted"):
                 service.take_back("one")
@@ -170,14 +205,12 @@ def test_interrupted_take_back_never_resumes_granting(workshop_pair, status):
     finally:
         resume.set()
     assert service.receipt("one")["state"] == "failed"
-    [plain] = [
-        row["data"]["card"]
-        for row in events(service)
-        if row["name"] == "card.queued" and not row["data"]["picture"]
-    ]
-    with pytest.raises(UnknownCard):
-        service.card("one", plain)
-    assert not any(c[0] == "make" for c in env.calls)
+    # The card that was in flight is never handed out, and no other card is started.
+    assert sum(c[0] == "make" for c in env.calls) == 1
+    for row in events(service):
+        if row["name"] == "card.queued" and row["data"]["picture"]:
+            with pytest.raises(UnknownCard):
+                service.card("one", row["data"]["card"])
     env.take_back, env.status = withdraw, "complete"
     assert service.take_back("one")["status"] == "complete"
 
