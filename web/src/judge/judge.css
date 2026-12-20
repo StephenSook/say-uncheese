@@ -50,14 +50,13 @@
   border: var(--edge);
   border-radius: .6rem;
   overflow: hidden;
-  background: var(--c-paper-eggnog);
   --fill: var(--c-pink-candy);
+  background: linear-gradient(var(--fill) 0 0) 0 0 / var(--part) 100% no-repeat var(--c-paper-eggnog);
 }
 .transfers label + label meter { --fill: var(--c-green-pine); }
-.transfers meter::-webkit-meter-inner-element { display: block; height: 100%; }
-.transfers meter::-webkit-meter-bar { height: 100%; background: none; border: none; }
-.transfers meter::-webkit-meter-optimum-value { background: var(--fill); }
-.transfers meter::-moz-meter-bar { background: var(--fill); }
+.transfers meter::-webkit-meter-bar { background: none; border: none; }
+.transfers meter::-webkit-meter-optimum-value { background: none; }
+.transfers meter::-moz-meter-bar { background: none; }
 @media (max-width: 36rem) {
   .judge .card-receipt dl > div { flex-basis: 40%; }
   .transfers strong { width: 100%; }

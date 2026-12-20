@@ -47,6 +47,8 @@ function chart(saved: Run) {
     meter.min = 0;
     meter.max = size;
     meter.value = sent;
+    // Browsers draw their own meter parts at different heights, so the bar draws the fill.
+    meter.style.setProperty("--part", 100 * sent / size + "%");
     const amount = sent.toLocaleString("en-US") + " " + copy.bytes;
     label.append(element("strong", copy[key]), element("span", amount + " · " +
       (finished ? copy.full : copy.short)), meter);
