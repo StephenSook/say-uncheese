@@ -299,6 +299,26 @@ def picture_rows(records, helper, host):
     ]
 
 
+def helper_call(records, path):
+    """The helper's own tool call that opened the picture download, as OpenClaw saved it."""
+    request = core_scene.one(
+        records, "picture request", layer="openshell_http", event="allow", method="GET", path=path
+    )
+    require(request["joined"] is True, "no helper call for the download")
+    call = core_scene.one(
+        records,
+        "helper call",
+        layer="agent",
+        event="call",
+        source=request["call_source"],
+        tool_call_id=request["tool_call_id"],
+    )
+    # The card script answers with one fixed word. Never save anything else a helper wrote.
+    answer = r"[A-Z_]{2,40}(?:\n\n\(Command exited with code [0-9]+\))?"
+    require(re.fullmatch(answer, call["result"] or ""), "unexpected helper answer")
+    return call
+
+
 def measurement(attempt, picture, helper, job_id):
     saved = base.loads((attempt / "job.json").read_bytes())
     received = saved.get("picture_bytes_received")
@@ -433,7 +453,8 @@ def product(work, picture, background, private):
     loads = with_saved(cp._loads(records, helper), cut["load"])
     # The offline check looks for a second closure here, so it needs every line of this host.
     network = with_saved(picture_rows(records, helper, picture.host), cut["deny"])
-    evidence = [app_job, summary, *loads, *network]
+    call = helper_call(records, app_job["picture_path"]) | {"helper_id": helper}
+    evidence = [app_job, summary, call, *loads, *network]
     evidence += [*ledger_rows(room, picture.data_sha256), *rows]
     return arm, dict(
         records=evidence, receipt=receipt, sandbox_phase_before=phase, picture_at_request=opened
