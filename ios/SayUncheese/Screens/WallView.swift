@@ -5,7 +5,9 @@ struct WallView: View {
     @ViewState private var grant = Grant.start
     let api: APIClient
     let workshop: Workshop
+    let photo: UIImage?
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @StateObject private var pictures = WallPicture()
     @ViewState private var opened: OpenedCard?
     @ViewState private var showingReceipt = false
     @ViewState private var sweeps = SweepQueue()
@@ -51,7 +53,8 @@ struct WallView: View {
                         .disabled(wall.sending)
                     }
                 }
-                CardWall(wall: wall, sweeps: sweeps, retry: { retry(.card) }, open: { opened = $0 }) { id in
+                CardWall(wall: wall, sweeps: sweeps, photo: photo, pictures: pictures,
+                         retry: { retry(.card) }, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
                 }
                 .disabled(wall.busy)
@@ -103,7 +106,8 @@ struct WallView: View {
                 ReceiptView(summary: receipt, checks: wall.checks, retry: {
                     showingReceipt = false
                     retry(.receipt)
-                }, close: { showingReceipt = false })
+                }, close: { showingReceipt = false }, tiles: wall.tiles,
+                            pictures: pictures.images, open: { opened = $0 })
             }
         }
         .onChange(of: showingReceipt) { _, _ in

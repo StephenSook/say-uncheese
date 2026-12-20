@@ -8,6 +8,7 @@ struct WorkshopView: View {
     @SceneStorage("su.intro.seen") private var seen = false
     @ViewState private var skip = false
     @ViewState private var workshop: Workshop?
+    @ViewState private var photo: UIImage?
     @ViewState private var openRoom: Workshop?
     @ViewState private var receipt: ReceiptSummary?
     @ViewState private var notice: String?
@@ -30,7 +31,7 @@ struct WorkshopView: View {
                     Spacer()
                 }
             } else if let workshop {
-                WallView(api: visitAPI, workshop: workshop, receipt: $receipt, roomState: $roomState)
+                WallView(api: visitAPI, workshop: workshop, photo: photo, receipt: $receipt, roomState: $roomState)
             } else {
                 WindowDive(target: skip || seen && !started ? .zero : nil) {
                     IntroView()
@@ -63,6 +64,7 @@ struct WorkshopView: View {
     private func sessionExpired() {
         openRoom = nil
         workshop = nil
+        photo = nil
         receipt = nil
         notice = nil
         roomState = nil
@@ -77,7 +79,10 @@ struct WorkshopView: View {
             let room = try await visitAPI.startDrawing(png, opened: { openRoom = $0 }, notice: { notice = $0 }) {
                 AccessibilityNotification.Announcement($0).post()
             }
-            if !expired { workshop = room }
+            if !expired {
+                photo = UIImage(data: png)
+                workshop = room
+            }
         }
     }
 }

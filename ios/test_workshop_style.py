@@ -45,3 +45,38 @@ def test_receipt_opens_from_the_wall_and_uses_the_workshop_band():
     receipt = screen("ReceiptView")
     assert ".background(Ink.greenPine)" in receipt
     assert "GridRow" in receipt
+
+
+def test_tile_and_detail_use_the_public_label():
+    tile = screen("CardWall").split("struct CardTile:")[1]
+    detail = screen("IntroView").split("struct CardDetail:")[1]
+    assert "Text(tile.label)" in tile
+    assert "Text(tile.version)" not in tile and "Text(tile.id)" not in tile
+    assert "card.id" not in detail
+    assert "PillScroll(title: card.label)" in detail
+    assert "label: tile.label" in tile
+
+
+def test_tile_draws_the_fallback_until_the_picture_can_replace_it():
+    source = screen("CardWall")
+    assert "tile.pictureVersion" in source
+    assert "tile.visiblePicture(" in source
+    assert "if let picture" in source and "LayerArt(" in source
+    assert "CardArt.cards" in source
+    assert "Sticker(state: tile.sticker, photo: photo)" in source
+    assert ".aspectRatio(1, contentMode: .fit)" in source
+
+
+def test_snapshot_pair_uses_the_renderer_fixtures():
+    snapshots = (APP.parent / "SayUncheeseTests/SnapshotTests.swift").read_text()
+    for name in ("wall-before", "wall-after", "draw", "receipt-pass"):
+        assert f'"{name}"' in snapshots
+    assert "fixture(" in snapshots and ".png" in snapshots
+
+
+def test_receipt_can_reopen_sent_cards_without_another_download():
+    receipt = screen("ReceiptView")
+    assert "Words.native.openCard(" in receipt
+    assert "tile.state == .sent" in receipt
+    assert "pictures[tile.version]" in receipt
+    assert "api.card(" not in receipt

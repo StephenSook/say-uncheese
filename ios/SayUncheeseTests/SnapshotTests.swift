@@ -39,18 +39,24 @@ final class SnapshotTests: XCTestCase {
         try await folder.save("draw", DrawView { _ in })
         for (index, facts) in groups.enumerated() {
             let wall = try example(index, facts)
-            try await folder.save("wall-\(index)", wallScreen(wall, asking: false))
-            if index == 0 {
-                var before = WallState()
-                for event in try events().prefix(28) { before.apply(event) }
-                try await folder.save("hold-confirm", wallScreen(before, asking: true))
-            }
+            try await folder.save("wall-\(index)", wallScreen(wall))
         }
+        var before = WallState()
+        let log = try events()
+        for event in log.prefix(while: { $0.name != "takeback.committed" }) { before.apply(event) }
+        try await folder.save("wall-before", wallScreen(before))
+        try await folder.save("hold-confirm", wallScreen(before, asking: true))
         var receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         var wall = WallState()
-        for event in try events() { wall.apply(event) }
+        for event in log { wall.apply(event) }
+        try await folder.save("wall-after", wallScreen(wall))
+        // The first card stays sent. Also capture a slot that actually changes.
+        try await folder.save("made", wallScreen(before, focus: "c2"))
+        try await folder.save("rebuilt", wallScreen(wall, focus: "c2"))
+        let sent = try XCTUnwrap(UIImage(data: fixture("sent.png")))
         for name in ["receipt-pass", "receipt-warning"] {
-            try await folder.save(name, ReceiptView(summary: ReceiptSummary(receipt), checks: wall.checks, retry: {}))
+            try await folder.save(name, ReceiptView(summary: ReceiptSummary(receipt), checks: wall.checks,
+                                                    retry: {}, tiles: wall.tiles, pictures: ["c1": sent]))
             receipt.pending = 1
         }
     }
@@ -77,17 +83,30 @@ final class SnapshotTests: XCTestCase {
         return wall
     }
 
-    @MainActor private func wallScreen(_ wall: WallState, asking: Bool) -> some View {
-        PillScroll(title: Words.wall.cards) {
-            CardWall(wall: wall, sweeps: SweepQueue(), retry: {}, open: { _ in }) { _ in Data() }
-                .padding(18)
+    @MainActor
+    private func wallScreen(_ wall: WallState, asking: Bool = false, focus: String? = nil) throws -> some View {
+        // The renderer produced these PNGs from the test snowman and the clean recipes.
+        let photo = try XCTUnwrap(UIImage(data: fixture("sticker.png")))
+        let pictures = WallPicture()
+        return ScrollViewReader { proxy in
+            PillScroll(title: Words.wall.cards) {
+                CardWall(wall: wall, sweeps: SweepQueue(), photo: photo, pictures: pictures,
+                         retry: {}, open: { _ in }) { id in
+                    let tile = try XCTUnwrap(wall.tiles.first { $0.pictureVersion == id })
+                    let name = tile.state == .sent ? "sent" : String(tile.queue.template.dropLast(3))
+                    let data = try fixture(name + ".png")
+                    XCTAssertNotNil(UIImage(data: data))
+                    return data
+                }
+                .padding(.horizontal, 20).padding(.bottom, 32)
+            }
+            .onAppear { if let focus { proxy.scrollTo(focus, anchor: .top) } }
         }
         .safeAreaInset(edge: .bottom) {
-            if asking {
-                HoldButton(asking: true, confirm: {}).padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
-                    .overlay(alignment: .top) {
-                        Line().stroke(Ink.inkChimney, style: .init(lineWidth: 3, dash: [6])).frame(height: 1)
-                    }
+            if wall.complete {
+                Button(Words.receipt.open) {}.buttonStyle(SnowButton(fill: Ink.blueFrost)).wallFooter()
+            } else if wall.revision == nil {
+                HoldButton(asking: asking, confirm: {}).wallFooter()
             }
         }
     }

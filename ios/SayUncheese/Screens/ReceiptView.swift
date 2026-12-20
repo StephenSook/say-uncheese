@@ -12,6 +12,9 @@ struct ReceiptView: View {
     let checks: [WallState.Check]
     let retry: () -> Void
     var close: () -> Void = {}
+    var tiles: [WallState.Tile] = []
+    var pictures: [String: UIImage] = [:]
+    var open: (OpenedCard) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var start: Date?
 
@@ -19,6 +22,14 @@ struct ReceiptView: View {
         PillScroll(title: Words.receipt.title) {
             paperCard
                 .padding(.horizontal, 20)
+            ForEach(tiles) { tile in
+                if tile.state == .sent, let image = pictures[tile.version] {
+                    Button(Words.native.openCard(tile.number)) {
+                        open(OpenedCard(id: tile.version, label: tile.label, image: image, target: .zero))
+                    }
+                    .padding(.top, 24)
+                }
+            }
             Button(Words.wall.cards, action: close)
                 .keyboardShortcut(.cancelAction)
                 .padding(.vertical, 28)

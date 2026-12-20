@@ -100,6 +100,7 @@ struct IntroView: View {
 
 struct OpenedCard {
     let id: String
+    let label: String
     let image: UIImage
     let target: CGRect
 }
@@ -112,14 +113,15 @@ struct CardDetail: View {
         WindowDive(target: card.target) {
             Image(uiImage: card.image).resizable().scaledToFill().clipped()
         } main: {
-            VStack {
-                Text(card.id).font(.display).accessibilityAddTraits(.isHeader)
-                Image(uiImage: card.image).resizable().scaledToFit().accessibilityLabel(card.id)
-                Button(action: close) { Image(systemName: "xmark.circle.fill") }
-                    .accessibilityLabel(Words.native.close)
-                    .keyboardShortcut(.cancelAction)
+            PillScroll(title: card.label) {
+                Image(uiImage: card.image).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Ink.inkChimney, lineWidth: 3))
+                    .accessibilityLabel(card.label)
+                    .padding(.horizontal, 20)
+                Button(Words.native.close, action: close)
+                    .keyboardShortcut(.cancelAction).padding(.vertical, 20)
             }
-            .padding()
             .accessibilityAction(.escape, close)
         }
     }

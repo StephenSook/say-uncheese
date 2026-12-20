@@ -16,6 +16,7 @@ enum StickerState {
 
 struct Sticker: View {
     let state: StickerState
+    let photo: UIImage?
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var reveal: CGFloat = 0
     @ViewState private var lift: CGFloat = 0
@@ -25,7 +26,7 @@ struct Sticker: View {
     var body: some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let width = min(size.width * 0.35, 112)
+            let width = size.width * 0.38
             let height = width * 1.25
             let moving = state.moves(reduced)
             let placing = state == .placed && moving
@@ -38,10 +39,17 @@ struct Sticker: View {
                     ZStack(alignment: .top) {
                         Ink.cardSnow.paper(Ink.cardSnow, radius: 3)
                             .overlay {
-                                Ink.blueFrost
-                                    .overlay { Circle().fill(Ink.pinkCandy).scaleEffect(0.48).offset(y: -height * 0.07) }
-                                    .border(Ink.inkChimney, width: 2)
-                                    .padding(width * 0.07).padding(.bottom, height * 0.13)
+                                ZStack {
+                                    if let photo {
+                                        Image(uiImage: photo).resizable().scaledToFill()
+                                    } else {
+                                        Ink.blueFrost
+                                        Circle().fill(Ink.pinkCandy).scaleEffect(0.48).offset(y: -height * 0.07)
+                                    }
+                                }
+                                .frame(width: width * 0.86, height: height * 0.73)
+                                .clipped().border(Ink.inkChimney, width: 3)
+                                .offset(y: -height * 0.065)
                             }
                             .mask(alignment: .top) { Rectangle().frame(height: placing ? height * reveal : height) }
                         if placing {
@@ -57,14 +65,14 @@ struct Sticker: View {
                     .shadow(color: Ink.inkChimney, radius: 0, x: 3, y: 4)
                     .rotation3DEffect(.degrees(32 * angle), axis: (1, 0, 0))
                     .scaleEffect(1 + 0.12 * angle)
-                    .rotationEffect(.degrees(gone && moving ? 32 : 7 - 17 * angle))
+                    .rotationEffect(.degrees(gone && moving ? 32 : -4 - 6 * angle))
                     .offset(x: gone && moving ? width * 0.6 : 0, y: gone && moving ? -1.3 * height : 0)
                     .opacity(gone ? 0 : 1)
                     .accessibilityHidden(true)
                 }
             }
-            .padding(.top, size.height * 0.09).padding(.trailing, size.width * 0.07)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
+            .frame(width: width, height: height, alignment: .top)
+            .offset(x: size.width * 0.31, y: size.height * 0.24)
         }
         .allowsHitTesting(false)
         .task(id: reduced) {

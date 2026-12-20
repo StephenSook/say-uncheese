@@ -90,12 +90,65 @@ final class WallAnnouncements {
     }
 }
 
+extension WallState.Tile {
+    var pictureVersion: String? {
+        if plain != nil && !queue.picture { return version }
+        guard queue.picture, state == .sent || state == .rebuilt else { return nil }
+        return version
+    }
+
+    var drawing: [CardLayer] {
+        switch queue.template {
+        case "globe-v1", "foil-v1", "post-v1":
+            CardArt.cards[String(queue.template.dropLast(3))] ?? CardArt.globe
+        default: CardArt.globe
+        }
+    }
+
+    func visiblePicture(_ image: UIImage?, swapped: Bool) -> UIImage? {
+        guard pictureVersion != nil, state != .rebuilt || swapped else { return nil }
+        return image
+    }
+
+    func showsSticker(picture: UIImage?) -> Bool {
+        queue.picture && sticker != .none && !(state == .sent && picture != nil)
+    }
+}
+
+@MainActor
+final class WallPicture: ObservableObject {
+    @Published var images = [String: UIImage]()
+    private static let retrySeconds = 2
+
+    static func fetch(_ version: String, load: @MainActor (String) async throws -> Data,
+                      sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async -> UIImage? {
+        for attempt in 0...2 {
+            guard !Task.isCancelled else { return nil }
+            do {
+                let data = try await load(version)
+                if !Task.isCancelled, let image = UIImage(data: data) { return image }
+            } catch let error as APIError where error.status == 401 || error.status == 403 {
+                return nil
+            } catch is CancellationError {
+                return nil
+            } catch {
+                // Keep the drawing while the server finishes the card.
+            }
+            guard attempt < 2, !Task.isCancelled else { return nil }
+            do { try await sleep(.seconds(retrySeconds)) } catch { return nil }
+        }
+        return nil
+    }
+}
+
 struct CardWall: View {
     let wall: WallState
     let sweeps: SweepQueue
+    let photo: UIImage?
+    @ObservedObject var pictures: WallPicture
     let retry: () -> Void
     let open: (OpenedCard) -> Void
-    let load: (String) async throws -> Data
+    let load: @MainActor (String) async throws -> Data
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     nonisolated static func press(_ reduced: Bool) -> Double { Verdict.press(reduced) }
@@ -104,12 +157,24 @@ struct CardWall: View {
         let retry = wall.needsRetry ? self.retry : nil
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 272), spacing: 22)], spacing: 22) {
             ForEach(Array(wall.tiles.enumerated()), id: \.element.id) { index, tile in
-                CardTile(tile: tile, pink: index % 2 == 1, stamps: wall.stamps(for: tile),
-                         start: sweeps.starts[tile.id], retry: retry, open: open, load: load)
+                let colors = [Ink.blueFrost, Ink.pinkCandy, Ink.goldTinsel]
+                CardTile(tile: tile, color: colors[index % 3], stamps: wall.stamps(for: tile),
+                         start: sweeps.starts[tile.id], retry: retry, open: open,
+                         photo: photo, artwork: tile.pictureVersion.flatMap { pictures.images[$0] })
             }
             ForEach(wall.helpers, id: \.self) { helper in
                 if wall.facts[helper]?.contains(.noneUnsent) == true {
                     Text(helper + " " + Words.wall.none_unsent).padding().paper(Ink.cardSnow)
+                }
+            }
+        }
+        // Own each request outside the lazy grid. Scrolling must not restart the retry budget.
+        .background {
+            ForEach(wall.tiles.compactMap(\.pictureVersion), id: \.self) { version in
+                Color.clear.task {
+                    guard pictures.images[version] == nil else { return }
+                    let image = await WallPicture.fetch(version, load: load)
+                    if let image, !Task.isCancelled { pictures.images[version] = image }
                 }
             }
         }
@@ -121,16 +186,17 @@ struct CardWall: View {
 
 struct CardTile: View {
     let tile: WallState.Tile
-    let pink: Bool
+    let color: Color
     let stamps: [Verdict]
     let start: ContinuousClock.Instant?
     let retry: (() -> Void)?
     let open: (OpenedCard) -> Void
-    let load: (String) async throws -> Data
-    @ViewState private var artwork: UIImage?
+    let photo: UIImage?
+    let artwork: UIImage?
 
     private var stage: String? {
-        switch tile.state {
+        guard tile.queue.picture else { return nil }
+        return switch tile.state {
         case .queued: Words.wall.queued
         case .fetching: Words.wall.fetching
         case .made: Words.wall.made
@@ -141,39 +207,37 @@ struct CardTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             RebuildSweep(start: start) { swapped in
-                ZStack(alignment: .topLeading) {
-                    if let plain = tile.plain {
-                        PlainArt(item: plain).frame(height: 132).frame(maxWidth: .infinity)
-                    } else {
+                let picture = tile.visiblePicture(artwork, swapped: swapped)
+                GeometryReader { box in
+                    let side = box.size.width
+                    ZStack {
                         landscape
+                        if let picture {
+                            released(picture)
+                                .frame(width: side * 0.9, height: side * 0.9)
+                        } else if let plain = tile.plain {
+                            PlainArt(item: plain).frame(height: side * 0.72)
+                        } else {
+                            LayerArt(layers: tile.drawing, card: true).frame(height: side * 0.9)
+                        }
+                        if tile.showsSticker(picture: picture) {
+                            Sticker(state: tile.sticker, photo: photo).id(tile.sticker)
+                        }
                     }
-                    if let artwork, swapped {
-                        Image(uiImage: artwork).resizable().scaledToFit()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .accessibilityHidden(true)
-                            .overlay {
-                                GeometryReader { box in
-                                    Button {
-                                        open(OpenedCard(id: tile.version, image: artwork,
-                                                        target: box.frame(in: .named("wall"))))
-                                    } label: {
-                                        Color.clear.contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel(Words.native.openCard(tile.number))
-                                }
-                            }
-                    }
-                    if tile.queue.picture {
-                        if let stage { Text(stage).padding(16).allowsHitTesting(false) }
-                        Sticker(state: tile.sticker).id(tile.sticker)
+                    .frame(width: side, height: side)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let stage {
+                            Text(stage).bold().padding(.horizontal, 11).padding(.vertical, 4)
+                                .paper(Ink.paperEggnog, radius: 9).padding(10)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 144)
+                .aspectRatio(1, contentMode: .fit)
             }
             .clipShape(RoundedRectangle(cornerRadius: 7))
-            .paper(pink ? Ink.pinkCandy : Ink.blueFrost, radius: 7)
-            Text(tile.label).font(.script)
+            .paper(color, radius: 7)
+            Text(tile.label).font(.custom("ShantellSans-Light", size: 16).bold())
             StampRows {
                 ForEach(stamps, id: \.self) { VerdictStamp($0, onWall: true) }
             }
@@ -185,26 +249,40 @@ struct CardTile: View {
         .padding(13)
         .paper(Ink.cardSnow, radius: 11)
         .background(RoundedRectangle(cornerRadius: 11).fill(Ink.inkChimney).offset(x: 4, y: 5))
-        .task(id: tile) {
-            artwork = nil
-            guard tile.state == .sent || tile.state == .rebuilt else { return }
-            if let bytes = try? await load(tile.version), !Task.isCancelled { artwork = UIImage(data: bytes) }
-        }
+    }
+
+    private func released(_ image: UIImage) -> some View {
+        let edge = RoundedRectangle(cornerRadius: 5)
+        return Image(uiImage: image).resizable().scaledToFit()
+            .clipShape(edge)
+            .overlay(edge.strokeBorder(Ink.inkChimney, lineWidth: 3))
+            .accessibilityHidden(true)
+            .overlay {
+                if tile.plain == nil {
+                    GeometryReader { box in
+                        Button {
+                            open(OpenedCard(id: tile.version, label: tile.label, image: image,
+                                            target: box.frame(in: .named("wall"))))
+                        } label: {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Words.native.openCard(tile.number))
+                    }
+                }
+            }
     }
 
     private var landscape: some View {
         Canvas { context, size in
-            context.scaleBy(x: size.width / 100, y: size.height / 100)
             var hill = Path()
-            hill.move(to: CGPoint(x: 0, y: 100))
-            hill.addQuadCurve(to: CGPoint(x: 100, y: 54), control: CGPoint(x: 0, y: 54))
-            context.stroke(hill, with: .color(Ink.inkChimney), lineWidth: 3)
-            hill.addLine(to: CGPoint(x: 100, y: 100))
+            hill.move(to: CGPoint(x: 0, y: size.height))
+            hill.addCurve(to: CGPoint(x: size.width, y: size.height * 0.54),
+                          control1: CGPoint(x: 0, y: size.height * 0.75),
+                          control2: CGPoint(x: size.width * 0.45, y: size.height * 0.54))
+            hill.addLine(to: CGPoint(x: size.width, y: size.height))
             context.fill(hill, with: .color(Ink.cardSnow))
-            var tree = Path()
-            tree.line([(44,30),(53,55),(50,55),(55,73),(51,73),(57,92),
-                       (31,92),(37,73),(33,73),(38,55),(35,55)])
-            context.fill(tree, with: .color(Ink.greenPine))
+            context.stroke(hill, with: .color(Ink.inkChimney), lineWidth: 3)
         }
         .accessibilityHidden(true)
     }
