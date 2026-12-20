@@ -65,6 +65,8 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             onPublished = model.verdicts::published) {
             if (!model.busy) {
                 when {
+                    model.error == Words.common.expired -> Unit
+                    model.stuck -> Action(Words.common.retry, onClick = model::retryWall)
                     model.streamBroken -> Action(Words.common.retry, onClick = model::showReceipt)
                     model.canReadReceipt -> Action(Words.app.receipt, onClick = model::showReceipt)
                     wall.committed -> Label(Words.loader.loading)

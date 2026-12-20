@@ -40,6 +40,108 @@ class WorkshopClockTest {
             }
         }
 
+    private val log = fixture("events.ndjson").trim().lines()
+    private val committed = log.take(29).joinToString("\n")
+
+    private fun visit(reply: (Request) -> Pair<Int, String>, check: TestScope.(WorkshopModel) -> Unit) =
+        clock({ request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                else -> reply(request)
+            }
+        }) { model ->
+            model.start(byteArrayOf())
+            runCurrent()
+            check(model)
+        }
+
+    @Test fun failedPostChecksUntilRetryAndFollowsTheSameRoom() {
+        var reads = 0
+        var posts = 0
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to when {
+                    request.url.queryParameter("after") == "0" -> committed
+                    posts == 2 -> log.drop(29).joinToString("\n")
+                    else -> ""
+                }
+                "takeback" -> if (++posts == 1) 500 to "{}" else 200 to fixture("takeback.json")
+                else -> when (++reads) {
+                    1 -> 200 to """{"state":"taking_back"}"""
+                    2 -> 503 to "{}"
+                    else -> 200 to """{"state":"failed"}"""
+                }
+            }
+        }) { model ->
+            model.withdraw()
+            runCurrent()
+            assertEquals(1, reads)
+            advanceTimeBy(2_000)
+            assertEquals(1, reads)
+            runCurrent()
+            assertEquals(2, reads)
+            assertNull(model.error)
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals("Not finished", model.error)
+            advanceTimeBy(4_000)
+            assertEquals(3, reads)
+            model.retryWall()
+            runCurrent()
+            advanceTimeBy(1_000)
+            assertEquals(2, posts)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertNull(model.error)
+            assertTrue(model.canReadReceipt)
+        }
+    }
+
+    @Test fun lostSessionEndsRecovery() {
+        for (status in listOf(401, 403)) {
+            var reads = 0
+            visit({ request ->
+                when (request.url.pathSegments.last()) {
+                    "events" -> 200 to committed
+                    "takeback" -> throw java.io.IOException()
+                    else -> {
+                        reads++
+                        status to """{"error":"session","fix":"Detail"}"""
+                    }
+                }
+            }) { model ->
+                model.withdraw()
+                advanceTimeBy(10_000)
+                assertEquals("Session expired", model.error)
+                assertNull(model.checkInTarget)
+                assertEquals(1, reads)
+            }
+        }
+    }
+
+    @Test fun failedRetryWithNoNewEventsKeepsTheEarlierReceipt() {
+        var checks = 0
+        val previous = fixture("receipt-done.json").replace("complete", "incomplete")
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to if (request.url.queryParameter("after") == "0")
+                    log.joinToString("\n").replace("complete", "incomplete") else ""
+                "takeback" -> 500 to "{}"
+                else -> 200 to if (++checks == 1) previous else """{"state":"ready"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            val earlier = checkNotNull(model.receipt)
+            model.retry()
+            runCurrent()
+            assertEquals(3, checks)
+            assertSame(earlier, model.receipt)
+            assertTrue(model.canReadReceipt)
+        }
+    }
+
     @Test fun busyRetriesOnlyCreationAndUploadsTheOriginalDrawingOnce() {
         val calls = mutableListOf<String>()
         val png = byteArrayOf(1, 2, 3)

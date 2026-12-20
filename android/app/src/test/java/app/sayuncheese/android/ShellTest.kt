@@ -27,6 +27,37 @@ import org.robolectric.Shadows.shadowOf
 class ShellTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun retryReplacesHoldAndALateReceiptClearsIt() {
+        var posts = 0
+        val lines = fixture("events.ndjson").trim().lines()
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to if (request.url.queryParameter("after") == "0")
+                    lines.take(29).joinToString("\n") else lines.drop(29).joinToString("\n")
+                "takeback" -> { posts++; 500 to "{}" }
+                else -> 200 to """{"state":"ready"}"""
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            compose.runOnIdle { model.withdraw() }
+            compose.onNodeWithText("Not finished").assertExists()
+            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithText("Try again").performClick()
+            compose.runOnIdle { assertEquals(2, posts) }
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+            compose.onNodeWithText("Try again").assertDoesNotExist()
+            compose.onNodeWithText("Not finished").assertDoesNotExist()
+            compose.onNodeWithText(Words.app.receipt).assertExists()
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
     @Test fun holdPostsTakebackWhileTheFirstCardIsStillQueued() {
         var posts = 0
         val queued = fixture("events.ndjson").lines().take(2).joinToString("\n")
