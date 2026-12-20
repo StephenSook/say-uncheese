@@ -17,6 +17,29 @@ class VisitTest {
     private fun fact(name: String, helper: Int) = send(name, """"helper":"helper-$helper"""")
     private fun marks(id: String) = wall.marks(wall.tiles.getValue(id))
 
+    @Test fun aNewPolicyDropsOnlyThatHelpersFactsAndPendingSpeech() {
+        wall = events().take(9).fold(WallState(), WallState::reduce)
+        send("card.made", """"card":"c1","helper":"helper-1"""")
+        send("card.made", """"card":"c3","helper":"helper-2"""")
+        send("takeback.committed", """"revision":2""")
+        for (h in 1..2) {
+            fact("policy.loaded", h)
+            fact("download.none_open", h)
+            fact("fetch.denied", h)
+            fact("regrant.refused", h)
+        }
+        val reader = VerdictAnnouncements()
+        val kept = marks("c3")
+        assertEquals(3, kept.size)
+        assertTrue(reader.prepare(wall).contains("c1" to "Blocked"))
+        fact("policy.loaded", 1)
+        assertTrue(marks("c1").isEmpty())
+        assertEquals(kept, marks("c3"))
+        assertFalse(reader.prepare(wall).any { it.first == "c1" })
+        fact("download.not_cut", 1)
+        assertEquals(listOf("Not stopped"), marks("c1"))
+    }
+
     @Test fun lastFailureOwnsTheDownloadUntilAnotherCardIsMade() {
         wall = events().take(9).fold(WallState(), WallState::reduce)
         send("card.failed", """"card":"c1","helper":"helper-1"""")

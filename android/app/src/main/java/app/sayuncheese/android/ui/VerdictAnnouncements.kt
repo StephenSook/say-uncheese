@@ -6,7 +6,10 @@ internal class VerdictAnnouncements {
     private val pending = linkedSetOf<Pair<String, String>>()
 
     fun prepare(wall: WallState): List<Pair<String, String>> {
-        pending.addAll(wall.announcements - delivered)
+        val current = wall.announcements
+        // Keep an unpublished rebuild result, but discard superseded helper facts.
+        pending.removeAll { it !in current && it.second != Words.stamp.not_rebuilt }
+        pending.addAll(current - delivered)
         return pending.toList()
     }
 

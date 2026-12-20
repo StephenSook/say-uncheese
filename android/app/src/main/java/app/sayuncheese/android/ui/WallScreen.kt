@@ -47,7 +47,7 @@ fun WallScreen(
         // Publish a change to an existing live region, including on the first visit.
         withFrameNanos { }
         val fresh = prepareAnnouncements(state)
-        if (fresh.isNotEmpty()) message = fresh
+        message = fresh
     }
     val still = reducedMotion()
     val queue = remember(still) { SweepQueue() }

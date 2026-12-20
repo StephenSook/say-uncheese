@@ -155,6 +155,7 @@ data class WallState(
     private fun record(event: Event.Helper): WallState {
         if (!committed) return this
         val word = when (event.fact) {
+            "policy.loaded" -> return copy(stamps = stamps - event.helper)
             "download.cut" -> stamp.cut
             "download.none_open" -> stamp.none_open
             "download.not_cut" -> stamp.not_cut
