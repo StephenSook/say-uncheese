@@ -10,7 +10,13 @@ final class SnapshotTests: XCTestCase {
     ]
 
     func testExamplesCoverEveryVerdict() throws {
-        var kinds = Set<Verdict>()
+        let json = #"""
+        {"state":"done","cards":[{"card":"c1","state":"failed"},
+          {"card":"c7","template":"envelope-v1","state":"unchanged"},
+          {"card":"c8","template":"tag-v1","state":"changed"}]}
+        """#
+        let receipt = try JSONDecoder().decode(Receipt.self, from: Data(json.utf8))
+        var kinds = Set(ReceiptSummary(receipt).cards.compactMap(\.kind))
         for (index, facts) in groups.enumerated() {
             let wall = try example(index, facts)
             for tile in wall.tiles { kinds.formUnion(wall.stamps(for: tile)) }
@@ -57,7 +63,10 @@ final class SnapshotTests: XCTestCase {
         try apply("workshop.ready", ["helpers": ["helper-1"]])
         try apply("card.queued", ["helper": "helper-1", "template": "foil-v1", "card": "c1", "picture": true])
         try apply("card.made", ["helper": "helper-1", "card": "c1"])
-        if index == 0 { try apply("card.released", ["card": "c1", "recipient": "mock"]) }
+        if index == 0 {
+            try apply("card.released", ["card": "c1", "recipient": "mock"])
+            try apply("card.queued", ["helper": "helper-1", "template": "post-v1", "card": "c2", "picture": true])
+        }
         try apply("takeback.committed", ["revision": 2])
         for fact in facts { try apply(fact, ["helper": "helper-1"]) }
         if index == 1 { try apply("card.rebuilt", ["card": "c2", "replaces": "c1"]) }

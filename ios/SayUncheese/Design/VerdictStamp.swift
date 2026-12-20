@@ -2,6 +2,7 @@ import SwiftUI
 
 enum Verdict: CaseIterable {
     case cut, denied, refused, notCut, notDenied, allowed, unchecked, noneOpen, sent, rebuilt, notRebuilt
+    case unchanged, changed, notMade
     enum Outline { case circle, square, ticket, burst }
 
     static func press(_ reduced: Bool) -> Double {
@@ -21,12 +22,15 @@ enum Verdict: CaseIterable {
         case .sent: Words.stamp.sent
         case .rebuilt: Words.stamp.rebuilt
         case .notRebuilt: Words.stamp.not_rebuilt
+        case .unchanged: Words.stamp.unchanged
+        case .changed: Words.stamp.changed
+        case .notMade: Words.wall.not_made
         }
     }
 
     var fill: Color {
         switch self {
-        case .sent, .noneOpen: Ink.blueFrost
+        case .sent, .noneOpen, .unchanged: Ink.blueFrost
         case .unchecked, .notRebuilt: Ink.goldTinsel
         case .cut, .denied, .refused, .rebuilt: Ink.greenPine
         default: Ink.pinkCandy
@@ -35,9 +39,9 @@ enum Verdict: CaseIterable {
 
     var shape: Outline {
         switch self {
-        case .denied, .allowed, .unchecked: .circle
+        case .denied, .allowed, .unchecked, .unchanged: .circle
         case .refused, .sent: .ticket
-        case .notCut, .rebuilt: .burst
+        case .notCut, .rebuilt, .changed: .burst
         default: .square
         }
     }
@@ -87,6 +91,11 @@ enum Verdict: CaseIterable {
         case .sent: p.line([(9,11),(23,11),(23,21),(9,21),(9,11)]); p.line([(9,11),(16,17),(23,11)])
         case .rebuilt: p.line([(9,16),(14,21),(23,11)])
         case .notRebuilt: p.line([(12,10),(12,22)]); p.line([(20,10),(20,22)])
+        case .notMade: p.line([(9,16),(23,16)])
+        case .unchanged, .changed:
+            p.line([(9,13),(23,13)])
+            p.line([(9,19),(23,19)])
+            if self == .changed { p.line([(20,9),(12,23)]) }
         }
         return p
     }
