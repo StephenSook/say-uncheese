@@ -234,7 +234,10 @@ export function mount(root: HTMLElement) {
         save();
       },
       onEvent(event) {
-        if (state.screen === "upload") state = advance(state, "grant");
+        if (state.screen === "upload") {
+          alert.textContent = "";
+          state = advance(state, "grant");
+        }
         state = receive(state, event);
         if (state.ready) posting = false;
         showCards();
