@@ -274,6 +274,9 @@ def test_none_open_reads_a_superseded_draft(tmp_path):
         ("rejection_reason:superseded", "rejection_reasons:superseded"),
         (f"chunk:{OLD_CHUNK} rejected on", f"chunk:{OLD_CHUNK} rejected at"),
         (f"\\u{{20}}{NEW_CHUNK}]", f"\\u{{20}}{NEW_CHUNK}] actor:x"),
+        # The quoted reason must be the bracket's, so it cannot carry anything else.
+        ('reason:"superseded', 'reason:"replaced'),
+        (f'{NEW_CHUNK}" [', f'{NEW_CHUNK} NET:OPEN [INFO] ALLOWED {HOST}:443" ['),
     ],
 )
 def test_a_changed_superseded_line_is_still_a_gap(tmp_path, old, new):

@@ -564,7 +564,7 @@ _PROPOSAL = r"agent_authored proposal chunk:([\w-]+)"
 _APPROVAL = r"chunk:([\w-]+) approved"
 _REJECTION = r"chunk:([\w-]+) rejected"
 # OpenShell quotes the reviewer's reason, or says there was none.
-_REASON = r' reason:(?:".*"|\(no guidance\))'
+_REASON = r' reason:(?:"(.*)"|\(no guidance\))'
 # A bracket value escapes backslashes, brackets and spaces.
 _ESCAPED = r"((?:[^\\\]\s]|\\.)*)"
 
@@ -650,7 +650,11 @@ def _policy(row, chunk, *, sandbox_log=False, info=True):
             host=match[2].lower(), port=int(match[3]), method="GET", path=match[4], process=match[5]
         )
         if rejected and sandbox_log:
-            row["rejection_reason"] = _unescape(match[6])
+            # OpenShell writes the quoted reason and the bracket from one string.
+            reason = _unescape(match[7])
+            if (match[6] or "") != reason:
+                return [row, _problem(row, "conflicting_rejection_reason")]
+            row["rejection_reason"] = reason
         if sandbox_log and action == "PROPOSED":
             row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
     elif draft:
