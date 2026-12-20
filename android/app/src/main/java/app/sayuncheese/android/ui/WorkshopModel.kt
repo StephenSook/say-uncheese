@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
     private var reader: Job? = null
     private var settling: Job? = null
+    private var awaitingCommit = false
     private var lastReceipt: Receipt? = null
     private var opening: Job? = null
     private var session: Workshop? = null
@@ -73,8 +74,16 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 attempt(run)
             } finally {
                 busy = false
+                if (isActive) recoverLateCommit()
             }
         }
+    }
+
+    private fun recoverLateCommit() {
+        if (!awaitingCommit || busy || wall?.committed != true) return
+        awaitingCommit = false
+        val workshop = checkInTarget ?: return
+        if (!canReadReceipt) action { settle(workshop, wall?.last, null) }
     }
 
     internal fun cancelOpening() {
@@ -112,6 +121,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         reader?.cancelAndJoin()
         verdicts = VerdictAnnouncements()
         lastReceipt = null
+        awaitingCommit = false
         canReadReceipt = false
         stuck = false
         wall = WallState()
@@ -158,6 +168,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             attempt {
                 EventStream(api).follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
+                    if (entry.event is Event.Committed) recoverLateCommit()
                     if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
                     if (entry.event is Event.ReceiptReady) {
                         canReadReceipt = true
@@ -187,6 +198,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     }
 
     private suspend fun postTakeback(workshop: Workshop, previous: Receipt? = null): Boolean {
+        awaitingCommit = false
         val cursor = wall?.last
         try {
             api.takeback(workshop)
@@ -196,7 +208,10 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             throw e
         } catch (e: Exception) {
             if (e.expired()) throw e
-            if (wall?.committed != true) throw e
+            if (wall?.committed != true) {
+                awaitingCommit = true
+                throw e
+            }
             if (!canReadReceipt) settle(workshop, cursor, previous)
             return false
         }

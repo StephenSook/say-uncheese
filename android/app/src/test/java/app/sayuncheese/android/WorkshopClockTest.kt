@@ -46,6 +46,90 @@ class WorkshopClockTest {
     private val log = fixture("events.ndjson").trim().lines()
     private val committed = log.take(29).joinToString("\n")
 
+    @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
+        var posts = 0
+        var reads = 0
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to if (posts == 0) log.take(2).joinToString("\n") else committed
+                "takeback" -> {
+                    posts++
+                    500 to "{}"
+                }
+                else -> {
+                    reads++
+                    200 to if (reads == 1) """{"state":"taking_back"}""" else """{"state":"ready"}"""
+                }
+            }
+        }) { model ->
+            model.withdraw()
+            model.withdraw()
+            runCurrent()
+            assertEquals(1, posts)
+            assertEquals(0, reads)
+            assertFalse(model.busy)
+            advanceTimeBy(500)
+            runCurrent()
+            assertTrue(checkNotNull(model.wall).committed)
+            assertEquals(1, reads)
+            assertNull(model.error)
+            model.withdraw()
+            model.retryWall()
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals(1, posts)
+            assertEquals(2, reads)
+            assertEquals("Not finished", model.error)
+            assertTrue(model.stuck)
+            assertFalse(model.busy)
+        }
+    }
+
+    @Test fun aReceiptDuringThePostDoesNotPermitAnotherPost() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var pending: Runnable? = null
+        var holdNext = false
+        var posts = 0
+        val model = testWorkshop(dispatch = {
+            if (holdNext) {
+                holdNext = false
+                pending = it
+            } else it.run()
+        }) { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to if (pending == null) log.first() else log.joinToString("\n")
+                "takeback" -> {
+                    posts++
+                    500 to "{}"
+                }
+                else -> error("The result has already arrived")
+            }
+        }
+        try {
+            model.start(byteArrayOf())
+            runCurrent()
+            holdNext = true
+            model.withdraw()
+            advanceTimeBy(1_000)
+            assertTrue(model.canReadReceipt)
+            assertTrue(model.busy)
+            model.withdraw()
+            model.retryWall()
+            checkNotNull(pending).run()
+            runCurrent()
+            assertEquals(1, posts)
+            assertNull(model.error)
+            assertTrue(model.canReadReceipt)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
     private fun visit(reply: (Request) -> Pair<Int, String>, check: TestScope.(WorkshopModel) -> Unit) =
         clock({ request ->
             when (request.url.pathSegments.last()) {
