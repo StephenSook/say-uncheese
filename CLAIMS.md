@@ -23,7 +23,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C08 | WIRED | Each refusal is read from OpenShell's own OCSF log line | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf` | `tests/evidence/test_collector.py` |
 | C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def _verified` | `tests/broker/test_rebuild.py` |
 | C10 | WIRED | The card worker inside each sandbox is a small static Rust binary | `sandbox/card-worker/Cargo.toml`, `sandbox/Dockerfile` | `sandbox/Dockerfile::COPY card-worker/src ./src` | `cargo test --manifest-path sandbox/card-worker/Cargo.toml` |
-| C11 | PLANNED | The same helper's next fetch was denied | `tests/live/test_returning_helper.py` | | |
+| C11 | WIRED | After the take-back, a new request for the picture from the same sandbox was denied by OpenShell. The app makes this request, not the helper | `services/workshop/live_facts.py`, `eval/core_scene.py`, `evidence/core-scene/20261220T183704.521677Z/records.json` | `evidence/core-scene/20261220T183704.521677Z/records.json::Transparent TCP denied before relay` | `python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z` |
 | C12 | PLANNED | The guard refused every re-grant path we tested live | `services/guard/`, `tests/live/test_guard_matrix.py` | | |
 | C13 | PLANNED | The guard fails closed | `services/guard/guard.py`, `deploy/systemd/` | | |
 | C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
