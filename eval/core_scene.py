@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# The folder of a helper's skills, and the card script that starts the worker.
+SKILL = r"(?:/sandbox/workspace/\.openclaw/sandbox-skills/)?skills/make-card"
+SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? (?:{SKILL}/)?)make_card\.py"
+CUT = "CUT\n\n(Command exited with code 8)"  # The script's answer when a download is cut.
 LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
 
@@ -229,6 +233,37 @@ class Scene:
             and self.fetch["evidence"]["helper_id"] == h
             and self.refusal["evidence"]["sandbox"] == self.sandbox,
             "missing fact identity",
+        )
+
+    def started(self):
+        """The helper's own command opened the download and was still running at the cut."""
+        job, stale = self.job, self.download["evidence"]["deny"]
+        args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
+        call = one(self.rows, "helper command", layer="agent", event="call")
+        need(
+            call["helper_id"] == self.helper
+            and call["tool"] == "exec"
+            and re.fullmatch(SCRIPT + args, call["command"])
+            and (call["exit_code"], call["result"]) == (8, CUT)
+            and base.text(call["tool_call_id"]),
+            "the helper did not run the card script, or its download was not cut",
+        )
+        mine = dict(event="allow", host=self.host, origin="sandbox", joined=True)
+        mine |= {"tool_call_id": call["tool_call_id"], "call_source": call["source"]}
+        opened = one(self.rows, "connection", layer="openshell_network", process=WORKER, **mine)
+        asked = one(
+            self.rows,
+            "picture request",
+            layer="openshell_http",
+            method="GET",
+            path=job["picture_path"],
+            **mine,
+        )
+        need(
+            count(call["time_ms"]) <= bounds(opened)[0] <= bounds(asked)[0]
+            and bounds(asked)[1] < time_ms(self.commit)
+            and bounds(stale)[1] <= count(call["end_ms"]),
+            "the download did not start in the helper's command before the take-back",
         )
 
     def order(self):
@@ -516,6 +551,7 @@ def verify(folder):
         return result | {"control": "missing or malformed cut-pair control"}
     for check in (
         scene.facts,
+        scene.started,
         scene.order,
         scene.cleanup,
         scene.cut,
