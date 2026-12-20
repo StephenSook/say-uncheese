@@ -126,6 +126,7 @@ test.each([
   ["unsafe cursor", { state: { ...cards, after: Number.MAX_SAFE_INTEGER + 1 } }],
   ["missing tiles", { state: { ...cards, tiles: undefined } }],
   ["missing stamps", { state: { ...cards, tiles: [{ id: tile.id, released: false }] } }],
+  ["object stamp", { state: { ...cards, tiles: [{ ...tile, stamps: [["Rebuilt"]] }] } }],
   ["unknown stamp", { state: { ...cards, tiles: [{ ...tile, stamps: ["other"] }] } }],
   ["invalid tile ID", { state: { ...cards, tiles: [{ ...tile, id: 1 }] } }],
   ["invalid release flag", { state: { ...cards, tiles: [{ ...tile, released: "false" }] } }],
@@ -936,4 +937,22 @@ test("check a late commit after the hold request failed", async () => {
   await vi.advanceTimersByTimeAsync(2000);
   expect(button("Try again")).toBeTruthy();
   expect(root.querySelector("[role=alert]")?.textContent).toBe("Not finished");
+});
+
+test.each(["download.not_cut", "regrant.allowed", "fetch.not_denied",
+  "fetch.could_not_check", "regrant.could_not_check"] as const)("resume after saving %s", async name => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("takeback.committed");
+  await send(name, { helper: "helper-1" });
+  const saved = JSON.parse(sessionStorage.getItem("workshop")!).state;
+  expect(saved.tiles[0].stamps).toHaveLength(1);
+  window.dispatchEvent(new Event("pagehide"));
+  vi.resetModules();
+  const { Api } = await import("../api/client");
+  const events = vi.spyOn(Api.prototype, "events").mockResolvedValue(new ReadableStream());
+  await visit();
+  expect(events.mock.calls[0]?.[0]).toBe(saved.after);
+  expect(root.querySelector("[data-card=c1]")).toBeTruthy();
 });

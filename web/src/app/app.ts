@@ -17,10 +17,14 @@ import "./app.css";
 
 type Saved = { origin: string; workshop: Workshop; state: State; events?: WorkshopEvent[] };
 const screens: State["screen"][] = ["draw", "upload", "cards", "takeback", "receipt"];
-const stamps: Stamp[] = [
-  words.wall.photo, words.wall.not_made, words.stamp.rebuilt, words.stamp.not_rebuilt,
-  words.stamp.cut, words.stamp.refused,
-];
+// Check every saved label against the flow's Stamp union, including its two plain-only labels.
+const stamps = {
+  [words.wall.photo]: true, [words.wall.not_made]: true,
+  [words.stamp.rebuilt]: true, [words.stamp.not_rebuilt]: true,
+  [words.stamp.cut]: true, [words.stamp.refused]: true,
+  [words.stamp.not_cut]: true, [words.stamp.not_denied]: true,
+  "Not refused": true, "Couldn't check": true,
+} satisfies Record<Stamp, true>;
 
 function valid(saved: unknown): saved is Saved {
   if (!saved || typeof saved !== "object") return false;
@@ -35,7 +39,7 @@ function valid(saved: unknown): saved is Saved {
   if (!Array.isArray(state.tiles) || !state.tiles.every(tile =>
     typeof tile?.id === "string" && typeof tile.released === "boolean" &&
     (tile.helper === undefined || typeof tile.helper === "string") &&
-    Array.isArray(tile.stamps) && tile.stamps.every(stamp => stamps.includes(stamp)))) return false;
+    Array.isArray(tile.stamps) && tile.stamps.every(stamp => typeof stamp === "string" && Object.hasOwn(stamps, stamp)))) return false;
   return events === undefined || (Array.isArray(events) && events.every(event => parseEvent(JSON.stringify(event))));
 }
 
