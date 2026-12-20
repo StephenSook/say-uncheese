@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
 
 class Problem(ValueError):
@@ -66,8 +67,13 @@ def time_ms(row):
 def bounds(row):
     stamp = time_ms(row)
     mirror = count(row.get("sandbox_time_ms", stamp))
-    need(abs(mirror - stamp) <= 1, "inconsistent sandbox clocks")
+    need(0 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
     return min(stamp, mirror), max(stamp, mirror)
+
+
+def wordless(row):
+    """A denial whose record has no message. It could be a closure or a fresh refusal."""
+    return row["event"] == "deny" and not base.text(row.get("message"))
 
 
 def closure(row):
@@ -232,14 +238,14 @@ class Scene:
         )
         commit, _, download, denied, refused, _ = (t // 1000 for t in saved)
         cut = self.download["evidence"]
-        load, closure = cut["load"], cut["deny"]
+        load, stale = cut["load"], cut["deny"]
         fetch, refusal = self.fetch["evidence"], self.refusal["evidence"]
         first, last = bounds(fetch["deny"])
         decision, request = time_ms(refusal["guard"]), time_ms(refusal["gateway"])
         need(
             commit < bounds(load)[0]
-            and bounds(load)[1] < bounds(closure)[0]
-            and bounds(closure)[1] <= download < first
+            and bounds(load)[1] < bounds(stale)[0]
+            and bounds(stale)[1] <= download < first
             and last <= denied
             and last < decision <= request <= refused,
             "native events out of order",
@@ -259,6 +265,16 @@ class Scene:
                 need(
                     bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > last,
                     "ambiguous policy during closure or denial",
+                )
+            if (
+                row.get("origin") == "sandbox"
+                and (closure(row) or row["layer"] == "openshell_network" and wordless(row))
+                and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
+                and row != stale
+            ):
+                need(
+                    bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > download,
+                    "a second stale denial before the saved cut",
                 )
             if row["event"] == "quarantine.repushed" and row.get("helper") == self.helper:
                 raise Problem("repush invalidates the cut")
@@ -301,7 +317,7 @@ class Scene:
             and count(deny["current_generation"]) > count(deny["captured_generation"])
             and not deny.get("process")
             and deny.get("pid") is None
-            and closure(deny),
+            and closure({"message": deny["message"]}),
             "missing stale tunnel closure",
         )
         after = cut["after"]
@@ -314,8 +330,9 @@ class Scene:
             and after["closed_first"] == "client"
             and after["closed_client"] == 1
             and count(after.get("closed_ms")) > bounds(load)[1]
+            and after["closed_ms"] >= bounds(deny)[0]
             and 0 < count(self.pair["helper_bytes"]["push"]) <= after["bytes_sent"] < self.size,
-            "expected two short byte counts and a client closure after the load",
+            "expected two short byte counts and a client closure after the load and the denial",
         )
         bg = arm["background_fetch"]
         need(
@@ -340,7 +357,8 @@ class Scene:
             and not deny.get("stale")
             and "current_generation" not in deny
             and "captured_generation" not in deny
-            and not closure(deny),
+            and not closure(deny)
+            and not wordless(deny),
             "missing fresh denial for this picture",
         )
         need(
@@ -370,7 +388,8 @@ class Scene:
                 and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
                 and row.get("path", fetch["path"]) == fetch["path"]
                 and not closure(row)
-                and start < bounds(row)[0] < end
+                and bounds(fetch["load"])[0] <= bounds(row)[1]
+                and bounds(row)[0] < end
             ):
                 raise Problem("OpenShell allowed access to this picture")
         guard, gateway = grant["guard"], grant["gateway"]

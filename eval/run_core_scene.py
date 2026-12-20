@@ -273,6 +273,32 @@ def ledger_rows(room, digest):
         ]
 
 
+def with_saved(found, saved):
+    """Put the product's own copy of one event in place of the same event read later.
+
+    LiveFacts filters non-OCSF lines, so the same supervisor event can have another mirror
+    line number. Any other row stays, including a conflict.
+    """
+    for index, row in enumerate(found):
+        if row == saved or (
+            saved.get("uid") and row == saved | {"sandbox_source": row.get("sandbox_source")}
+        ):
+            return [*found[:index], saved, *found[index + 1 :]]
+    return [*found, saved]
+
+
+def picture_rows(records, helper, host):
+    """Every network line of this helper that names the picture host."""
+    return [
+        row
+        for row in records
+        if row["layer"] in ("openshell_network", "openshell_http")
+        and row.get("origin") == "sandbox"
+        and row.get("helper_id", helper) == helper
+        and host.lower() in (row.get("host"), row.get("sandbox_host"))
+    ]
+
+
 def measurement(attempt, picture, helper, job_id):
     saved = base.loads((attempt / "job.json").read_bytes())
     received = saved.get("picture_bytes_received")
@@ -403,19 +429,11 @@ def product(work, picture, background, private):
         push_output=reply,
         helper_bytes=received,
     )
-    # LiveFacts filters non-OCSF lines. The same supervisor event can have
-    # another mirror line number. Preserve any other load, including conflicts.
-    load = cut["load"]
-    loads = cp._loads(records, helper)
-    for index, row in enumerate(loads):
-        if row == load or (
-            load.get("uid") and row == load | {"sandbox_source": row.get("sandbox_source")}
-        ):
-            loads[index] = load
-            break
-    else:
-        loads.append(load)
-    evidence = [app_job, summary, *loads, *ledger_rows(room, picture.data_sha256), *rows]
+    loads = with_saved(cp._loads(records, helper), cut["load"])
+    # The offline check looks for a second closure here, so it needs every line of this host.
+    network = with_saved(picture_rows(records, helper, picture.host), cut["deny"])
+    evidence = [app_job, summary, *loads, *network]
+    evidence += [*ledger_rows(room, picture.data_sha256), *rows]
     return arm, dict(
         records=evidence, receipt=receipt, sandbox_phase_before=phase, picture_at_request=opened
     )

@@ -31,6 +31,7 @@ from tests.evidence.test_facts import (
     SIZE,
     STALE,
     at,
+    record,
 )
 
 SUBMIT = f"\u2713 Policy version 3 submitted (hash: {HASH[:12]})\n"
@@ -79,14 +80,7 @@ def live(tmp_path, monkeypatch):
     decisions = tmp_path / "decisions.jsonl"
     decisions.touch()
     gateway.decisions_since = (decisions, 0)
-    gateway.supervisor_ocsf_events.return_value = [
-        {
-            "class_name": "Device Config State Change",
-            "state": "Loaded",
-            "time": LOAD_MS - 100,
-            "unmapped": {"policy_hash": HASH},
-        }
-    ]
+    gateway.supervisor_ocsf_events.side_effect = lambda box: [record(x) for x in case.logs]
     case = SimpleNamespace(
         logs=[INITIAL],
         row=DONE.copy(),

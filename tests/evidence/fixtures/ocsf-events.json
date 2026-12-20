@@ -305,5 +305,40 @@
     "disposition_id": 1,
     "disposition": "Allowed",
     "observation_point_id": 2
+  },
+  {
+    "class_uid": 5019,
+    "class_name": "Device Config State Change",
+    "category_uid": 5,
+    "category_name": "Discovery",
+    "activity_id": 1,
+    "activity_name": "Log",
+    "type_uid": 501901,
+    "type_name": "Device Config State Change: Log",
+    "time": 1797604650488,
+    "severity_id": 1,
+    "severity": "Informational",
+    "status_id": 1,
+    "status": "Success",
+    "message": "Policy reloaded successfully [policy_hash:328cea567135702b85ca0d570697eb5b8900cefd5dc32e1165530651d68e957d]",
+    "metadata": {
+      "version": "1.8.0",
+      "product": {
+        "name": "OpenShell Sandbox Supervisor",
+        "vendor_name": "OpenShell",
+        "version": "0.1.12"
+      },
+      "profiles": [
+        "security_control",
+        "container",
+        "host"
+      ],
+      "uid": "fixture-load-0001"
+    },
+    "unmapped": {
+      "policy_hash": "328cea567135702b85ca0d570697eb5b8900cefd5dc32e1165530651d68e957d"
+    },
+    "state_id": 2,
+    "state": "loaded"
   }
 ]

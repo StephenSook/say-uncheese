@@ -788,6 +788,12 @@ def _signature(row):
     return tuple(row.get(k) for k in names)
 
 
+# OpenShell writes each event twice: one record, then one log line. They are 0 or 1 ms apart,
+# but on a busy machine the line can come later (up to 6 ms in 49 saved folders). A line
+# without its record has not been seen.
+LATE_MS = 20
+
+
 def _mirror_key(row):
     # Compare the endpoint and decision after pairing. Keep them in the
     # within-source signature so that different events cannot collapse.
@@ -796,6 +802,30 @@ def _mirror_key(row):
     if row["event"] == "LOADED":
         return row["origin"], row["layer"], row["event"]
     return _signature(row)
+
+
+def _late_copies(events, rows):
+    """Pair a late log line with its event, if each is the only choice for the other.
+
+    The two must name the same endpoint, decision, policy and generations. Anything unclear
+    stays two records, which can stop a verdict but cannot make one.
+    """
+    names = ("event", "host", "port", "stale", "captured_generation", "current_generation")
+
+    def key(row):
+        return _mirror_key(row), *(row.get(k) for k in names), frozenset(policy_hashes(row))
+
+    free = defaultdict(list)
+    for event in events:
+        free[key(event)].append(event)
+    found = [
+        (row, [e for e in free.get(key(row), ()) if 1 < row["time_ms"] - e["time_ms"] <= LATE_MS])
+        for row in rows
+    ]
+    uses = Counter(id(e) for _, matches in found for e in matches)
+    return [
+        (row, matches) for row, matches in found if len(matches) == 1 and uses[id(matches[0])] == 1
+    ]
 
 
 def _deduplicate(rows, field):
@@ -831,16 +861,22 @@ def _deduplicate(rows, field):
 
 
 def _merge_picture_event(event, row):
+    """Keep what the record says. The line can contradict it, but never complete it.
+
+    A late line can stand beside the record of another event. What only the line says is
+    then not a fact about this event.
+    """
+    own = policy_hashes(event)
     event["sandbox_message"] = row["message"]
-    if not event.get("message"):
-        event["message"] = row["message"]
-    hashes = list(dict.fromkeys(policy_hashes(event) + policy_hashes(row)))
+    hashes = list(dict.fromkeys(own + policy_hashes(row)))
     if hashes:
         event["policy_hashes"] = hashes
-        if len(hashes) > 1:
+        if len(hashes) > 1 or not own:
             yield _problem(event, "mirror conflict: policy_hash", values=hashes)
     if event["event"] == "LOADED":
         return
+    if not event.get("message"):
+        yield _problem(event, "mirror conflict: message", values=[None, row["message"]])
     event["sandbox_host"] = row["host"]
     for name in (
         "event",
@@ -852,13 +888,10 @@ def _merge_picture_event(event, row):
     ):
         if name not in row:
             continue
-        if name not in event or (name in ("host", "port") and event[name] in ("", None)):
-            event[name] = row[name]
-        elif type(event[name]) is not type(row[name]) or event[name] != row[name]:
+        if type(event.get(name)) is not type(row[name]) or event[name] != row[name]:
             field = "decision" if name == "event" else name
-            yield _problem(event, "mirror conflict: " + field, values=[event[name], row[name]])
-    if row.get("stale"):
-        event["stale"] = True
+            values = [event.get(name), row[name]]
+            yield _problem(event, "mirror conflict: " + field, values=values)
 
 
 def _only_host(row, matches):
@@ -889,30 +922,58 @@ def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
     mirrors = defaultdict(list)
+    recorded = any(
+        row["source"].startswith("ocsf-events.json") and row.get("gap") != "missing"
+        for row in structured
+    )
     for event in _deduplicate(structured, "uid"):
         if event["event"] != "gap":
             mirrors[_mirror_key(event), event["time_ms"]].append(event)
         yield event
 
     pairs = []
+    singles = []
     uses = Counter()
     for row in _deduplicate(sandbox, "log"):
         if row["event"] == "gap":
-            yield row
+            singles.append(row)
             continue
         signature = _mirror_key(row)
         matches = [
             event
-            for delta in (0, -1, 1)
+            for delta in (0, -1)  # A line never comes before its record.
             for event in mirrors.get((signature, row["time_ms"] + delta), ())
         ]
         if not matches:
-            yield row
+            singles.append(row)
             continue
         pairs.append((row, matches))
         uses.update(id(e) for e in matches)
 
-    for row, matches in pairs:
+    late = _late_copies(
+        [
+            event
+            for group in mirrors.values()
+            for event in group
+            if id(event) not in uses and "unjoined_reason" not in event
+        ],
+        [row for row in singles if row["event"] != "gap" and "unjoined_reason" not in row],
+    )
+    paired = {id(row) for row, _ in late}
+    for row in singles:
+        if id(row) in paired:
+            continue
+        if (
+            recorded
+            and row["event"] in ("allow", "deny", "LOADED")
+            and row.get("origin") == "sandbox"
+        ):
+            # A line says when it was written, not when the event was. Alone it proves nothing.
+            row.setdefault("unjoined_reason", "line_without_record")
+            row.pop("refused_by", None)
+        yield row
+    uses.update(id(event) for _, (event,) in late)
+    for row, matches in pairs + late:
         if len(matches) != 1 or uses[id(matches[0])] != 1:
             for event in matches:
                 event["unjoined_reason"] = "ambiguous_mirror"
@@ -924,7 +985,8 @@ def _events(structured, sandbox):
             continue
         event = matches[0]
         event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
-        row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
+        if id(row) not in paired:
+            row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]
             event.pop("refused_by", None)

@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from services.evidence import facts
-from services.evidence.collector import _gap, collect
+from services.evidence.collector import LATE_MS, WORKER, _gap, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LOAD, STALE = (FIXTURES / "takeback.txt").read_text().splitlines()
@@ -28,7 +28,7 @@ LOAD_MS = int(LOAD[1:].partition("]")[0].replace(".", ""))
 SHORT = OPEN | {
     "closed_first": "client",
     "closed_client": 1,
-    "closed_ms": LOAD_MS + 1,
+    "closed_ms": LOAD_MS + 3,
     "bytes_sent": OPEN["bytes_sent"] + 1,
 }
 TWO_OPEN = OPEN | {"requests": OPEN["requests"] + 1}
@@ -46,6 +46,39 @@ def attempt(folder, *lines):
 def at(line, ms):
     sec, fraction = divmod(ms, 1000)
     return f"[{sec}.{fraction:03}]" + line.partition("]")[2]
+
+
+NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
+NET = {
+    "class_name": "Network Activity",
+    "action": "Denied",
+    "time": LOAD_MS + 2,
+    "dst_endpoint": {"domain": HOST, "port": 443},
+}
+CLOSURE = NET | {"message": STALE.partition("[reason:")[2][:-1]}
+CONFIG_LOAD = {
+    "class_name": "Device Config State Change",
+    "state": "LOADED",
+    "time": LOAD_MS,
+    "unmapped": {"policy_hash": HASH},
+}
+
+
+def record(line):
+    """The structured record of a log line. OpenShell writes one for each line."""
+    stamp = {"time": int(line[1:].partition("]")[0].replace(".", ""))}
+    text = line.partition("]")[2]
+    if "CONFIG:LOADED" in text:
+        digest = text.split("[policy_hash:")[1].split("]")[0]
+        return CONFIG_LOAD | stamp | {"unmapped": {"policy_hash": digest}}
+    if text == STALE.partition("]")[2]:
+        return CLOSURE | stamp
+    (event,) = [
+        e
+        for e, known in zip((NET_EVENTS[0], NET_EVENTS[3]), (DENY, ALLOW), strict=True)
+        if text == known.partition("]")[2]
+    ]
+    return event | stamp | {"metadata": {"uid": f"{event['metadata']['uid']}-{stamp['time']}"}}
 
 
 def test_cut_keeps_both_records_and_rows(tmp_path):
@@ -422,8 +455,8 @@ def test_a_denied_fetch_is_read_from_the_collector_own_marks(tmp_path, reason):
         assert calls[-1] != calls[0]
     else:
         # The same refusal in both logs, one millisecond to each side of the call's end.
-        deny = json.loads((FIXTURES / "ocsf-events.json").read_text())[0] | {"time": end}
-        (tmp_path / "ocsf-events.json").write_text(json.dumps([deny]))
+        events = [record(lines[0]), record(lines[1])]
+        (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
         lines[1] = at(DENY, end + 1)
     (tmp_path / "transcript.jsonl").write_text("\n".join(calls) + "\n")
     records = attempt(tmp_path, *lines)
@@ -452,12 +485,11 @@ def test_a_denial_with_a_doubtful_record_proves_nothing(tmp_path, reason):
 
 
 INTAKE = "host.openshell.internal"
-NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
 
 
 def with_twins(folder, *lines, host=INTAKE, other=None, offsets=(0, 1), change=None, tail=""):
     """Add two connections of the card worker, a millisecond apart, and their log lines."""
-    events = []
+    events = [record(line) for line in lines]
     for n, offset in enumerate(offsets):
         name = other if n and other else host
         stamp = LOAD_MS - 100 + offset
@@ -520,7 +552,7 @@ def test_every_spelling_of_the_picture_host_blocks(tmp_path, name):
 def test_a_connection_whose_text_names_more_is_not_set_aside(tmp_path, change):
     tail = "" if change else f" [url:https://{HOST}{PATH}]"
     records = with_twins(tmp_path, LOAD, change=change, tail=tail)
-    assert not any("only_host" in r for r in records)
+    assert any(r.get("gap") == "ambiguous_mirror" and "only_host" not in r for r in records)
     assert facts.cut(records, **IDLE).status == "not_cut"
 
 
@@ -559,11 +591,11 @@ def test_fetch_request_growth_overrides_deny(tmp_path):
 
 
 def test_fetch_structured_decisions(tmp_path):
-    deny, _, _, allow = json.loads((FIXTURES / "ocsf-events.json").read_text())
+    deny, allow = NET_EVENTS[0], NET_EVENTS[3]
     events = tmp_path / "ocsf-events.json"
-    events.write_text(json.dumps([deny]))
+    events.write_text(json.dumps([CONFIG_LOAD, deny]))
     assert facts.fetch(attempt(tmp_path, LOAD), **FETCH).status == "denied"
-    events.write_text(json.dumps([deny, allow]))
+    events.write_text(json.dumps([CONFIG_LOAD, deny, allow]))
     assert facts.fetch(attempt(tmp_path, LOAD), **FETCH).status == "not_denied"
 
 
@@ -826,10 +858,10 @@ def test_policy_hash_cannot_disagree_with_text(tmp_path):
         "unmapped": {"policy_hash": "f" * 64},
     }
     path = tmp_path / "ocsf-events.json"
-    path.write_text(json.dumps([event]))
+    path.write_text(json.dumps([event, CLOSURE]))
     assert facts.cut(attempt(tmp_path, STALE), **CUT).status == "not_cut"
     event["unmapped"]["policy_hash"] = HASH
-    path.write_text(json.dumps([event]))
+    path.write_text(json.dumps([event, CLOSURE]))
     assert facts.cut(attempt(tmp_path, STALE), **CUT).status == "cut"
 
 
@@ -853,22 +885,13 @@ def test_failed_write_cannot_prove_restored_access(tmp_path):
 
 
 IDLE = CUT | {"before": DONE, "after": DONE}
-NET = {
-    "class_name": "Network Activity",
-    "action": "Denied",
-    "time": LOAD_MS + 2,
-    "dst_endpoint": {"domain": HOST, "port": 443},
-}
-CONFIG_LOAD = {
-    "class_name": "Device Config State Change",
-    "state": "LOADED",
-    "time": LOAD_MS,
-    "unmapped": {"policy_hash": HASH},
-}
 
 
 def mirrored(folder, event, *lines):
-    (folder / "ocsf-events.json").write_text(json.dumps([event]))
+    """`event` is the record of the line of its class. The other lines get their own."""
+    config = event["class_name"] == CONFIG_LOAD["class_name"]
+    others = [record(line) for line in lines if ("CONFIG:" in line) != config]
+    (folder / "ocsf-events.json").write_text(json.dumps([event, *others]))
     return attempt(folder, *lines)
 
 
@@ -877,15 +900,21 @@ def mirrored(folder, event, *lines):
     [
         (facts.fetch, FETCH, "could_not_check"),
         (facts.cut, IDLE, "not_cut"),
-        (facts.cut, CUT, "cut"),
+        (facts.cut, CUT, "not_cut"),
     ],
 )
-def test_mirrored_closure_without_message(tmp_path, check, params, status):
+def test_a_line_does_not_complete_its_record(tmp_path, check, params, status):
+    """Only the line says that the tunnel was stale. It may be the line of another event."""
     records = mirrored(tmp_path, NET, LOAD, STALE)
     assert check(records, **params).status == status
     deny = next(r for r in records if r["event"] == "deny")
-    assert deny["stale"] is True and deny["message"] == STALE.partition("[MED] ")[2]
-    assert (deny["captured_generation"], deny["current_generation"]) == (4, 5)
+    assert deny["sandbox_message"] == STALE.partition("[MED] ")[2]
+    assert not deny["message"]
+    assert not {"stale", "captured_generation", "current_generation"} & set(deny)
+    missing = {r["gap"] for r in records if r.get("gap", "").startswith("mirror conflict: ")}
+    fields = ("message", "stale", "captured_generation", "current_generation")
+    assert missing == {"mirror conflict: " + name for name in fields}
+    assert deny["unjoined_reason"] in missing
 
 
 @pytest.mark.parametrize(
@@ -904,9 +933,232 @@ def test_mirrored_hash_conflict(tmp_path, check, params, status):
     assert set(load["policy_hashes"]) == {HASH, other}
 
 
-@pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])
-def test_mirrored_load_agrees(tmp_path, fields):
-    records = mirrored(tmp_path, CONFIG_LOAD | {"unmapped": fields}, LOAD, STALE, DENY)
+@pytest.mark.parametrize("missing", [LOAD, STALE, DENY])
+def test_a_line_whose_record_is_missing_proves_nothing(tmp_path, missing):
+    lines = [LOAD, STALE, DENY]
+    for gone, cut, fetch in ((None, "cut", "denied"), (missing, "not_cut", "could_not_check")):
+        events = [record(line) for line in lines if line != gone]
+        (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
+        records = attempt(tmp_path, *lines)
+        assert missing == DENY or facts.cut(records, **CUT).status == cut
+        assert missing == STALE or facts.fetch(records, **FETCH).status == fetch
+
+
+def copies(folder, *pairs):
+    """Both files of one attempt. Each pair is a structured event and its log lines.
+
+    Without an event, each line gets a record of the same time.
+    """
+    events = []
+    for event, lines in pairs:
+        events += [event] if event else [record(line) for line in lines if "[ocsf]" in line]
+    (folder / "ocsf-events.json").write_text(json.dumps(events))
+    return attempt(folder, *[line for _, lines in pairs for line in lines])
+
+
+def test_a_late_log_copy_is_not_a_second_event(tmp_path):
+    """OpenShell writes each event twice. On 2026-12-20 the log copy of one load came 2 ms
+    late and the copy of its stale denial 6 ms late. Both were read as second events, so a
+    real cut was reported as "could not check"."""
+    event = CONFIG_LOAD | {"time": LOAD_MS}
+    closure = CLOSURE | {"time": LOAD_MS + 20}
+    records = copies(
+        tmp_path,
+        (event, [at(LOAD, LOAD_MS + 2)]),
+        (closure, [at(STALE, LOAD_MS + 26)]),
+    )
+    after = SHORT | {"closed_ms": LOAD_MS + 700}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == "cut", result.evidence.get("reason")
+    load, deny = result.evidence["load"], result.evidence["deny"]
+    assert (load["time_ms"], load["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS + 2)
+    assert (deny["time_ms"], deny["sandbox_time_ms"]) == (LOAD_MS + 20, LOAD_MS + 26)
+
+
+def both_files(records):
+    return [r for r in records if r["source"].startswith(("ocsf-events.json:", "sandbox-logs"))]
+
+
+OTHER_HOST = STALE.replace(HOST, "other.example.test")
+
+
+@pytest.mark.parametrize(
+    "event,lines",
+    [
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + LATE_MS + 1)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS - 2)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5).replace(HASH, "f" * 64)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5), at(LOAD, LOAD_MS + 9)]),
+        (CLOSURE, [at(OTHER_HOST, LOAD_MS + 9)]),
+        (CLOSURE, [at(STALE, LOAD_MS + 9).replace(":443", ":444")]),
+        (CLOSURE | {"action": "Allowed"}, [at(STALE, LOAD_MS + 9)]),
+        (
+            CLOSURE,
+            [at(STALE, LOAD_MS + 9).replace("captured_generation:4", "captured_generation:3")],
+        ),
+        (CLOSURE, [at(STALE, LOAD_MS + 9).replace("current_generation:5", "current_generation:6")]),
+    ],
+    ids="too-late early hash two-lines host port decision captured current".split(),
+)
+def test_an_unclear_late_copy_stays_a_record_of_its_own(tmp_path, event, lines):
+    records = both_files(copies(tmp_path, (event, lines)))
+    assert len(records) == 1 + len(lines)
+    assert not any("sandbox_source" in r or r["event"] == "gap" for r in records)
+
+
+def test_one_line_cannot_be_the_late_copy_of_two_events(tmp_path):
+    records = copies(
+        tmp_path, (CONFIG_LOAD, []), (CONFIG_LOAD | {"time": LOAD_MS + 3}, [at(LOAD, LOAD_MS + 9)])
+    )
+    records = both_files(records)
+    assert len(records) == 3
+    assert not any("sandbox_source" in r for r in records)
+
+
+def test_an_event_with_a_prompt_copy_does_not_compete_for_a_late_one(tmp_path):
+    later = CONFIG_LOAD | {"time": LOAD_MS + 3}
+    records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), (later, [at(LOAD, LOAD_MS + 9)]))
+    first, second = [r for r in records if r["event"] == "LOADED"]
+    assert (first["time_ms"], first["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS)
+    assert (second["time_ms"], second["sandbox_time_ms"]) == (LOAD_MS + 3, LOAD_MS + 9)
+
+
+def late_load(folder, *pairs):
+    """A load whose log line came 6 ms late, and the events around it."""
+    return copies(folder, (CONFIG_LOAD, [at(LOAD, LOAD_MS + 6)]), *pairs)
+
+
+def test_an_allowed_request_before_the_late_line_still_counts(tmp_path):
+    """The load is known only as 0 to 6 ms. A request at 3 ms may have come after it."""
+    records = late_load(
+        tmp_path, (None, [at(ALLOW, LOAD_MS + 3)]), (None, [at(DENY, LOAD_MS + 70)])
+    )
+    result = facts.fetch(records, **FETCH)
+    assert result.status == "could_not_check"
+    assert result.evidence["unclear"]["time_ms"] == LOAD_MS + 3
+
+
+def test_a_denial_before_the_late_line_still_counts(tmp_path):
+    records = late_load(
+        tmp_path, (None, [at(STALE, LOAD_MS + 3)]), (None, [at(STALE, LOAD_MS + 20)])
+    )
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == "not_cut" and len(result.evidence["closures"]) == 2
+
+
+def test_late_lines_of_an_allow_and_a_denial_hide_nothing(tmp_path):
+    """Found in review: both events at 1 ms, both lines at 7 ms, the load at 0 to 1 ms."""
+    load = (CONFIG_LOAD, [at(LOAD, LOAD_MS + 1)])
+    allow = {
+        "class_name": "Network Activity",
+        "action": "Allowed",
+        "time": LOAD_MS + 1,
+        "message": f"CONNECT_L7 allowed {HOST}:443",
+        "dst_endpoint": {"domain": HOST, "port": 443},
+        "actor": {"process": {"name": WORKER, "pid": 9}},
+    }
+    line = NET_ALLOW.partition("NET:OPEN")[0] + f"NET:OPEN [INFO] ALLOWED {WORKER}(9) -> {HOST}:443"
+    later = (None, [at(STALE, LOAD_MS + 20), at(DENY, LOAD_MS + 40)])
+    after = SHORT | {"closed_ms": LOAD_MS + 30}
+
+    seen = (allow, [at(line + " [policy:picture engine:opa]", LOAD_MS + 7)])
+    records = copies(tmp_path, load, seen, later)
+    (row,) = [r for r in records if r["event"] == "allow"]
+    assert (row["time_ms"], row["sandbox_time_ms"]) == (LOAD_MS + 1, LOAD_MS + 7)
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+    stale = (CLOSURE | {"time": LOAD_MS + 1}, [at(STALE, LOAD_MS + 7)])
+    records = copies(tmp_path, load, stale, later)
+    assert facts.cut(records, **(CUT | {"after": after})).status == "not_cut"
+
+
+def test_the_newest_load_before_the_push_includes_its_late_line(tmp_path):
+    """A load that the first read had not shown yet must not pass for the new one."""
+    assert facts.latest_load_ms(late_load(tmp_path), HELPER) == LOAD_MS + 6
+
+
+@pytest.mark.parametrize(
+    "late,status", [(-1, "not_cut"), (0, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
+)
+def test_the_two_clocks_of_a_denial_stay_close(tmp_path, late, status):
+    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
+    records[2]["sandbox_time_ms"] = records[2]["time_ms"] + late
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    assert facts.cut(records, **(CUT | {"after": after})).status == status
+
+
+def test_a_late_line_keeps_an_unread_line_in_its_place(tmp_path):
+    other = NET | {"time": LOAD_MS + 4}
+    records = late_load(tmp_path, (None, ["not a log line"]), (other, []))
+    kinds = [r["event"] for r in both_files(records)]
+    assert kinds == ["LOADED", "deny", "gap"]
+
+
+def test_a_record_in_conflict_takes_no_late_line(tmp_path):
+    first = CONFIG_LOAD | {"metadata": {"uid": "one"}}
+    records = copies(
+        tmp_path, (first, []), (first | {"time": LOAD_MS + 100}, [at(LOAD, LOAD_MS + 109)])
+    )
+    assert not any("sandbox_source" in r for r in records)
+    assert any(r.get("gap") == "conflicting_uid" for r in records)
+
+
+@pytest.mark.parametrize("end,status", [(10, "not_cut"), (19, "not_cut"), (20, "cut"), (60, "cut")])
+def test_the_denial_comes_before_the_end_of_the_download(tmp_path, end, status):
+    """A download that had already ended was not cut by a later denial. In the 10 real cuts
+    saved by 2026-12-20 the denial came 50 to 901 ms before the end."""
+    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
+    after = SHORT | {"closed_ms": LOAD_MS + end}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == status
+    if status == "not_cut":
+        assert result.evidence["reason"] == "the download ended before the denial"
+
+
+@pytest.mark.parametrize("ms,status", [(-2, "denied"), (0, "could_not_check"), (1, "not_denied")])
+def test_an_allowed_request_at_the_time_of_the_load_is_unclear(tmp_path, ms, status):
+    """Proof must be clearly after the load. Anything that overlaps it speaks against."""
+    records = attempt(tmp_path, at(ALLOW, LOAD_MS + ms), LOAD, at(DENY, LOAD_MS + 40))
+    result = facts.fetch(records, **FETCH)
+    assert result.status == status
+    assert ("unclear" in result.evidence) == (status == "could_not_check")
+
+
+@pytest.mark.parametrize(
+    "reason,status",
+    [
+        (None, "denied"),
+        ("overlapping_calls", "denied"),
+        ("mirror conflict: decision", "could_not_check"),
+        ("conflicting_uid", "could_not_check"),
+    ],
+)
+def test_a_denied_request_at_the_time_of_the_load_is_harmless_if_read(tmp_path, reason, status):
+    records = attempt(tmp_path, LOAD, at(DENY, LOAD_MS), at(DENY, LOAD_MS + 40))
+    assert records[2]["event"] == "deny" and records[2]["time_ms"] == LOAD_MS
+    if reason:
+        records[2]["unjoined_reason"] = reason
+    assert facts.fetch(records, **FETCH).status == status
+
+
+@pytest.mark.parametrize("ms,status", [(-2, "cut"), (0, "not_cut"), (1, "not_cut")])
+def test_a_second_denial_at_the_time_of_the_load_is_unclear(tmp_path, ms, status):
+    records = attempt(tmp_path, at(STALE, LOAD_MS + ms), LOAD, at(STALE, LOAD_MS + 20))
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    assert facts.cut(records, **(CUT | {"after": after})).status == status
+
+
+@pytest.mark.parametrize("late", [0, 1, 6])
+def test_a_late_line_does_not_move_the_denial_past_the_end(tmp_path, late):
+    closure = (CLOSURE | {"time": LOAD_MS + 20}, [at(STALE, LOAD_MS + 20 + late)])
+    records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), closure)
+    after = SHORT | {"closed_ms": LOAD_MS + 20}
+    assert facts.cut(records, **(CUT | {"after": after})).status == "cut"
+
+
+def test_mirrored_load_agrees(tmp_path):
+    records = mirrored(tmp_path, CONFIG_LOAD, LOAD, STALE, DENY)
     assert facts.cut(records, **CUT).status == "cut"
     assert facts.fetch(records, **FETCH).status == "denied"
 
@@ -921,7 +1173,7 @@ def test_mirrored_load_agrees(tmp_path, fields):
     ],
 )
 def test_mirrored_closure_conflict(tmp_path, field, change):
-    records = mirrored(tmp_path, NET | change, LOAD, STALE)
+    records = mirrored(tmp_path, CLOSURE | change, LOAD, STALE)
     assert facts.cut(records, **CUT).status == "not_cut"
     assert facts.cut(records, **IDLE).status == "not_cut"
     assert facts.fetch(records, **FETCH).status == "could_not_check"
@@ -937,17 +1189,54 @@ def test_structured_closure_cannot_become_a_fresh_deny(tmp_path):
     assert facts.cut(records, **IDLE).status == "not_cut"
 
 
+def test_an_allowed_request_with_closure_words_is_not_skipped(tmp_path):
+    """Only a denial can be a closed tunnel. An allowed request under the load stops the proof."""
+    events = [record(LOAD), CLOSURE | {"action": "Allowed"}, record(DENY)]
+    (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
+    result = facts.fetch(attempt(tmp_path, LOAD, DENY), **FETCH)
+    assert result.status == "not_denied"
+
+
 def test_mirrored_closure_keeps_both_messages(tmp_path):
     records = mirrored(tmp_path, NET | {"message": "network decision"}, LOAD, STALE)
     result = facts.cut(records, **CUT)
-    assert result.status == "cut"
+    assert result.status == "not_cut"
     assert result.evidence["deny"]["message"] == "network decision"
     assert result.evidence["deny"]["sandbox_message"] == STALE.partition("[MED] ")[2]
 
 
+@pytest.mark.parametrize("check,params", [(facts.cut, CUT), (facts.fetch, FETCH)])
+@pytest.mark.parametrize("lost", ["port", "domain"])
+def test_the_endpoint_is_not_taken_from_the_line(tmp_path, check, params, lost):
+    event = record(STALE if check is facts.cut else DENY)
+    event["dst_endpoint"] = {k: v for k, v in event["dst_endpoint"].items() if k != lost}
+    line = STALE if check is facts.cut else DENY
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([record(LOAD), event]))
+    records = attempt(tmp_path, LOAD, line)
+    assert check(records, **params).status in ("not_cut", "could_not_check")
+    row = next(r for r in records if r["event"] == "deny")
+    assert row["unjoined_reason"].startswith("mirror conflict: ")
+
+
+def test_a_load_is_not_named_by_its_line(tmp_path):
+    """The hash of the withdrawal must stand in the record of the load."""
+    event = {k: v for k, v in CONFIG_LOAD.items() if k != "unmapped"}
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([event, CLOSURE]))
+    records = attempt(tmp_path, LOAD, STALE)
+    assert records[1]["unjoined_reason"] == "mirror conflict: policy_hash"
+    assert facts.cut(records, **CUT).status == "not_cut"
+
+
+def test_a_denial_without_words_contradicts_idle_counters(tmp_path):
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([record(LOAD), NET]))
+    records = attempt(tmp_path, LOAD)
+    result = facts.cut(records, **IDLE)
+    assert result.evidence["reason"] == "closure conflicts with idle counters"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
 def test_mirrored_http_hash_conflict(tmp_path):
-    http = json.loads((FIXTURES / "ocsf-events.json").read_text())[-1]
-    http.update(action="Denied", unmapped={"policy_hash": HASH})
+    http = NET_EVENTS[3] | {"action": "Denied", "unmapped": {"policy_hash": HASH}}
     line = ALLOW.replace("ALLOWED", "DENIED") + " [policy_hash:other]"
     records = mirrored(tmp_path, http, LOAD, line)
     assert facts.fetch(records, **FETCH).status == "could_not_check"
@@ -1014,9 +1303,12 @@ def test_idle_veto_includes_overlapping_clocks(tmp_path, structured, text):
     assert facts.cut(records, **CUT).status == "not_cut"
 
 
-def test_idle_uses_first_load_clock(tmp_path):
+def test_a_load_is_as_old_as_its_record(tmp_path):
+    """A line is written after its record, so a line from before it belongs to no one."""
     records = mirrored(tmp_path, CONFIG_LOAD, at(LOAD, LOAD_MS - 1), at(STALE, LOAD_MS - 1))
-    assert facts.cut(records, **IDLE).status == "not_cut"
+    (line,) = [r for r in records if r.get("unjoined_reason") == "line_without_record"]
+    assert line["event"] == "LOADED" and line["time_ms"] == LOAD_MS - 1
+    assert facts.cut(records, **IDLE).status == "none_open"
     assert facts.cut(records, **CUT).status == "not_cut"
 
 
