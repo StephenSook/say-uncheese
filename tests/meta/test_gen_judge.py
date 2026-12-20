@@ -62,11 +62,14 @@ def test_invalid_input_keeps_old_page(tmp_path, case, status, error):
     assert output.read_text() == "keep"
 
 
-def test_saved_facts(tmp_path):
+def sample(tmp_path, build=None):
     # The stock fixture records a network denial without an HTTP response.
     seed = tmp_path / "seed"
     plant(seed)
     run, rows, data = base.read_folder(seed)
+    controls = base.loads(data["controls.json"])
+    if build:
+        run["build"] = controls[-1]["build"] = build
     events = {r["event"]: r for r in rows}
     fetch = events["fetch.denied"]["evidence"]
     fetch["http_status"] = 403
@@ -75,7 +78,7 @@ def test_saved_facts(tmp_path):
     write_run(
         folder,
         records=rows,
-        controls=base.loads(data["controls.json"]),
+        controls=controls,
         receipt=receipt,
         attempts=[
             base.loads(line) | {"run_id": folder.name if i else "prior"}
@@ -89,6 +92,12 @@ def test_saved_facts(tmp_path):
     assert not any(core_scene.verify(folder).values())
     result = generate(tmp_path)
     assert result.returncode == 0, result.stderr
+    return folder, run, events, receipt
+
+
+def test_saved_facts(tmp_path):
+    folder, run, events, receipt = sample(tmp_path)
+    fetch = events["fetch.denied"]["evidence"]
     assert generate(tmp_path, "--check").returncode == 0
     source = (tmp_path / "run.ts").read_text()
     saved = json.loads(source.split("export const run = ")[1].removesuffix(";\n"))
