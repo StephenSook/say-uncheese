@@ -20,3 +20,7 @@ or **NOT VERIFIED** (the check that would verify it).
 | F08 | 59392 | MEASURED | `evidence/os04/20261218T194134Z/pair.json` | `/push/picture_after/bytes_sent` | the same measurement as F03 in the other recorded pair |
 | F09 | 0 | MEASURED | `evidence/os04/20261218T194134Z/pair.json` | `/push/picture_after/completed` | the same measurement as F04 in the other recorded pair |
 | F10 | Ready | MEASURED | `evidence/os04/20261218T194134Z/pair.json` | `/push/sandbox_phase_after` | the same measurement as F05 in the other recorded pair |
+| F11 | 10 | SOURCED | [OpenShell v0.1.12, lib.rs line 1697](https://github.com/NVIDIA/OpenShell/blob/v0.1.12/crates/openshell-supervisor/src/lib.rs#L1694-L1697) (read 2026-12-20) |  | seconds between a sandbox's checks for a new policy, by default |
+| F12 | 15 | SOURCED | `deploy/systemd/say-uncheese-picture.service`, `PICTURE_HOLD_SECONDS` (read 2026-12-20) |  | a setting: the longest time, in seconds, that an open download is slowed after a take-back |
+| F13 | 0.5 | SOURCED | `services/picture/server.py`, `HELD_PAUSE` (read 2026-12-20) |  | a setting: seconds between two single bytes while a download is slowed |
+| F14 | 45 | SOURCED | `services/workshop/live_facts.py`, `turn_grace_seconds` (read 2026-12-20) |  | a setting: seconds the helpers share to finish after a take-back |

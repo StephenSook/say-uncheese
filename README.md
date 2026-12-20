@@ -69,6 +69,8 @@ I ran the same download with and without the new policy.
 | Download finished | no | yes |
 | Sandbox afterwards | still running | still running |
 
+The live site also slows the download down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. It never closes the download. OpenShell does. The two runs above were recorded before this slowdown was added.
+
 Two recorded pairs gave the same numbers. The raw files are in [`evidence/os04`](evidence/os04), and [FACTS.md](FACTS.md) lists every number shown here with its source.
 
 ## Check it yourself
@@ -94,6 +96,7 @@ A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A lo
 
 - A card that has already gone out stays out. The receipt counts it.
 - If a download finished before you took the picture back, those bytes did reach that sandbox. The card made from them is held and replaced.
+- A helper may still be working after its download is closed. The helpers share 45 seconds to finish, and then the host ends the turns that are left so that the receipt can finish. The sandboxes keep running.
 - If the app cannot prove a step, the receipt says `incomplete` and the evidence is kept.
 - The guard is tested on the paths listed in the tests. I do not claim more than those.
 
