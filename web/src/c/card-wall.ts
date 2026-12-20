@@ -189,7 +189,7 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
   swap(model.id);
   return {
     item, tile: face, swap, hasStamp: true,
-    show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean) {
+    show({ state, current, photo, id, stamps: next, reason: why, sticker: plan }: WallTile, restore: boolean, done: boolean) {
       currentVersion = current;
       item.dataset.state = state;
       if (state === "not_rebuilt" && item.dataset.card !== current) swap(current);
@@ -230,11 +230,13 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
       }
       if (state === "not_rebuilt") {
         reason.textContent = plan ? "" : why ?? "";
+        if (!reason.parentNode) item.append(reason);
+      } else reason.remove();
+      if (state === "not_rebuilt" && !done) {
         retry.onclick = onRetry;
-        if (!retry.parentNode) item.append(reason, retry);
+        if (!retry.parentNode) item.append(retry);
       } else {
         retry.onclick = null;
-        reason.remove();
         retry.remove();
       }
     },
@@ -272,8 +274,12 @@ export function createCardWall(root: HTMLElement, options: Options) {
     render(event);
   }
 
-  function render(event?: WallEvent, model: { tiles: WallTile[]; noneUnsent: string[] } = wallState(history, receipt)) {
+  function render(event?: WallEvent, model: { tiles: WallTile[]; noneUnsent: string[] } = wallState(history, receipt),
+    status?: string) {
     const { tiles, noneUnsent } = model;
+    const complete = (value: unknown) => value === "complete" || value === "already_taken_back";
+    const done = complete(status) || receipt?.state === "done" ||
+      history.some(e => e.name === "receipt.ready" && complete(e.data.status));
     const current = new Set<string>();
     for (const tile of tiles) {
       let view = views.get(tile.id);
@@ -282,7 +288,7 @@ export function createCardWall(root: HTMLElement, options: Options) {
         views.set(tile.id, view);
         list.append(view.item);
       }
-      view.show(tile, !event);
+      view.show(tile, !event, done);
       if (receipt && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
         const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
@@ -322,8 +328,8 @@ export function createCardWall(root: HTMLElement, options: Options) {
   return {
     apply,
     // A restored snapshot has no new event to animate.
-    show(tiles: WallTile[], event?: WorkshopEvent) {
-      if (!destroyed) render(event, { tiles, noneUnsent: [] });
+    show(tiles: WallTile[], event?: WorkshopEvent, status?: string) {
+      if (!destroyed) render(event, { tiles, noneUnsent: [] }, status);
     },
     reconcile(latest: Receipt) {
       if (destroyed) return;

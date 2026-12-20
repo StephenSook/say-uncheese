@@ -90,7 +90,7 @@ export function cards(panel: HTMLElement, actions: Actions) {
       if (reducedMotion()?.matches) {
         for (const tile of tiles) if (tile.sticker === "peeled") tile.sticker = "none";
       }
-      wall.show(tiles, event);
+      wall.show(tiles, event, state.status);
       for (const [index, item] of panel.querySelectorAll<HTMLElement>(".card-wall li").entries()) {
         if (item.dataset.state === "not_rebuilt") {
           // The shared wall leaves the reason beside Retry empty when stickers are enabled.

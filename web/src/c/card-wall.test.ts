@@ -245,3 +245,16 @@ test.each(["card.not_rebuilt", "card.rebuilt"] as const)("replace an earlier reb
     expect(s.root.querySelectorAll("[data-stamp]")).toHaveLength(1);
   } finally { s.destroy(); }
 });
+
+test("retire a card retry when the workshop is done", () => {
+  const s = setup(true);
+  try {
+    [first, back, event("card.not_rebuilt", { card: "c4", replaces: "c1" }, 7)].forEach(s.apply);
+    const retry = s.root.querySelector("button")!;
+    s.apply(event("receipt.ready", { status: "complete" }, 8));
+    expect(s.root.textContent).toContain("Not rebuilt yet");
+    expect(s.root.querySelector("button")).toBeNull();
+    retry.click();
+    expect(s.onRetry).not.toHaveBeenCalled();
+  } finally { s.destroy(); }
+});

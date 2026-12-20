@@ -970,3 +970,17 @@ test("limit an unattributed stop to the unfinished cards of that helper", async 
   expect(root.querySelector("[data-card=c2]")?.textContent).toContain("Stopped by OpenShell");
   expect(stamp("Stopped by OpenShell")).toHaveLength(1);
 });
+
+test.each(["complete", "already_taken_back"])("keep the failure stamp without retry after %s", async status => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("takeback.committed");
+  await send("card.not_rebuilt", { card: "c2", replaces: "c1", reason: "render_failed" });
+  expect(button("Try again")).toBeTruthy();
+  await send("receipt.ready", { status });
+  expect(stamp("Not rebuilt yet")).toHaveLength(1);
+  expect(root.textContent).toContain("render failed");
+  expect(button("Open receipt")).toBeTruthy();
+  expect(button("Try again")).toBeUndefined();
+});
