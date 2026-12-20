@@ -56,7 +56,7 @@ test("follow reported stages and match replacement and helper facts in sequence 
   const result = wallState(complete);
   expect(result.tiles).toMatchObject([
     { id: "c1", current: "c3", helper, picture: true, template: "globe", state: "rebuilt",
-      stamps: ["cut", "denied", "refused", "rebuilt"] },
+      stamps: ["denied", "refused", "rebuilt"] },
     { id: "c2", current: "c2", state: "sent", stamps: ["sent"] },
   ]);
   expect(result.noneUnsent).toEqual([other]);
@@ -89,7 +89,8 @@ test("announce each helper stamp once across tiles and replays, including reduce
   const events = [...complete.slice(0, -1), queue("c4", 14), event("card.none_unsent", { helper: "helper-3" }, 15)];
   events.forEach(s.apply);
   events.forEach(s.apply);
-  expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(2);
+  expect(s.root.querySelectorAll("[data-stamp=cut]")).toHaveLength(1);
+  expect(s.root.querySelector("[data-card=c4] [data-stamp=cut]")).toBeTruthy();
   expect(s.root.querySelectorAll("[data-stamp=rebuilt]")).toHaveLength(1);
   expect(s.root.querySelector("[data-card=c3]")).toBeTruthy();
   expect(s.root.textContent).toContain("Nothing unsent");
@@ -210,7 +211,7 @@ test("put a stopped download on the card that its helper never finished", () => 
   const before = [first, queue("c2", 2), event("card.failed", { card: "c1", helper }, 3),
     event("card.made", { card: "c2", helper }, 4), back, event("download.cut", { helper }, 7)];
   // An earlier failure says nothing about a download that is open now.
-  expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], ["cut"]]);
+  expect(wallState(before).tiles.map(t => t.stamps)).toEqual([["cut"], []]);
 });
 
 test("drop a helper's facts when its policy loads again", () => {

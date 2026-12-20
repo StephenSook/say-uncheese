@@ -536,7 +536,7 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   await send("receipt.ready", { status: "complete" });
   audit.disconnect();
   expect(added).toEqual(["Has your photo", "Has your photo", "Has your photo",
-    "Stopped by OpenShell", "Refused", "Rebuilt", "Rebuilt"]);
+    "Refused", "Rebuilt", "Rebuilt"]);
   expect(stamp("Has your photo")).toHaveLength(1);
   expect(root.querySelectorAll(".sticker")).toHaveLength(1);
   expect(root.querySelector(".rebuild-cover,.landing,.peeling,.postmark-loader")).toBeNull();
@@ -955,4 +955,18 @@ test.each(["download.not_cut", "regrant.allowed", "fetch.not_denied",
   await visit();
   expect(events.mock.calls[0]?.[0]).toBe(saved.after);
   expect(root.querySelector("[data-card=c1]")).toBeTruthy();
+});
+
+test("limit an unattributed stop to the unfinished cards of that helper", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1"));
+  await send("card.queued", queue("c2"));
+  await send("card.queued", queue("c3", true, "helper-2"));
+  await send("card.queued", { card: "c4", picture: true, helper: "helper-1" });
+  for (const card of ["c1", "c4"]) await send("card.made", { card, helper: "helper-1" });
+  await send("takeback.committed");
+  await send("download.cut", { helper: "helper-1" });
+  expect(root.querySelector("[data-card=c2]")?.textContent).toContain("Stopped by OpenShell");
+  expect(stamp("Stopped by OpenShell")).toHaveLength(1);
 });

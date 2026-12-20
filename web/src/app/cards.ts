@@ -17,7 +17,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     // After a take-back, no helper makes a card that was still waiting.
     const waiting = version?.picture && (version.state === "queued" || version.state === "fetching");
     if (stamps.includes(words.wall.not_made) || (state.committed && waiting && !released)) {
-      const stopped = version && (stamps.includes(words.stamp.cut) || stamps.includes(words.stamp.not_cut));
+      const stopped = version && (version.stamps.includes("cut") || stamps.includes(words.stamp.not_cut));
       return {
         id, current, helper: helper ?? id, template: version?.template ?? "", state: stopped ? "queued" : "not_made",
         picture: false, photo: false, sticker: "none", stamps: stopped ? version.stamps : [],
@@ -38,7 +38,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     const reason = failed && events.filter(({ name, data }) =>
       name === "card.not_rebuilt" && (data.replaces ?? data.card) === id).at(-1)?.data.reason;
     const fetching = events.some(e => e.name === "card.fetching" && e.data.card === id);
-    if (stamps.includes(words.stamp.cut)) labels.push("cut");
+    if (!rebuilt && !failed && !stamps.includes(words.wall.photo) && stamps.includes(words.stamp.cut)) labels.push("cut");
     if (stamps.includes(words.stamp.refused)) labels.push("refused");
     if (released) labels.push("sent");
     if (rebuilt) labels.push("rebuilt");

@@ -141,10 +141,13 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   }
   if (receipt) reconcile(tiles, receipt, versions);
   for (const tile of tiles) {
-    const open = stopped.get(tile.helper) ?? tile.id;
-    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())]
-      .filter(s => open === tile.id || (s !== "cut" && s !== "not_cut"));
     const { state } = tile;
+    const open = stopped.get(tile.helper);
+    const unfinished = tile.picture && (state === "queued" || state === "fetching");
+    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())].filter(s => {
+      if (open) return open === tile.id || (s !== "cut" && s !== "not_cut");
+      return s !== "cut" || unfinished;
+    });
     if (state === "sent" || state === "rebuilt" || state === "not_rebuilt") tile.stamps.push(state);
   }
   return { tiles, noneUnsent: [...none] };
