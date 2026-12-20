@@ -24,3 +24,11 @@ or **NOT VERIFIED** (the check that would verify it).
 | F12 | 15 | SOURCED | `deploy/systemd/say-uncheese-picture.service`, `PICTURE_HOLD_SECONDS` (read 2026-12-20) |  | a setting: the longest time, in seconds, that an open download is slowed after a take-back |
 | F13 | 0.5 | SOURCED | `services/picture/server.py`, `HELD_PAUSE` (read 2026-12-20) |  | a setting: seconds between two single bytes while a download is slowed |
 | F14 | 45 | SOURCED | `services/workshop/live_facts.py`, `turn_grace_seconds` (read 2026-12-20) |  | a setting: seconds the helpers share to finish after a take-back |
+| F15 | 48905 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/helper_bytes` | bytes of the picture that reached the helper's sandbox before OpenShell closed the download (official run, n = 1) |
+| F16 | 996302 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/cut/evidence/size` | size of that picture in bytes |
+| F17 | 0 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/picture_after/completed` | that download did not complete |
+| F18 | Ready | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/sandbox_phase_after` | the sandbox kept running after the cut |
+| F19 | 996302 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/withhold/helper_bytes` | bytes that reached the sandbox in the control, with the new policy held back |
+| F20 | 1 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/withhold/picture_after/completed` | the control download completed |
+| F21 | Ready | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/withhold/sandbox_phase_after` | the control's sandbox was still running |
+| F22 | 1 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/background_after/completed` | the harmless download that was open at the same time completed |
