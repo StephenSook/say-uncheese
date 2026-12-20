@@ -1,9 +1,26 @@
 import Foundation
 
+enum PlainItem {
+    case envelope, tag
+
+    init?(_ template: String?) {
+        switch template {
+        case "envelope-v1": self = .envelope
+        case "tag-v1": self = .tag
+        default: return nil
+        }
+    }
+
+    var label: String { self == .envelope ? Words.wall.envelope : Words.wall.tag }
+}
+
 struct WallState: Equatable {
     struct Tile: Identifiable, Equatable {
         enum State { case queued, fetching, made, sent, rebuilt, notRebuilt }
         let queue: WorkshopEvent.Queue
+        let number: Int
+        var plain: PlainItem? { PlainItem(queue.template) }
+        var label: String { plain?.label ?? Words.wall.card + " " + String(number) }
         var id: String { queue.card }
         var version: String
         var failedVersion: String?
@@ -29,7 +46,7 @@ struct WallState: Equatable {
             helpers = ready.helpers
         case .queued(let item):
             guard Receipt.validID(item.card), !hasCard(item.card) else { return }
-            tiles.append(Tile(queue: item, version: item.card))
+            tiles.append(Tile(queue: item, number: tiles.count + 1, version: item.card))
         case .requested(let request):
             guard revision == nil, !requests.contains(where: { $0.id == request.id }) else { return }
             requests.append(request)
@@ -44,7 +61,7 @@ struct WallState: Equatable {
             } else { tiles[i].state = .fetching }
         case .released(let release):
             guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card }),
-                  tiles[i].state != .sent
+                  tiles[i].queue.picture, tiles[i].state != .sent
             else { return }
             tiles[i].version = release.card
             tiles[i].reason = nil

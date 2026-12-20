@@ -13,6 +13,7 @@ struct ReceiptSummary {
     let headline: String
     struct Card {
         let label: String
+        let plain: PlainItem?
         let kind: Verdict?
     }
 
@@ -39,7 +40,8 @@ struct ReceiptSummary {
             case "not_rebuilt", "not_rebuilt_yet", "not rebuilt": .notRebuilt
             default: nil
             }
-            return Card(label: Words.wall.card + " " + String(index + 1), kind: kind)
+            let plain = PlainItem(item.template)
+            return Card(label: plain?.label ?? Words.wall.card + " " + String(index + 1), plain: plain, kind: kind)
         }
         let n = receipt.N ?? -1, k = receipt.K ?? -1, f = receipt.F ?? -1
         let pending = receipt.pending ?? -1, unverified = receipt.unverified ?? -1

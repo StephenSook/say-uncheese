@@ -3,6 +3,8 @@ enum Words {
         static let photo = "Has your photo"
         static let card = "Card"
         static let cards = "Cards"
+        static let envelope = "Envelope"
+        static let tag = "Tag"
         static let broken = "Card updates stopped"
         static let retrying = "Trying again."
         static let queued = "Queued"
@@ -24,6 +26,8 @@ enum Words {
         static let sent = "Sent (demo)"
         static let rebuilt = "Rebuilt"
         static let not_rebuilt = "Not rebuilt yet"
+        static let unchanged = "Unchanged"
+        static let changed = "Changed"
     }
 
     enum hold {
@@ -101,7 +105,7 @@ enum Words {
 
         static func count(_ label: String, _ value: Int) -> String { "\(label): \(value)" }
         static func verdict(_ card: String, _ word: String) -> String { "\(card), \(word)" }
-        static func openCard(_ card: String) -> String { "Open card \(card)" }
+        static func openCard(_ card: Int) -> String { "Open card \(card)" }
         static func approval(_ helper: String) -> String { "\(helper) wants to fetch your picture" }
         static func position(_ x: Int, _ y: Int) -> String { draw.position + " \(x), \(y). " + draw.guide }
 

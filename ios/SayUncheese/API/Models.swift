@@ -43,7 +43,10 @@ struct Receipt: Codable, Sendable {
         let status: String
     }
 
-    struct Card: Codable { let card, state: String }
+    struct Card: Codable {
+        let card, state: String
+        let template: String?
+    }
 
     let sender_name: String?
     let state: String
