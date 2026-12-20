@@ -2,7 +2,7 @@
 
 import pytest
 
-from services.renderer_py import render
+from services.renderer_py import greetings, render
 
 GOOD = (
     "Hi there",
@@ -95,3 +95,12 @@ def test_reject_other_recipe_changes():
         assert not is_approved({**recipe, **changes})
     for bad in (None, [], {}, 1, "globe-v1"):
         assert not is_approved(bad)
+
+
+def test_the_bundled_line_needs_no_second_check(monkeypatch):
+    monkeypatch.setattr(greetings, "check", lambda line: "refused")
+    for template in render.CARDS:
+        recipe = render.approved_recipe(template)
+        assert greetings.with_greeting(template, recipe["greeting"]) == recipe
+        with pytest.raises(ValueError, match="refused"):
+            greetings.with_greeting(template, "Another line")

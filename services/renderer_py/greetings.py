@@ -38,7 +38,7 @@ def with_greeting(template: str, greeting: str | None) -> dict:
     if template not in CARDS:
         raise ValueError("Choose a card design.")
     recipe = approved_recipe(template)
-    if greeting is not None:
+    if greeting is not None and greeting != recipe["greeting"]:
         if fix := check(greeting):
             raise ValueError(fix)
         recipe["greeting"] = greeting
