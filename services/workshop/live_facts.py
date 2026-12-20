@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 
 import grpc
 
@@ -147,7 +148,9 @@ class LiveFacts:
             return dict(_NEVER_SERVED)
         return dict(row)
 
-    def before_push(self, helper: HelperBinding, *, repush=False) -> None:
+    def before_push(
+        self, helper: HelperBinding, *, repush=False, late: Event | None = None
+    ) -> None:
         if not repush and helper.sandbox in self.policies.submitted:
             return
         previous = self._before.pop(helper.sandbox, None)
@@ -175,7 +178,9 @@ class LiveFacts:
             for row in records:
                 if row.get("origin") == "sandbox" and row["event"] in ("allow", "deny"):
                     prior = max(prior, row["time_ms"], row.get("sandbox_time_ms", 0))
-            self._before[helper.sandbox] = before, prior
+            # A read that outlived its time may already show the second push.
+            if late is None or not late.is_set():
+                self._before[helper.sandbox] = before, prior
         except Exception:
             # Do not block the withdrawal. The missing baseline prevents confirmation.
             return

@@ -577,7 +577,9 @@ class LiveEnvironment:
                 policies,
                 _grants,
                 gw.state / "gateway.log",
-                before_repush=lambda box: facts.before_push(by_sandbox[box], repush=True),
+                before_repush=lambda box, late: facts.before_push(
+                    by_sandbox[box], repush=True, late=late
+                ),
             )
             broker = TakeBack(
                 self.workshop_id,

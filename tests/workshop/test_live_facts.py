@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -390,6 +391,17 @@ def test_repush_cannot_reuse_a_cut_from_the_first_load(live):
     assert live.facts._before[BOX][0] == SHORT
     assert live.facts.cut(HELP).status == "not_cut"
     assert live.facts.denial(HELP)[0].status != "denied"
+
+
+def test_late_repush_snapshot_is_thrown_away(live):
+    push(live)
+    late = Event()
+    live.admin.counters.side_effect = lambda _: late.set() or report({HELPER: DONE})
+    live.facts.before_push(HELP, repush=True, late=late)
+    live.policies.push(BOX, HELP.replacement_policy)
+    live.logs.extend([at(LOAD, LOAD_MS + 10), at(DENY, LOAD_MS + 12)])
+    assert BOX not in live.facts._before
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
 
 
 def test_failed_repush_snapshot_drops_the_old_baseline(live):

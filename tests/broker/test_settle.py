@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -583,17 +584,31 @@ def test_no_repush_after_a_read_consumes_the_deadline():
     assert events[-1][1] == {"reason": "out of time"}
 
 
-def test_repush_wait_counts_against_deadline():
+@pytest.mark.parametrize("hook", ["blocks", "raises", "overruns"])
+def test_collecting_proof_never_stops_the_second_push(hook):
     gw = Gateway([Got(7, "grant")])
     settle, events, now = make(gw, deadline=3)
+    seen, release = [], Event()
 
-    def snapshot(sandbox):
-        assert sandbox == "sb-0" and gw.pushes == 0
-        now[0] += 3
+    def snapshot(sandbox, late):
+        seen.append((sandbox, gw.pushes, late))
+        if hook == "blocks":
+            release.wait(30)
+        if hook == "raises":
+            raise RuntimeError
+        now[0] += 3 if hook == "overruns" else 0
 
     settle.before_repush = snapshot
-    assert run(settle, events) == st.NOT_SETTLED
-    assert gw.pushes == 0
+    settle.proof_wait = 0.05
+    try:
+        outcome = run(settle, events)
+    finally:
+        release.set()
+    assert outcome == (st.NOT_SETTLED if hook == "overruns" else st.SETTLED)
+    ((sandbox, pushes, late),) = seen
+    assert (sandbox, pushes) == ("sb-0", 0) and gw.pushes == 1
+    # Proof that arrives after the push started must be thrown away.
+    assert late.is_set()
 
 
 def test_no_second_reject_past_deadline():
