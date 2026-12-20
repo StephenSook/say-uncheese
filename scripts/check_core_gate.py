@@ -20,11 +20,20 @@ from pathlib import Path
 GATED = ("web/src/c/", "web/src/base/", "design/", "art/", "ios/", "android/", "crates/")
 GATE = Path("evidence/core-scene/GATE.json")
 VERIFIER = Path("eval/core_scene.py")
+CHAIN = Path("verify_evidence.py")  # the verifier loads this module
+# Every run names the bytes of these files, so the verifier reads them too.
+INPUTS = (
+    Path("services/guard/guard.py"),
+    Path("services/ledger/ledger.py"),
+    Path("services/ledger/receipt.py"),
+    Path("services/renderer_py/render.py"),
+)
 # ci.yml runs this gate. Platform workflows (ios.yml, android.yml) ship with their own code.
 GATE_FILES = {
     "scripts/core_gate.sh",
     "scripts/check_core_gate.py",
     str(VERIFIER),
+    str(CHAIN),
     ".github/workflows/ci.yml",
 }
 GATE_DIRS = ("evidence/core-scene/",)
@@ -66,7 +75,7 @@ def gate_problem(repo: Path, base: str | None, root: Path) -> str | None:
     if not isinstance(run, str) or not run or "/" in run or run.startswith("."):
         return f"{GATE} must name its run folder (one folder name under evidence/core-scene/)."
     if base is not None:
-        copy_files(repo, base, root, GATE.parent / run, VERIFIER)
+        copy_files(repo, base, root, GATE.parent / run, VERIFIER, CHAIN, *INPUTS)
     folder = root / GATE.parent / run
     if not folder.is_dir():
         return f"The run folder {folder.relative_to(root)} named by {GATE} does not exist."
