@@ -80,7 +80,7 @@ class ShellTest {
             compose.setContent { Shell(model) }
             compose.onNodeWithText(Words.wall.queued).assertExists()
             assertFalse(model.canReadReceipt)
-            compose.onNodeWithContentDescription(Words.hold.label).performScrollTo().performTouchInput {
+            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed().performTouchInput {
                 down(center)
                 advanceEventTime(Duration.holdConfirm.toLong())
                 up()

@@ -98,6 +98,19 @@ class ScreenTest {
 class ScreenComposeTest {
     @get:Rule val compose = createComposeRule()
 
+    @Config(qualifiers = "w320dp-h640dp")
+    @Test fun holdStaysAtTheBottomWhileTheLastItemScrollsAboveIt() {
+        val state = wall(events().take(9))
+        compose.setContent { WallScreen(state) { HoldButton {} } }
+        val hold = compose.onNodeWithContentDescription(Words.hold.label)
+        val start = hold.assertIsDisplayed().getUnclippedBoundsInRoot()
+        val last = compose.onNodeWithText("Tag").onParent()
+        last.performScrollTo().assertIsDisplayed()
+        assertEquals(start, hold.assertIsDisplayed().getUnclippedBoundsInRoot())
+        assertTrue(last.getUnclippedBoundsInRoot().bottom <= start.top)
+        assertTrue(start.bottom > compose.onRoot().getUnclippedBoundsInRoot().bottom * .8f)
+    }
+
     @Test fun wallAndReceiptNameTheSameItems() {
         val state = wall(events().take(9))
         var showReceipt by mutableStateOf(false)

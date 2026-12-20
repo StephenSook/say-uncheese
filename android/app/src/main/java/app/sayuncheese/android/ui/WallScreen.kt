@@ -57,11 +57,15 @@ fun WallScreen(
             remember { if (still) 0 else queue.reserve(SystemClock.uptimeMillis()).toInt() }
         }
     }
-    Page {
+    Page(footer = {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (error != null) Label(error, P.textBerry)
+            controls()
+        }
+    }) {
         Heading(Words.wall.cards)
-        if (error != null) Label(error, P.textBerry)
         if (busy || (!streamBroken && state.tiles.isEmpty())) Label(Words.loader.loading)
-        controls()
         if (!busy && !streamBroken) {
             for (access in state.requests.values) key(access.request) {
                 RequestStrip(access.helper) { decide(access.request, it) }
@@ -111,7 +115,7 @@ private fun WallTile(
     val shown = if (sweep?.swapped == false) tile.draft.card else tile.version
     val tree = remember { PathParser().parsePathString(
         "M50 0L85 40H72L93 70H77L100 100H0L23 70H7L28 40H15Z").toPath() }
-    Column(modifier.drawBehind {
+    Column(modifier.semantics { isTraversalGroup = true }.drawBehind {
         drawRoundRect(P.inkChimney, Offset(4.dp.toPx(), 5.dp.toPx()), size,
             androidx.compose.ui.geometry.CornerRadius(10.dp.toPx()))
     }.background(P.cardSnow, shape).border(3.dp, P.inkChimney, shape).padding(13.dp),
