@@ -47,7 +47,9 @@ EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
 )
 DEFAULT_PROXY_PORT = 8093  # 8092 belongs to the background origin (deploy/systemd).
-SANDBOX_TOOLS = ("exec", "process", "read", "write", "ls")
+# No process tool: with it, OpenClaw hands a running command back after 10 seconds, and a
+# helper can lose the answer. Without it, exec returns when the command ends.
+SANDBOX_TOOLS = ("exec", "read", "write", "ls")
 OFF_PLUGINS = ("browser", "canvas", "github")
 # Bounds for reading an agent transcript as evidence (its tool output is sandbox data).
 TRANSCRIPT_EVENT_MAX = 1 << 20  # UTF-8 bytes kept per event
@@ -146,6 +148,7 @@ DENIED = (
     "group:agents",
     "group:sessions",
     "group:plugins",
+    "process",
     "secrets",
     "code_execution",
     "edit",
