@@ -1090,6 +1090,14 @@ def test_a_second_denial_at_the_time_of_the_load_is_unclear(tmp_path, ms, status
     assert facts.cut(records, **(CUT | {"after": after})).status == status
 
 
+@pytest.mark.parametrize("late", [0, 1, 6])
+def test_a_late_line_does_not_move_the_denial_past_the_end(tmp_path, late):
+    closure = (CLOSURE | {"time": LOAD_MS + 20}, [at(STALE, LOAD_MS + 20 + late)])
+    records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), closure)
+    after = SHORT | {"closed_ms": LOAD_MS + 20}
+    assert facts.cut(records, **(CUT | {"after": after})).status == "cut"
+
+
 @pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])
 def test_mirrored_load_agrees(tmp_path, fields):
     records = mirrored(tmp_path, CONFIG_LOAD | {"unmapped": fields}, LOAD, STALE, DENY)
