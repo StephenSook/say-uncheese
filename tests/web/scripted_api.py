@@ -1,16 +1,16 @@
 """Scripted test double for browser tests only. It is never used by the product."""
 
 import secrets
-import struct
 import time
-import zlib
 from dataclasses import dataclass, field
+from functools import cache
 from threading import Lock, Thread
 
 from services.api.app import ApiApp
 from services.api.events import EventLog
 from services.api.service import UnknownRequest, WrongState
 from services.api.session import Sessions
+from services.renderer_py.render import approved_recipe, digest, grant, render
 from services.workshop.config import Config
 
 ORIGIN = "http://127.0.0.1:5179"
@@ -24,19 +24,21 @@ OPEN = "c4"  # This download is still open when the visitor takes the picture ba
 WITHDRAWAL = 2  # The grant is revision 1.
 
 
-def _png():
-    def chunk(name, data):
-        checksum = struct.pack(">I", zlib.crc32(name + data))
-        return struct.pack(">I", len(data)) + name + data + checksum
+PICTURE_CARDS = {
+    card: TEMPLATES[(index + offset) % len(TEMPLATES)]
+    for index, cards in enumerate(CARDS.values())
+    for offset, card in enumerate(cards)
+}
 
-    header = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
-    pixels = (b"\0" + bytes((20, 100, 60)) * 16) * 16
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(pixels))
-        + chunk(b"IEND", b"")
-    )
+
+@cache
+def _draw(template, picture=None):
+    """Draw the real card, so that a browser test shows what a visitor gets."""
+    recipe = approved_recipe(template)
+    if picture is None:
+        return render(recipe, {})
+    key = digest(picture)
+    return render(grant(recipe, key), {key: picture})
 
 
 @dataclass
@@ -51,7 +53,8 @@ class _Workshop:
     stopped: list[str] = field(default_factory=list)
     sent: str | None = None
     rows: list[dict] = field(default_factory=list)
-    rebuilt: set[str] = field(default_factory=set)
+    rebuilt: dict[str, str] = field(default_factory=dict)  # The template of each new card.
+    picture: bytes = b""
     step: str = "new"
 
     def expire(self):
@@ -74,7 +77,6 @@ class ScriptedWorkshops:
         self.delay = delay
         self.approval_timeout = approval_timeout
         self.workshops: dict[str, _Workshop] = {}
-        self.png = _png()
 
     def create(self, workshop_id, sender_name, *, remaining=None):
         self.workshops[workshop_id] = _Workshop(sender_name)
@@ -83,6 +85,7 @@ class ScriptedWorkshops:
         work = self.workshops[workshop_id]
         with work.lock:
             work.move("new", after="picture")
+            work.picture = png
         return "drawing"
 
     def grant(self, workshop_id):
@@ -90,9 +93,9 @@ class ScriptedWorkshops:
         with work.lock:
             work.move("picture", after="granting")
             work.log.append("workshop.ready", {"helpers": list(HELPERS)})
-            for index, (helper, cards) in enumerate(CARDS.items()):
-                for offset, card in enumerate(cards):
-                    template = TEMPLATES[(index + offset) % len(TEMPLATES)]
+            for helper, cards in CARDS.items():
+                for card in cards:
+                    template = PICTURE_CARDS[card]
                     work.log.append(
                         "card.queued",
                         dict(card=card, helper=helper, template=template, picture=True),
@@ -188,7 +191,7 @@ class ScriptedWorkshops:
                 )
                 data = {"card": new, "replaces": card}
                 if passed:
-                    work.rebuilt.add(new)
+                    work.rebuilt[new] = PICTURE_CARDS[card]
                     work.log.append("card.rebuilt", data)
                 else:
                     work.log.append("card.not_rebuilt", dict(data, reason="failed"))
@@ -243,9 +246,12 @@ class ScriptedWorkshops:
     def card(self, workshop_id, card_id):
         work = self.workshops[workshop_id]
         with work.lock:
-            plain = card_id in PLAIN and work.step not in ("new", "picture")
-            if plain or card_id == work.sent or card_id in work.rebuilt:
-                return self.png
+            if card_id in PLAIN and work.step not in ("new", "picture"):
+                return _draw(PLAIN[card_id][1])
+            if card_id == work.sent:
+                return _draw(PICTURE_CARDS[card_id], work.picture)
+            if card_id in work.rebuilt:
+                return _draw(work.rebuilt[card_id])
             return None
 
     def events(self, workshop_id):

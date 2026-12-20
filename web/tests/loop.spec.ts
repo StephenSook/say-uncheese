@@ -31,7 +31,7 @@ test("draw, approve each helper, take back and open the released card", async ({
   const popup = context.waitForEvent("page");
   await page.getByRole("link", { name: "Open card 1" }).click();
   const card = await popup;
-  await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 16);
+  await expect(card.locator("img")).toHaveJSProperty("naturalWidth", 1500);
   await card.close();
 });
 

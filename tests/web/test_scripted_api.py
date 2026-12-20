@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from services.api.events import EVENT_NAMES
-from services.api.images import validate_png
+from services.renderer_py.render import render_run
 from tests.api.test_app import call, workshop
 from tests.api.test_images import PNG
 from tests.web.scripted_api import CARDS, OPEN, PLAIN, make_app
@@ -83,9 +83,14 @@ def completed():
     assert [e["seq"] for e in events] == list(range(1, len(events) + 1))
     _, receipt = call(app, "GET", base + "/receipt", auth=auth)
     assert not list(call(app, "GET", other + "/events?wait=0", auth=other_auth)[1])
-    for card in ("c1", "c7", "c8", "c9", "c12"):
+    # The sent card holds the picture. Each rebuilt card is the same card without it.
+    clean, sent = render_run(), render_run(PNG)
+    real = dict(c1=sent["globe"], c7=clean["envelope"], c8=clean["tag"])
+    real |= dict(c9=clean["foil"], c10=clean["foil"], c11=clean["post"], c12=clean["post"])
+    assert sent["globe"] != clean["globe"]
+    for card, expected_png in real.items():
         _, data = call(app, "GET", base + "/cards/" + card, auth=auth)
-        assert validate_png(data) == data
+        assert data == expected_png, card
     for card in ("c2", OPEN, "c13"):
         call(app, "GET", base + "/cards/" + card, 404, auth=auth)
     return dict(events=events, result=result, receipt=receipt, taken=taken, expected=expected)
