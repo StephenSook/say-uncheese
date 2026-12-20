@@ -183,6 +183,11 @@ def ran_card_script(call, job):
     )
 
 
+def was_cut(call):
+    """The card script gave its fixed answer for a download that was cut."""
+    return type(call["exit_code"]) is int and (call["exit_code"], call["result"]) == (8, CUT)
+
+
 class Scene:
     def __init__(self, folder):
         self.run, self.rows, self.data = base.read_folder(folder)
@@ -256,11 +261,13 @@ class Scene:
         call = one(self.rows, "helper command", layer="agent", event="call")
         need(
             call["helper_id"] == self.helper
+            and call["joined"] is True
             and ran_card_script(call, job)
-            and (call["exit_code"], call["result"]) == (8, CUT),
+            and was_cut(call)
+            and base.text(call["result_source"]),
             "the helper did not run the card script, or its download was not cut",
         )
-        mine = dict(event="allow", host=self.host, origin="sandbox", joined=True)
+        mine = dict(event="allow", host=self.host, port=443, origin="sandbox", joined=True)
         mine |= {"tool_call_id": call["tool_call_id"], "call_source": call["source"]}
         opened = one(self.rows, "connection", layer="openshell_network", process=WORKER, **mine)
         asked = one(
@@ -271,10 +278,19 @@ class Scene:
             path=job["picture_path"],
             **mine,
         )
+        for row in (opened, asked):
+            sources = {row["source"], row.get("sandbox_source", row["source"])}
+            need(
+                "unjoined_reason" not in row
+                and row.get("helper_id", self.helper) == self.helper
+                and sources <= set(call["partners"]),
+                "the command and the download do not name each other",
+            )
+        # The log copy of the closing can come after the answer. The event itself cannot.
         need(
             count(call["time_ms"]) <= bounds(opened)[0] <= bounds(asked)[0]
-            and bounds(asked)[1] < time_ms(self.commit)
-            and bounds(stale)[1] <= count(call["end_ms"]),
+            and max(bounds(opened)[1], bounds(asked)[1]) < time_ms(self.commit)
+            and bounds(stale)[0] <= count(call["end_ms"]),
             "the download did not start in the helper's command before the take-back",
         )
 
