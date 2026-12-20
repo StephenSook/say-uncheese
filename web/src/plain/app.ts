@@ -139,9 +139,12 @@ export function mount(root: HTMLElement) {
   const again = document.createElement("button");
   again.textContent = "Try again";
   again.onclick = async () => {
+    if (posting) return;
     stuck = false;
     alert.textContent = "";
+    state = { ...state, screen: "takeback", ready: false, status: undefined };
     showCards();
+    if (!stream || stream.signal.aborted) connect();
     try { await takeBack(); }
     catch (error) { await settle(error); }
   };
@@ -172,7 +175,7 @@ export function mount(root: HTMLElement) {
     title.focus();
     panel.replaceChildren();
     try {
-      const view = await receipt(api, state.tiles, page.signal, state.status);
+      const view = await receipt(api, state.tiles, page.signal, state.status, again);
       if (!page.signal.aborted) panel.replaceChildren(view);
     } catch (error) {
       panel.append(open);

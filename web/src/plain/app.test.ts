@@ -287,3 +287,30 @@ test("offer another try when the commit arrives after the request failed", async
     expect(takeBack).toHaveBeenCalledTimes(2);
   } finally { leave(close); }
 });
+
+test("retry an incomplete take-back from its receipt, one request at a time", async () => {
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready", takeback: "incomplete" });
+  let finish!: (value: {}) => void;
+  const takeBack = vi.spyOn(Api.prototype, "takeBack").mockReturnValue(new Promise(r => { finish = r; }));
+  const { close, events, find, root, send } = visit("receipt");
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Take-back incomplete");
+    const again = find("Try again")!;
+    again.click();
+    again.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(takeBack).toHaveBeenCalledOnce();
+    expect(events).toHaveBeenCalledOnce();
+    expect(root.textContent).toContain("Your cards");
+    expect(find("Open receipt")).toBeUndefined();
+    send("receipt.ready", { status: "complete" });
+    finish({});
+    await vi.advanceTimersByTimeAsync(1);
+    receipt.mockResolvedValue({ state: "done", takeback: "complete" });
+    find("Open receipt")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Take-back complete");
+    expect(find("Try again")).toBeUndefined();
+  } finally { leave(close); }
+});
