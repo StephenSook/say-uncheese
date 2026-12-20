@@ -10,7 +10,7 @@ a real OpenClaw, by tests/live/test_sandbox_explain.py):
 - every session is sandboxed (`mode: all`) on the OpenShell backend, one sandbox per
   session (`scope: session`), created with `autoProviders: false` and the no-network
   base policy;
-- inside the sandbox only exec, process, read, write and ls exist;
+- inside the sandbox only exec, read, write and ls exist;
 - web, media, UI, nodes, automation, messaging, memory, agent, session and plugin tool
   groups, secrets, code execution and the GitHub plugin are denied, and elevated exec
   is off, so no tool can reach the picture from the host (trap D26).
