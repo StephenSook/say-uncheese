@@ -918,3 +918,22 @@ test.each(["wall", "receipt"])("block a retry from the %s until the hold request
   await tick();
   expect(post).toHaveBeenCalledTimes(2);
 });
+
+test("check a late commit after the hold request failed", async () => {
+  const { Api, send } = await stream();
+  vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "taking_back" })
+    .mockResolvedValue({ state: "failed" });
+  await visit();
+  await send("card.queued", queue("c1"));
+  await holdToTakeBack();
+  expect(button("Hold to take it back").disabled).toBe(false);
+  expect(check).not.toHaveBeenCalled();
+  await send("takeback.committed");
+  expect(check).toHaveBeenCalledOnce();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  expect(button("Try again")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(button("Try again")).toBeTruthy();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("Not finished");
+});

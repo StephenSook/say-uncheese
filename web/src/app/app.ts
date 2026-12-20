@@ -315,9 +315,16 @@ export function mount(root: HTMLElement) {
       },
       onEvent(event) {
         if (state.screen === "upload") state = advance(state, "grant");
+        const wasOnCards = state.screen === "cards";
         state = receive(state, event);
         events.push(wallEvent(event));
-        if (event.name === "takeback.committed") cursor = showSuccessCursor();
+        if (event.name === "takeback.committed") {
+          cursor = showSuccessCursor();
+          if (wasOnCards && !takingBack) {
+            alert.textContent = "";
+            void settle();
+          }
+        }
         if (state.ready && stuck) {
           stuck = false;
           alert.textContent = "";
