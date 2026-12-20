@@ -18,6 +18,8 @@ Service entries describe intended use.
 | @csstools/css-syntax-patches-for-csstree | 1.1.17 | npm (web/package-lock.json) | MIT-0 | Keep the licence and notices. |
 | @csstools/css-tokenizer | 4.0.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @exodus/bytes | 1.16.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| @fontsource-variable/shantell-sans | 5.3.1 | npm (web/package-lock.json) | OFL-1.1 | Keep the licence and notices. |
+| @fontsource/protest-riot | 5.3.1 | npm (web/package-lock.json) | OFL-1.1 | Keep the licence and notices. |
 | @jridgewell/resolve-uri | 3.1.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @jridgewell/sourcemap-codec | 1.6.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @jridgewell/trace-mapping | 0.3.31 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -54,8 +56,20 @@ Service entries describe intended use.
 | Higgsfield | service | higgsfield.ai | Higgsfield terms | Create media for the demo. |
 | OpenClaw | service | github.com/openclaw/openclaw | MIT | Run the helper with the OpenShell plugin. |
 | OpenShell | service | github.com/NVIDIA/OpenShell | Apache-2.0 | Run helpers in sandboxes and enforce network policy. |
+| ProtestRiot-Regular.ttf | asset | ios/SayUncheese/Fonts/ProtestRiot-Regular.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
 | Requesty | service | requesty.ai | Requesty terms | Route hosted model requests. |
+| ShantellSans-Variable.ttf | asset | ios/SayUncheese/Fonts/ShantellSans-Variable.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
 | agent-base | 7.1.4 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| androidx.activity:activity-compose | 1.13.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.foundation:foundation | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.material3:material3 | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.ui:ui | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.ui:ui-test-junit4 | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.ui:ui-test-manifest | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.ui:ui-tooling | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose.ui:ui-tooling-preview | managed | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.compose:compose-bom | 2026.09.00 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| androidx.test.espresso:espresso-core | 3.7.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
 | ansi-colors | 4.1.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | argparse | 2.0.1 | npm (web/package-lock.json) | Python-2.0 | Keep the licence and notices. |
 | assertion-error | 2.0.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -70,6 +84,8 @@ Service entries describe intended use.
 | chai | 6.3.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | change-case | 5.4.4 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | colorette | 1.4.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| com.squareup.okhttp3:mockwebserver | 4.12.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| com.squareup.okhttp3:okhttp | 4.12.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
 | css-tree | 3.2.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | cssstyle | 5.3.7 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | data-urls | 6.0.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -102,6 +118,8 @@ Service entries describe intended use.
 | js-yaml | 4.3.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | jsdom | 27.4.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | json-schema-traverse | 1.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| junit:junit | 4.13.2 | android/gradle/libs.versions.toml | EPL-1.0 | Keep the licence and notices. |
+| lenis | 1.3.31 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | libc | 0.2.191 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | lightningcss | 1.33.0 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
 | lightningcss-android-arm64 | 1.33.0 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
@@ -133,9 +151,14 @@ Service entries describe intended use.
 | openapi-typescript-helpers | 0.1.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | opencv-python-headless | 4.14.0.94 | PyPI (requirements-dev.txt) | Apache 2.0 | Keep the licence and notices. |
 | opencv-python-headless | 4.14.0.94 | PyPI (requirements-worker.txt) | Apache 2.0 | Keep the licence and notices. |
+| org.jetbrains.kotlinx:kotlinx-coroutines-android | 1.10.2 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| org.jetbrains.kotlinx:kotlinx-coroutines-test | 1.10.2 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| org.jetbrains.kotlinx:kotlinx-serialization-json | 1.9.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| org.robolectric:robolectric | 4.18.1 | android/gradle/libs.versions.toml | MIT | Keep the licence and notices. |
 | parse-json | 8.3.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | parse5 | 8.1.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | pem | 3.0.6 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| perfect-freehand | 1.2.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | picocolors | 1.1.1 | npm (web/package-lock.json) | ISC | Keep the licence and notices. |
 | picomatch | 4.0.7 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | piexif | 1.1.3 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
@@ -147,6 +170,7 @@ Service entries describe intended use.
 | postcss | 8.5.35 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | powerfmt | 0.2.1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | proc-macro2 | 1.0.107 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| protest_riot_regular.ttf | asset | android/app/src/main/res/font/protest_riot_regular.ttf | android/app/src/main/assets/licenses/OFL.txt | Keep the licence and notices. |
 | protobuf | 7.37.0 | PyPI (requirements-dev.txt) | BSD-3-Clause | Keep the licence and notices. |
 | protobuf | 7.37.0 | PyPI (requirements-worker.txt) | BSD-3-Clause | Keep the licence and notices. |
 | punycode | 2.3.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -167,6 +191,7 @@ Service entries describe intended use.
 | serde_core | 1.0.230 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_derive | 1.0.230 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_json | 1.0.157 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| shantell_sans_variable.ttf | asset | android/app/src/main/res/font/shantell_sans_variable.ttf | android/app/src/main/assets/licenses/OFL.txt | Keep the licence and notices. |
 | shlex | 2.0.1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | source-map-js | 1.3.0 | npm (web/package-lock.json) | BSD-3-Clause | Keep the licence and notices. |
 | std-env | 4.3.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |

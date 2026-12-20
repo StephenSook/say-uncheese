@@ -1,0 +1,22 @@
+.sweeping { position: relative; overflow: hidden; }
+.rebuild-cover {
+  position: absolute;
+  inset: -15% 0 0;
+  z-index: 1;
+  pointer-events: none;
+  animation: rebuild-rise var(--t-rebuild-wave) var(--ease-wipe) both;
+}
+.rebuild-cover svg { width: 100%; height: 100%; display: block; fill: var(--c-red-holly); }
+.rebuild-cover path + path { fill: var(--c-ink-chimney); opacity: .16; }
+.rebuild-cover.covered { animation: none; transform: translateY(0); }
+.rebuild-cover.revealing { animation: rebuild-drain var(--t-rebuild-reveal) var(--ease-exit) both; }
+@keyframes rebuild-rise { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes rebuild-drain { to { opacity: 0; } }
+.rebuilt-label {
+  display: inline-block;
+  padding: .2rem .6rem;
+  background: var(--c-green-pine);
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: 1rem .8rem;
+  transform: rotate(-5deg);
+}

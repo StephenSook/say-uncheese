@@ -1,0 +1,19 @@
+@media (hover: hover) and (pointer: fine) {
+  html { cursor: url("./cursors/idle.svg") 4 3, auto; }
+  :where(a[href], button:enabled, [role="button"], label[for], summary) {
+    cursor: url("./cursors/hover.svg") 4 3, pointer;
+  }
+  :where(body:active, button:enabled:active, a[href]:active, [role="button"]:active) {
+    cursor: url("./cursors/pressed.svg") 4 3, pointer;
+  }
+  :where([draggable="true"], [data-cursor="grab"]) {
+    cursor: url("./cursors/grab.svg") 17 3, grab;
+  }
+  :where([draggable="true"]:active, [data-cursor="grab"]:active, [data-cursor="grabbing"]) {
+    cursor: url("./cursors/grabbing.svg") 16 4, grabbing;
+  }
+  :where([data-cursor-success], [data-cursor-success] *) {
+    cursor: url("./cursors/success.svg") 4 3, auto;
+  }
+  input, textarea, [contenteditable="true"], [contenteditable="true"] * { cursor: text; }
+}

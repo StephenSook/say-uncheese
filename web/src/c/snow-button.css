@@ -1,0 +1,62 @@
+.snow-button {
+  position: relative;
+  isolation: isolate;
+  transition: transform var(--t-press) var(--ease-overshoot);
+}
+button.snow-button:enabled, button.snow-button:enabled:hover {
+  background: var(--c-ink-chimney);
+  color: var(--c-paper-eggnog);
+}
+button.snow-button.ink-label:enabled { color: var(--c-ink-chimney); }
+.snow-button.pressed { transform: scale(.96); transition-timing-function: var(--ease-snap); }
+.snow-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: -1;
+}
+.snow-fill svg {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 114%;
+  transform: translateY(101%);
+  transition: transform var(--t-fill-fall) var(--ease-exit);
+}
+.snow-fill path { fill: var(--c-card-snow); }
+.snow-fill rect { fill: var(--c-gold-tinsel); }
+.touch-fill.filled:not(.still) .snow-fill {
+  animation: touch-snow var(--t-fill-rise) var(--ease-snap) both;
+}
+.touch-fill.filled .snow-fill svg { transition: none; }
+@keyframes touch-snow { from { transform: scale(0); } to { transform: scale(1); } }
+.snow-button.filled:enabled .snow-fill svg {
+  transform: none;
+  transition: transform var(--t-fill-rise) var(--ease-snap);
+}
+.icicle {
+  position: absolute;
+  top: 100%;
+  width: 10px;
+  background: var(--c-blue-frost);
+  border: 2px solid var(--c-ink-chimney);
+  border-radius: 20% 30% 60% 70% / 20% 20% 100% 100%;
+  pointer-events: none;
+}
+.icicle::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -5px;
+  height: 7px;
+  background: var(--c-blue-frost);
+  border: 1px solid var(--c-ink-chimney);
+  border-radius: 60% 40% 50%;
+  opacity: 0;
+}
+.icicle.growing::after { animation: grow-drop var(--grow) var(--ease-exit) both; }
+.icicle.dropping::after { animation: drip var(--t-fill-fall) var(--ease-exit) both; }
+@keyframes grow-drop { from { transform: scale(0); } to { opacity: 1; transform: scale(1); } }
+@keyframes drip { from { opacity: 1; } to { transform: translateY(1.8rem); opacity: 0; } }
+.snow-button.still, .snow-button.still .snow-fill svg { transition: none; }
