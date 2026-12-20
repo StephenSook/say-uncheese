@@ -1181,8 +1181,7 @@ def test_mirrored_closure_keeps_both_messages(tmp_path):
 
 
 def test_mirrored_http_hash_conflict(tmp_path):
-    http = NET_EVENTS[3]
-    http.update(action="Denied", unmapped={"policy_hash": HASH})
+    http = NET_EVENTS[3] | {"action": "Denied", "unmapped": {"policy_hash": HASH}}
     line = ALLOW.replace("ALLOWED", "DENIED") + " [policy_hash:other]"
     records = mirrored(tmp_path, http, LOAD, line)
     assert facts.fetch(records, **FETCH).status == "could_not_check"
