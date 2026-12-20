@@ -32,3 +32,4 @@ or **NOT VERIFIED** (the check that would verify it).
 | F20 | 1 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/withhold/picture_after/completed` | the control download completed |
 | F21 | Ready | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/withhold/sandbox_phase_after` | the control's sandbox was still running |
 | F22 | 1 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/background_after/completed` | the harmless download that was open at the same time completed |
+| F23 | 51213 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/controls.json` | `/2/evidence/push/picture_after/bytes_sent` | bytes of that picture that the picture server had sent before OpenShell closed the download |

@@ -66,7 +66,8 @@ On the live site, an OpenClaw helper was loading the picture when I took it back
 | | New policy loaded | New policy held back |
 | --- | --- | --- |
 | Started by | an OpenClaw helper | a script |
-| Bytes of the picture that reached the sandbox | 48,905 of 996,302 | 996,302 of 996,302 |
+| Bytes that the picture server sent | 51,213 of 996,302 | 996,302 of 996,302 |
+| Bytes that the download program in the sandbox counted | 48,905 | 996,302 |
 | Download finished | no | yes |
 | Sandbox afterwards | still running | still running |
 
