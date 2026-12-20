@@ -6,8 +6,10 @@ import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.BuildConfig
 import app.sayuncheese.android.api.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -15,6 +17,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
+    private val stream = EventStream(api)
     private var reader: Job? = null
     private var settling: Job? = null
     private var awaitingCommit = false
@@ -43,6 +46,25 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private fun Exception.expired() = this is ApiError && (status == 401 || status == 403)
     private fun Receipt.acceptsRetry() = state == "ready" || state == "failed"
 
+    private fun expire() {
+        // Stop this visit, including any pending grant or retry. Keep the scope for Start over.
+        viewModelScope.coroutineContext.cancelChildren()
+        checkInTarget = null
+        session = null
+        wall = null
+        receipt = null
+        lastReceipt = null
+        canReadReceipt = false
+        stuck = false
+        streamBroken = false
+        busy = false
+        error = Words.common.expired
+    }
+
+    internal fun restart() {
+        if (error == Words.common.expired) error = null
+    }
+
     private suspend fun attempt(run: suspend () -> Unit) {
         try {
             run()
@@ -53,20 +75,14 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             streamBroken = true
             error = Words.wall.broken
         } catch (e: ApiError) {
-            if (e.expired()) {
-                checkInTarget = null
-                stuck = false
-                error = Words.common.expired
-                reader?.cancel()
-                settling?.cancel()
-            } else error = e.fix
+            if (e.expired()) expire() else error = e.fix
         } catch (_: Exception) {
             error = Words.app.offline
         }
     }
 
     private fun action(run: suspend () -> Unit) {
-        if (busy) return
+        if (busy || error == Words.common.expired) return
         busy = true
         error = null
         viewModelScope.launch {
@@ -131,11 +147,12 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 try {
                     api.grant(workshop)
                 } catch (e: Exception) {
-                    if (e is CancellationException || (session === workshop && wall?.last == 0L)) throw e
+                    if (e is CancellationException) throw e
+                    if (session === workshop && (e.expired() || wall?.last == 0L)) throw e
                 }
             }
         }
-        follow(workshop)
+        if (session === workshop) follow(workshop)
     }
 
     internal fun checkInWhileVisible(workshop: Workshop) = viewModelScope.launch {
@@ -155,7 +172,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     throw e
                 } catch (e: Exception) {
                     // An expired workshop cannot be kept open. Ignore temporary failures.
-                    if (e.expired() && checkInTarget === workshop) checkInTarget = null
+                    if (e.expired() && checkInTarget === workshop) expire()
                 }
             }
         }
@@ -166,8 +183,9 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         val cursor = checkNotNull(wall).last
         reader = viewModelScope.launch {
             attempt {
-                EventStream(api).follow(workshop, cursor).collect { entry ->
+                stream.follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
+                    stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) recoverLateCommit()
                     if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
                     if (entry.event is Event.ReceiptReady) {
@@ -178,6 +196,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     }
                 }
             }
+            stream.progress?.cancel()
         }
     }
 
@@ -191,7 +210,16 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         wall = wall?.let { it.copy(requests = it.requests - request) }
     }
 
-    suspend fun card(id: String) = api.card(checkNotNull(session), id)
+    suspend fun card(id: String): ByteArray {
+        val workshop = session ?: throw CancellationException()
+        return try {
+            api.card(workshop, id)
+        } catch (e: ApiError) {
+            if (!e.expired()) throw e
+            if (session === workshop) expire()
+            throw CancellationException()
+        }
+    }
 
     fun withdraw() = action {
         postTakeback(checkNotNull(session))
@@ -231,14 +259,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     null
                 }
                 if (room?.acceptsRetry() == true) {
-                    if (previous != null && wall?.last == cursor) {
-                        reader?.cancel()
-                        canReadReceipt = true
-                        receipt = previous
-                    } else {
-                        stuck = true
-                        error = Words.receipt.incomplete
+                    if ((previous != null || wall?.receiptStatus != null) && wall?.last == cursor) {
+                        if (reader?.isActive != true) return
+                        val progress = CompletableDeferred<Unit>()
+                        stream.progress = progress
+                        progress.await()
+                        if (wall?.last == cursor) {
+                            reader?.cancel()
+                            canReadReceipt = true
+                            receipt = previous
+                            return
+                        }
                     }
+                    stuck = true
+                    error = Words.receipt.incomplete
                     return
                 }
                 if (room?.state == "done" && room.takeback != null) {
@@ -249,6 +283,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 delay(2_000)
             }
         } finally {
+            stream.progress = null
             settling = null
         }
     }
@@ -257,7 +292,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
 
     fun retryWall() = action {
         val current = wall ?: return@action
-        if (!current.committed || (!stuck && current.tiles.values.none { it.word == Words.stamp.not_rebuilt })) return@action
+        if (!current.committed || current.complete) return@action
+        if (!stuck && current.tiles.values.none { it.word == Words.stamp.not_rebuilt }) return@action
         readReceipt(retry = true)
     }
 

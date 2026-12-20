@@ -3,6 +3,7 @@ package app.sayuncheese.android
 import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.api.*
 import app.sayuncheese.android.ui.WorkshopModel
+import app.sayuncheese.android.ui.loadPreview
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -144,6 +145,25 @@ class WorkshopClockTest {
             check(model)
         }
 
+    @Test fun aCompletedVisitIgnoresAnOldCardRetry() {
+        for (status in listOf("complete", "already_taken_back")) {
+            val finished = log.joinToString("\n").replace("complete", status)
+                .replace("card.rebuilt", "card.not_rebuilt")
+                .replace("\"replaces\":", "\"reason\":\"failed\",\"replaces\":")
+            var reads = 0
+            visit({ request ->
+                if (request.url.pathSegments.last() == "events") 200 to finished
+                else { reads++; 200 to fixture("receipt-done.json") }
+            }) { model ->
+                assertEquals("Not rebuilt yet", model.wall?.tiles?.get("c2")?.word)
+                model.retryWall()
+                runCurrent()
+                assertEquals(0, reads)
+                assertTrue(model.canReadReceipt)
+            }
+        }
+    }
+
     @Test fun failedPostChecksUntilRetryAndFollowsTheSameRoom() {
         var reads = 0
         var posts = 0
@@ -185,6 +205,49 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun anExpiredCheckInStopsTheStreamAndRejectsOldActions() {
+        for (status in listOf(401, 403)) {
+            var calls = 0
+            visit({ request ->
+                calls++
+                if (request.url.pathSegments.last() == "events") 200 to log.first() else status to "{}"
+            }) { model ->
+                model.checkInWhileVisible(checkNotNull(model.checkInTarget))
+                advanceTimeBy(45_000)
+                runCurrent()
+                val stopped = calls
+                model.withdraw()
+                model.showReceipt()
+                advanceTimeBy(90_000)
+                assertEquals(stopped, calls)
+                assertEquals("Session expired", model.error)
+                assertNull(model.checkInTarget)
+                assertNull(model.wall)
+                model.restart()
+                model.start(byteArrayOf())
+                runCurrent()
+                assertNull(model.error)
+                assertNotNull(model.wall)
+                assertNotNull(model.checkInTarget)
+            }
+        }
+    }
+
+    @Test fun anExpiredPreviewEndsTheVisitWithoutAnotherRead() {
+        var reads = 0
+        visit({ request ->
+            if (request.url.pathSegments.last() == "events") 200 to log.joinToString("\n")
+            else { reads++; 403 to "{}" }
+        }) { model ->
+            launch { loadPreview { model.card("c1") } }
+            advanceTimeBy(1_000)
+            assertEquals(1, reads)
+            assertEquals("Session expired", model.error)
+            assertNull(model.checkInTarget)
+            assertFalse(model.canReadReceipt)
+        }
+    }
+
     @Test fun lostSessionEndsRecovery() {
         for (status in listOf(401, 403)) {
             var reads = 0
@@ -207,6 +270,44 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun aLostRetryReplyLetsTheStreamDeliverItsBacklog() {
+        val initial = log.joinToString("\n").replace("complete", "incomplete")
+        val time = events().last().time
+        val cursor = events().last().seq
+        val late = """
+            {"seq":${cursor + 1},"name":"card.rebuilt","time":"$time","data":{"replaces":"c2","card":"c20"}}
+            {"seq":${cursor + 2},"name":"receipt.ready","time":"$time","data":{"status":"complete"}}
+        """.trimIndent()
+        var reads = 0
+        var failedPoll = false
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> when {
+                    reads == 0 -> 200 to initial
+                    reads <= 3 -> 200 to ""
+                    !failedPoll -> { failedPoll = true; 503 to "{}" }
+                    else -> 200 to late
+                }
+                "takeback" -> throw java.io.IOException()
+                else -> 200 to if (++reads == 3) """{"state":"taking_back"}"""
+                    else """{"state":"failed","takeback":"incomplete"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            model.retry()
+            advanceTimeBy(4_000)
+            assertTrue(failedPoll)
+            assertNull(model.receipt)
+            assertFalse(model.canReadReceipt)
+            advanceTimeBy(4_000)
+            assertEquals("c20", model.wall?.tiles?.get("c2")?.version)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertTrue(model.canReadReceipt)
+            assertNull(model.error)
+        }
+    }
+
     @Test fun failedRetryWithNoNewEventsKeepsTheEarlierReceipt() {
         var checks = 0
         val previous = fixture("receipt-done.json").replace("complete", "incomplete")
@@ -224,6 +325,7 @@ class WorkshopClockTest {
             model.retry()
             runCurrent()
             assertEquals(3, checks)
+            advanceTimeBy(1_000)
             assertSame(earlier, model.receipt)
             assertTrue(model.canReadReceipt)
         }

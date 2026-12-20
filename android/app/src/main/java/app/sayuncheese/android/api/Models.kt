@@ -49,13 +49,21 @@ import java.time.OffsetDateTime
     }
 
     internal fun wallCards(): List<Card> {
-        val hidden = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
+        val byVersion = rows.associateBy { id(it["replacement_version_id"]) }
         val versions = replacements()
         val results = cards.groupBy { it.card }
-        return cards.filter { it.card.isNotBlank() && it.card !in hidden }.map { card ->
-            val replacement = results[versions[card.card]]?.singleOrNull()
-            if (card.state == "failed" && replacement != null) card.copy(state = replacement.state)
-            else card
+        return cards.filter { it.card.isNotBlank() && it.card !in byVersion }.map { card ->
+            if (card.state != "failed") return@map card
+            val version = versions[card.card] ?: return@map card
+            val matches = results[version]
+            if (matches != null) return@map card.copy(state = matches.singleOrNull()?.state ?: "unknown")
+            val status = (byVersion[version]?.get("status") as? JsonPrimitive)?.content
+            card.copy(state = when (status) {
+                "passed" -> "rebuilt"
+                "failed" -> "not_rebuilt"
+                "pending", "unverified" -> status
+                else -> "unknown"
+            })
         }
     }
 

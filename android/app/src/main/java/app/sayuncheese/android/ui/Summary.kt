@@ -64,6 +64,8 @@ internal fun cardVerdict(state: String, plain: Boolean = false) = when (state) {
     "rebuilt" -> Words.stamp.rebuilt
     "not_rebuilt", "not_rebuilt_yet", "not rebuilt" -> Words.stamp.not_rebuilt
     "failed" -> Words.wall.not_made
+    "pending" -> receipt.pending
+    "unverified" -> receipt.unverified
     "unchanged" -> Words.stamp.unchanged
     "changed" -> Words.stamp.changed
     "unknown" -> if (plain) Words.stamp.unchecked else receipt.unknown
