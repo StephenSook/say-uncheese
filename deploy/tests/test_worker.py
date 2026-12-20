@@ -374,3 +374,24 @@ def test_check_worker_accepts_the_plugin_link():
     check = (DEPLOY / "check_worker.sh").read_text()
     allowed = check.split("bad_symlinks() {")[1].split("esac")[0]
     assert '"$PREFIX"/plugins/*' in allowed
+
+
+@pytest.mark.parametrize("operation", ["symlink", "replace"])
+def test_failed_swap_restores_unmanaged_folder(tmp_path, monkeypatch, operation):
+    target = tmp_path / "new"
+    link = tmp_path / "openshell"
+    target.mkdir()
+    link.mkdir()
+    (link / "original").touch()
+    error = OSError("switch failed")
+
+    def fail(*args):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plugin_tree.os, operation, fail)
+        with pytest.raises(OSError) as caught:
+            plugin_tree.swap(target, link)
+    assert caught.value is error
+    assert not link.is_symlink() and (link / "original").is_file()
+    assert set(tmp_path.iterdir()) == {target, link}
