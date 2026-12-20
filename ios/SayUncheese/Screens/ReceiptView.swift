@@ -45,7 +45,7 @@ struct ReceiptView: View {
                 Text(check).font(.script)
             }
             if !checks.isEmpty {
-                Text(Words.native.checks).bold().accessibilityAddTraits(.isHeader)
+                Text(Words.receipt.checks).bold().accessibilityAddTraits(.isHeader)
                 ForEach(checks, id: \.label) { row in
                     VStack(alignment: .leading, spacing: 9) {
                         Text(row.label)

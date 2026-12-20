@@ -38,6 +38,11 @@ enum Words {
 
     enum receipt {
         static let title = "Receipt"
+        static let checks = "Checks"
+        static let download = "Open download"
+        static let fetch = "New request"
+        static let regrant = "Access again"
+        static let helpers = "helpers"
         static let open = "Open receipt"
         static let card = "Open card"
         static let rebuilt = "rebuilt"
@@ -97,12 +102,8 @@ enum Words {
         static let doodle = "Use a doodle"
         static let title = "Say Uncheese"
         static let close = "Close"
-        static let checks = "Checks"
-        static let openDownload = "Open download"
-        static let newRequest = "New request"
-        static let accessAgain = "Access again"
         static func multiplier(_ count: Int) -> String { "x\(count)" }
-        static func counted(_ word: String, _ count: Int) -> String { "\(word), \(count) helpers" }
+        static func counted(_ word: String, _ count: Int) -> String { "\(word), \(count) \(receipt.helpers)" }
 
         static let receiptFailed = "Could not load the receipt."
         static let sendFailed = "Could not withdraw. Try again."

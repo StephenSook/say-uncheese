@@ -109,7 +109,7 @@ def test_receipt_checks_use_live_stamps_between_numbers_and_cards():
     assert "checks: wall.checks" in wall
     middle = receipt.split("Text(check).font(.script)")[1].split("ForEach(summary.cards")[0]
     assert "if !checks.isEmpty" in middle
-    assert "Text(Words.native.checks)" in middle
+    assert "Text(Words.receipt.checks)" in middle
     assert "VerdictStamp(stamp.kind)" in middle
     assert ".accessibilityLabel(stamp.label)" in middle
     assert 'static let checks = "Checks"' in (APP / "Words.swift").read_text()

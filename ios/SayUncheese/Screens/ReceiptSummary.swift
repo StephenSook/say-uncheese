@@ -13,9 +13,9 @@ extension WallState {
 
     var checks: [Check] {
         let rows: [(String, [HelperFact])] = [
-            (Words.native.openDownload, [.cut, .notCut, .noneOpen]),
-            (Words.native.newRequest, [.denied, .notDenied, .fetchUnchecked]),
-            (Words.native.accessAgain, [.refused, .allowed, .regrantUnchecked])
+            (Words.receipt.download, [.cut, .notCut, .noneOpen]),
+            (Words.receipt.fetch, [.denied, .notDenied, .fetchUnchecked]),
+            (Words.receipt.regrant, [.refused, .allowed, .regrantUnchecked])
         ]
         return rows.compactMap { label, results in
             let stamps = results.compactMap { fact -> Check.Stamp? in
