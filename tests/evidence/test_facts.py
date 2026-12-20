@@ -900,15 +900,21 @@ def mirrored(folder, event, *lines):
     [
         (facts.fetch, FETCH, "could_not_check"),
         (facts.cut, IDLE, "not_cut"),
-        (facts.cut, CUT, "cut"),
+        (facts.cut, CUT, "not_cut"),
     ],
 )
-def test_mirrored_closure_without_message(tmp_path, check, params, status):
+def test_a_line_does_not_complete_its_record(tmp_path, check, params, status):
+    """Only the line says that the tunnel was stale. It may be the line of another event."""
     records = mirrored(tmp_path, NET, LOAD, STALE)
     assert check(records, **params).status == status
     deny = next(r for r in records if r["event"] == "deny")
-    assert deny["stale"] is True and deny["message"] == STALE.partition("[MED] ")[2]
-    assert (deny["captured_generation"], deny["current_generation"]) == (4, 5)
+    assert deny["sandbox_message"] == STALE.partition("[MED] ")[2]
+    assert not deny["message"]
+    assert not {"stale", "captured_generation", "current_generation"} & set(deny)
+    missing = {r["gap"] for r in records if r.get("gap", "").startswith("mirror conflict: ")}
+    fields = ("message", "stale", "captured_generation", "current_generation")
+    assert missing == {"mirror conflict: " + name for name in fields}
+    assert deny["unjoined_reason"] in missing
 
 
 @pytest.mark.parametrize(
@@ -1151,9 +1157,8 @@ def test_a_late_line_does_not_move_the_denial_past_the_end(tmp_path, late):
     assert facts.cut(records, **(CUT | {"after": after})).status == "cut"
 
 
-@pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])
-def test_mirrored_load_agrees(tmp_path, fields):
-    records = mirrored(tmp_path, CONFIG_LOAD | {"unmapped": fields}, LOAD, STALE, DENY)
+def test_mirrored_load_agrees(tmp_path):
+    records = mirrored(tmp_path, CONFIG_LOAD, LOAD, STALE, DENY)
     assert facts.cut(records, **CUT).status == "cut"
     assert facts.fetch(records, **FETCH).status == "denied"
 
@@ -1168,7 +1173,7 @@ def test_mirrored_load_agrees(tmp_path, fields):
     ],
 )
 def test_mirrored_closure_conflict(tmp_path, field, change):
-    records = mirrored(tmp_path, NET | change, LOAD, STALE)
+    records = mirrored(tmp_path, CLOSURE | change, LOAD, STALE)
     assert facts.cut(records, **CUT).status == "not_cut"
     assert facts.cut(records, **IDLE).status == "not_cut"
     assert facts.fetch(records, **FETCH).status == "could_not_check"
@@ -1187,9 +1192,39 @@ def test_structured_closure_cannot_become_a_fresh_deny(tmp_path):
 def test_mirrored_closure_keeps_both_messages(tmp_path):
     records = mirrored(tmp_path, NET | {"message": "network decision"}, LOAD, STALE)
     result = facts.cut(records, **CUT)
-    assert result.status == "cut"
+    assert result.status == "not_cut"
     assert result.evidence["deny"]["message"] == "network decision"
     assert result.evidence["deny"]["sandbox_message"] == STALE.partition("[MED] ")[2]
+
+
+@pytest.mark.parametrize("check,params", [(facts.cut, CUT), (facts.fetch, FETCH)])
+@pytest.mark.parametrize("lost", ["port", "domain"])
+def test_the_endpoint_is_not_taken_from_the_line(tmp_path, check, params, lost):
+    event = record(STALE if check is facts.cut else DENY)
+    event["dst_endpoint"] = {k: v for k, v in event["dst_endpoint"].items() if k != lost}
+    line = STALE if check is facts.cut else DENY
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([record(LOAD), event]))
+    records = attempt(tmp_path, LOAD, line)
+    assert check(records, **params).status in ("not_cut", "could_not_check")
+    row = next(r for r in records if r["event"] == "deny")
+    assert row["unjoined_reason"].startswith("mirror conflict: ")
+
+
+def test_a_load_is_not_named_by_its_line(tmp_path):
+    """The hash of the withdrawal must stand in the record of the load."""
+    event = {k: v for k, v in CONFIG_LOAD.items() if k != "unmapped"}
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([event, CLOSURE]))
+    records = attempt(tmp_path, LOAD, STALE)
+    assert records[1]["unjoined_reason"] == "mirror conflict: policy_hash"
+    assert facts.cut(records, **CUT).status == "not_cut"
+
+
+def test_a_denial_without_words_contradicts_idle_counters(tmp_path):
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([record(LOAD), NET]))
+    records = attempt(tmp_path, LOAD)
+    result = facts.cut(records, **IDLE)
+    assert result.evidence["reason"] == "closure conflicts with idle counters"
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
 
 
 def test_mirrored_http_hash_conflict(tmp_path):

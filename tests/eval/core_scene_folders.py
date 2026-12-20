@@ -184,6 +184,7 @@ def plant(folder, case="valid"):
     deny = dict(
         layer="openshell_network",
         event="deny",
+        message=f"Transparent TCP denied before relay: endpoint {host}:443 is not allowed",
         source="sandbox-logs.txt:1",
         origin="sandbox",
         host=host,

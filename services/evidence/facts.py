@@ -257,6 +257,11 @@ def _closure(row):
     )
 
 
+def _wordless(row):
+    """A denial whose record has no message. It could be a closure or a fresh refusal."""
+    return row["event"] == "deny" and not _text(row.get("message"))
+
+
 def _stale(row):
     captured = row.get("captured_generation")
     current = row.get("current_generation")
@@ -326,7 +331,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     load = evidence["load"]
     end = _next_load(records, helper_id, load)
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
-    closures = [r for r in events if _closure(r)]
+    # A denial without its words could be a closure, so it counts too.
+    closures = [r for r in events if _closure(r) or _wordless(r)]
     if open_before:
         over = _clearly_over(records, helper_id, load)
         closures = [r for r in closures if _first(r) <= over]
@@ -399,7 +405,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     unclear = None
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if row.get("path", path) != path or _closure(row):
+        if row.get("path", path) != path or (row["event"] == "deny" and _closure(row)):
             continue
         if _first(row) <= _last(evidence["load"]):
             # Nobody can say whether it came before or after the load.
@@ -416,6 +422,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
         # A denial under a later policy says nothing about the withdrawal's load.
         if (
             row["event"] == "deny"
+            and not _wordless(row)
             and row.get("port") == _PORT
             # A refused tunnel names no method. The proxy saw only the host and the port.
             and row.get("method") in (None, "GET")

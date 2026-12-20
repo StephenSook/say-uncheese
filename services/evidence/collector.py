@@ -861,16 +861,22 @@ def _deduplicate(rows, field):
 
 
 def _merge_picture_event(event, row):
+    """Keep what the record says. The line can contradict it, but never complete it.
+
+    A late line can stand beside the record of another event. What only the line says is
+    then not a fact about this event.
+    """
+    own = policy_hashes(event)
     event["sandbox_message"] = row["message"]
-    if not event.get("message"):
-        event["message"] = row["message"]
-    hashes = list(dict.fromkeys(policy_hashes(event) + policy_hashes(row)))
+    hashes = list(dict.fromkeys(own + policy_hashes(row)))
     if hashes:
         event["policy_hashes"] = hashes
-        if len(hashes) > 1:
+        if len(hashes) > 1 or not own:
             yield _problem(event, "mirror conflict: policy_hash", values=hashes)
     if event["event"] == "LOADED":
         return
+    if not event.get("message"):
+        yield _problem(event, "mirror conflict: message", values=[None, row["message"]])
     event["sandbox_host"] = row["host"]
     for name in (
         "event",
@@ -882,13 +888,10 @@ def _merge_picture_event(event, row):
     ):
         if name not in row:
             continue
-        if name not in event or (name in ("host", "port") and event[name] in ("", None)):
-            event[name] = row[name]
-        elif type(event[name]) is not type(row[name]) or event[name] != row[name]:
+        if type(event.get(name)) is not type(row[name]) or event[name] != row[name]:
             field = "decision" if name == "event" else name
-            yield _problem(event, "mirror conflict: " + field, values=[event[name], row[name]])
-    if row.get("stale"):
-        event["stale"] = True
+            values = [event.get(name), row[name]]
+            yield _problem(event, "mirror conflict: " + field, values=values)
 
 
 def _only_host(row, matches):
