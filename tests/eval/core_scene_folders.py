@@ -56,6 +56,9 @@ CASES = {
     "rose": "denial",
     "unjoined": "denial",
     "other-operation": "denial",
+    "second-closure": "order",
+    "closure-at-load": "order",
+    "closure-before-load": None,
     "old-closure": "denial",
     "stale-message": "denial",
     "doubtful-denial": "denial",
@@ -337,6 +340,12 @@ def plant(folder, case="valid"):
         grant["guard"]["joined"] = False
     elif case == "other-operation":
         grant["gateway"]["request_id"] = "another"
+    elif case in ("second-closure", "closure-at-load", "closure-before-load"):
+        # `start` is the last moment of the load.
+        stamp = start + {"second-closure": 2, "closure-at-load": 0, "closure-before-load": -2}[case]
+        records.append(
+            cut["deny"] | dict(helper_id=helper, time_ms=stamp, sandbox_time_ms=stamp, source="x:1")
+        )
     elif case == "old-closure":
         fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
     elif case == "stale-message":

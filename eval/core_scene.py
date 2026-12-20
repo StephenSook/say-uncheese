@@ -233,14 +233,14 @@ class Scene:
         )
         commit, _, download, denied, refused, _ = (t // 1000 for t in saved)
         cut = self.download["evidence"]
-        load, closure = cut["load"], cut["deny"]
+        load, stale = cut["load"], cut["deny"]
         fetch, refusal = self.fetch["evidence"], self.refusal["evidence"]
         first, last = bounds(fetch["deny"])
         decision, request = time_ms(refusal["guard"]), time_ms(refusal["gateway"])
         need(
             commit < bounds(load)[0]
-            and bounds(load)[1] < bounds(closure)[0]
-            and bounds(closure)[1] <= download < first
+            and bounds(load)[1] < bounds(stale)[0]
+            and bounds(stale)[1] <= download < first
             and last <= denied
             and last < decision <= request <= refused,
             "native events out of order",
@@ -260,6 +260,16 @@ class Scene:
                 need(
                     bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > last,
                     "ambiguous policy during closure or denial",
+                )
+            if (
+                row.get("origin") == "sandbox"
+                and closure(row)
+                and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
+                and row != stale
+            ):
+                need(
+                    bounds(row)[1] < bounds(load)[0] or bounds(row)[0] > download,
+                    "a second stale denial before the saved cut",
                 )
             if row["event"] == "quarantine.repushed" and row.get("helper") == self.helper:
                 raise Problem("repush invalidates the cut")
