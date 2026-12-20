@@ -422,6 +422,31 @@ def test_a_reason_from_other_code_is_not_printed(case, monkeypatch, capsys, name
     assert "Core scene failed push CutError" in err and name not in err
 
 
+@pytest.mark.parametrize("name", ["picture", "background", "receipt", "all helper approvals"])
+def test_a_timeout_names_the_wait_that_ran_out(case, monkeypatch, capsys, name):
+    """The record of 2026-12-20 12:31Z said only CutError, so finding the wait took a search."""
+
+    def slow(*_):
+        cp._wait(lambda: None, name, 0)
+
+    monkeypatch.setattr(case.scene, "record_arm", slow)
+    assert case.run("push") != 0
+    row = json.loads((case.out / "attempts.jsonl").read_bytes())
+    assert row["outcome"] == "timeout" and row["waiting_for"] == name
+    assert f"Core scene failed push CutError: no {name} in time" in capsys.readouterr().err
+
+
+def test_a_wait_this_file_does_not_name_is_not_shown(case, monkeypatch, capsys):
+    def slow(*_):
+        cp._wait(lambda: None, "0123456789abcdef", 0)
+
+    monkeypatch.setattr(case.scene, "record_arm", slow)
+    assert case.run("push") != 0
+    row = (case.out / "attempts.jsonl").read_text()
+    assert json.loads(row)["outcome"] == "timeout"
+    assert "0123456789abcdef" not in row + capsys.readouterr().err
+
+
 def test_missing_worker_count(case):
     case.received = None
     assert case.run("push") != 0
