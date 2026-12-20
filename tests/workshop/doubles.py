@@ -35,6 +35,7 @@ class RecordingEnvironment:
     calls: list = field(default_factory=list)
     decisions: dict = field(default_factory=dict)
     stopped: Event = field(default_factory=Event)
+    stops: int = 0
     path: Path = field(init=False)
     wid: str = field(init=False)
 
@@ -102,6 +103,9 @@ class RecordingEnvironment:
                 fence = ledger.authorize(job.version, ledger.revision)
                 delivered[job.version] = ledger.send(job.version, fence)
             return read_rebuilds(ledger, asset_id, withdrawal_revision, delivered)
+
+    def stop_turns(self):
+        self.stops += 1
 
     def teardown(self):
         self.calls.append(("teardown",))

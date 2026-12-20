@@ -49,7 +49,7 @@ class Factory:
             assert self.remove.wait(3)
 
         # Only the host can end a start that hangs.
-        env.stop_start.side_effect = self.go.set
+        env.stop_turns.side_effect = self.go.set
         env.boot.side_effect = boot
         env.teardown.side_effect = teardown
         env.healthy.return_value = True
@@ -157,7 +157,7 @@ def test_a_starting_spare_is_never_given_away(setup):
     assert rooms._rooms == {"": room} and not room.expired and room.state == "spare"
     room.env.healthy.assert_not_called()
     room.env.adopt.assert_not_called()
-    room.env.stop_start.assert_not_called()
+    room.env.stop_turns.assert_not_called()
     factory.go.set()
     room.boot_result.result(timeout=1)
     rooms.create("visitor", None)
@@ -175,10 +175,10 @@ def test_a_start_that_hangs_gives_up_the_slot(setup):
     with rooms._lock:
         rooms._wake()
         assert not rooms._lock.wait_for(lambda: room.expired, 0.1)
-    room.env.stop_start.assert_not_called()
+    room.env.stop_turns.assert_not_called()
     clock.now += 1
     wait(rooms, lambda: not rooms._rooms)
-    room.env.stop_start.assert_called()
+    room.env.stop_turns.assert_called()
     room.env.teardown.assert_called_once()
     assert not room.path.exists()
     # The next try waits, so a visitor gets a room of their own meanwhile.
@@ -341,7 +341,7 @@ def test_close_during_spare_boot_waits_to_tear_down(setup):
     with ThreadPoolExecutor(1) as pool:
         closing_room = pool.submit(rooms.close)
         closing_room.result(timeout=2)
-        room.env.stop_start.assert_called()
+        room.env.stop_turns.assert_called()
     assert not room.path.exists() and len(factory.envs) == 1
     room.env.teardown.assert_called_once()
 

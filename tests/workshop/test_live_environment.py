@@ -1726,7 +1726,7 @@ def test_parallel_boot_keeps_order_and_first_failure(stack, monkeypatch, failure
         env.teardown()
 
 
-def test_stop_start_ends_every_first_turn(stack, monkeypatch):
+def test_stop_turns_ends_every_first_turn(stack, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace
     from threading import Barrier
@@ -1743,12 +1743,12 @@ def test_stop_start_ends_every_first_turn(stack, monkeypatch):
         raise OSError("stopped")
 
     monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
-    env.stop_start()  # Nothing has started. This must not fail.
+    env.stop_turns()  # Nothing has started. This must not fail.
     with ThreadPoolExecutor(1) as pool:
         boot = pool.submit(env.boot)
         running.wait()
         assert not boot.done()
-        env.stop_start()
+        env.stop_turns()
         with pytest.raises(OSError, match="stopped"):
             boot.result(timeout=3)
     assert env.gateway.state is None and not env.healthy()

@@ -743,7 +743,7 @@ class Workshops:
         if room.boot_result is not None and not room.boot_result.done():
             # Teardown must not race the start. Ask for its end on each pass, since a
             # helper can begin its turn after the last request.
-            room.env.stop_start()
+            room.env.stop_turns()
             return
         with room.changed:
             starting = room.state == "granting" and room.worker.ident is None
