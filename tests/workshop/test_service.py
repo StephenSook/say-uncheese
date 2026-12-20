@@ -1051,7 +1051,9 @@ def test_a_withdrawal_that_a_retry_finds_is_still_shown_once(service, env):
     def closed_early(asset, origin, helpers, on_event):
         calls.append(asset)
         if len(calls) == 1:
-            raise OSError("the origin did not answer")  # The ledger had already committed.
+            with closing(Ledger(env.path)) as ledger:
+                assert ledger.take_back(asset).revision == 2
+            raise OSError("the origin did not answer")
         env.events[0] = dict(event="takeback.resumed")
         return take_back(asset, origin, helpers, on_event)
 
