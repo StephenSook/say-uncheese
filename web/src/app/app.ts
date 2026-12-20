@@ -373,7 +373,7 @@ export function mount(root: HTMLElement) {
       title.textContent = words.wall.cards;
       title.focus();
       panel.replaceChildren(prompts.list);
-      wall = cards(panel, { takeBack, retry, open });
+      wall = cards(panel, { takeBack, retry, open, load: card => api.card(card) });
     }
     prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     const hadHold = wall.hold.isConnected;

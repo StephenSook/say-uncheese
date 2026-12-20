@@ -11,7 +11,7 @@ import { cards } from "./cards";
 test.each(["release", "rebuild"])("show Not made without effects until a later %s and ignore late failures", outcome => {
   media();
   const panel = document.createElement("div");
-  const wall = cards(panel, { takeBack: vi.fn(), retry: vi.fn(), open: vi.fn() });
+  const wall = cards(panel, { takeBack: vi.fn(), retry: vi.fn(), open: vi.fn(), load: vi.fn(async () => new Blob()) });
   const history: WorkshopEvent[] = [];
   let state = advance(advance(initial, "upload"), "grant");
   const fields = { card: "c1", helper: "helper-1" };
@@ -86,5 +86,74 @@ test("paint a saved wall once without replaying the peel or sweep", () => {
     expect(root.querySelector(".placing,.peeling,.landing,.rebuild-cover")).toBeNull();
   } finally {
     wall.destroy();
+  }
+});
+
+const tile = { id: "c2", current: "c2", helper: "helper-1", template: "foil-v1", picture: true, photo: true } as const;
+
+async function released(load: (card: string) => Promise<Blob>) {
+  vi.useFakeTimers();
+  media();
+  let made = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => "blob:" + ++made);
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const images: HTMLImageElement[] = [];
+  vi.stubGlobal("Image", class { constructor() { return images[images.push(document.createElement("img")) - 1]!; } });
+  const root = document.createElement("div");
+  const wall = createCardWall(root, { onRetry: vi.fn(), load, art: name => {
+    const drawing = document.createElement("i");
+    drawing.dataset.drawn = name;
+    return drawing;
+  } });
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    images.at(-1)?.dispatchEvent(new Event("load"));
+  };
+  return { root, wall, revoke, settle, end() {
+    wall.destroy();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  } };
+}
+
+test("draw a card that is not released, and show the real one only after its tile is swapped", async () => {
+  const load = vi.fn(async () => new Blob());
+  const { root, wall, revoke, settle, end } = await released(load);
+  try {
+    wall.show([{ ...tile, state: "made", sticker: "placed", stamps: ["photo"] }]);
+    await settle();
+    expect(load).not.toHaveBeenCalled();
+    expect(root.querySelector("[data-drawn='foil-v1']")).toBeTruthy();
+    wall.show([{ ...tile, current: "c9", photo: false, state: "rebuilt", sticker: "peeled", stamps: ["rebuilt"] }],
+      event("card.rebuilt", { card: "c9", replaces: "c2" }, 1));
+    await settle();
+    expect(load.mock.calls).toEqual([["c9"]]);
+    // The sweep has not covered the old drawing yet.
+    expect(root.querySelector("[data-card=c2] img")).toBeNull();
+    await vi.runAllTimersAsync();
+    const link = root.querySelector<HTMLAnchorElement>("[data-card=c9] .has-card a")!;
+    expect(link.getAttribute("aria-label")).toBe("Open card 1");
+    expect(link.querySelector("img")?.src).toBe("blob:1");
+    expect(root.querySelector("[data-drawn]")).toBeNull();
+    expect(revoke).not.toHaveBeenCalled();
+    wall.destroy();
+    expect(revoke.mock.calls).toEqual([["blob:1"]]);
+  } finally {
+    end();
+  }
+});
+
+test("keep the drawing when a download fails, try twice more, then stop", async () => {
+  const load = vi.fn(async () => { throw new Error("offline"); });
+  const { root, wall, end } = await released(load);
+  try {
+    wall.show([{ ...tile, state: "sent", sticker: "kept", stamps: ["photo", "sent"] }]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(root.querySelector("[data-drawn]")).toBeTruthy();
+    expect(root.querySelector("img, .has-card")).toBeNull();
+  } finally {
+    end();
   }
 });

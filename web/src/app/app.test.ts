@@ -500,7 +500,7 @@ test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo 
   expect(root.querySelector("[data-card=c2] .rebuild-cover")).toBeTruthy();
   expect(stamp("Rebuilt")).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(durations.rebuildWave);
-  expect(root.querySelector("[data-card=c6] [data-art=filler] svg")).toBeTruthy();
+  expect(root.querySelector("[data-card=c6] .card-art svg")).toBeTruthy();
   expect(root.querySelector("[data-card=c1] .sticker")).toBeTruthy();
   expect(root.querySelectorAll("li")).toHaveLength(3);
 });
@@ -605,12 +605,15 @@ test("reduced motion keeps the scripted flow, stamp order, removal count and pri
   await tick();
   expect(root.querySelector(".card-receipt")?.textContent).toContain("rebuilt 2");
   expect(root.textContent).toContain("already sent (demo) 1");
-  expect(card.mock.calls.map(([id]) => id)).toEqual(["c1"]);
+  // The wall asked for each released card, never for one that held the photo and was not sent.
+  expect(card.mock.calls.map(([id]) => id)).toEqual(["c1", "c4", "c5", "c1"]);
   expect(root.querySelectorAll("a[href^='blob:card-']")).toHaveLength(1);
   expect(root.querySelector("a")?.textContent).toBe("Open card 1");
   controls();
+  // Three pictures went with the wall, and the link goes with the page.
+  expect(revoke).toHaveBeenCalledTimes(3);
   window.dispatchEvent(new Event("pagehide"));
-  expect(revoke).toHaveBeenCalledTimes(1);
+  expect(revoke).toHaveBeenCalledTimes(4);
 });
 
 async function drawingSession() {

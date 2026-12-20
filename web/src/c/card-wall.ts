@@ -168,14 +168,71 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   return { tiles, noneUnsent: [...none], helpers };
 }
 
-type Options = { onRetry(): void; art?(rebuilt: boolean, index: number, item?: PlainItem): Element };
+type Options = {
+  onRetry(): void;
+  art?(template: string, item?: PlainItem): Element;
+  /** Download a released card. The server refuses every other one. */
+  load?(card: string): Promise<Blob>;
+};
 export type WallTile = Omit<Tile, "stamps" | "state"> & {
   state: Tile["state"] | "not_made";
   stamps: (Verdict | "photo")[];
   sticker?: Parameters<ReturnType<typeof createStickerLayer>["apply"]>[0];
 };
 
-function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
+/** Keep the picture of one released card. A download that fails is tried again twice. */
+function createReleasedCard(load: Options["load"], label: string, onReady: () => void) {
+  let wanted = "";
+  let ready: HTMLElement | undefined;
+  let url = "";
+  let timer: number | undefined;
+  function clear() {
+    clearTimeout(timer);
+    if (url) URL.revokeObjectURL(url);
+    url = "";
+    ready = undefined;
+  }
+  function attempt(card: string, left: number) {
+    void load!(card).then(blob => {
+      if (wanted !== card) return;
+      url = URL.createObjectURL(blob);
+      const image = new Image();
+      image.alt = "";
+      image.onload = () => {
+        if (wanted !== card) return;
+        if (label) {
+          const link = document.createElement("a");
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.setAttribute("aria-label", label);
+          link.append(image);
+          ready = link;
+        } else ready = image;
+        onReady();
+      };
+      image.src = url;
+    }).catch(() => {
+      // The drawing stays. It never claims to be the card.
+      if (wanted === card && left) timer = window.setTimeout(attempt, 2000, card, left - 1);
+    });
+  }
+  return {
+    want(card: string) {
+      if (!load || wanted === card) return;
+      clear();
+      wanted = card;
+      attempt(card, 2);
+    },
+    get: (card: string) => wanted === card ? ready : undefined,
+    destroy() {
+      wanted = "";
+      clear();
+    },
+  };
+}
+
+function makeTile(model: WallTile, { onRetry, art, load }: Options, index: number) {
   const item = document.createElement("li");
   const face = document.createElement("div");
   face.className = "card-face";
@@ -195,11 +252,22 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
   owner.textContent = !model.sticker ? model.helper : plainName ? words.wall[plainName] : words.wall.card + " " + (index + 1);
   item.append(face, owner, row);
   let currentVersion = model.id;
+  const released = createReleasedCard(load, plainName ? "" : words.receipt.card + " " + (index + 1), () => place());
+  /** Show the real card, but only on the tile of the same version. */
+  function place() {
+    const picture = released.get(item.dataset.card!);
+    if (picture && !version.contains(picture)) {
+      version.replaceChildren(picture);
+      face.classList.add("has-card");
+    }
+  }
   function swap(card: string) {
     if (card !== currentVersion) return;
     item.dataset.card = card;
-    if (art) version.replaceChildren(art(item.dataset.state === "rebuilt", index, plainName));
+    if (art) version.replaceChildren(art(model.template, plainName));
     else version.textContent = card;
+    face.classList.remove("has-card");
+    place();
   }
   swap(model.id);
   return {
@@ -231,6 +299,9 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
       } else if (state === "rebuilt") {
         sticker.apply(reducedMotion()?.matches ? "none" : "peeled");
       } else if (photo) sticker.apply("placed");
+      // Get a rebuilt card now, so that it is ready when the sweep swaps the tile.
+      if (plainName || state === "sent" || state === "rebuilt") released.want(current);
+      place();
       for (const [kind, stamp] of stamps) {
         if (next.includes(kind)) continue;
         stamp.destroy();
@@ -258,6 +329,7 @@ function makeTile(model: WallTile, { onRetry, art }: Options, index: number) {
     destroy() {
       retry.onclick = null;
       sticker.destroy();
+      released.destroy();
       for (const stamp of stamps.values()) stamp.destroy();
       item.remove();
     },

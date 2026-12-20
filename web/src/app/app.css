@@ -63,7 +63,7 @@ main:has(.workshop) { max-width: 70rem; }
   font: 1.4rem/1.2 "Protest Riot", sans-serif;
   padding: .75rem 1.25rem;
 }
-.workshop :is(button, a):not(:focus-visible),
+.workshop :is(button, a:not(.card-face a)):not(:focus-visible),
 .postmark-loader button:not(:focus-visible), button.skip-dive:not(:focus-visible) {
   box-shadow: 4px 4px var(--c-ink-chimney);
 }
@@ -90,7 +90,8 @@ main:has(.workshop) { max-width: 70rem; }
   stroke-linecap: round;
   overflow: visible;
 }
-[data-art] svg * { vector-effect: non-scaling-stroke; stroke-width: 3px; }
+.card-art svg { stroke-width: 3px; }
+[data-art]:not(.card-art) svg * { vector-effect: non-scaling-stroke; stroke-width: 3px; }
 [data-art] .holly { fill: var(--c-red-holly); }
 [data-art] .pine { fill: var(--c-green-pine); }
 [data-art] .snow { fill: var(--c-card-snow); }
@@ -186,19 +187,51 @@ main:has(.workshop) { max-width: 70rem; }
 [data-art="helper"] { left: 20%; bottom: 9%; width: 60%; height: 91%; }
 [data-art="table"] { left: 9%; bottom: 0; width: 82%; height: 17%; }
 
+.workshop[data-screen="cards"] h1 { margin-block: 1rem; font-size: clamp(2.4rem, 5vw, 3.75rem); }
 .workshop .card-wall { margin-block: 1.25rem 2rem; }
 .workshop .card-wall:empty { margin: 0; }
 .workshop .card-wall li { text-align: left; }
 .workshop .card-wall small { font-size: 1rem; font-weight: 700; }
-.workshop .card-face { min-height: 10rem; }
+.workshop .card-wall { grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); }
+.workshop .card-wall li:nth-child(3n + 1) .card-face { background: var(--c-blue-frost); }
+.workshop .card-wall li:nth-child(3n + 2) .card-face { background: var(--c-pink-candy); }
+.workshop .card-wall li:nth-child(3n) .card-face { background: var(--c-gold-tinsel); }
+.workshop .card-face { aspect-ratio: 1; min-height: 0; padding: 0; }
 .workshop .card-face::after { display: none; }
-.workshop .card-face [data-art] {
+/* The drawing and the real card stand in the same place, so the swap changes only the card. */
+.workshop .card-face strong {
   position: absolute;
-  width: 48%;
-  height: 76%;
-  left: 5%;
-  bottom: 4%;
-  z-index: -1;
+  inset: 5%;
+}
+.workshop .card-face :is(strong, strong > :not(img)) {
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+}
+.workshop .card-face strong > :not(img) { box-sizing: border-box; width: 100%; height: 100%; }
+.workshop .card-face strong > [data-art]:not(.card-art) { height: 80%; }
+.workshop .card-face img {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: 100%;
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: .3rem;
+}
+.workshop .card-face a { min-width: 0; padding: 0; background: none; border: 0; border-radius: .3rem; }
+/* The photo covers the window that each card has for it. */
+.workshop .card-face .sticker { inset: 24% auto auto 31%; width: 38%; transform: rotate(-4deg); }
+.workshop li[data-state="sent"] .has-card .sticker { display: none; }
+.workshop .card-face .sticker + *, .workshop .card-face > div:not([class]) { position: absolute; }
+.workshop .card-face > div:not([class]):not(:empty) {
+  right: .5rem;
+  bottom: .5rem;
+  z-index: 1;
+  padding: .05rem .55rem;
+  background: var(--c-paper-eggnog);
+  border: var(--edge);
+  border-radius: .7rem .5rem .75rem .45rem;
+  font-weight: 700;
 }
 .workshop .card-stamps { margin-bottom: .5rem; }
 .workshop .card-stamps + div::first-letter { text-transform: uppercase; }

@@ -5,7 +5,7 @@ import { reducedMotion } from "../c/motion";
 import { stickerPlan } from "../c/sticker";
 import { words } from "../c/words";
 import type { State } from "../plain/flow";
-import { art } from "./art";
+import { art, cardDrawing } from "./art";
 
 function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
   const { tiles, helpers } = wallState(events);
@@ -54,11 +54,12 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
   });
 }
 
-type Actions = { takeBack(): void; retry(): void; open(): void };
+type Actions = { takeBack(): void; retry(): void; open(): void; load(card: string): Promise<Blob> };
 /** The wall and its controls. `stuck` offers another try when a take-back ended without a receipt. */
 export function cards(panel: HTMLElement, actions: Actions) {
   const wall = createCardWall(panel, {
-    art: (rebuilt, _, item) => art(item ?? (rebuilt ? "filler" : "face")), onRetry: actions.retry,
+    art: (template, item) => item ? art(item) : cardDrawing(template),
+    load: actions.load, onRetry: actions.retry,
   });
   const row = document.createElement("div");
   row.className = "actions";

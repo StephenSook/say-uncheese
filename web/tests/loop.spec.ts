@@ -1,10 +1,13 @@
 import { expect, test } from "@playwright/test";
-import { expectResult, makeCards, startCards, takeBack } from "./workshop";
+import { expectPictures, expectResult, makeCards, startCards, takeBack } from "./workshop";
 
 test("draw, approve each helper, take back and open the released card", async ({ page, context }) => {
   await makeCards(page);
+  await expectPictures(page, ["c1", "c7", "c8"]);
   await takeBack(page);
   await expectResult(page);
+  // Four cards came back. The card that failed stays a drawing.
+  await expectPictures(page, ["c1", "c9", "c10", "c11", "c12", "c7", "c8"]);
   await page.getByRole("button", { name: "Open receipt" }).click();
   const ledger = page.locator(".card-receipt dl");
   for (const [label, value] of [

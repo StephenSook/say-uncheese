@@ -1,3 +1,5 @@
+import { cardArt } from "../c/cards.gen";
+
 // Vite lists the files at build time. Public assets are served from /art/.
 const paths = new Set(Object.keys(import.meta.glob("/public/art/*.{webp,png,svg}")));
 const drawings = {
@@ -24,20 +26,12 @@ const drawings = {
     <path class="pine" d="M71 83Q66 75 74 75Q74 64 85 66Q98 69 87 84Z"/>`,
   table: `<path class="gold" d="M2 15Q46 8 98 15V78H2Z"/>
     <path fill="none" d="M3 42L97 39M14 58L36 57M80 26L91 26"/>`,
-  face: `<path class="pine" d="M50 12L75 46H66L85 71H59V88H41V71H15L34 46H25Z"/>
-    <path class="gold" d="M50 3L55 13L66 14L58 22L60 33L50 28L40 33L42 22L34 14L45 13Z"/>
-    <path d="M34 46Q53 59 68 42"/><circle class="holly" cx="42" cy="60" r="5"/>`,
   envelope: `<rect x="12" y="24" width="76" height="54" rx="5" class="snow"/>
     <path fill="none" d="M14 27L50 56L86 27M14 75L39 48M86 75L61 48"/>
     <circle class="holly" cx="50" cy="55" r="9"/>`,
   tag: `<path class="snow" d="M34 12L66 12L80 31V88H20V31Z"/>
     <circle class="gold" cx="50" cy="29" r="6"/>
     <path fill="none" d="M50 29Q58 12 74 6M34 54H66M34 68H58"/>`,
-  filler: `<circle class="snow" cx="49" cy="58" r="33"/>
-    <circle class="snow" cx="49" cy="31" r="23"/>
-    <path class="holly" d="M26 40Q48 49 70 40V52H26Z"/>
-    <path d="M39 23V26M57 23V26M49 63V65M49 76V78"/>
-    <path class="gold" d="M48 28L64 32L48 36Z"/>`,
 };
 type Slot = keyof typeof drawings;
 
@@ -59,6 +53,18 @@ export function art(slot: Slot) {
     image.onload = () => frame.replaceChildren(image);
     image.src = url;
   }
+  return frame;
+}
+
+/** The small drawing of a picture card, with an empty window for the photo. */
+export function cardDrawing(template: string) {
+  const name = template.replace(/-v1$/, "");
+  const key = Object.hasOwn(cardArt, name) ? name as keyof typeof cardArt : "globe";
+  const frame = document.createElement("span");
+  frame.className = "card-art";
+  frame.dataset.art = key;
+  frame.setAttribute("aria-hidden", "true");
+  frame.innerHTML = '<svg viewBox="0 0 100 140">' + cardArt[key] + "</svg>";
   return frame;
 }
 

@@ -42,6 +42,21 @@ export async function makeCards(page: Page) {
   }
 }
 
+/** Only a released card has its real picture. The others are drawings. */
+export async function expectPictures(page: Page, cards: string[]) {
+  await expect(page.locator(".card-wall li:has(.card-face img)")).toHaveCount(cards.length);
+  for (const card of cards) {
+    const image = page.locator(`[data-card="${card}"] .card-face img`);
+    await expect(image).not.toHaveJSProperty("naturalWidth", 0);
+    // The whole card is inside its frame, in its own shape.
+    expect(await image.evaluate((node: HTMLImageElement) => {
+      const card = node.getBoundingClientRect(), face = node.closest(".card-face")!.getBoundingClientRect();
+      const inside = card.top > face.top && card.left > face.left && card.bottom < face.bottom && card.right < face.right;
+      return inside && Math.abs(card.width / card.height - node.naturalWidth / node.naturalHeight) < .03;
+    }), card).toBe(true);
+  }
+}
+
 export async function takeBack(page: Page) {
   const button = page.getByRole("button", { name: "Hold to take it back" });
   await button.hover();
