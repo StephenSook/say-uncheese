@@ -451,6 +451,106 @@ def test_a_denial_with_a_doubtful_record_proves_nothing(tmp_path, reason):
     assert facts.fetch(records, **FETCH).status == "could_not_check"
 
 
+INTAKE = "host.openshell.internal"
+NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
+
+
+def with_twins(folder, *lines, host=INTAKE, other=None, offsets=(0, 1), change=None, tail=""):
+    """Add two connections of the card worker, a millisecond apart, and their log lines."""
+    events = []
+    for n, offset in enumerate(offsets):
+        name = other if n and other else host
+        stamp = LOAD_MS - 100 + offset
+        event = json.loads(json.dumps(NET_EVENTS[2]).replace(HOST, name)) | {"time": stamp}
+        event["metadata"]["uid"] = f"twin-{n}"
+        event["message"] = f"CONNECT_L7 allowed {name}:{event['dst_endpoint']['port']}"
+        event.update((change or {}) if n else {})
+        events.append(event)
+        lines = (at(NET_ALLOW.replace(HOST, name), stamp) + tail, *lines)
+    (folder / "ocsf-events.json").write_text(json.dumps(events))
+    records = attempt(folder, *lines)
+    assert any(r.get("gap") == "ambiguous_mirror" for r in records)
+    return records
+
+
+def test_two_intake_connections_in_a_millisecond_hide_no_picture(tmp_path):
+    # Seen live on 2026-12-20: a helper that never opened the picture could not be checked.
+    records = with_twins(tmp_path, LOAD, STALE)
+    assert facts.cut(records, **CUT).status == "cut"
+    assert facts.cut(records, **IDLE).status == "not_cut"  # The closure still contradicts it.
+    records = with_twins(tmp_path, LOAD, DENY)
+    assert facts.fetch(records, **FETCH).status == "denied"
+    assert facts.cut(with_twins(tmp_path, LOAD), **IDLE).status == "none_open"
+
+
+@pytest.mark.parametrize(
+    "hosts", [dict(host=HOST), dict(other=HOST), dict(host=HOST, other=INTAKE)]
+)
+def test_a_line_that_may_name_the_picture_still_blocks_every_verdict(tmp_path, hosts):
+    for lines, judge, args in (
+        ([LOAD, STALE], facts.cut, CUT),
+        ([LOAD], facts.cut, IDLE),
+        ([LOAD, DENY], facts.fetch, FETCH),
+    ):
+        result = judge(with_twins(tmp_path, *lines, **hosts), **args)
+        assert result.status in ("not_cut", "could_not_check")
+        assert result.evidence["reason"] == "sandbox log gap"
+
+
+@pytest.mark.parametrize("name", [HOST.upper(), HOST + ".", "a..b"])
+def test_every_spelling_of_the_picture_host_blocks(tmp_path, name):
+    records = with_twins(tmp_path, LOAD, host=HOST)
+    assert facts.cut(records, **(IDLE | {"host": name})).status == "not_cut"
+    for gap in [r for r in records if r.get("gap") == "ambiguous_mirror"]:
+        gap["only_host"] = name.lower()
+    assert facts.cut(records, **IDLE).status == "not_cut"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"message": f"CONNECT_L7 allowed {HOST.upper()}:8091"},
+        {"message": f"CONNECT_L7 allowed {INTAKE}:8091 for {HOST}"},
+        {"message": None},
+        {"action": "Denied"},
+        {"http_request": {"url": {"hostname": HOST}}},
+        {},
+    ],
+)
+def test_a_connection_whose_text_names_more_is_not_set_aside(tmp_path, change):
+    tail = "" if change else f" [url:https://{HOST}{PATH}]"
+    records = with_twins(tmp_path, LOAD, change=change, tail=tail)
+    assert not any("only_host" in r for r in records)
+    assert facts.cut(records, **IDLE).status == "not_cut"
+
+
+def test_a_closure_is_found_with_a_final_dot_in_the_name(tmp_path):
+    records = attempt(tmp_path, LOAD, STALE.replace(HOST, HOST + "."))
+    assert facts.cut(records, **CUT).status == "cut"
+    assert facts.cut(records, **IDLE).status == "not_cut"
+
+
+@pytest.mark.parametrize("name", ["a..b", "a" * 64 + ".test"])
+@pytest.mark.parametrize("also", [False, True])
+def test_a_name_that_cannot_be_compared_proves_nothing(tmp_path, name, also):
+    for line, judge, args in (
+        (STALE, facts.cut, CUT),
+        (STALE, facts.cut, IDLE),
+        (DENY, facts.fetch, FETCH),
+    ):
+        lines = [LOAD, line.replace(HOST, name), *([line] if also else [])]
+        result = judge(attempt(tmp_path, *lines), **args)
+        assert result.status in ("not_cut", "could_not_check")
+        assert result.evidence["reason"] == "a host name cannot be compared"
+
+
+def test_only_a_network_line_can_name_its_one_host(tmp_path):
+    records = attempt(tmp_path, LOAD)
+    for gap in ("unparsed_log", "ambiguous_mirror"):
+        row = _gap("sandbox-logs.txt:9", gap, LOAD_MS)
+        assert facts.cut([*records, row], **IDLE).status == "not_cut"
+
+
 def test_fetch_request_growth_overrides_deny(tmp_path):
     after = DONE | {"requests": DONE["requests"] + 1}
     for lines in ([LOAD, DENY], [LOAD]):
