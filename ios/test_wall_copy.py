@@ -31,13 +31,13 @@ def test_pending_approvals_leave_the_hold_reachable():
     assert "api.takeback(workshop)" in source
 
 
-def test_empty_wall_reports_start_failure_without_hiding_the_hold():
+def test_empty_or_waiting_wall_reports_start_failure_without_hiding_the_hold():
     wall = (APP / "Screens/WallView.swift").read_text()
     assert "try await api.grant(workshop)" in wall
     inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
     assert "HoldButton(confirm: withdraw)" in inset
     assert "tiles" not in inset and "startFailed" not in inset
-    assert "wall.tiles.isEmpty && receipt == nil" in wall
+    assert "(wall.tiles.isEmpty || startFailed) && receipt == nil" in wall
     assert "Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)" in wall
 
 

@@ -42,7 +42,7 @@ struct WallView: View {
                     if grant == .retry && !started {
                         Text(Words.common.offline)
                         Button(Words.draw.make) { grant = .start }
-                    } else if wall.tiles.isEmpty && receipt == nil {
+                    } else if (wall.tiles.isEmpty || startFailed) && receipt == nil {
                         Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
                     }
                 }
