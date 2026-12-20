@@ -867,7 +867,13 @@ class TakeBack:
         # A helper that waits for another one could finish its download in that time.
         with ThreadPoolExecutor(max_workers=max(1, len(binds))) as pool:
             pushes = [pool.submit(self.policies.push, b.sandbox, b.policy) for b in binds]
-            clean = [self._cut(b, rules, p.result()) for b, p in zip(binds, pushes, strict=True)]
+        done = [(b, p) for b, p in zip(binds, pushes, strict=True) if not p.exception()]
+        clean = [self._cut(b, rules, p.result()) for b, p in done]
+        if len(done) < len(binds):
+            # The next try finds these downloads closed. Save now what closed them.
+            for b, _ in done:
+                self._fact("cut", b, self.facts.cut(b.binding))
+            raise next(error for p in pushes if (error := p.exception()))
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()
         # Only helpers with a clean readback are held; an unclean one already stops the run.
