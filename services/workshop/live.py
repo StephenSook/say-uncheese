@@ -668,8 +668,9 @@ class LiveEnvironment:
 
         gw = self.gateway
         if gw.state is not None:
-            for profile in self.profiles.values():
+            for helper, profile in list(self.profiles.items()):
                 if profile.dir is None:
+                    del self.profiles[helper]
                     continue
                 with attempt("sandbox discovery"):
                     # Even a failed warm turn can have created a sandbox.
@@ -677,8 +678,8 @@ class LiveEnvironment:
                         for name in names:
                             if name not in gw.sandboxes:
                                 gw.sandboxes.append(name)
-            # The registry can keep deleted names. Retry only the pending list.
-            self.profiles.clear()
+                    # Keep only failed discoveries. Registries can retain deleted names.
+                    del self.profiles[helper]
             for name in gw.sandboxes.copy():
                 start = len(errors)
                 with attempt(f"sandbox delete {name}"):
@@ -691,7 +692,7 @@ class LiveEnvironment:
                     gw.sandboxes.remove(name)
                     removed.append(name)
             # stop() erases the gateway registration and TLS files needed for retries.
-            if not gw.sandboxes:
+            if not gw.sandboxes and not self.profiles:
                 with attempt("gateway stop"):
                     report = gw.stop()
                     errors.extend(f"gateway stop ({error})" for error in report["errors"])

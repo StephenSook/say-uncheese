@@ -785,7 +785,8 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     gw.stop = Mock(wraps=stop)
     expected = []
     if failure in ("discovery", "combined"):
-        env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+        discover = Mock(side_effect=[TimeoutError(), {"session": ["missed"]}])
+        env.profiles[HELPER].sandboxes = discover
         expected.append("discovery")
     if failure in ("delete", "combined"):
         (tmp_path / "fail").write_text("sandbox delete box-helper-1")
@@ -805,10 +806,15 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     if failure in ("delete", "combined"):
         assert gw.sandboxes == ["box-helper-1"] and gw.state is not None
         (tmp_path / "fail").unlink()
+    elif failure == "discovery":
+        gw.stop.assert_not_called()
     else:
         gw.stop.assert_called_once()
     gw.stop.side_effect = None
     env.teardown()
+    if failure in ("discovery", "combined"):
+        assert discover.call_count == 2
+        assert stack.calls().count(["sandbox", "delete", "missed"]) == 1
     assert stack.calls().count(["sandbox", "delete", "other"]) == 1
     assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == (
         2 if failure in ("delete", "combined") else 1
