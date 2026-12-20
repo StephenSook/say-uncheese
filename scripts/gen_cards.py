@@ -1,4 +1,4 @@
-"""Generate the small card drawings for web, iPhone and Android, or check the committed files."""
+"""Generate the shared art for web, iPhone and Android, or check the committed files."""
 
 import argparse
 import json
@@ -41,28 +41,36 @@ def steps(path):
 
 
 def validate(data, palette):
-    if data["size"] != [100, 140] or not data["cards"]:
-        raise ValueError("expected cards of 100 by 140")
-    for name, layers in data["cards"].items():
-        if not re.fullmatch(r"[a-z]+", name) or not layers:
-            raise ValueError(f"invalid card {name}")
-        for layer in layers:
-            if not layer.keys() <= {"fill", "line", "width", "path"}:
-                raise ValueError(f"unknown field in {name}")
-            colors = [layer[key] for key in ("fill", "line") if key in layer]
-            if not colors or any(color not in palette for color in colors):
-                raise ValueError(f"a layer of {name} needs colors from the palette")
-            x = y = 0
-            for command, values in steps(layer["path"]):
-                if command in "HV":
-                    x, y = (values[0], y) if command == "H" else (x, values[0])
-                    points = [(x, y)]
-                else:
-                    points = list(zip(values[::2], values[1::2], strict=True))
-                if points:
-                    x, y = points[-1]
-                if any(not (0 <= px <= 100 and 0 <= py <= 140) for px, py in points):
-                    raise ValueError(f"a point of {name} is outside the card")
+    if data["size"] != [100, 140] or not data["cards"] or not data["art"]:
+        raise ValueError("expected cards of 100 by 140, and the other art")
+    for group, width, height, edge in (("cards", 100, 140, 0), ("art", 100, 100, 10)):
+        for name, layers in data[group].items():
+            if not re.fullmatch(r"[a-z]+", name) or not layers:
+                raise ValueError(f"invalid name {name}")
+            for layer in layers:
+                check_layer(name, layer, palette, (width, height, edge))
+
+
+def check_layer(name, layer, palette, box):
+    if not layer.keys() <= {"fill", "line", "width", "path"}:
+        raise ValueError(f"unknown field in {name}")
+    colors = [layer[key] for key in ("fill", "line") if key in layer]
+    if not colors or any(color not in palette for color in colors):
+        raise ValueError(f"a layer of {name} needs colors from the palette")
+    width, height, edge = box
+    x = y = 0
+    for command, values in steps(layer["path"]):
+        if command in "HV":
+            x, y = (values[0], y) if command == "H" else (x, values[0])
+            points = [(x, y)]
+        else:
+            points = list(zip(values[::2], values[1::2], strict=True))
+        if points:
+            x, y = points[-1]
+        if any(
+            not (-edge <= px <= width + edge and -edge <= py <= height + edge) for px, py in points
+        ):
+            raise ValueError(f"a point of {name} is outside the drawing")
 
 
 def number(value):
@@ -76,7 +84,14 @@ def camel(color):
 
 def typescript(data):
     lines = [f"// {HEADER}", "export const cardArt = {"]
-    for name, layers in data["cards"].items():
+    web_layers(lines, data["cards"])
+    lines.append("export const sceneArt = {")
+    web_layers(lines, data["art"])
+    return "\n".join([*lines, ""])
+
+
+def web_layers(lines, group):
+    for name, layers in group.items():
         lines.append(f"  {name}:")
         for layer in layers:
             fill = f"var(--c-{layer['fill']})" if "fill" in layer else "none"
@@ -84,7 +99,7 @@ def typescript(data):
             width = f' stroke-width="{number(layer["width"])}"' if "width" in layer else ""
             lines.append(f"""    '<path fill="{fill}"{line}{width} d="{layer["path"]}"/>' +""")
         lines[-1] = lines[-1].removesuffix(" +") + ","
-    return "\n".join([*lines, "} as const;", ""])
+    lines.append("} as const;")
 
 
 def swift(data):
@@ -101,11 +116,11 @@ def swift(data):
         "",
         "enum CardArt {",
         "    static let size = CGSize(width: 100, height: 140)",
-        "    static let all: [String: [CardLayer]] = [",
+        "    static let cards: [String: [CardLayer]] = [",
     ]
     lines.extend(f'        "{name}": {name},' for name in data["cards"])
     lines.append("    ]")
-    for name, layers in data["cards"].items():
+    for name, layers in (data["cards"] | data["art"]).items():
         lines.extend(["", f"    static let {name}: [CardLayer] = ["])
         for layer in layers:
             fill, line = (
@@ -151,9 +166,16 @@ def kotlin(data):
         "object CardArt {",
         "    const val WIDTH = 100f",
         "    const val HEIGHT = 140f",
-        "    val all = mapOf(",
+        "    val cards = mapOf(",
     ]
-    for name, layers in data["cards"].items():
+    kotlin_layers(lines, data["cards"])
+    lines.append("    val art = mapOf(")
+    kotlin_layers(lines, data["art"])
+    return "\n".join([*lines, "}", ""])
+
+
+def kotlin_layers(lines, group):
+    for name, layers in group.items():
         lines.append(f'        "{name}" to listOf(')
         for layer in layers:
             fill, line = (
@@ -163,7 +185,7 @@ def kotlin(data):
             lines.append(f"            CardLayer({fill}, {line}, {number(layer.get('width', 3))}f,")
             lines.append(f'                "{layer["path"]}"),')
         lines.append("        ),")
-    return "\n".join([*lines, "    )", "}", ""])
+    lines.append("    )")
 
 
 def main():

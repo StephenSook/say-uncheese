@@ -91,12 +91,8 @@ main:has(.workshop) { max-width: 70rem; }
   overflow: visible;
 }
 .card-art svg { stroke-width: 3px; }
-[data-art]:not(.card-art) svg * { vector-effect: non-scaling-stroke; stroke-width: 3px; }
-[data-art] .holly { fill: var(--c-red-holly); }
-[data-art] .pine { fill: var(--c-green-pine); }
-[data-art] .snow { fill: var(--c-card-snow); }
-[data-art] .gold { fill: var(--c-gold-tinsel); }
-[data-art] .pink { stroke: var(--c-pink-candy); stroke-width: 5px; }
+[data-art]:not(.card-art) svg { stroke-width: 3px; }
+[data-art]:not(.card-art) svg * { vector-effect: non-scaling-stroke; }
 [data-art="wordmark"] { width: 2.6rem; height: 2.6rem; rotate: -8deg; }
 
 /* The canvas stays square. Only the paper underneath it tilts. */
