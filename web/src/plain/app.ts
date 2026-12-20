@@ -106,6 +106,12 @@ export function mount(root: HTMLElement) {
     showCards();
   }, fail);
   const actions = document.createElement("div");
+  let posting = false;
+  async function takeBack() {
+    posting = true;
+    try { await api.takeBack(); }
+    finally { posting = false; }
+  }
   const back = hold(async () => {
     back.button.disabled = true;
     alert.textContent = "";
@@ -118,7 +124,7 @@ export function mount(root: HTMLElement) {
         back.button.disabled = false;
         return;
       }
-      await api.takeBack();
+      await takeBack();
       if (state.screen !== "cards" || page.signal.aborted) return;
       state = advance(state, "takeback");
       showCards();
@@ -136,7 +142,7 @@ export function mount(root: HTMLElement) {
     stuck = false;
     alert.textContent = "";
     showCards();
-    try { await api.takeBack(); }
+    try { await takeBack(); }
     catch (error) { await settle(error); }
   };
 
@@ -221,8 +227,11 @@ export function mount(root: HTMLElement) {
       },
       onEvent(event) {
         if (state.screen === "upload") state = advance(state, "grant");
+        const before = state.screen;
         state = receive(state, event);
         showCards();
+        // The request already failed, but the room did take the picture back.
+        if (before === "cards" && state.screen === "takeback" && !posting) void settle();
       },
     }).catch(error => {
       if (signal.aborted) return;

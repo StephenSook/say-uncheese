@@ -239,3 +239,51 @@ test("do not check in before a drawing is sent", async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+/** Mount a saved visit with a stream that the test feeds. */
+function visit(screen: "cards" | "takeback" | "receipt") {
+  vi.useFakeTimers();
+  const workshop = { workshop_id: "w".repeat(16), token: crypto.randomUUID() };
+  const ready = screen === "receipt";
+  const state = { ...advance(advance(initial, "upload"), "grant"), screen, ready, committed: screen !== "cards",
+    status: ready ? "incomplete" : undefined };
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state }));
+  let log: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const events = vi.spyOn(Api.prototype, "events").mockImplementation(async () =>
+    new ReadableStream({ start(c) { log = c; } }));
+  let seq = 0;
+  const root = document.createElement("main");
+  const find = (text: string) => [...root.querySelectorAll("button")].find(b => b.textContent === text);
+  return {
+    root, events, find, close: mount(root),
+    send: (name: string, data: object) => log!.enqueue(new TextEncoder().encode(
+      JSON.stringify({ seq: ++seq, name, time: new Date().toISOString(), data }) + "\n")),
+    async hold() {
+      root.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      await vi.advanceTimersByTimeAsync(601);
+    },
+  };
+}
+
+function leave(close: () => void) {
+  close();
+  sessionStorage.clear();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+}
+
+test("offer another try when the commit arrives after the request failed", async () => {
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
+  const takeBack = vi.spyOn(Api.prototype, "takeBack").mockRejectedValueOnce(new TypeError("offline"))
+    .mockResolvedValue({});
+  const { close, find, hold, send } = visit("cards");
+  try {
+    await hold();
+    expect(find("Try again")).toBeUndefined();
+    send("takeback.committed", { revision: 1 });
+    await vi.advanceTimersByTimeAsync(1);
+    find("Try again")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(takeBack).toHaveBeenCalledTimes(2);
+  } finally { leave(close); }
+});
