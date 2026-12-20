@@ -383,7 +383,10 @@ export function mount(root: HTMLElement) {
           stuck = false;
           alert.textContent = "";
         }
-        if (state.screen === "upload") state = advance(state, "grant");
+        if (state.screen === "upload") {
+          state = advance(state, "grant");
+          alert.textContent = "";
+        }
         state = receive(state, event);
         events.push(wallEvent(event));
         if (event.name === "takeback.committed") {

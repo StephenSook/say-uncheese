@@ -340,6 +340,22 @@ test("wait for proof of a start after reloading an upload", async () => {
   expect(button("Hold to take it back").disabled).toBe(false);
 });
 
+test("clear the grant error on the first event while the receipt is offline", async () => {
+  const { Api, send } = await stream(advance(initial, "upload"));
+  const { ApiError } = await import("../api/client");
+  const offline = new ApiError(0, "network", "");
+  vi.spyOn(Api.prototype, "receipt").mockRejectedValue(offline);
+  vi.spyOn(Api.prototype, "grant").mockRejectedValue(offline);
+  await visit();
+  button("Make cards").click();
+  await tick();
+  const alert = root.querySelector("[role=alert]")!;
+  expect(alert.textContent).toBe("Check your connection");
+  await send("workshop.ready", { helpers: ["helper-1"] });
+  expect(alert.textContent).toBe("");
+  expect(button("Hold to take it back").disabled).toBe(false);
+});
+
 test.each(["pending", "lost"])("allow take-back when the room is granting and the reply is %s", async reply => {
   const { Api, grant } = await drawingSession();
   if (reply === "pending") grant.mockImplementation(() => new Promise(() => {}));
