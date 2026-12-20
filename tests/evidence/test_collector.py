@@ -1164,7 +1164,7 @@ def test_a_late_line_outside_its_tool_call_is_not_joined(attempt, late):
 def test_gap_after_rounded_mirror(attempt):
     path = attempt / "sandbox-logs.txt"
     lines = path.read_text().splitlines()
-    lines[0] = lines[0].replace("4645.178", "4645.177")
+    lines[0] = lines[0].replace("4645.178", "4645.179")
     lines.insert(1, "bad")
     path.write_text("\n".join(lines))
     records = collect(attempt)
@@ -1594,13 +1594,13 @@ def test_mirror_boundary(attempt, target):
         replace(log, "4653.339", "4653.340")
         call["created_at"] = events[3]["time"] + 1
     else:
-        replace(log, "4648.485", "4648.484")
-        call["created_at"] = events[1]["time"]
+        replace(log, "4648.485", "4648.486")
+        call["created_at"] = events[1]["time"] + 1
     write_rows(path, rows(path) + [call])
     records = collect(attempt)
     event = layer(records, "openshell_http" if target == "http" else "openshell_policy")[0]
     assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
-    assert event["sandbox_time_ms"] - event["time_ms"] == (1 if target == "http" else -1)
+    assert event["sandbox_time_ms"] - event["time_ms"] == 1
 
 
 @pytest.mark.parametrize("case", ["extra", "actor", "host", "process", "ambiguous", "no_actor"])
@@ -1618,7 +1618,7 @@ def test_rejection_details(attempt, case):
         )
     if case == "no_actor":
         del fields["actor"]
-    others = [event | {"time": 1001}] if case == "ambiguous" else []
+    others = [event | {"time": 999}] if case == "ambiguous" else []
     write_rows(path, [event, *others])
     actor = "gateway:other" if case == "actor" else "gateway:auto"
     (attempt / "sandbox-logs.txt").write_text(

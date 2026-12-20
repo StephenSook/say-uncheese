@@ -71,7 +71,7 @@ def test_selftest():
     assert f"{len(CASES)} of {len(CASES)} passed" in result.stdout
 
 
-@pytest.mark.parametrize("late,ok", [(-2, False), (-1, True), (20, True), (21, False)])
+@pytest.mark.parametrize("late,ok", [(-1, False), (0, True), (20, True), (21, False)])
 def test_the_log_copy_of_an_event_may_come_a_little_late(late, ok):
     """The checker keeps its own limit. It must accept what the product accepts, no more."""
     from services.evidence.collector import LATE_MS

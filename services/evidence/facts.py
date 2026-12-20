@@ -62,7 +62,7 @@ def _record_valid(row):
         if (
             not _timestamp(mirror)
             or not _timestamp(row.get("time_ms"))
-            or not -1 <= mirror - row["time_ms"] <= LATE_MS
+            or not 0 <= mirror - row["time_ms"] <= LATE_MS
         ):
             return False
     if not _timestamp(row.get("time_ms")):

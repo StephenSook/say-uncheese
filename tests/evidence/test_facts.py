@@ -552,7 +552,7 @@ def test_every_spelling_of_the_picture_host_blocks(tmp_path, name):
 def test_a_connection_whose_text_names_more_is_not_set_aside(tmp_path, change):
     tail = "" if change else f" [url:https://{HOST}{PATH}]"
     records = with_twins(tmp_path, LOAD, change=change, tail=tail)
-    assert not any("only_host" in r for r in records)
+    assert any(r.get("gap") == "ambiguous_mirror" and "only_host" not in r for r in records)
     assert facts.cut(records, **IDLE).status == "not_cut"
 
 
@@ -1079,7 +1079,7 @@ def test_the_newest_load_before_the_push_includes_its_late_line(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "late,status", [(-2, "not_cut"), (-1, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
+    "late,status", [(-1, "not_cut"), (0, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
 )
 def test_the_two_clocks_of_a_denial_stay_close(tmp_path, late, status):
     records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
@@ -1295,9 +1295,12 @@ def test_idle_veto_includes_overlapping_clocks(tmp_path, structured, text):
     assert facts.cut(records, **CUT).status == "not_cut"
 
 
-def test_idle_uses_first_load_clock(tmp_path):
+def test_a_load_is_as_old_as_its_record(tmp_path):
+    """A line is written after its record, so a line from before it belongs to no one."""
     records = mirrored(tmp_path, CONFIG_LOAD, at(LOAD, LOAD_MS - 1), at(STALE, LOAD_MS - 1))
-    assert facts.cut(records, **IDLE).status == "not_cut"
+    (line,) = [r for r in records if r.get("unjoined_reason") == "line_without_record"]
+    assert line["event"] == "LOADED" and line["time_ms"] == LOAD_MS - 1
+    assert facts.cut(records, **IDLE).status == "none_open"
     assert facts.cut(records, **CUT).status == "not_cut"
 
 

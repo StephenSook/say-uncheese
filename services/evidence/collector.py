@@ -941,7 +941,7 @@ def _events(structured, sandbox):
         signature = _mirror_key(row)
         matches = [
             event
-            for delta in (0, -1, 1)
+            for delta in (0, -1)  # A line never comes before its record.
             for event in mirrors.get((signature, row["time_ms"] + delta), ())
         ]
         if not matches:

@@ -67,7 +67,7 @@ def time_ms(row):
 def bounds(row):
     stamp = time_ms(row)
     mirror = count(row.get("sandbox_time_ms", stamp))
-    need(-1 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
+    need(0 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
     return min(stamp, mirror), max(stamp, mirror)
 
 
