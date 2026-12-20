@@ -247,7 +247,8 @@ class FakeIntake:
         self.registered = []
         self.card = None
 
-    def register(self, job_id, helper_id, picture_path, recipes, sandbox_id):
+    def register(self, job_id, helper_id, picture_path, recipes, sandbox_id, *, greeting=None):
+        assert greeting is None
         self.registered.append((job_id, helper_id, picture_path, list(recipes), sandbox_id))
 
     def store(self, png=b"card png", photo=PICTURE_SHA, digest=None):

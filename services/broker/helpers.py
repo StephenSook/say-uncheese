@@ -522,7 +522,20 @@ class HelperRunner:
                 )
             ):
                 raise RunError("The workshop job or its sandbox changed.")
-            self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
+            # Both helpers for this design must use the line saved before consent.
+            greeting = None
+            if prepared is not None:
+                saved = self.ledger.pinned_recipe(job.recipe_id, job.asset_sha256)
+                if saved is not None:
+                    greeting = json.loads(saved)["greeting"]
+            self.intake.register(
+                job.job_id,
+                job.helper_id,
+                job.picture_path,
+                [job.recipe_id],
+                node,
+                greeting=greeting,
+            )
             # Never attribute a previous attempt's file to a turn that read no body.
             cleared = self._worker_state(sandbox, job, clear=True) is not None
             watcher = ApprovalWatcher(
