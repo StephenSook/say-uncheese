@@ -147,6 +147,34 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun aSecondHoldChecksForALostReplyBeforePosting() {
+        for (state in listOf("taking_back", "done", "granting", "ready", "failed")) {
+            val calls = mutableListOf<String>()
+            visit({ request ->
+                val route = request.url.pathSegments.last()
+                if (route == "events") return@visit 200 to log.first()
+                calls.add(route)
+                if (route == "takeback") throw java.io.IOException()
+                200 to if (state == "done") fixture("receipt-done.json") else """{"state":"$state"}"""
+            }) { model ->
+                model.withdraw()
+                runCurrent()
+                model.withdraw()
+                runCurrent()
+                val expected = listOf("takeback", "receipt")
+                when (state) {
+                    "taking_back" -> assertEquals(expected, calls)
+                    "done" -> {
+                        assertEquals(expected, calls)
+                        assertTrue(model.canReadReceipt)
+                        assertTrue(checkNotNull(model.wall).complete)
+                    }
+                    else -> assertEquals(expected + "takeback", calls)
+                }
+            }
+        }
+    }
+
     @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
         var posts = 0
         var reads = 0

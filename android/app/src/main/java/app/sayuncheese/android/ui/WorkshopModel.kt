@@ -263,7 +263,18 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     }
 
     fun withdraw() = action {
-        postTakeback(checkNotNull(session))
+        val workshop = session ?: return@action
+        if (wall == null || canReadReceipt) return@action
+        if (awaitingCommit) {
+            val room = api.receipt(workshop)
+            if (room.state == "done") {
+                wall = wall?.withReceipt(room)
+                canReadReceipt = true
+            }
+            if (canReadReceipt || wall?.committed == true ||
+                (!room.acceptsRetry() && room.state != "granting")) return@action
+        }
+        postTakeback(workshop)
     }
 
     private suspend fun postTakeback(workshop: Workshop, previous: Receipt? = null): Boolean {
