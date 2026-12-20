@@ -394,6 +394,27 @@ test("keep new events when the retry fails after it starts", async () => {
   } finally { leave(close); }
 });
 
+test("clear another helper's old facts when a live retry starts", async () => {
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed", takeback: "incomplete" });
+  vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  const { close, find, root, send } = visit("cards");
+  try {
+    send("card.made", { card: "c1", helper: "helper-1" });
+    send("takeback.committed", { revision: 1 });
+    send("regrant.refused", { helper: "helper-1" });
+    send("receipt.ready", { status: "incomplete" });
+    await vi.advanceTimersByTimeAsync(1);
+    find("Open receipt")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    find("Try again")!.click();
+    expect(root.textContent).toContain("Refused");
+    send("policy.loaded", { helper: "helper-2" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(root.textContent).toContain("Has your photo");
+    expect(root.textContent).not.toContain("Refused");
+  } finally { leave(close); }
+});
+
 test("stop every check once the visit is refused", async () => {
   const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
   const { close, events, find } = visit("cards");

@@ -146,7 +146,8 @@ export function mount(root: HTMLElement) {
     stuck = false;
     alert.textContent = "";
     const previous = state;
-    state = { ...state, screen: "takeback", ready: false, status: undefined };
+    // Keep the receipt status until the first fact of the new attempt.
+    state = { ...state, screen: "takeback", ready: false };
     showCards();
     if (!stream || stream.signal.aborted) connect();
     try { await takeBack(); }
