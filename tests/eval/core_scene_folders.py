@@ -15,6 +15,7 @@ CASES = {
     "earlier-pair": None,
     "precise": None,
     "replacement": None,
+    "host-fetch": None,
     "missing": "facts",
     "other-helper": "facts",
     "other-sandbox": "facts",
@@ -50,6 +51,9 @@ CASES = {
     "other-operation": "denial",
     "old-closure": "denial",
     "stale-message": "denial",
+    "doubtful-denial": "denial",
+    "other-port": "denial",
+    "other-method": "denial",
     "unrelated-binding": "denial",
     "wrong-path": "denial",
     "failed-release": "release",
@@ -310,6 +314,14 @@ def plant(folder, case="valid"):
         fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
     elif case == "stale-message":
         deny["message"] = cut["deny"]["message"]
+    elif case in ("host-fetch", "doubtful-denial"):
+        deny["unjoined_reason"] = (
+            "overlapping_calls" if case == "host-fetch" else "ambiguous_mirror"
+        )
+    elif case == "other-port":
+        deny["port"] = 8091
+    elif case == "other-method":
+        deny["method"] = "POST"
     elif case == "unrelated-binding":
         grant["bindings"].append(summary | {"job_id": "different"})
     elif case == "wrong-path":

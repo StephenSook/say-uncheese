@@ -21,12 +21,14 @@ function outcomeMessage(status: unknown) {
   }
 }
 
-export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, status?: string) {
+export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, status?: string, again?: Node) {
   const result = await api.receipt();
   const section = document.createElement("section");
   const notice = document.createElement("p");
   notice.textContent = outcomeMessage(result.takeback ?? status);
   section.append(notice);
+  // A room that is not done can take the picture back again.
+  if (again && (result.state === "ready" || result.state === "failed")) section.append(again);
   const { N, K, F, pending, unverified, D } = result;
   if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified) ||
       K + F + pending + unverified !== N || D !== 0) {

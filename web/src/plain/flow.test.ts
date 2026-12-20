@@ -62,13 +62,15 @@ test.each([
   state = send(state, "card.released", { card: "c1", recipient: "mock-recipient" });
   state = send(state, "card.made", { card: "c2", helper });
   state = send(state, "card.made", { card: "c3", helper: "helper-2" });
+  state = send(state, "card.queued", { card: "c4", helper, template: "star", picture: true });
   const early = send(advance(state, "takeback"), name, { helper });
   expect(early.tiles).toEqual(state.tiles);
   state = send(early, "takeback.committed", { revision: 1 });
   expect(state.tiles).toEqual(early.tiles);
   state = send(state, name, { helper });
   expect(state.tiles.map(t => t.stamps)).toEqual([
-    ["Has your photo"], ["Has your photo", stamp], ["Has your photo"],
+    ["Has your photo"], name === "download.cut" ? ["Has your photo"] : ["Has your photo", stamp],
+    ["Has your photo"], [stamp],
   ]);
   for (const fact of ["download.none_open", "card.none_unsent", "fetch.denied"] as const) {
     expect(send(state, fact, { helper }).tiles).toEqual(state.tiles);
@@ -102,7 +104,7 @@ test.each([
   { card: "c9", replaces: "c2", reason: "failed" },
   { card: "c2", reason: "failed" },
 ])("keep a failed rebuild on its original tile for %j", failure => {
-  let state = send(cards, "card.made", { card: "c1", helper });
+  let state = send(cards, "card.queued", { card: "c1", helper, template: "star", picture: true });
   state = send(state, "card.made", { card: "c2", helper: "helper-2" });
   state = send(state, "takeback.committed", { revision: 1 });
   state = send(state, "download.cut", { helper });
@@ -112,4 +114,24 @@ test.each([
   expect(state.tiles.map(t => [t.id, t.stamps])).toEqual([
     ["c3", ["Stopped by OpenShell", "Refused", "Rebuilt"]], ["c2", ["Not rebuilt yet"]],
   ]);
+});
+
+test("let the newest rebuild result win on the first card's tile", () => {
+  let state = send(cards, "card.queued", { card: "c1", helper, template: "star", picture: true });
+  state = send(state, "takeback.committed", { revision: 1 });
+  state = send(send(state, "policy.loaded", { helper }), "regrant.refused", { helper });
+  state = send(state, "card.rebuilt", { card: "c3", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c3", stamps: ["Refused", "Rebuilt"] }]);
+  // A second try loads the policy again. What the first try saw no longer counts.
+  state = send(state, "policy.loaded", { helper });
+  expect(state.tiles[0]?.stamps).toEqual(["Rebuilt"]);
+  state = send(state, "card.rebuilt", { card: "c5", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c5", original: { id: "c1" }, stamps: ["Rebuilt"] }]);
+  expect(send(state, "card.rebuilt", { card: "c5", replaces: "c1" }).tiles).toEqual(state.tiles);
+  state = send(state, "card.not_rebuilt", { card: "c6", replaces: "c1", reason: "failed" });
+  expect(state.tiles).toEqual([
+    { id: "c1", helper, picture: true, released: false, stamps: ["Not rebuilt yet"] },
+  ]);
+  state = send(state, "card.rebuilt", { card: "c7", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c7", stamps: ["Rebuilt"] }]);
 });
