@@ -1189,6 +1189,14 @@ def test_structured_closure_cannot_become_a_fresh_deny(tmp_path):
     assert facts.cut(records, **IDLE).status == "not_cut"
 
 
+def test_an_allowed_request_with_closure_words_is_not_skipped(tmp_path):
+    """Only a denial can be a closed tunnel. An allowed request under the load stops the proof."""
+    events = [record(LOAD), CLOSURE | {"action": "Allowed"}, record(DENY)]
+    (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
+    result = facts.fetch(attempt(tmp_path, LOAD, DENY), **FETCH)
+    assert result.status == "not_denied"
+
+
 def test_mirrored_closure_keeps_both_messages(tmp_path):
     records = mirrored(tmp_path, NET | {"message": "network decision"}, LOAD, STALE)
     result = facts.cut(records, **CUT)

@@ -526,13 +526,15 @@ def test_record_known_token_without_leaking_it(case):
     assert (case.out.parent.parent / "attempt.json").exists()
 
 
-def test_native_load_with_different_log_offsets_is_one_event(case, monkeypatch):
+def test_an_event_with_different_log_offsets_is_one_event(case, monkeypatch):
     collect = case.scene.collect
+    case.cut["deny"].setdefault("uid", "the-cut")
 
     def moved(attempt):
         records = collect(attempt)
         if attempt == case.attempt:
-            records.append(case.cut["load"] | {"sandbox_source": "sandbox-logs.txt:101"})
+            for row, line in ((case.cut["load"], 101), (case.cut["deny"], 102)):
+                records.append(row | {"sandbox_source": f"sandbox-logs.txt:{line}"})
         return records
 
     monkeypatch.setattr(case.scene, "collect", moved)

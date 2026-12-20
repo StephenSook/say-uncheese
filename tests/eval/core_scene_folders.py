@@ -44,6 +44,7 @@ CASES = {
     "no-break-time": "cut",
     "no-closure": "cut",
     "wrong-generation": "cut",
+    "closure-only-in-line": "cut",
     "wrong-submission": "cut",
     "short-background": "cut",
     "same-host": "cut",
@@ -354,6 +355,8 @@ def plant(folder, case="valid"):
         )
     elif case == "old-closure":
         fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
+    elif case == "closure-only-in-line":
+        cut["deny"] |= dict(message="network decision", sandbox_message=cut["deny"]["message"])
     elif case == "no-message":
         del deny["message"]
     elif case == "stale-message":
