@@ -1,0 +1,120 @@
+{
+  "D": 0,
+  "F": 0,
+  "K": 5,
+  "N": 5,
+  "S": 1,
+  "S_rows": [
+    {
+      "sent_revision": 1,
+      "version_id": 1
+    }
+  ],
+  "U": 0,
+  "U_candidates": [],
+  "U_changed": 0,
+  "U_rows": [],
+  "U_unknown": 0,
+  "cards": [
+    {
+      "card": "c1",
+      "state": "already_sent"
+    },
+    {
+      "card": "c2",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c3",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c4",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c5",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c6",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c7",
+      "state": "already_sent"
+    },
+    {
+      "card": "c8",
+      "state": "already_sent"
+    },
+    {
+      "card": "c9",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c10",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c11",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c12",
+      "state": "rebuilt"
+    },
+    {
+      "card": "c13",
+      "state": "rebuilt"
+    }
+  ],
+  "failed": 0,
+  "pending": 0,
+  "rows": [
+    {
+      "old_version_id": 2,
+      "release_check": true,
+      "replacement_version_id": 9,
+      "sent_revision": 2,
+      "status": "passed",
+      "withdrawal_revision": 2
+    },
+    {
+      "old_version_id": 3,
+      "release_check": true,
+      "replacement_version_id": 10,
+      "sent_revision": 2,
+      "status": "passed",
+      "withdrawal_revision": 2
+    },
+    {
+      "old_version_id": 4,
+      "release_check": true,
+      "replacement_version_id": 11,
+      "sent_revision": 2,
+      "status": "passed",
+      "withdrawal_revision": 2
+    },
+    {
+      "old_version_id": 5,
+      "release_check": true,
+      "replacement_version_id": 12,
+      "sent_revision": 2,
+      "status": "passed",
+      "withdrawal_revision": 2
+    },
+    {
+      "old_version_id": 6,
+      "release_check": true,
+      "replacement_version_id": 13,
+      "sent_revision": 2,
+      "status": "passed",
+      "withdrawal_revision": 2
+    }
+  ],
+  "sender_name": "Snow",
+  "state": "done",
+  "takeback": "complete",
+  "unverified": 0
+}

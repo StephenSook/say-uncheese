@@ -1,5 +1,7 @@
-import { Api, ApiError, type Workshop } from "../api/client";
+import { ApiError, type Workshop } from "../api/client";
 import { follow } from "../api/events";
+import { preparePng } from "../api/png";
+import { words } from "../c/words";
 import { approvals } from "./approval";
 import { wall } from "./cards";
 import { drawing } from "./draw";
@@ -7,6 +9,7 @@ import { advance, initial, receive, type State } from "./flow";
 import { receipt } from "./receipt";
 import { hold } from "./takeback";
 import { uploader, uploading } from "./upload";
+import { WorkshopApi } from "./workshop";
 
 type Saved = { workshop: Workshop; state: State };
 
@@ -20,18 +23,6 @@ function restore(): Saved | undefined {
       return saved;
     }
   } catch { /* Storage may be unavailable inside an iframe. */ }
-}
-
-function waitForRetry(signal: AbortSignal) {
-  return new Promise<void>(resolve => {
-    const timer = setTimeout(finish, 10_000);
-    function finish() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    }
-    signal.addEventListener("abort", finish, { once: true });
-  });
 }
 
 export function mount(root: HTMLElement) {
@@ -48,35 +39,16 @@ export function mount(root: HTMLElement) {
   updates.role = "status";
   root.replaceChildren(title, panel, updates, alert);
 
-  // Retry only creation. The uploader keeps the prepared drawing in memory.
-  class PlainApi extends Api {
-    override async open(senderName?: string) {
-      let waiting = false;
-      // A new drawing needs a new workshop. Let go of the old one, or this tab waits for itself.
-      this.workshop = undefined;
-      while (!page.signal.aborted) {
-        try {
-          const workshop = await super.open(senderName);
-          page.signal.throwIfAborted();
-          if (waiting) {
-            updates.textContent = "";
-            panel.replaceChildren(uploading());
-          }
-          return workshop;
-        } catch (error) {
-          if (page.signal.aborted || !(error instanceof ApiError) ||
-              error.status !== 503 || error.error !== "busy") throw error;
-          // Only the stable notice is live. The estimate can change on each check.
-          panel.textContent = error.fix;
-          if (!waiting) updates.textContent = "Workshop busy. Checking every 10 seconds.";
-          waiting = true;
-          await waitForRetry(page.signal);
-        }
-      }
-      throw page.signal.reason;
-    }
-  }
-  const api = new PlainApi(saved?.workshop);
+  const api = new WorkshopApi(saved?.workshop, page.signal, {
+    busy(fix, first) {
+      panel.textContent = fix;
+      if (first) updates.textContent = words.draw.busy;
+    },
+    available() {
+      updates.textContent = "";
+      panel.replaceChildren(uploading());
+    },
+  });
 
   function save(picturePending = false) {
     if (page.signal.aborted) return;
@@ -306,7 +278,8 @@ export function mount(root: HTMLElement) {
       state = advance(state, "upload");
       panel.replaceChildren(uploading());
       try {
-        await upload(await exportPng());
+        const png = await preparePng(await exportPng());
+        await upload(png);
         save();
         if (!page.signal.aborted) await grant();
       } catch (error) {
@@ -324,14 +297,7 @@ export function mount(root: HTMLElement) {
   else if (state.screen === "receipt") void showReceipt();
   else { showCards(); connect(); void settle(); }
 
-  // An unused workshop can go to the next visitor. Only a tab someone can see keeps it.
-  const beat = setInterval(() => {
-    if (document.visibilityState === "visible" && api.workshop && state.screen !== "receipt") {
-      void api.receipt().catch(() => {});
-    }
-  }, 45_000);
-  page.signal.addEventListener("abort", () => clearInterval(beat), { once: true });
-
+  api.startCheckIns(() => state.screen);
   window.addEventListener("offline", () => stream?.abort(), { signal: page.signal });
   window.addEventListener("online", connect, { signal: page.signal });
   return () => {

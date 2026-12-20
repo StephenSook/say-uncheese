@@ -1,0 +1,63 @@
+.card-receipt {
+  max-width: 34rem;
+  margin: 1.5rem auto;
+  padding: 0 1rem 1.25rem;
+  background: var(--c-paper-eggnog);
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: 1rem .8rem .25rem .4rem;
+  box-shadow: 5px 6px var(--c-ink-chimney);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.card-receipt h2 {
+  margin: 0 -1rem .75rem;
+  padding: 1.2rem .6rem;
+  background: var(--c-night-spruce);
+  color: var(--c-paper-eggnog);
+  border-bottom: 3px solid var(--c-ink-chimney);
+  border-radius: .75rem .6rem 0 0;
+  font-size: clamp(2rem, 9vw, 3.4rem);
+}
+.card-receipt dl {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .65rem;
+  margin-bottom: .4rem;
+}
+.card-receipt dl > div {
+  display: flex;
+  flex-direction: column-reverse;
+  flex: 1 1 7.5rem;
+  justify-content: end;
+  padding: .5rem .3rem;
+  border: 3px solid var(--c-ink-chimney);
+  border-radius: .35rem .6rem .3rem .5rem;
+  background: var(--c-card-snow);
+}
+.card-receipt dl > div:first-child { background: var(--c-blue-frost); }
+.card-receipt dl > div:nth-child(2) { background: var(--c-green-pine); }
+.card-receipt dl > div:nth-child(3) { background: var(--c-gold-tinsel); }
+.card-receipt dd { margin: 0; font: 3rem/1.15 "Protest Riot", sans-serif; }
+.card-receipt dt { font-weight: 650; }
+.receipt-checks h3 { font-size: inherit; margin: 1rem 0 .4rem; }
+.receipt-checks > div {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  flex-wrap: wrap;
+  padding: .3rem .2rem;
+}
+.receipt-checks strong { margin-right: auto; }
+.receipt-checks [role="img"] { display: inline-flex; align-items: center; gap: .38rem; }
+.card-receipt [role="alert"] { color: var(--c-text-berry); font-weight: 750; }
+.card-receipt ul { list-style: none; padding: 0; margin-bottom: 0; }
+.card-receipt li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .6rem;
+  flex-wrap: wrap;
+  border-top: 2px dashed var(--c-ink-chimney);
+  padding: .7rem .2rem .3rem;
+}
