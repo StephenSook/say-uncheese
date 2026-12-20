@@ -1,11 +1,15 @@
 import os
 import re
 import secrets
+import socket
+import time
+from threading import Thread
 from unittest.mock import ANY, Mock
+from wsgiref.simple_server import make_server
 
 import pytest
 
-from services.picture.server import PictureApp, _Download
+from services.picture.server import PictureApp, _Download, _QuietHandler, _ThreadedServer
 from tests.picture.wsgi import ASSET, SECOND, counters, paused_download, request
 
 
@@ -354,6 +358,38 @@ def test_the_last_byte_waits_for_the_end_of_the_hold(tmp_path, admin, clock, lef
     assert got[-1][0] <= 103.5
     assert sum(size for _, size in got) == 10 + left
     assert counters(app, admin)["helpers"]["elf"]["completed"] == 1
+
+
+def test_a_reader_that_leaves_during_the_last_wait_is_dated_then(tmp_path, admin):
+    # A late date could make a download that ended by itself look like one OpenShell cut.
+    app = PictureApp(tmp_path, hold_seconds=5)
+    app.put(ASSET, bytes(2))
+    server = make_server("127.0.0.1", 0, app, _ThreadedServer, _QuietHandler)
+    Thread(target=server.serve_forever, daemon=True).start()
+
+    def wait_for(name):
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            row = counters(app, admin)["helpers"].get("elf")
+            if row and row[name] == 1:
+                return row
+            time.sleep(0.02)
+        raise AssertionError(f"{name} is not 1: {row}")
+
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as reader:
+            app.held[ASSET] = time.monotonic() + app.hold_seconds
+            reader.sendall(f"GET /p/{ASSET} HTTP/1.0\r\nX-Helper-Id: elf\r\n\r\n".encode())
+            wait_for("bytes_sent")
+            # The reader is still there, so the last byte waits and nothing is closed.
+            time.sleep(0.7)
+            assert wait_for("bytes_sent")["closed_client"] == 0
+            left = time.time_ns() // 1_000_000
+        row = wait_for("closed_client")
+        assert 0 <= row["closed_ms"] - left < 1500 and not row["completed"]
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.mark.parametrize("delay", [0.125, 0.5])

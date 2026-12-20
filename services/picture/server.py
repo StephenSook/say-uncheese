@@ -29,6 +29,7 @@ _STORED = rf"(?:{_ASSET}|[A-Za-z0-9][A-Za-z0-9_.-]{{0,99}})"
 _HELPER = r"[A-Za-z0-9_-]{1,64}"
 # While a download is held, one byte at a time still shows whether its reader has gone.
 HELD_PAUSE = 0.5
+_CONNECTION = "say_uncheese.connection"
 _HELP = b"Set X-Helper-Id to 1-64 ASCII letters, digits, underscores or hyphens."
 
 
@@ -43,6 +44,18 @@ def _headers(size, content_type):
 def _response(start_response, status, data=b"", content_type="text/plain"):
     start_response(status, _headers(len(data), content_type))
     return [data] if data else []
+
+
+def _left(connection):
+    """Whether the reader closed its side. It sends nothing after its request."""
+    if connection is None:
+        return False
+    try:
+        return not connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 @dataclass
@@ -100,8 +113,9 @@ class _Helpers:
 class _Download:
     """Keep an immutable snapshot. A withdrawal can slow this download but never end it."""
 
-    def __init__(self, origin, asset_id, data, counts):
+    def __init__(self, origin, asset_id, data, counts, connection=None):
         self.origin = origin
+        self.connection = connection
         self.asset_id = asset_id
         self.data = data
         self.counts = counts
@@ -126,7 +140,11 @@ class _Download:
             time.sleep(max(0.0, HELD_PAUSE - pause))
             size = 1
             # The last byte completes the picture, so it waits until the hold is over.
+            # Nothing is written meanwhile, so look for a reader that left. Its end must be dated
+            # when it happens: a later date could look like a cut by OpenShell.
             while self.offset + 1 >= len(self.data) and self._held():
+                if _left(self.connection):
+                    raise ConnectionResetError
                 time.sleep(HELD_PAUSE)
         chunk = self.data[self.offset : self.offset + size]
         write(chunk)
@@ -328,7 +346,8 @@ class Origin:
                 data = source.read_bytes()
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
-            stream = _Download(self, asset_id, data, self.counts[asset_id].row(helper))
+            counts = self.counts[asset_id].row(helper)
+            stream = _Download(self, asset_id, data, counts, environ.get(_CONNECTION))
         stream.send(start_response)
         return []
 
@@ -348,6 +367,9 @@ class _IPv6Server(_ThreadedServer):
 
 
 class _QuietHandler(WSGIRequestHandler):
+    def get_environ(self):
+        return super().get_environ() | {_CONNECTION: self.connection}
+
     def log_message(self, format, *args):
         # Request lines can contain credentials sent in the wrong place.
         pass
