@@ -16,6 +16,9 @@ import kotlinx.coroutines.launch
 
 class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
     private var reader: Job? = null
+    private var settling: Job? = null
+    private var awaitingCommit = false
+    private var lastReceipt: Receipt? = null
     private var opening: Job? = null
     private var session: Workshop? = null
     internal var checkInTarget by mutableStateOf<Workshop?>(null)
@@ -34,6 +37,11 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         private set
     var canReadReceipt by mutableStateOf(false)
         private set
+    var stuck by mutableStateOf(false)
+        private set
+
+    private fun Exception.expired() = this is ApiError && (status == 401 || status == 403)
+    private fun Receipt.acceptsRetry() = state == "ready" || state == "failed"
 
     private suspend fun attempt(run: suspend () -> Unit) {
         try {
@@ -45,8 +53,13 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             streamBroken = true
             error = Words.wall.broken
         } catch (e: ApiError) {
-            if (e.status == 401) checkInTarget = null
-            error = e.fix
+            if (e.expired()) {
+                checkInTarget = null
+                stuck = false
+                error = Words.common.expired
+                reader?.cancel()
+                settling?.cancel()
+            } else error = e.fix
         } catch (_: Exception) {
             error = Words.app.offline
         }
@@ -61,8 +74,16 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 attempt(run)
             } finally {
                 busy = false
+                if (isActive) recoverLateCommit()
             }
         }
+    }
+
+    private fun recoverLateCommit() {
+        if (!awaitingCommit || busy || wall?.committed != true) return
+        awaitingCommit = false
+        val workshop = checkInTarget ?: return
+        if (!canReadReceipt) action { settle(workshop, wall?.last, null) }
     }
 
     internal fun cancelOpening() {
@@ -93,13 +114,27 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         checkInTarget = workshop
         try {
             api.picture(workshop, png)
-            api.grant(workshop)
             session = workshop
         } finally {
             if (session !== workshop) checkInTarget = null
         }
+        reader?.cancelAndJoin()
         verdicts = VerdictAnnouncements()
+        lastReceipt = null
+        awaitingCommit = false
+        canReadReceipt = false
+        stuck = false
         wall = WallState()
+        // The room accepts a withdrawal while the helpers are starting.
+        viewModelScope.launch {
+            attempt {
+                try {
+                    api.grant(workshop)
+                } catch (e: Exception) {
+                    if (e is CancellationException || (session === workshop && wall?.last == 0L)) throw e
+                }
+            }
+        }
         follow(workshop)
     }
 
@@ -107,14 +142,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         while (isActive) {
             delay(45_000)
             if (checkInTarget !== workshop || receipt != null) break
+            if (settling != null) continue
             launch {
                 try {
-                    api.receipt(workshop)
+                    val room = api.receipt(workshop)
+                    val current = wall
+                    if (session === workshop && current != null && current.tiles.isEmpty() &&
+                        !current.committed && !busy && !canReadReceipt && room.state == "failed") {
+                        error = Words.receipt.incomplete
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     // An expired workshop cannot be kept open. Ignore temporary failures.
-                    if (e is ApiError && e.status == 401 && checkInTarget === workshop) checkInTarget = null
+                    if (e.expired() && checkInTarget === workshop) checkInTarget = null
                 }
             }
         }
@@ -127,7 +168,14 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             attempt {
                 EventStream(api).follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
-                    if (entry.event is Event.ReceiptReady) canReadReceipt = true
+                    if (entry.event is Event.Committed) recoverLateCommit()
+                    if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
+                    if (entry.event is Event.ReceiptReady) {
+                        canReadReceipt = true
+                        stuck = false
+                        error = null
+                        settling?.cancel()
+                    }
                 }
             }
         }
@@ -146,15 +194,70 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     suspend fun card(id: String) = api.card(checkNotNull(session), id)
 
     fun withdraw() = action {
-        api.takeback(checkNotNull(session))
-        canReadReceipt = true
+        postTakeback(checkNotNull(session))
+    }
+
+    private suspend fun postTakeback(workshop: Workshop, previous: Receipt? = null): Boolean {
+        awaitingCommit = false
+        val cursor = wall?.last
+        try {
+            api.takeback(workshop)
+            canReadReceipt = true
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.expired()) throw e
+            if (wall?.committed != true) {
+                awaitingCommit = true
+                throw e
+            }
+            if (!canReadReceipt) settle(workshop, cursor, previous)
+            return false
+        }
+    }
+
+    // A lost response can leave the room working. Keep listening while we check it.
+    private suspend fun settle(workshop: Workshop, cursor: Long?, previous: Receipt?) {
+        settling = currentCoroutineContext().job
+        try {
+            while (!canReadReceipt && checkInTarget === workshop) {
+                val room = try {
+                    api.receipt(workshop)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e.expired()) throw e
+                    null
+                }
+                if (room?.acceptsRetry() == true) {
+                    if (previous != null && wall?.last == cursor) {
+                        reader?.cancel()
+                        canReadReceipt = true
+                        receipt = previous
+                    } else {
+                        stuck = true
+                        error = Words.receipt.incomplete
+                    }
+                    return
+                }
+                if (room?.state == "done" && room.takeback != null) {
+                    canReadReceipt = true
+                    wall = wall?.withReceipt(room)
+                    return
+                }
+                delay(2_000)
+            }
+        } finally {
+            settling = null
+        }
     }
 
     fun showReceipt() = action { readReceipt() }
 
     fun retryWall() = action {
         val current = wall ?: return@action
-        if (!current.committed || current.tiles.values.none { it.word == Words.stamp.not_rebuilt }) return@action
+        if (!current.committed || (!stuck && current.tiles.values.none { it.word == Words.stamp.not_rebuilt })) return@action
         readReceipt(retry = true)
     }
 
@@ -166,13 +269,24 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private suspend fun readReceipt(retry: Boolean = false) {
         val workshop = checkNotNull(session)
         var result = api.receipt(workshop)
-        if (retry && (result.state == "ready" || result.state == "failed")) {
+        if (retry && result.acceptsRetry()) {
+            val fromStuck = stuck
+            val previous = if (canReadReceipt) lastReceipt else null
             reader?.cancelAndJoin()
-            api.takeback(workshop)
+            receipt = null
+            stuck = false
+            canReadReceipt = false
             follow(workshop)
+            if (!postTakeback(workshop, previous) || fromStuck) return
             result = api.receipt(workshop)
             if (streamBroken) return
+        } else if (retry && stuck && result.state != "done") {
+            stuck = false
+            settle(workshop, wall?.last, null)
+            return
         }
+        stuck = false
+        if (result.takeback != null) lastReceipt = result
         wall = wall?.withReceipt(result)
         receipt = result
     }

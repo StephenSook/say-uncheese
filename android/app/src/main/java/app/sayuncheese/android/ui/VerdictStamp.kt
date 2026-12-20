@@ -36,6 +36,8 @@ internal val verdicts = mapOf(
     stamp.sent to Verdict(ticket, "M9 11H23V21H9ZM9 11L16 17L23 11", P.blueFrost),
     stamp.rebuilt to Verdict(burst, "M9 16L14 21L23 11", P.greenPine),
     stamp.not_rebuilt to Verdict(square, "M12 10V22M20 10V22", P.goldTinsel),
+    stamp.unchanged to Verdict(circle, "M9 13H23M9 19H23", P.blueFrost),
+    stamp.changed to Verdict(burst, "M9 13H23M9 19H23M20 9L12 23", P.pinkCandy),
 )
 
 internal fun stampScale(ms: Int, still: Boolean) =

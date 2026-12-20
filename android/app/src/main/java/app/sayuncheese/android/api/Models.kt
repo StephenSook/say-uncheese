@@ -18,7 +18,7 @@ import java.time.OffsetDateTime
 @Serializable data class Approval(val approved: Boolean)
 @Serializable data class Takeback(val revision: Long? = null, val status: String)
 @Serializable data class Problem(val error: String, val fix: String = Words.common.retry)
-@Serializable data class Card(val card: String, val state: String = "")
+@Serializable data class Card(val card: String, val state: String = "", val template: String? = null)
 
 // Preserve invalid counters so the receipt can reject the whole equation.
 @Serializable data class Receipt(
@@ -49,8 +49,14 @@ import java.time.OffsetDateTime
     }
 
     internal fun wallCards(): List<Card> {
-        val replacements = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
-        return cards.filter { it.card.isNotBlank() && it.card !in replacements }
+        val hidden = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
+        val versions = replacements()
+        val results = cards.groupBy { it.card }
+        return cards.filter { it.card.isNotBlank() && it.card !in hidden }.map { card ->
+            val replacement = results[versions[card.card]]?.singleOrNull()
+            if (card.state == "failed" && replacement != null) card.copy(state = replacement.state)
+            else card
+        }
     }
 
     internal fun replacements(): Map<String, String> {
@@ -89,6 +95,7 @@ sealed interface Event {
     ) : Event
     @Serializable data class Fetching(val card: String, val helper: String) : Event
     @Serializable data class Made(val card: String, val helper: String) : Event
+    @Serializable data class Failed(val card: String, val helper: String) : Event
     @Serializable data class Released(val card: String, val recipient: String) : Event
     @Serializable data class Committed(val revision: Long) : Event
     @Serializable data class Helper(val helper: String, val fact: String) : Event
@@ -128,6 +135,7 @@ private fun decodePayload(name: String, data: JsonObject): Event {
         "card.queued" -> json.decodeFromJsonElement<Event.Queued>(data)
         "card.fetching" -> json.decodeFromJsonElement<Event.Fetching>(data)
         "card.made" -> json.decodeFromJsonElement<Event.Made>(data)
+        "card.failed" -> json.decodeFromJsonElement<Event.Failed>(data)
         "card.released" -> json.decodeFromJsonElement<Event.Released>(data)
         "takeback.committed" -> json.decodeFromJsonElement<Event.Committed>(data)
         "policy.loaded", "download.cut", "download.none_open", "download.not_cut",

@@ -13,9 +13,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 // Run intercepted calls inline so the test clock controls the whole request.
-internal fun testWorkshop(reply: (Request) -> Pair<Int, String>): WorkshopModel {
+internal fun testWorkshop(
+    dispatch: (Runnable) -> Unit = { it.run() },
+    reply: (Request) -> Pair<Int, String>,
+): WorkshopModel {
     val inline = object : ScheduledThreadPoolExecutor(1) {
-        override fun execute(command: Runnable) = command.run()
+        override fun execute(command: Runnable) = dispatch(command)
     }
     val client = OkHttpClient.Builder().dispatcher(Dispatcher(inline)).addInterceptor { chain ->
         val (status, body) = reply(chain.request())
@@ -30,7 +33,7 @@ class WorkshopClockTest {
     private fun clock(reply: (Request) -> Pair<Int, String>, check: TestScope.(WorkshopModel) -> Unit) =
         runTest {
             Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-            val model = testWorkshop(reply)
+            val model = testWorkshop(reply = reply)
             try {
                 check(model)
             } finally {
@@ -39,6 +42,192 @@ class WorkshopClockTest {
                 Dispatchers.resetMain()
             }
         }
+
+    private val log = fixture("events.ndjson").trim().lines()
+    private val committed = log.take(29).joinToString("\n")
+
+    @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
+        var posts = 0
+        var reads = 0
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to if (posts == 0) log.take(2).joinToString("\n") else committed
+                "takeback" -> {
+                    posts++
+                    500 to "{}"
+                }
+                else -> {
+                    reads++
+                    200 to if (reads == 1) """{"state":"taking_back"}""" else """{"state":"ready"}"""
+                }
+            }
+        }) { model ->
+            model.withdraw()
+            model.withdraw()
+            runCurrent()
+            assertEquals(1, posts)
+            assertEquals(0, reads)
+            assertFalse(model.busy)
+            advanceTimeBy(500)
+            runCurrent()
+            assertTrue(checkNotNull(model.wall).committed)
+            assertEquals(1, reads)
+            assertNull(model.error)
+            model.withdraw()
+            model.retryWall()
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals(1, posts)
+            assertEquals(2, reads)
+            assertEquals("Not finished", model.error)
+            assertTrue(model.stuck)
+            assertFalse(model.busy)
+        }
+    }
+
+    @Test fun aReceiptDuringThePostDoesNotPermitAnotherPost() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        var pending: Runnable? = null
+        var holdNext = false
+        var posts = 0
+        val model = testWorkshop(dispatch = {
+            if (holdNext) {
+                holdNext = false
+                pending = it
+            } else it.run()
+        }) { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to if (pending == null) log.first() else log.joinToString("\n")
+                "takeback" -> {
+                    posts++
+                    500 to "{}"
+                }
+                else -> error("The result has already arrived")
+            }
+        }
+        try {
+            model.start(byteArrayOf())
+            runCurrent()
+            holdNext = true
+            model.withdraw()
+            advanceTimeBy(1_000)
+            assertTrue(model.canReadReceipt)
+            assertTrue(model.busy)
+            model.withdraw()
+            model.retryWall()
+            checkNotNull(pending).run()
+            runCurrent()
+            assertEquals(1, posts)
+            assertNull(model.error)
+            assertTrue(model.canReadReceipt)
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun visit(reply: (Request) -> Pair<Int, String>, check: TestScope.(WorkshopModel) -> Unit) =
+        clock({ request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                else -> reply(request)
+            }
+        }) { model ->
+            model.start(byteArrayOf())
+            runCurrent()
+            check(model)
+        }
+
+    @Test fun failedPostChecksUntilRetryAndFollowsTheSameRoom() {
+        var reads = 0
+        var posts = 0
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to when {
+                    request.url.queryParameter("after") == "0" -> committed
+                    posts == 2 -> log.drop(29).joinToString("\n")
+                    else -> ""
+                }
+                "takeback" -> if (++posts == 1) 500 to "{}" else 200 to fixture("takeback.json")
+                else -> when (++reads) {
+                    1 -> 200 to """{"state":"taking_back"}"""
+                    2 -> 503 to "{}"
+                    else -> 200 to """{"state":"failed"}"""
+                }
+            }
+        }) { model ->
+            model.withdraw()
+            runCurrent()
+            assertEquals(1, reads)
+            advanceTimeBy(2_000)
+            assertEquals(1, reads)
+            runCurrent()
+            assertEquals(2, reads)
+            assertNull(model.error)
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals("Not finished", model.error)
+            advanceTimeBy(4_000)
+            assertEquals(3, reads)
+            model.retryWall()
+            runCurrent()
+            advanceTimeBy(1_000)
+            assertEquals(2, posts)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertNull(model.error)
+            assertTrue(model.canReadReceipt)
+        }
+    }
+
+    @Test fun lostSessionEndsRecovery() {
+        for (status in listOf(401, 403)) {
+            var reads = 0
+            visit({ request ->
+                when (request.url.pathSegments.last()) {
+                    "events" -> 200 to committed
+                    "takeback" -> throw java.io.IOException()
+                    else -> {
+                        reads++
+                        status to """{"error":"session","fix":"Detail"}"""
+                    }
+                }
+            }) { model ->
+                model.withdraw()
+                advanceTimeBy(10_000)
+                assertEquals("Session expired", model.error)
+                assertNull(model.checkInTarget)
+                assertEquals(1, reads)
+            }
+        }
+    }
+
+    @Test fun failedRetryWithNoNewEventsKeepsTheEarlierReceipt() {
+        var checks = 0
+        val previous = fixture("receipt-done.json").replace("complete", "incomplete")
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to if (request.url.queryParameter("after") == "0")
+                    log.joinToString("\n").replace("complete", "incomplete") else ""
+                "takeback" -> 500 to "{}"
+                else -> 200 to if (++checks == 1) previous else """{"state":"ready"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            val earlier = checkNotNull(model.receipt)
+            model.retry()
+            runCurrent()
+            assertEquals(3, checks)
+            assertSame(earlier, model.receipt)
+            assertTrue(model.canReadReceipt)
+        }
+    }
 
     @Test fun busyRetriesOnlyCreationAndUploadsTheOriginalDrawingOnce() {
         val calls = mutableListOf<String>()

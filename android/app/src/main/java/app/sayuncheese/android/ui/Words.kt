@@ -15,6 +15,8 @@ object Words {
         const val photo = "Has your photo"
         const val card = "Card"
         const val cards = "Cards"
+        const val envelope = "Envelope"
+        const val tag = "Tag"
         const val broken = "Card updates stopped"
         const val retrying = "Trying again."
         const val queued = "Queued"
@@ -35,6 +37,8 @@ object Words {
         const val sent = "Sent (demo)"
         const val rebuilt = "Rebuilt"
         const val not_rebuilt = "Not rebuilt yet"
+        const val unchanged = "Unchanged"
+        const val changed = "Changed"
     }
     object hold {
         const val guide = "Hold to take it back"

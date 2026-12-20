@@ -90,8 +90,12 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
                     drawLine(P.inkChimney, Offset.Zero, Offset(size.width, 0f), 2.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
                 }.padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Label("${Words.wall.card} ${index + 1}")
-                    Stamp(cardVerdict(card.state))
+                    val item = plainItem(card.template)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (item != null) PlainArt(item, Modifier.size(36.dp))
+                        Label(item ?: "${Words.wall.card} ${index + 1}")
+                    }
+                    Stamp(cardVerdict(card.state, item != null))
                 }
             }
             Spacer(Modifier.height(8.dp))

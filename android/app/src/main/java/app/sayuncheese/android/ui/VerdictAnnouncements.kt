@@ -1,18 +1,15 @@
 package app.sayuncheese.android.ui
 
-// A helper verdict appears on each of its cards. Keep the original card ID across rebuilds.
+// Keep the original card ID across rebuilds.
 internal class VerdictAnnouncements {
     private val delivered = mutableSetOf<Pair<String, String>>()
     private val pending = linkedSetOf<Pair<String, String>>()
 
     fun prepare(wall: WallState): List<Pair<String, String>> {
-        for ((subject, word) in wall.announcements) {
-            for ((card, tile) in wall.tiles) {
-                if (subject != card && subject != tile.draft.helper) continue
-                val verdict = card to word
-                if (verdict !in delivered) pending.add(verdict)
-            }
-        }
+        val current = wall.announcements
+        // Keep an unpublished rebuild result, but discard superseded helper facts.
+        pending.removeAll { it !in current && it.second != Words.stamp.not_rebuilt }
+        pending.addAll(current - delivered)
         return pending.toList()
     }
 

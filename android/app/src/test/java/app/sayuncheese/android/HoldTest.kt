@@ -21,7 +21,7 @@ class HoldTest {
         val wall = events().fold(WallState(), WallState::reduce)
         val result = wall.withReceipt(done)
         assertEquals(wall.tiles.keys, result.tiles.keys)
-        assertEquals("Sent (demo)", result.tiles.getValue("c7").word)
+        assertEquals("Envelope", result.tiles.getValue("c7").word)
         assertEquals("Sent (demo)", result.tiles.getValue("c1").word)
         assertEquals("c9", result.tiles.getValue("c2").version)
         val conflict = done.copy(cards = listOf(app.sayuncheese.android.api.Card("c1", "rebuilt")))

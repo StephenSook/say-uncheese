@@ -56,14 +56,18 @@ class SnapshotTest {
         }
         capture("intro")
         show("draw") { DrawScreen {} }
-        val before = events().take(29).fold(WallState(), WallState::reduce)
+        val before = events().take(29).map {
+            if (it.event == Event.Made("c2", "helper-1")) it.copy(event = Event.Failed("c2", "helper-1"))
+            else it
+        }.fold(WallState(), WallState::reduce)
         val facts = listOf(
+            emptyList(),
             listOf("download.cut", "fetch.denied", "regrant.refused"),
             listOf("download.not_cut", "fetch.not_denied", "regrant.allowed"),
             listOf("download.none_open", "fetch.could_not_check"),
         )
         val outcomes = listOf<Event>(
-            Event.Released("c2", "test"), Event.Rebuilt("c9", "c2"),
+            Event.Released("c2", "test"), Event.Rebuilt("c9", "c2"), Event.Rebuilt("c9", "c2"),
             Event.NotRebuilt("c9", "c2", "not_ready")
         )
         val covered = mutableSetOf<String>()
@@ -77,6 +81,15 @@ class SnapshotTest {
             for (word in state.marks(state.tiles.getValue("c2"))) {
                 compose.onNodeWithText(word).assertIsDisplayed()
             }
+        }
+        show("receipt-items") {
+            ReceiptScreen(done.copy(cards = listOf(
+                Card("c7", "unchanged", "envelope-v1"), Card("c8", "changed", "tag-v1"),
+            )), false, null, {}, {})
+        }
+        for (word in listOf(Words.stamp.unchanged, Words.stamp.changed)) {
+            compose.onNodeWithText(word).performScrollTo().assertIsDisplayed()
+            covered.add(word)
         }
         assertEquals(verdicts.keys, covered)
         show("hold") { WallScreen(WallState()) { HoldButton {} } }

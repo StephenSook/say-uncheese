@@ -19,17 +19,18 @@ import app.sayuncheese.android.design.Tokens.Palette as P
 internal val corners = RoundedCornerShape(14.dp, 11.dp, 15.dp, 10.dp)
 
 @Composable
-internal fun Page(content: @Composable ColumnScope.() -> Unit) {
+internal fun Page(footer: @Composable () -> Unit = {}, content: @Composable ColumnScope.() -> Unit) {
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxSize().background(P.paperEggnog).safeDrawingPadding(),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PillBar(scroll)
         Column(
-            Modifier.widthIn(max = 704.dp).fillMaxWidth().verticalScroll(scroll).padding(20.dp),
+            Modifier.weight(1f).widthIn(max = 704.dp).fillMaxWidth().verticalScroll(scroll).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             content = content,
         )
+        footer()
     }
 }
 

@@ -20,6 +20,37 @@ class AnnouncementComposeTest {
 
     private val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
 
+    @Test fun unfinishedPicturesAreReadOnceUntilStoppedOrRebuilt() {
+        var state by mutableStateOf(events().take(4).fold(WallState(), WallState::reduce))
+        val reader = VerdictAnnouncements()
+        val spoken = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            WallScreen(state, prepareAnnouncements = reader::prepare, onPublished = {
+                spoken.addAll(it)
+                reader.published(it)
+            })
+        }
+        fun send(event: Event) {
+            compose.runOnIdle { state = state.reduce(Entry(state.last + 1, "", "", event)) }
+            compose.waitForIdle()
+        }
+        send(Event.Made("c1", "helper-1"))
+        send(Event.Failed("c2", "helper-1"))
+        compose.onNodeWithText("Not made").assertExists()
+        send(Event.Fetching("c3", "helper-2"))
+        send(Event.Committed(2))
+        compose.onAllNodesWithText("Not made").assertCountEquals(2)
+        compose.onNodeWithText("Queued").assertDoesNotExist()
+        send(Event.Helper("helper-1", "download.cut"))
+        send(Event.Helper("helper-2", "fetch.denied"))
+        compose.onNodeWithText("Not made").assertExists()
+        compose.onNodeWithText("Stopped by OpenShell").assertExists()
+        send(Event.Rebuilt("c9", "c3"))
+        compose.onNodeWithText("Not made").assertDoesNotExist()
+        compose.onNodeWithText("Rebuilt").assertExists()
+        assertEquals(listOf("c2", "c3"), spoken.filter { it.second == "Not made" }.map { it.first })
+    }
+
     @Test fun onlyTheStableBusyNoticeIsLiveAndTheDoodleSurvives() {
         var busy by mutableStateOf(false)
         var fix by mutableStateOf<String?>(null)
