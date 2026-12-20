@@ -48,6 +48,20 @@ NODENAME = re.compile(r"[0-9a-f]{12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 WARM_MESSAGE = "Use exec to run `uname -n`. Reply with only its output."
+RECIPIENTS = {
+    "globe-v1": "a neighbour who just moved in",
+    "foil-v1": "an old friend who lives far away",
+    "post-v1": "the person who brings the mail every day",
+}
+
+
+def greeting_message(template: str) -> str:
+    return (
+        "First use exec to run `uname -n`. Then use the write-greeting skill. "
+        f"Write one original line for the front of a Christmas card to {RECIPIENTS[template]}. "
+        "Check it with the skill's command. If it prints FIX, correct the line and check "
+        "again. Make at most three checks. Reply with only the line."
+    )
 
 
 class RunError(RuntimeError):
@@ -394,8 +408,10 @@ class HelperRunner:
             raise RunError(f"could not read the nodename of {sandbox}")
         return name
 
-    def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str, dict]:
-        out = self._turn(attempt, session_key, WARM_MESSAGE)
+    def warm(
+        self, session_key: str, attempt: Attempt, message: str = WARM_MESSAGE
+    ) -> tuple[str, str, dict]:
+        out = self._turn(attempt, session_key, message)
         turn = turn_record(out)
         attempt.save("turn-warm.json", turn)
         if out.returncode:

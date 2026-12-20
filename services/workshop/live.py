@@ -37,7 +37,14 @@ from services.broker.gateway import (
     remove_sandbox_containers,
 )
 from services.broker.grants import Approver
-from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
+from services.broker.helpers import (
+    Attempt,
+    CardJob,
+    Decision,
+    HelperRunner,
+    greeting_message,
+    origin_requests,
+)
 from services.broker.openclaw_profile import (
     DEFAULT_PROXY_PORT,
     HelperProfile,
@@ -57,7 +64,8 @@ from services.guard.gen import openshell_pb2_grpc as rpc
 from services.ledger import Ledger
 from services.model_proxy import ModelProxy, proxy
 from services.picture.server import PictureApp
-from services.renderer_py.render import approved_recipe, render
+from services.renderer_py.greetings import check
+from services.renderer_py.render import CARDS, approved_recipe, render
 
 from .config import Config
 from .environment import (
@@ -328,6 +336,7 @@ class LiveEnvironment:
         )
         self.bindings: dict[str, tuple[str, str]] = {}
         self.warm_turns: dict[str, dict] = {}
+        self.greetings: dict[str, str] = {}
         self.attempts: dict[str, Path] = {}
         self.versions: dict[str, list[int]] = {}
         self.failed: set[int] = set()
@@ -467,7 +476,17 @@ class LiveEnvironment:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
 
-    def _warm(self, helper, failures):
+    def _read_greeting(self, template, turn, attempt):
+        lines = (turn.get("reply") or "").splitlines()
+        line = next((s.strip() for s in reversed(lines) if s.strip()), "")
+        if len(line) >= 2 and line[0] == line[-1] == '"':
+            line = line[1:-1].strip()
+        fix = check(line)
+        attempt.save("greeting.json", {"template": template, "line": line, "fix": fix})
+        if fix is None:
+            self.greetings[template] = line
+
+    def _warm(self, helper, template, failures):
         step = "ledger"
         attempt = None
         try:
@@ -488,7 +507,12 @@ class LiveEnvironment:
                 step = f"warm {helper}"
                 if failures:
                     raise GatewayError("Another helper did not start.")
-                return runner.warm(f"agent:main:{helper}", attempt)
+                session = f"agent:main:{helper}"
+                if not self._unused:
+                    return runner.warm(session, attempt)
+                box, node, turn = runner.warm(session, attempt, greeting_message(template))
+                self._read_greeting(template, turn, attempt)
+                return box, node, turn
         except Exception:
             if attempt is not None and self._host_refused(attempt):
                 step += " model host refused"
@@ -502,7 +526,9 @@ class LiveEnvironment:
         helpers = [f"helper-{i}" for i in range(1, count + 1)]
         failures = {}
         with ThreadPoolExecutor(max_workers=count) as pool:
-            turns = {h: pool.submit(self._warm, h, failures) for h in helpers}
+            turns = {
+                h: pool.submit(self._warm, h, CARDS[i], failures) for i, h in enumerate(helpers)
+            }
             # A turn clears its stop when it begins, so a stop sent just before then is
             # lost. Once a start has failed, ask again each second until every start ends.
             pending = set(turns.values())

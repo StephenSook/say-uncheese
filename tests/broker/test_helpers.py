@@ -64,6 +64,26 @@ def test_card_job_refuses_bad_fields(field, value):
         job(**{field: value})
 
 
+@pytest.mark.parametrize(
+    ("template", "who"),
+    [
+        ("globe-v1", "a neighbour who just moved in"),
+        ("foil-v1", "an old friend who lives far away"),
+        ("post-v1", "the person who brings the mail every day"),
+    ],
+)
+def test_greeting_message_uses_only_the_design(template, who):
+    message = hp.greeting_message(template)
+    assert message == (
+        "First use exec to run `uname -n`. Then use the write-greeting skill. "
+        f"Write one original line for the front of a Christmas card to {who}. "
+        "Check it with the skill's command. If it prints FIX, correct the line and check "
+        "again. Make at most three checks. Reply with only the line."
+    )
+    with pytest.raises((KeyError, ValueError)):
+        hp.greeting_message("visitor text")
+
+
 def test_card_job_message_names_the_job_recipe_and_path_only():
     j = job()
     assert j.picture_path == "/p/drawing-1"
