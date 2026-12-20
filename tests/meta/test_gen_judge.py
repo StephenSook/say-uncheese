@@ -91,6 +91,14 @@ def sample(tmp_path, build=None):
     return folder, run, events, receipt
 
 
+def cut_pair(folder):
+    return next(
+        row
+        for row in base.loads((folder / "controls.json").read_bytes())
+        if row["name"] == "cut-pair"
+    )
+
+
 def test_saved_facts(tmp_path):
     folder, run, events, receipt = sample(tmp_path)
     fetch = events["fetch.denied"]["evidence"]
@@ -103,8 +111,14 @@ def test_saved_facts(tmp_path):
     assert saved["id"] == folder.name
     assert saved["build"] == run["build"]
     assert saved["day"] == run["started_at"][:10]
-    assert saved["push"] == dict(sent=cut["after"]["bytes_sent"], size=cut["size"], finished=False)
-    assert saved["withhold"] == dict(sent=cut["size"], size=cut["size"], finished=True)
+    arrived = cut_pair(folder)["helper_bytes"]
+    assert 0 < arrived["push"] <= cut["after"]["bytes_sent"] < cut["size"] == arrived["withhold"]
+    assert saved["push"] == dict(
+        sent=cut["after"]["bytes_sent"], arrived=arrived["push"], size=cut["size"], finished=False
+    )
+    assert saved["withhold"] == dict(
+        sent=cut["size"], arrived=arrived["withhold"], size=cut["size"], finished=True
+    )
     assert saved["takebackMs"] == commit
     assert saved["closedMs"] == deny["time_ms"]
     assert saved["elapsedMs"] == deny["time_ms"] - commit

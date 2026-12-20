@@ -41,8 +41,10 @@ def saved_run(path):
     receipt = base.loads(scene.data["receipt.json"])
 
     def arm(key):
+        # The picture server counts what it sent. The download program counts what arrived.
         after = scene.pair["evidence"][key]["picture_after"]
-        return dict(sent=after["bytes_sent"], size=scene.size, finished=after["completed"] == 1)
+        sent, arrived = after["bytes_sent"], scene.pair["helper_bytes"][key]
+        return dict(sent=sent, arrived=arrived, size=scene.size, finished=after["completed"] == 1)
 
     return dict(
         id=scene.run["run_id"],

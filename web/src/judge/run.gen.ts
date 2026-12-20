@@ -5,11 +5,13 @@ export const run = {
   "day": "2026-12-20",
   "push": {
     "sent": 51213,
+    "arrived": 48905,
     "size": 996302,
     "finished": false
   },
   "withhold": {
     "sent": 996302,
+    "arrived": 996302,
     "size": 996302,
     "finished": true
   },

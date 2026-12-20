@@ -85,6 +85,8 @@ export const words = {
     push: "New policy",
     withhold: "Policy held back",
     bytes: "bytes",
+    sent: "sent",
+    arrived: "arrived",
     short: "Stopped",
     full: "Finished",
     elapsed: "seconds after take-back",

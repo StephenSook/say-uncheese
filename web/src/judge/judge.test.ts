@@ -4,8 +4,8 @@ import { mount } from "./judge";
 
 const saved = {
   id: "sample", build: "a".repeat(40), day: "2026-12-01",
-  push: { sent: 250, size: 1000, finished: false },
-  withhold: { sent: 1000, size: 1000, finished: true },
+  push: { sent: 250, arrived: 240, size: 1000, finished: false },
+  withhold: { sent: 1000, arrived: 1000, size: 1000, finished: true },
   takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
   captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
   event: "deny", denial: "Refused <b>again</b>",
@@ -32,11 +32,11 @@ test("the short transfer belongs to the new policy", () => {
   try {
     const labels = [...page.querySelectorAll("label")];
     expect(labels).toHaveLength(2);
-    expect(labels[0]!.textContent).toMatch(/^New policyStopped250 bytes$/);
+    expect(labels[0]!.textContent).toMatch(/^New policyStopped250 bytes sent · 240 arrived$/);
     expect(labels[0]!.querySelector("meter")?.value).toBe(250);
     const parts = labels.map(l => l.querySelector("meter")!.style.getPropertyValue("--part"));
     expect(parts).toEqual(["25%", "100%"]);
-    expect(labels[1]!.textContent).toMatch(/^Policy held backFinished1,000 bytes$/);
+    expect(labels[1]!.textContent).toMatch(/^Policy held backFinished1,000 bytes sent · 1,000 arrived$/);
     expect(labels[1]!.querySelector("meter")?.value).toBe(1000);
   } finally { close(); }
 });

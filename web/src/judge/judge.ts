@@ -9,7 +9,7 @@ const repo = "https://github.com/StephenSook/say-uncheese";
 const files = repo + "/blob/main/";
 const copy = words.judge;
 
-type Transfer = { sent: number; size: number; finished: boolean };
+type Transfer = { sent: number; arrived: number; size: number; finished: boolean };
 type Run = {
   id: string; build: string; day: string;
   push: Transfer; withhold: Transfer;
@@ -41,7 +41,7 @@ function chart(saved: Run) {
   plot.className = "transfers";
   const size = saved.push.size;
   for (const key of ["push", "withhold"] as const) {
-    const { sent, finished } = saved[key];
+    const { sent, arrived, finished } = saved[key];
     const label = element("label");
     const meter = element("meter");
     meter.min = 0;
@@ -49,7 +49,8 @@ function chart(saved: Run) {
     meter.value = sent;
     // Browsers draw their own meter parts at different heights, so the bar draws the fill.
     meter.style.setProperty("--part", 100 * sent / size + "%");
-    const amount = sent.toLocaleString("en-US") + " " + copy.bytes;
+    const amount = sent.toLocaleString("en-US") + " " + copy.bytes + " " + copy.sent + " · " +
+      arrived.toLocaleString("en-US") + " " + copy.arrived;
     label.append(element("strong", copy[key]), element("b", finished ? copy.full : copy.short),
       element("span", amount), meter);
     plot.append(label);
