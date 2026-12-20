@@ -6,7 +6,7 @@ import re
 import secrets
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import replace
 from hashlib import sha256
 from threading import Event, current_thread
@@ -1006,6 +1006,41 @@ def test_a_fact_that_a_second_policy_made_old_does_not_stay(service, env):
     start = names.index("takeback.committed")
     assert names[start + 1 : start + 4] == ["policy.loaded", "download.not_cut", "policy.loaded"]
     assert "download.cut" not in names
+
+
+def test_a_step_that_could_not_be_written_is_shown_at_the_end(service, env, monkeypatch):
+    ready(service)
+    env.events[2:-1] = [
+        dict(event=name, helper=HELPERS[0])
+        for name in ("policy.loaded", "fetch.denied", "fetch.could_not_check")
+    ]
+    log = service._room("one").log
+    append, lost = log.append, []
+
+    def once(name, data):
+        if name == "fetch.could_not_check" and not lost:
+            lost.append(name)
+            raise MemoryError
+        return append(name, data)
+
+    monkeypatch.setattr(log, "append", once)
+    take_back = env.take_back
+
+    def broker(asset, origin, helpers, on_event):
+        def listen(row):  # The broker goes on when its listener fails.
+            with suppress(Exception):
+                on_event(row)
+
+        return take_back(asset, origin, helpers, listen)
+
+    env.take_back = broker
+    service.take_back("one")
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    # The last look counts. The older answer is not shown a second time.
+    assert lost and [n for n in names if n.startswith("fetch.")] == [
+        "fetch.denied",
+        "fetch.could_not_check",
+    ]
 
 
 def test_a_withdrawal_that_a_retry_finds_is_still_shown_once(service, env):
