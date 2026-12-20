@@ -13,7 +13,7 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
     const audit = window.audit = { seq: 0, added: [] as string[], early: [] as string[] };
     const allowed = new Map<string, number>();
     const labels: Record<string, string> = {
-      "card.made": "Has your photo", "download.cut": "Stopped by OpenShell",
+      "card.made": "Has your photo", "card.failed": "Not made", "download.cut": "Stopped by OpenShell",
       "regrant.refused": "Refused", "card.rebuilt": "Rebuilt",
       "card.not_rebuilt": "Not rebuilt yet",
     };
@@ -31,8 +31,8 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
             const event = JSON.parse(line);
             if (event.seq <= audit.seq) continue;
             audit.seq = event.seq;
-            // The first picture already went to the recipient.
-            if (event.data.helper === "helper-1" && event.name === "regrant.refused") continue;
+            // The first picture already went to the recipient. The second never arrived.
+            if (event.data.helper !== "helper-3" && event.name === "regrant.refused") continue;
             const label = labels[event.name];
             if (label) allowed.set(label, (allowed.get(label) ?? 0) + 1);
           }
@@ -74,7 +74,7 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
   expect(audit.seq).toBeGreaterThan(after);
   expect(audit.early).toEqual([]);
   expect(audit.added).toEqual([
-    "Has your photo", "Has your photo", "Has your photo",
-    "Stopped by OpenShell", "Refused", "Refused", "Rebuilt", "Not rebuilt yet",
+    "Has your photo", "Has your photo", "Not made",
+    "Stopped by OpenShell", "Refused", "Rebuilt", "Not rebuilt yet",
   ]);
 });

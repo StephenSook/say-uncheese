@@ -144,8 +144,8 @@ def test_digest_comparison_uses_both_sides_of_withdrawal(ledger):
     assert ledger.accounting(A, rev)["U_changed"] == 1
 
 
-def test_only_same_card_controls_are_compared_against_saved_digests(ledger, tmp_path):
-    ready(ledger, [], card="unrelated")
+def test_each_item_without_a_picture_is_compared_against_its_saved_digest(ledger, tmp_path):
+    other_item = ready(ledger, [], card="unrelated")
     same = ready(ledger, [])
     changed = ready(ledger, [])
     missing = ledger.queue("family", [], ledger.revision)
@@ -159,9 +159,11 @@ def test_only_same_card_controls_are_compared_against_saved_digests(ledger, tmp_
     with closing(Ledger(tmp_path / "work.sqlite")) as other:
         report = other.accounting(A, rev)
     digest = sha256(draw([])).hexdigest()
-    assert report["U_candidates"] == [same]
-    assert report["U"] == report["U_changed"] == report["U_unknown"] == 1
+    assert report["U_candidates"] == [other_item, same]
+    assert (report["U"], report["U_changed"], report["U_unknown"]) == (2, 1, 1)
+    row = dict(snapshot_digest=digest, current_digest=digest, status="unchanged")
     assert report["U_rows"] == [
+        dict(version_id=other_item, **row),
         dict(version_id=same, snapshot_digest=digest, current_digest=digest, status="unchanged"),
         dict(version_id=changed, snapshot_digest=digest, current_digest=None, status="changed"),
         dict(version_id=missing, snapshot_digest=None, current_digest=digest, status="unknown"),

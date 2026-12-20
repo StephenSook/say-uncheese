@@ -54,7 +54,9 @@ def completed():
         helper = helpers[i - 1]
         fields = {"card": f"c{i}", "helper": helper}
         expected.append(("grant.loaded", {"request": request, "helper": helper}))
-        expected.extend([("card.fetching", fields), ("card.made", fields)])
+        expected.append(("card.fetching", fields))
+        if i != 2:
+            expected.append(("card.made", fields))
         if i == 1:
             expected.append(("card.released", {"card": "c1", "recipient": "mock-recipient"}))
     _, stream = call(app, "GET", base + f"/events?after={len(events)}&wait=0", auth=auth)
@@ -66,7 +68,10 @@ def completed():
     call(app, "GET", base + "/cards/c2", 404, auth=auth)
     assert call(app, "GET", base + "/receipt", auth=auth)[1]["state"] == "ready"
     _, result = call(app, "POST", base + "/takeback", auth=auth)
-    expected = [("takeback.committed", {"revision": 2})]
+    expected = [
+        ("card.failed", {"card": "c2", "helper": "helper-2"}),
+        ("takeback.committed", {"revision": 2}),
+    ]
     expected.extend(("policy.loaded", {"helper": h}) for h in helpers)
     for helper in helpers:
         download = "download.cut" if helper == "helper-2" else "download.none_open"

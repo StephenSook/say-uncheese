@@ -245,8 +245,9 @@ def broker_rows(room, wid, digest, revision):
 
 
 def ledger_rows(room, digest):
-    # Exclude unrelated picture-free items such as tags. Use the ledger's scope,
-    # independent of the receipt, so a missing retirement or send still fails.
+    # Keep the events of this picture's cards, of their replacements and of the items that
+    # the ledger compares. Use the ledger's scope, independent of the receipt, so a missing
+    # retirement or send still fails.
     uri = (room / "ledger.db").resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         rows = db.execute(

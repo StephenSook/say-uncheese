@@ -30,7 +30,7 @@ test("show Not made until take-back replaces the failed card in its own slot", (
   expect(state.tiles[0]).toMatchObject({ picture: false, released: false, stamps: ["Not made"] });
   send(...rebuilt);
   expect(state.tiles.map(t => [t.id, t.stamps])).toEqual([
-    ["c9", ["Rebuilt"]], ["c2", ["Has your photo", "Stopped by OpenShell"]],
+    ["c9", ["Rebuilt"]], ["c2", ["Has your photo"]],
   ]);
 });
 
@@ -61,8 +61,8 @@ test("replace the right card in place without replaying the helper's stamps", ()
   const view = wall();
   let state: State = initial;
   for (const card of ["c1", "c2"]) {
-    state = receive(state, { seq: state.after + 1, time: "", name: "card.made",
-      data: { card, helper: "helper-1" } });
+    state = receive(state, { seq: state.after + 1, time: "", name: "card.queued",
+      data: { card, helper: "helper-1", picture: true } });
   }
   state = receive(state, { seq: 3, time: "", name: "takeback.committed", data: { revision: 1 } });
   state = receive(state, { seq: 4, time: "", name: "download.cut", data: { helper: "helper-1" } });

@@ -6,7 +6,7 @@ import re
 import secrets
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import replace
 from hashlib import sha256
 from threading import Event, current_thread
@@ -118,6 +118,12 @@ def test_full_workshop(service, env, tmp_path):
     assert receipt["state"] == "done"
     assert receipt["K"] == receipt["N"] == len(unsent)
     assert receipt["S"] == 1 and receipt["D"] == 0
+    # The envelope and the tag never held the picture. The receipt counts both as unchanged.
+    assert receipt["U"] == 2 and receipt["U_changed"] == receipt["U_unknown"] == 0
+    assert [c for c in receipt["cards"] if "template" in c] == [
+        dict(card="c7", template="envelope-v1", state="unchanged"),
+        dict(card="c8", template="tag-v1", state="unchanged"),
+    ]
     assert ("take_back", DIGEST, origin, HELPERS) in env.calls
     assert service.numbers()["takebacks_completed"] == 1
     assert service.card(wid, f"c{sent}") == env.picture
@@ -680,7 +686,14 @@ def test_current_facts_on_page(service, env):
         (e["name"], e["data"])
         for e in events
         if e["name"].startswith(("download.", "fetch.", "regrant.", "policy.", "takeback."))
-    ] == [("policy.loaded", {"helper": helper}), ("download.not_cut", {"helper": helper})]
+    ] == [
+        ("takeback.committed", {"revision": 2}),
+        ("policy.loaded", {"helper": helper}),
+        ("download.cut", {"helper": helper}),
+        # A second policy makes the earlier facts old. The page clears them here.
+        ("policy.loaded", {"helper": helper}),
+        ("download.not_cut", {"helper": helper}),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -899,6 +912,159 @@ def test_concurrent_take_back_approval_and_eviction(service, env):
     assert env.path.is_file()
 
 
+def test_each_take_back_step_is_shown_while_the_rest_still_runs(service, env):
+    steps = ("policy.loaded", "download.none_open", "fetch.denied", "regrant.refused")
+    env.events[2:-1] = [dict(event=step, helper=h) for h in HELPERS for step in steps]
+    ready(service)
+    facts, finish = Event(), Event()
+    rebuild = env.rebuild
+
+    def slow_rebuild(*args):
+        facts.set()
+        assert finish.wait(4)
+        return rebuild(*args)
+
+    env.rebuild = slow_rebuild
+    before = len(list(service.events("one").stream(0, 0)))
+
+    def shown():
+        rows = [json.loads(line) for line in service.events("one").stream(before, 0)]
+        return [(row["name"], row["data"].get("helper")) for row in rows]
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(service.take_back, "one")
+        try:
+            assert facts.wait(2)
+            early = shown()
+            assert service.receipt("one")["state"] == "taking_back"
+        finally:
+            finish.set()
+        assert first.result(timeout=4)["status"] == "complete"
+    expected = [("takeback.committed", None)]
+    expected += [(step, helper) for helper in HELPERS for step in steps]
+    assert early == expected
+    final = shown()
+    assert final[: len(early)] == early
+    # The end repeats no step. It adds the rebuilt cards and the receipt.
+    assert [name for name, _ in final[len(early) :]] == ["card.rebuilt"] * 5 + ["receipt.ready"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        dict(workshop="another"),
+        dict(asset="another"),
+        dict(helper="helper-9"),
+        dict(unsupported=True),
+        dict(event="picture.purged"),
+    ],
+)
+def test_a_step_that_proves_nothing_for_this_workshop_is_not_shown(service, env, change):
+    ready(service)
+    take_back = env.take_back
+
+    def extra(asset, origin, helpers, on_event):
+        row = dict(
+            workshop="one", asset=asset, revision=2, event="regrant.allowed", helper=HELPERS[0]
+        )
+        on_event(row | change)
+        return take_back(asset, origin, helpers, on_event)
+
+    env.take_back = extra
+    service.take_back("one")
+    lines = list(service.events("one").stream(0, 0))
+    assert not any(b"regrant.allowed" in line or b"picture.purged" in line for line in lines)
+
+
+def test_a_fact_that_changes_after_a_second_push_is_shown_again(service, env):
+    ready(service)
+    take_back = env.take_back
+
+    def corrected(asset, origin, helpers, on_event):
+        row = dict(workshop="one", asset=asset, revision=2, helper=HELPERS[0])
+        on_event(row | dict(event="fetch.could_not_check"))
+        return take_back(asset, origin, helpers, on_event)
+
+    env.take_back = corrected
+    service.take_back("one")
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    names = [r["name"] for r in rows if r["data"].get("helper") == HELPERS[0]]
+    assert [n for n in names if n.startswith("fetch.")] == ["fetch.could_not_check", "fetch.denied"]
+
+
+def test_a_fact_that_a_second_policy_made_old_does_not_stay(service, env):
+    ready(service)
+    helper = dict(helper=HELPERS[0])
+    env.events[2:-1] = [
+        dict(event="policy.loaded") | helper,
+        dict(event="download.not_cut") | helper,
+        dict(event="quarantine.repushed") | helper,
+        dict(event="download.cut", unsupported=True) | helper,
+    ]
+    service.take_back("one")
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    start = names.index("takeback.committed")
+    assert names[start + 1 : start + 4] == ["policy.loaded", "download.not_cut", "policy.loaded"]
+    assert "download.cut" not in names
+
+
+def test_a_step_that_could_not_be_written_is_shown_at_the_end(service, env, monkeypatch):
+    ready(service)
+    env.events[2:-1] = [
+        dict(event=name, helper=HELPERS[0])
+        for name in ("policy.loaded", "fetch.denied", "fetch.could_not_check")
+    ]
+    log = service._room("one").log
+    append, lost = log.append, []
+
+    def once(name, data):
+        if name == "fetch.could_not_check" and not lost:
+            lost.append(name)
+            raise MemoryError
+        return append(name, data)
+
+    monkeypatch.setattr(log, "append", once)
+    take_back = env.take_back
+
+    def broker(asset, origin, helpers, on_event):
+        def listen(row):  # The broker goes on when its listener fails.
+            with suppress(Exception):
+                on_event(row)
+
+        return take_back(asset, origin, helpers, listen)
+
+    env.take_back = broker
+    service.take_back("one")
+    names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
+    # The last look counts. The older answer is not shown a second time.
+    assert lost and [n for n in names if n.startswith("fetch.")] == [
+        "fetch.denied",
+        "fetch.could_not_check",
+    ]
+
+
+def test_a_withdrawal_that_a_retry_finds_is_still_shown_once(service, env):
+    ready(service)
+    take_back = env.take_back
+    calls = []
+
+    def closed_early(asset, origin, helpers, on_event):
+        calls.append(asset)
+        if len(calls) == 1:
+            with closing(Ledger(env.path)) as ledger:
+                assert ledger.take_back(asset).revision == 2
+            raise OSError("the origin did not answer")
+        env.events[0] = dict(event="takeback.resumed")
+        return take_back(asset, origin, helpers, on_event)
+
+    env.take_back = closed_early
+    with pytest.raises(OSError):
+        service.take_back("one")
+    service.take_back("one")
+    rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
+    assert [r["data"] for r in rows if r["name"] == "takeback.committed"] == [{"revision": 2}]
+
+
 def test_partial_boot_keeps_known_helpers_for_withdrawal(service, env):
     env.helpers = HELPERS[:2]
     start(service, "one")
@@ -980,9 +1146,11 @@ def test_no_helpers_withdrawal(service, env, step):
         assert ledger.accounting(DIGEST, result["revision"])["N"] == 0
     assert not any(c[0] in ("take_back", "rebuild") for c in env.calls)
     assert service.numbers()["takebacks_completed"] == 0
+    service.take_back("one")
     rows = [json.loads(line) for line in service.events("one").stream(0, 0)]
     assert [(r["name"], r["data"]) for r in rows] == [
         ("takeback.committed", {"revision": result["revision"]}),
+        ("receipt.ready", {"status": "no_helpers"}),
         ("receipt.ready", {"status": "no_helpers"}),
     ]
 
@@ -1269,7 +1437,7 @@ def test_a_failed_record_write_leaves_no_pending_id(service, monkeypatch):
     assert _Workshop.save_teardown is real_save
 
 
-def test_a_failed_completion_record_publishes_nothing(service, env, monkeypatch):
+def test_a_failed_completion_record_publishes_no_result(service, env, monkeypatch):
     from services.workshop.service import _Workshop
 
     env.helpers = HELPERS[:1]
@@ -1289,7 +1457,8 @@ def test_a_failed_completion_record_publishes_nothing(service, env, monkeypatch)
     assert "takeback" not in service.receipt("one")
     assert service.numbers()["takebacks_completed"] == 0
     names = [json.loads(line)["name"] for line in service.events("one").stream(0, 0)]
-    assert "receipt.ready" not in names and "takeback.committed" not in names
+    # The withdrawal did happen, so the page may show it. It may not show an outcome.
+    assert "receipt.ready" not in names and "card.rebuilt" not in names
     assert service.take_back("one")["status"] == "complete"
 
 

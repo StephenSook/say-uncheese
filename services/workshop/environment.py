@@ -127,10 +127,17 @@ class Environment(Protocol):
         """Render a picture-free template and return its PNG bytes."""
         ...
 
-    def take_back(self, asset_id: str, origin_id: str, helpers: list[str]) -> TakeBackOutcome:
+    def take_back(
+        self,
+        asset_id: str,
+        origin_id: str,
+        helpers: list[str],
+        on_event: Callable[[dict], None] | None = None,
+    ) -> TakeBackOutcome:
         """Run TakeBack on this ledger's asset digest and the origin's random ID.
 
         Cover all listed helpers and return the broker's revision, status and events.
+        Call on_event with each event as soon as the broker has saved it.
         """
         ...
 

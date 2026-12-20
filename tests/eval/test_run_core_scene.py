@@ -214,6 +214,7 @@ class Product:
             deny=dict(
                 layer="openshell_network",
                 event="deny",
+                port=443,
                 origin="sandbox",
                 host=HOST,
                 source="ocsf-events.json:8",

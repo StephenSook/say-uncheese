@@ -524,7 +524,13 @@ class LiveEnvironment:
     def render_plain(self, template: str) -> bytes:
         return render(approved_recipe(template))
 
-    def take_back(self, asset_id: str, origin_id: str, helpers: list[str]) -> TakeBackOutcome:
+    def take_back(
+        self,
+        asset_id: str,
+        origin_id: str,
+        helpers: list[str],
+        on_event: Callable[[dict], None] | None = None,
+    ) -> TakeBackOutcome:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}", origin_id):
             raise ValueError("Invalid origin id.")
         if sorted(helpers) != sorted(self.bindings):
@@ -575,6 +581,7 @@ class LiveEnvironment:
                 gw.guard_alive,
                 self.root / "takeback",
                 quarantine,
+                on_event=on_event,
             )
             return TakeBackOutcome.from_report(broker.run(asset_id, origin_id, rule, bindings))
 

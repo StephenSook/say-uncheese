@@ -55,7 +55,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -92,7 +92,8 @@ FACT_EVENTS = {
         "not_rebuilt": "card.not_rebuilt",
     },
 }
-FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
+_KIND_OF = {name: kind for kind, names in FACT_EVENTS.items() for name in names.values()}
+FACT_NAMES = set(_KIND_OF)
 CONFIRMED = {
     "download.cut",
     "download.none_open",
@@ -301,7 +302,7 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], se
 
 
 def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
-    """Return the latest supported observations after each helper's last load."""
+    """Return the last look of each kind after each helper's last load, if it is supported."""
     attempt = _current_attempt(events)
     kinds, _, _ = _helper_state(attempt)
     loaded = kinds.keys() & set(helper_ids)
@@ -313,8 +314,8 @@ def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
             continue
         if name in LOADS:
             loaded.remove(helper)
-        elif name in FACT_NAMES and (name, helper) not in seen:
-            seen.add((name, helper))
+        elif name in FACT_NAMES and (_KIND_OF[name], helper) not in seen:
+            seen.add((_KIND_OF[name], helper))
             if not row.get("unsupported"):
                 rows.append(row)
     return rows[::-1]
@@ -466,6 +467,7 @@ class TakeBack:
     quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
     final_deadline: float = 30.0
+    on_event: Callable[[dict], None] | None = None  # hears each event once it is saved
 
     def __post_init__(self) -> None:
         if not self.workshop_id:
@@ -505,6 +507,10 @@ class TakeBack:
             f.flush()
             os.fsync(f.fileno())
         self.events.append(row)
+        if self.on_event:
+            # A listener only shows progress. It cannot change or stop a take-back.
+            with suppress(Exception):
+                self.on_event(json.loads(line))
         return row
 
     def _fact(self, kind: str, helper: _Bound, obs: Observation) -> tuple[str, bool]:

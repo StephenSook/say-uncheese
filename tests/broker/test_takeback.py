@@ -183,6 +183,25 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     assert [e["event"] for e in saved] == ev
 
 
+def test_each_step_is_reported_once_it_is_saved_and_a_bad_listener_stops_nothing(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, _, _ = make(tmp_path, ledger, hs)
+    heard = []
+
+    def listen(row):
+        saved = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+        heard.append((row["event"], json.loads(saved[-1])["event"], len(saved)))
+        row.get("bindings", {}).clear()
+        row.clear()
+        raise RuntimeError("the page went away")
+
+    run.on_event = listen
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert heard == [(name, name, i) for i, name in enumerate(names(report), 1)]
+    assert report.events[0]["bindings"] == {h.helper_id: h.sandbox for h in hs}
+
+
 def test_the_ledger_commit_also_arms_the_guard(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, _, _ = make(tmp_path, ledger, hs)
@@ -2140,3 +2159,16 @@ def test_current_facts_after_resume_and_repush():
     ]
     assert tb.current_facts(events, ["a", "b", "c"]) == kept
     assert tb.current_facts(events[4:], ["a", "b"]) == []
+
+
+def test_a_newer_look_replaces_the_older_result_of_the_same_check():
+    def row(name, **fields):
+        return dict(event=name, helper="a", **fields)
+
+    events = [{"event": "takeback.committed"}, row("policy.loaded"), row("download.cut")]
+    denied, unsure = row("fetch.denied"), row("fetch.could_not_check")
+    assert tb.current_facts([*events, denied, unsure], ["a"]) == [events[2], unsure]
+    assert tb.current_facts([*events, unsure, denied], ["a"]) == [events[2], denied]
+    assert tb.current_facts([*events, denied, unsure | dict(unsupported=True)], ["a"]) == [
+        events[2]
+    ]
