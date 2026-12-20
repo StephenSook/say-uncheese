@@ -54,6 +54,7 @@ CASES = {
     "doubtful-denial": "denial",
     "other-port": "denial",
     "other-method": "denial",
+    "other-program": "denial",
     "unrelated-binding": "denial",
     "wrong-path": "denial",
     "failed-release": "release",
@@ -322,6 +323,8 @@ def plant(folder, case="valid"):
         deny["port"] = 8091
     elif case == "other-method":
         deny["method"] = "POST"
+    elif case == "other-program":
+        deny["process"] = "/usr/bin/curl"
     elif case == "unrelated-binding":
         grant["bindings"].append(summary | {"job_id": "different"})
     elif case == "wrong-path":
