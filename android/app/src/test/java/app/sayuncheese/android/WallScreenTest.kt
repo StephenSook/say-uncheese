@@ -24,7 +24,8 @@ class WallScreenTest {
         assertEquals(StickerState.None, replacement.sticker(true))
         val released = rebuilt.reduce(Entry(32, "", "", Event.Released("c2", "test")))
         assertEquals(StickerState.Kept, released.tiles.getValue("c2").sticker(false))
-        assertEquals(1, events().fold(WallState(), WallState::reduce).announcements.count {
+        // Every picture in this older fixture was made before the withdrawal.
+        assertEquals(0, events().fold(WallState(), WallState::reduce).announcements.count {
             it.second == Words.stamp.cut
         })
     }

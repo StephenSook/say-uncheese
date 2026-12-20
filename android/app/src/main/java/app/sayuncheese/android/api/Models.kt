@@ -95,6 +95,7 @@ sealed interface Event {
     ) : Event
     @Serializable data class Fetching(val card: String, val helper: String) : Event
     @Serializable data class Made(val card: String, val helper: String) : Event
+    @Serializable data class Failed(val card: String, val helper: String) : Event
     @Serializable data class Released(val card: String, val recipient: String) : Event
     @Serializable data class Committed(val revision: Long) : Event
     @Serializable data class Helper(val helper: String, val fact: String) : Event
@@ -134,6 +135,7 @@ private fun decodePayload(name: String, data: JsonObject): Event {
         "card.queued" -> json.decodeFromJsonElement<Event.Queued>(data)
         "card.fetching" -> json.decodeFromJsonElement<Event.Fetching>(data)
         "card.made" -> json.decodeFromJsonElement<Event.Made>(data)
+        "card.failed" -> json.decodeFromJsonElement<Event.Failed>(data)
         "card.released" -> json.decodeFromJsonElement<Event.Released>(data)
         "takeback.committed" -> json.decodeFromJsonElement<Event.Committed>(data)
         "policy.loaded", "download.cut", "download.none_open", "download.not_cut",

@@ -56,14 +56,18 @@ class SnapshotTest {
         }
         capture("intro")
         show("draw") { DrawScreen {} }
-        val before = events().take(29).fold(WallState(), WallState::reduce)
+        val before = events().take(29).map {
+            if (it.event == Event.Made("c2", "helper-1")) it.copy(event = Event.Failed("c2", "helper-1"))
+            else it
+        }.fold(WallState(), WallState::reduce)
         val facts = listOf(
+            emptyList(),
             listOf("download.cut", "fetch.denied", "regrant.refused"),
             listOf("download.not_cut", "fetch.not_denied", "regrant.allowed"),
             listOf("download.none_open", "fetch.could_not_check"),
         )
         val outcomes = listOf<Event>(
-            Event.Released("c2", "test"), Event.Rebuilt("c9", "c2"),
+            Event.Released("c2", "test"), Event.Rebuilt("c9", "c2"), Event.Rebuilt("c9", "c2"),
             Event.NotRebuilt("c9", "c2", "not_ready")
         )
         val covered = mutableSetOf<String>()
