@@ -84,7 +84,6 @@ class OriginPicture:
 
 _POLICY = Path(__file__).resolve().parents[2] / "policy"
 _INVALID_SCENE = "Invalid core scene policy."
-_DISCOVERY_TRIES = 3
 
 
 def _port(value, prefix):
@@ -283,7 +282,6 @@ class LiveEnvironment:
         self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
-        self.discovery_tries: defaultdict[str, int] = defaultdict(int)
         self.origin_runs: dict[str, str | None] = {}
         self.picture_sizes: dict[str, int] = {}
         self.cuts: defaultdict[str, set[str]] = defaultdict(set)
@@ -614,14 +612,19 @@ class LiveEnvironment:
                     if thread.is_alive():
                         raise GatewayError("Listener did not stop.")
 
-    def _sandbox_gone(self, name, timeout=30.0):
-        # A delete can succeed before its reply times out. Check the gateway,
-        # since the OpenClaw registry can still name an old sandbox.
+    def _listed(self, timeout=30.0):
+        """The sandboxes this room's gateway holds, or None when it did not send them all."""
         query = api.ListSandboxesRequest()
         query.workspace_scope.workspace = "default"
         with self.gateway.channel() as channel:
             page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=timeout)
-        return not page.next_page_token and all(s.metadata.name != name for s in page.sandboxes)
+        return None if page.next_page_token else [s.metadata.name for s in page.sandboxes]
+
+    def _sandbox_gone(self, name, timeout=30.0):
+        # A delete can succeed before its reply times out. Check the gateway,
+        # since the OpenClaw registry can still name an old sandbox.
+        names = self._listed(timeout)
+        return names is not None and name not in names
 
     def _wait_sandbox_gone(self, name):
         # Every check and pause is capped by the time left, so the wait ends
@@ -681,18 +684,21 @@ class LiveEnvironment:
                 if profile.dir is None:
                     del self.profiles[helper]
                     continue
-                self.discovery_tries[helper] += 1
                 with attempt("sandbox discovery"):
                     # Even a failed warm turn can have created a sandbox.
-                    for names in profile.sandboxes().values():
-                        for name in names:
-                            if name not in gw.sandboxes:
-                                gw.sandboxes.append(name)
+                    try:
+                        names = [name for group in profile.sandboxes().values() for name in group]
+                    except Exception:
+                        # The host runs one room at a time, so a helper's list that never
+                        # answers must not hold it. The gateway knows every sandbox it started.
+                        names = self._listed()
+                        if names is None:
+                            raise GatewayError("Incomplete sandbox list") from None
+                    for name in names:
+                        if name not in gw.sandboxes:
+                            gw.sandboxes.append(name)
                     # Keep only failed discoveries. Registries can retain deleted names.
                     del self.profiles[helper]
-                # The host runs one room at a time. A list that never answers must not hold it.
-                if self.discovery_tries[helper] >= _DISCOVERY_TRIES:
-                    self.profiles.pop(helper, None)
             for name in gw.sandboxes.copy():
                 start = len(errors)
                 with attempt(f"sandbox delete {name}"):

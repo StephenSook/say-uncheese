@@ -775,7 +775,7 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
     stack.proxy_server.server_close.assert_called_once()
 
 
-@pytest.mark.parametrize("failure", ["discovery", "delete", "stop", "combined", "intake"])
+@pytest.mark.parametrize("failure", ["delete", "stop", "intake"])
 def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_path, failure):
     env = stack.env
     env.boot()
@@ -784,11 +784,7 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     stop = gw.stop
     gw.stop = Mock(wraps=stop)
     expected = []
-    if failure in ("discovery", "combined"):
-        discover = Mock(side_effect=[TimeoutError(), {"session": ["missed"]}])
-        env.profiles[HELPER].sandboxes = discover
-        expected.append("discovery")
-    if failure in ("delete", "combined"):
+    if failure == "delete":
         (tmp_path / "fail").write_text("sandbox delete box-helper-1")
         expected.append("delete box-helper-1")
     if failure == "stop":
@@ -803,38 +799,41 @@ def test_teardown_reports_failures_and_retries_only_unfinished_steps(stack, tmp_
     for step in expected:
         assert step in str(caught.value)
     assert ["sandbox", "delete", "other"] in stack.calls()
-    if failure in ("delete", "combined"):
+    if failure == "delete":
         assert gw.sandboxes == ["box-helper-1"] and gw.state is not None
         (tmp_path / "fail").unlink()
-    elif failure == "discovery":
-        gw.stop.assert_not_called()
     else:
         gw.stop.assert_called_once()
     gw.stop.side_effect = None
     env.teardown()
-    if failure in ("discovery", "combined"):
-        assert discover.call_count == 2
-        assert stack.calls().count(["sandbox", "delete", "missed"]) == 1
     assert stack.calls().count(["sandbox", "delete", "other"]) == 1
     assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == (
-        2 if failure in ("delete", "combined") else 1
+        2 if failure == "delete" else 1
     )
     assert gw.stop.call_count == (2 if failure == "stop" else 1)
     assert gw.proc is gw._guard is gw.state is None
 
 
-def test_teardown_gives_up_on_a_list_that_never_answers(stack):
+@pytest.mark.parametrize("gateway", ["answers", "fails", "partial"])
+def test_teardown_asks_the_gateway_when_a_helper_list_fails(stack, monkeypatch, gateway):
     env = stack.env
     env.boot()
     gw = env.gateway
     gw.stop = Mock(wraps=gw.stop)
-    discover = env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
-    for stops in (0, 0, 1):
-        with pytest.raises(GatewayError, match="sandbox discovery"):
-            env.teardown()
-        assert gw.stop.call_count == stops
+    gw.sandboxes.clear()
+    env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+    if gateway != "answers":
+        answer = Mock(side_effect=OSError) if gateway == "fails" else Mock(return_value=None)
+        with monkeypatch.context() as patch:
+            patch.setattr(env, "_listed", answer)
+            with pytest.raises(GatewayError, match="sandbox discovery"):
+                env.teardown()
+        # Nobody named the sandbox yet, so the gateway must stay up for the next try.
+        gw.stop.assert_not_called()
     env.teardown()
-    assert discover.call_count == 3 and not env.profiles and gw.state is None
+    assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == 1
+    assert not env.profiles and gw.state is None
+    gw.stop.assert_called_once()
 
 
 @pytest.mark.parametrize("lost", [False, True])
