@@ -71,7 +71,7 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
   if (name === "policy.loaded" && state.committed) {
     // A new policy makes this helper's earlier facts old. The facts that still hold follow it.
     const facts: string[] = Object.values(actions);
-    next.tiles = state.tiles.map(tile => tile.helper !== helper || tile.stamps.includes("Rebuilt") ? tile
+    next.tiles = state.tiles.map(tile => tile.helper !== helper ? tile
       : { ...tile, stamps: tile.stamps.filter(s => !facts.includes(s)) });
     return next;
   }
@@ -99,12 +99,13 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     const rebuilt = name === "card.rebuilt";
     if (rebuilt && current) return next;
     next.tiles = state.tiles.map(tile => {
-      if (tile.released || tile.id !== (replaces ?? card)) return tile;
-      const stamps = tile.stamps.filter(s =>
-        s !== "Has your photo" && s !== "Not rebuilt yet" && s !== "Not made");
-      if (!rebuilt) return { ...tile, stamps: [...stamps, "Not rebuilt yet"] };
-      const original = tile.original ?? { id: tile.id, picture: tile.picture };
-      return { ...tile, original, id: card, picture: false, stamps: [...stamps, "Rebuilt"] };
+      // The newest result wins, and it names the first card.
+      const { original = { id: tile.id, picture: tile.picture }, ...rest } = tile;
+      if (tile.released || original.id !== (replaces ?? card)) return tile;
+      const old: Stamp[] = ["Has your photo", "Not made", "Rebuilt", "Not rebuilt yet"];
+      const stamps = tile.stamps.filter(s => !old.includes(s));
+      if (!rebuilt) return { ...rest, ...original, stamps: [...stamps, "Not rebuilt yet"] };
+      return { ...rest, original, id: card, picture: false, stamps: [...stamps, "Rebuilt"] };
     });
     return next;
   }

@@ -115,3 +115,23 @@ test.each([
     ["c3", ["Stopped by OpenShell", "Refused", "Rebuilt"]], ["c2", ["Not rebuilt yet"]],
   ]);
 });
+
+test("let the newest rebuild result win on the first card's tile", () => {
+  let state = send(cards, "card.queued", { card: "c1", helper, template: "star", picture: true });
+  state = send(state, "takeback.committed", { revision: 1 });
+  state = send(send(state, "policy.loaded", { helper }), "regrant.refused", { helper });
+  state = send(state, "card.rebuilt", { card: "c3", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c3", stamps: ["Refused", "Rebuilt"] }]);
+  // A second try loads the policy again. What the first try saw no longer counts.
+  state = send(state, "policy.loaded", { helper });
+  expect(state.tiles[0]?.stamps).toEqual(["Rebuilt"]);
+  state = send(state, "card.rebuilt", { card: "c5", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c5", original: { id: "c1" }, stamps: ["Rebuilt"] }]);
+  expect(send(state, "card.rebuilt", { card: "c5", replaces: "c1" }).tiles).toEqual(state.tiles);
+  state = send(state, "card.not_rebuilt", { card: "c6", replaces: "c1", reason: "failed" });
+  expect(state.tiles).toEqual([
+    { id: "c1", helper, picture: true, released: false, stamps: ["Not rebuilt yet"] },
+  ]);
+  state = send(state, "card.rebuilt", { card: "c7", replaces: "c1" });
+  expect(state.tiles).toMatchObject([{ id: "c7", stamps: ["Rebuilt"] }]);
+});
