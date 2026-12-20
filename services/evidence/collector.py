@@ -683,6 +683,8 @@ def _structured(source, obj):
                         fields["unjoined_reason"] = "conflicting_" + name
         process = obj.get("actor", {}).get("process", {})
         fields.update(process=process.get("name", ""), pid=process.get("pid"))
+        if "http_request" in obj:
+            fields["carries_request"] = True  # A plain connection has none.
     else:
         if extra.get("http_event_kind", "decision") != "decision":
             raise _Invalid("non_decision")
@@ -859,6 +861,30 @@ def _merge_picture_event(event, row):
         event["stale"] = True
 
 
+def _only_host(row, matches):
+    """The one host of an unclear line, when only its connection is in doubt.
+
+    This accepts one exact line and one exact record: an allowed connection whose fields
+    and whole text agree. Anything more can name a second host, so it names none.
+    """
+    host, port = row.get("host"), row.get("port")
+    line = f"ALLOWED {row.get('process')}({row.get('pid')}) -> {host}:{port}"
+    plain = (
+        row["layer"] == NETWORK
+        and row["event"] == "allow"
+        and re.fullmatch(re.escape(line) + r" \[policy:[\w-]+ engine:opa\]", row["message"])
+        and all(
+            event["layer"] == NETWORK
+            and event["event"] == "allow"
+            and (event.get("host"), event.get("port")) == (host, port)
+            and event.get("message") == f"CONNECT_L7 allowed {host}:{port}"
+            and "carries_request" not in event
+            for event in matches
+        )
+    )
+    return host if plain else None
+
+
 def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
@@ -891,7 +917,10 @@ def _events(structured, sandbox):
             for event in matches:
                 event["unjoined_reason"] = "ambiguous_mirror"
                 event.pop("refused_by", None)
-            yield _gap(row["source"], "ambiguous_mirror", row["time_ms"])
+            gap = _gap(row["source"], "ambiguous_mirror", row["time_ms"])
+            if host := _only_host(row, matches):
+                gap["only_host"] = host
+            yield gap
             continue
         event = matches[0]
         event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
