@@ -329,6 +329,8 @@ install() {
         assert "SAY_UNCHEESE_API_UID=123" in worker
         assert "SAY_UNCHEESE_PICTURE_HOST=pictures.worker.invalid" in worker
         assert "SAY_UNCHEESE_MODEL_ROUTE=requesty" in worker
+        assert worker.splitlines().count("SAY_UNCHEESE_READY_ROOM=1") == 1
+        assert worker.splitlines().count("SAY_UNCHEESE_READY_ROOM_SECONDS=21600") == 1
         assert "REQUESTY_API_KEY" not in worker + (config / "api.env").read_text()
         assert "u:uncheese-gw:rwx" in (tmp_path / "acl").read_text()
         assert (tmp_path / "extensions/openshell/package.json").is_file()
@@ -337,6 +339,20 @@ install() {
         assert build.startswith("-u uncheese-gw docker build -t say-uncheese-sandbox:live ")
         assert "--build-arg PICTURE_HOST=pictures.worker.invalid" in build
         assert build.endswith("/app/sandbox")
+
+
+@pytest.mark.parametrize("file", [".env.example", "docs/LIVE-WORKSHOP.md", "docs/ENV.md"])
+def test_local_ready_defaults(file):
+    lines = (DEPLOY.parent / file).read_text().splitlines()
+    for name, value in (
+        ("SAY_UNCHEESE_READY_ROOM", "0"),
+        ("SAY_UNCHEESE_READY_ROOM_SECONDS", "21600"),
+    ):
+        if file == "docs/ENV.md":
+            (row,) = [line for line in lines if line.startswith(f"| `{name}` |")]
+            assert row.endswith(f"| no | {value} |")
+        else:
+            assert lines.count(f"{name}={value}") == 1
 
 
 def apt_packages():

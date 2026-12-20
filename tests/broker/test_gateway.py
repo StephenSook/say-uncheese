@@ -16,7 +16,12 @@ from unittest.mock import DEFAULT, MagicMock, Mock, call
 import grpc
 import pytest
 
-from services.broker.gateway import GATEWAY_SETTINGS, Gateway, GatewayError
+from services.broker.gateway import (
+    GATEWAY_SETTINGS,
+    Gateway,
+    GatewayError,
+    remove_sandbox_containers,
+)
 from services.guard import guard as service
 from services.guard import ledger_adapter
 from tests.broker.test_gateway_boot import assert_settings_removed
@@ -41,6 +46,32 @@ def gateway(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", Mock(return_value=proc))
     monkeypatch.setattr(os, "killpg", Mock())
     return gw
+
+
+@pytest.mark.parametrize("left", ["", "b" * 64 + "\n"])
+def test_remove_sandbox_containers_believes_only_the_list(monkeypatch, left):
+    ours = ["--filter", "label=openshell.ai/managed-by=openshell"]
+    found = ["a" * 64, "b" * 64]
+    run = Mock(side_effect=[result(stdout="\n".join(found)), result(1), result(stdout=left)])
+    monkeypatch.setattr(subprocess, "run", run)
+    if left:
+        with pytest.raises(GatewayError, match="1 sandbox containers remain"):
+            remove_sandbox_containers()
+    else:
+        assert remove_sandbox_containers() == found
+    listed = ["docker", "ps", "-aq", "--no-trunc", *ours]
+    assert [c.args[0] for c in run.call_args_list] == [
+        listed,
+        ["docker", "rm", "-f", *found],
+        listed,
+    ]
+
+
+def test_remove_sandbox_containers_removes_nothing_when_nothing_is_left(monkeypatch):
+    run = Mock(return_value=result())
+    monkeypatch.setattr(subprocess, "run", run)
+    assert remove_sandbox_containers() == []
+    run.assert_called_once()
 
 
 def test_failed_enter_releases_gateway(gateway):

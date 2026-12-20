@@ -14,6 +14,7 @@ import subprocess
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -27,7 +28,13 @@ import yaml
 
 from services.broker import settle
 from services.broker.control_policy import PolicyError, control_policy
-from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
+from services.broker.gateway import (
+    Gateway,
+    GatewayError,
+    child_env,
+    default_prefix,
+    remove_sandbox_containers,
+)
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import (
@@ -254,6 +261,8 @@ class LiveEnvironment:
 
     def __init__(self, workshop_id: str, path: Path, settings: LiveSettings):
         self.workshop_id = workshop_id
+        self._unused = settings.config.ready_room and workshop_id == ""
+        self._booted = False
         self.path = path
         self.settings = settings
         self.host = settings.config.picture_host
@@ -301,11 +310,32 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def adopt(self, workshop_id: str) -> None:
+        self._unused = False
+        self.workshop_id = workshop_id
+
+    def stop_turns(self) -> None:
+        """Ask each helper's running turn to end, so its thread returns and teardown can run."""
+        for profile in list(self.profiles.values()):
+            profile.stop_turn()
+
+    def healthy(self) -> bool:
+        try:
+            gw = self.gateway
+            if not self._booted or gw.proc.poll() is not None or not gw.guard_alive():
+                return False
+            names = self._listed(timeout=1.0, ready=True)
+            return names is not None and all(box in names for box, _ in self.bindings.values())
+        except Exception:
+            return False
+
     def _picture_digests(self) -> set[str]:
-        # Grant precedes boot. Keep withdrawn pictures covered until teardown.
+        # Only an unused room warms before grant. Check any picture it already has.
         uri = self.path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             digests = {row[0] for row in db.execute("SELECT asset FROM current_consent")}
+        if not digests and self._unused and not self._booted:
+            return set()
         if not digests or any(not re.fullmatch("[0-9a-f]{64}", d) for d in digests):
             raise ValueError("Missing or invalid workshop picture digest.")
         return digests
@@ -400,11 +430,10 @@ class LiveEnvironment:
         self.proxy_thread = Thread(target=self.proxy_server.serve_forever, daemon=True)
         self.proxy_thread.start()
 
-    def _host_refused(self, offset):
+    def _host_refused(self, attempt):
         """Only use the last request from this warm turn. Old rows have no tries."""
         try:
-            with self.proxy.lock, self.proxy.record.open("rb") as log:
-                log.seek(offset)
+            with (attempt.path / "model-requests.jsonl").open("rb") as log:
                 last = deque(log, maxlen=1)
             if not last:
                 return False
@@ -415,7 +444,74 @@ class LiveEnvironment:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
 
+    def _warm(self, helper, failures):
+        step = "ledger"
+        attempt = None
+        try:
+            with closing(Ledger(self.path)) as ledger:
+                step = f"profile {helper}"
+                profile = HelperProfile(
+                    self.gateway,
+                    self.settings.model_route,
+                    self.settings.image,
+                    self.base,
+                    name=helper,
+                    proxy_port=self.settings.model_proxy_port,
+                )
+                self.profiles[helper] = profile
+                profile.build()
+                runner = self._runner(helper, ledger, None)
+                attempt = Attempt(runner.evidence_root, helper)
+                step = f"warm {helper}"
+                if failures:
+                    raise GatewayError("Another helper did not start.")
+                return runner.warm(f"agent:main:{helper}", attempt)
+        except Exception:
+            if attempt is not None and self._host_refused(attempt):
+                step += " model host refused"
+            failures[helper] = step
+            # A workshop needs every helper. Never wait minutes for a turn that cannot help.
+            self.stop_turns()
+            raise
+
+    def _warm_helpers(self):
+        count = self.settings.helper_count
+        helpers = [f"helper-{i}" for i in range(1, count + 1)]
+        failures = {}
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            turns = {h: pool.submit(self._warm, h, failures) for h in helpers}
+
+        # Each warm turn registers its sandbox. Keep one delete per name.
+        boxes = self.gateway.sandboxes
+        boxes[:] = dict.fromkeys(boxes)
+        first = None
+        for helper, turn in turns.items():
+            try:
+                box, node, warm = turn.result()
+                if any(box == s or node == n for s, n in self.bindings.values()):
+                    error = GatewayError("Warm sessions share a sandbox.")
+                    error.boot_step = f"warm {helper}"
+                    raise error
+            except BaseException as exc:
+                first = first or exc
+                continue
+            self.bindings[helper] = (box, node)
+            self.warm_turns[helper] = warm
+            self.versions[helper] = []
+        if failures:
+            # The first one that failed. The others may have been stopped because of it.
+            helper = next(iter(failures))
+            error = turns[helper].exception()
+            error.boot_step = failures[helper]
+            raise error
+        if first is not None:
+            raise first
+
     def boot(self) -> list[str]:
+        if self._booted:
+            if not self.core_scene_background and self._core_scene_policy() is not None:
+                raise ValueError(_INVALID_SCENE)
+            return list(self.bindings)
         step = "openshell cli"
         try:
             _check_cli(self.gateway.cli)
@@ -431,38 +527,12 @@ class LiveEnvironment:
         try:
             step = "listeners"
             self._start_listeners()
-            step = "ledger"
-            with closing(Ledger(self.path)) as ledger:
-                for number in range(1, self.settings.helper_count + 1):
-                    helper = f"helper-{number}"
-                    step = f"profile {helper}"
-                    self.profiles[helper] = HelperProfile(
-                        self.gateway,
-                        self.settings.model_route,
-                        self.settings.image,
-                        self.base,
-                        name=helper,
-                        proxy_port=self.settings.model_proxy_port,
-                    )
-                    self.profiles[helper].build()
-                    runner = self._runner(helper, ledger, None)
-                    attempt = Attempt(runner.evidence_root, helper)
-                    step = f"warm {helper}"
-                    try:
-                        offset = self.proxy.record.stat().st_size
-                    except OSError:
-                        offset = 0
-                    box, node, warm = runner.warm(f"agent:main:{helper}", attempt)
-                    if any(box == s or node == n for s, n in self.bindings.values()):
-                        raise GatewayError("Warm sessions share a sandbox.")
-                    self.bindings[helper] = (box, node)
-                    self.warm_turns[helper] = warm
-                    self.versions[helper] = []
+            step = "helpers"
+            self._warm_helpers()
+            self._booted = True
             return list(self.bindings)
         except BaseException as exc:
-            if isinstance(exc, Exception):
-                if step.startswith("warm ") and self._host_refused(offset):
-                    step += " model host refused"
+            if isinstance(exc, Exception) and not hasattr(exc, "boot_step"):
                 exc.boot_step = step
             if self.bindings:
                 # Keep the gateway and bound helpers available for withdrawal.
@@ -618,13 +688,22 @@ class LiveEnvironment:
                     if thread.is_alive():
                         raise GatewayError("Listener did not stop.")
 
-    def _listed(self, timeout=30.0):
-        """The sandboxes this room's gateway holds, or None when it did not send them all."""
+    def _listed(self, timeout=30.0, ready=False):
+        """The sandboxes this room's gateway holds, or None when it did not send them all.
+
+        A stopped or broken sandbox stays on the list. Set `ready` to leave it out.
+        """
         query = api.ListSandboxesRequest()
         query.workspace_scope.workspace = "default"
         with self.gateway.channel() as channel:
             page = rpc.OpenShellStub(channel).ListSandboxes(query, timeout=timeout)
-        return None if page.next_page_token else [s.metadata.name for s in page.sandboxes]
+        if page.next_page_token:
+            return None
+        return [
+            s.metadata.name
+            for s in page.sandboxes
+            if not ready or s.status.phase == api.SANDBOX_PHASE_READY
+        ]
 
     def _sandbox_gone(self, name, timeout=30.0):
         # A delete can succeed before its reply times out. Check the gateway,
@@ -685,6 +764,11 @@ class LiveEnvironment:
                 errors.append(f"{step} ({type(exc).__name__})")
 
         gw = self.gateway
+        orphans = gw.state is None or gw.proc is None or gw.proc.poll() is not None
+        if orphans:
+            # A gateway that ended cannot list or delete its sandboxes. Docker still can.
+            self.profiles.clear()
+            gw.sandboxes.clear()
         if gw.state is not None:
             for helper, profile in list(self.profiles.items()):
                 if profile.dir is None:
@@ -724,6 +808,10 @@ class LiveEnvironment:
                     settings = report["settings_deleted"]
         with attempt("gateway lock"):
             self._check_gateway_lock()
+            # The lock file shows that this room had a gateway. None holds it any more, and
+            # this host runs one room at a time.
+            if orphans and self.path.with_name("gateway.lock").exists():
+                removed.extend(remove_sandbox_containers())
         if not errors and self.intake.root.exists():
             with attempt("intake removal"):
                 shutil.rmtree(self.intake.root)

@@ -51,9 +51,8 @@ def test_take_back_while_waiting_for_approvals(api_room):
     assert all(not decision.approve for decision in env.decisions.values())
 
 
-def test_boot_timeout_is_retryable(api_room, monkeypatch):
+def test_take_back_answers_while_the_start_hangs(api_room):
     service, env = api_room
-    monkeypatch.setattr("services.workshop.service._TAKEBACK_WAIT", 0.05, raising=False)
     resume = Event()
     boot = env.boot
 
@@ -65,14 +64,12 @@ def test_boot_timeout_is_retryable(api_room, monkeypatch):
     app, base, auth = begin(service)
     wid = base.split("/")[-1]
     try:
-        headers, result = call(app, "POST", base + "/takeback", 503, auth=auth)
-        assert result["error"] == "busy" and "Retry-After" in headers
-        assert service.receipt(wid)["state"] == "granting"
-        assert not any(c[0] == "take_back" for c in env.calls)
+        _, result = call(app, "POST", base + "/takeback", auth=auth)
+        assert result["status"] == "no_helpers"
+        _, receipt = call(app, "GET", base + "/receipt", auth=auth)
+        assert receipt["takeback"] == "no_helpers" and receipt["N"] == 0
+        assert service._room(wid).worker.is_alive()
     finally:
         resume.set()
-    for request in drafts(service.events(wid)):
-        service.approve(wid, request)
     service.wait_for_jobs(wid, 3)
-    assert service.receipt(wid)["state"] == "ready"
-    check_success(app, base, auth, env)
+    assert not any(c[0] in ("make", "take_back") for c in env.calls)

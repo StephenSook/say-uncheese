@@ -706,7 +706,7 @@ def test_failure_identifies_step_without_private_exception(case, monkeypatch):
     assert row["outcome"] == "timeout" and row["build"] == SHA
 
 
-@pytest.mark.parametrize("fault", ["withhold", "stop", "restart", "success", "stale"])
+@pytest.mark.parametrize("fault", ["withhold", "stop", "restart", "success", "stale", "signal"])
 def test_remote_job_restores_and_checks_services(tmp_path, fault):
     """Run the actual remote shell body with no network, privileges or services."""
     script = (base.ROOT / "deploy/run_core_scene.sh").read_text()
@@ -718,9 +718,15 @@ def test_remote_job_restores_and_checks_services(tmp_path, fault):
     stage = tmp_path / "stage"
     work = tmp_path / "work"
     work.mkdir()
+    evidence = tmp_path / "state/gw/evidence"
+    spare = evidence / "tmp-spare/teardown.json"
+    spare.parent.mkdir(parents=True)
+    spare.write_text(json.dumps({"workshop": ""}))
     calls = tmp_path / "calls"
     stubs = r"""
 SUDO_USER=caller
+root="$scratch/state/gw/evidence"
+sleep() { :; }
 fingerprint() { echo matched; }
 mktemp() { echo "$scratch/work"; }
 readlink() {
@@ -728,9 +734,26 @@ readlink() {
 }
 sudo() {
     [[ $1 == -u ]] || exit 61
+    if [[ $* == *ready-room.off* || $* == *teardown.json* ]]; then
+        [[ $2 == uncheese-gw ]] || exit 62
+    fi
     shift 2
     case "$1" in
       */python)
+        if [[ $* == *teardown.json* ]]; then
+            [[ -f "$root/ready-room.off" ]] || exit 63
+            if [[ -f "$root/tmp-spare/teardown.json" ]]; then
+                python3 "${@:2}" || {
+                    [[ $? == 10 ]] || exit 65
+                    echo waited >> "$scratch/calls"
+                    mv "$root/tmp-spare/teardown.json" "$scratch/retired"
+                    return 10
+                }
+            else
+                python3 "${@:2}"
+            fi
+            return
+        fi
         if [[ $* == *unlink* ]]; then cat >/dev/null; else echo background; fi ;;
       tar)
         "$@" || return
@@ -750,6 +773,8 @@ systemd-run() {
     echo "$*" >> "$scratch/calls"
     while [[ "$1" != -- ]]; do shift; done
     phase=$6
+    [[ -f "$root/ready-room.off" && ! -f "$root/tmp-spare/teardown.json" ]] || return 64
+    if [[ $phase == withhold && $fault == signal ]]; then kill -TERM $$; fi
     if [[ $phase == withhold && $fault == withhold ]]; then return 23; fi
     if [[ $phase == abort || $phase == finish ]]; then
         mkdir -p "$scratch/work/public/fixture"
@@ -766,13 +791,15 @@ systemd-run() {
         text=True,
         capture_output=True,
     )
+    assert not (evidence / "ready-room.off").exists()
     if fault == "stale":
         assert result.returncode != 0 and "eval.run_core_scene" not in calls.read_text()
         return
-    assert result.returncode == dict(stop=21, restart=22, withhold=23, success=0)[fault], (
-        result.stderr
-    )
+    assert (
+        result.returncode == dict(stop=21, restart=22, withhold=23, success=0, signal=1)[fault]
+    ), result.stderr
     log = calls.read_text()
+    assert "waited" in log
     assert "start say-uncheese-worker.service" in log
     assert "start say-uncheese-api.service" in log
     assert "--property=User=uncheese-gw" in log

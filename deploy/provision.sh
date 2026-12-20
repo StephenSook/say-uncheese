@@ -329,6 +329,8 @@ sudo -u "$GW_USER" docker build -t say-uncheese-sandbox:live \
   cat > "$config/worker.env" <<SETTINGS
 SAY_UNCHEESE_API_UID=$api_uid
 SAY_UNCHEESE_MODEL_ROUTE=requesty
+SAY_UNCHEESE_READY_ROOM=1
+SAY_UNCHEESE_READY_ROOM_SECONDS=21600
 SAY_UNCHEESE_ORIGIN_ROOT=$PREFIX/state/picture
 SAY_UNCHEESE_EVIDENCE_ROOT=$PREFIX/state/gw/evidence
 SAY_UNCHEESE_PICTURE_HOST=pictures.$VM_HOST
