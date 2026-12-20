@@ -966,13 +966,8 @@ def _events(structured, sandbox):
             yield gap
             continue
         event = matches[0]
-        event["sandbox_source"] = row["source"]
-        if id(row) in paired:
-            # The record holds the time of the event. A late line says only when it was
-            # written. As a time, it would hide what happened in between from order checks.
-            event["sandbox_late_ms"] = row["time_ms"] - event["time_ms"]
-        else:
-            event["sandbox_time_ms"] = row["time_ms"]
+        event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
+        if id(row) not in paired:
             row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]

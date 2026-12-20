@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from services.evidence import facts
-from services.evidence.collector import LATE_MS, _gap, collect
+from services.evidence.collector import LATE_MS, WORKER, _gap, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LOAD, STALE = (FIXTURES / "takeback.txt").read_text().splitlines()
@@ -929,9 +929,8 @@ def test_a_late_log_copy_is_not_a_second_event(tmp_path):
     result = facts.cut(records, **(CUT | {"after": after}))
     assert result.status == "cut", result.evidence.get("reason")
     load, deny = result.evidence["load"], result.evidence["deny"]
-    assert (load["time_ms"], load["sandbox_late_ms"]) == (LOAD_MS, 2)
-    assert (deny["time_ms"], deny["sandbox_late_ms"]) == (LOAD_MS + 20, 6)
-    assert "sandbox_time_ms" not in load and "sandbox_time_ms" not in deny
+    assert (load["time_ms"], load["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS + 2)
+    assert (deny["time_ms"], deny["sandbox_time_ms"]) == (LOAD_MS + 20, LOAD_MS + 26)
 
 
 def both_files(records):
@@ -979,7 +978,7 @@ def test_an_event_with_a_prompt_copy_does_not_compete_for_a_late_one(tmp_path):
     records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), (later, [at(LOAD, LOAD_MS + 9)]))
     first, second = [r for r in records if r["event"] == "LOADED"]
     assert (first["time_ms"], first["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS)
-    assert (second["time_ms"], second["sandbox_late_ms"]) == (LOAD_MS + 3, 6)
+    assert (second["time_ms"], second["sandbox_time_ms"]) == (LOAD_MS + 3, LOAD_MS + 9)
 
 
 def late_load(folder, *pairs):
@@ -988,12 +987,13 @@ def late_load(folder, *pairs):
 
 
 def test_an_allowed_request_before_the_late_line_still_counts(tmp_path):
-    """The load is true from its own time. A request at 3 ms came after it, line or no line."""
+    """The load is known only as 0 to 6 ms. A request at 3 ms may have come after it."""
     records = late_load(
         tmp_path, (None, [at(ALLOW, LOAD_MS + 3)]), (None, [at(DENY, LOAD_MS + 70)])
     )
     result = facts.fetch(records, **FETCH)
-    assert result.status == "not_denied" and result.evidence["allow"]["time_ms"] == LOAD_MS + 3
+    assert result.status == "could_not_check"
+    assert result.evidence["unclear"]["time_ms"] == LOAD_MS + 3
 
 
 def test_a_denial_before_the_late_line_still_counts(tmp_path):
@@ -1003,6 +1003,47 @@ def test_a_denial_before_the_late_line_still_counts(tmp_path):
     after = SHORT | {"closed_ms": LOAD_MS + 60}
     result = facts.cut(records, **(CUT | {"after": after}))
     assert result.status == "not_cut" and len(result.evidence["closures"]) == 2
+
+
+def test_late_lines_of_an_allow_and_a_denial_hide_nothing(tmp_path):
+    """Found in review: both events at 1 ms, both lines at 7 ms, the load at 0 to 1 ms."""
+    load = (CONFIG_LOAD, [at(LOAD, LOAD_MS + 1)])
+    allow = {
+        "class_name": "Network Activity",
+        "action": "Allowed",
+        "time": LOAD_MS + 1,
+        "message": f"CONNECT_L7 allowed {HOST}:443",
+        "dst_endpoint": {"domain": HOST, "port": 443},
+        "actor": {"process": {"name": WORKER, "pid": 9}},
+    }
+    line = NET_ALLOW.partition("NET:OPEN")[0] + f"NET:OPEN [INFO] ALLOWED {WORKER}(9) -> {HOST}:443"
+    later = (None, [at(STALE, LOAD_MS + 20), at(DENY, LOAD_MS + 40)])
+    after = SHORT | {"closed_ms": LOAD_MS + 30}
+
+    seen = (allow, [at(line + " [policy:picture engine:opa]", LOAD_MS + 7)])
+    records = copies(tmp_path, load, seen, later)
+    (row,) = [r for r in records if r["event"] == "allow"]
+    assert (row["time_ms"], row["sandbox_time_ms"]) == (LOAD_MS + 1, LOAD_MS + 7)
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+    stale = (CLOSURE | {"time": LOAD_MS + 1}, [at(STALE, LOAD_MS + 7)])
+    records = copies(tmp_path, load, stale, later)
+    assert facts.cut(records, **(CUT | {"after": after})).status == "not_cut"
+
+
+def test_the_newest_load_before_the_push_includes_its_late_line(tmp_path):
+    """A load that the first read had not shown yet must not pass for the new one."""
+    assert facts.latest_load_ms(late_load(tmp_path), HELPER) == LOAD_MS + 6
+
+
+@pytest.mark.parametrize(
+    "late,status", [(-2, "not_cut"), (-1, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
+)
+def test_the_two_clocks_of_a_denial_stay_close(tmp_path, late, status):
+    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
+    records[2]["sandbox_time_ms"] = records[2]["time_ms"] + late
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    assert facts.cut(records, **(CUT | {"after": after})).status == status
 
 
 def test_a_late_line_keeps_an_unread_line_in_its_place(tmp_path):

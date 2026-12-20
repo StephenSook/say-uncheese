@@ -1146,6 +1146,21 @@ def test_bad_block_keeps_call(attempt, bad):
     assert gap["block_index"] == 1 and gap["source"] == "transcript.jsonl:7"
 
 
+@pytest.mark.parametrize("late", [1, 2, 6])
+def test_a_late_line_outside_its_tool_call_is_not_joined(attempt, late):
+    """The call must hold both times, however late the line is."""
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    event = json.loads((attempt / "ocsf-events.json").read_text())[-1]
+    ends = [r for r in data if r["created_at"] >= event["time"]]
+    ends[0]["created_at"] = event["time"]
+    write_rows(path, data)
+    replace(attempt / "sandbox-logs.txt", "4653.339", f"4653.{event['time'] % 1000 + late}")
+    (http,) = layer(collect(attempt), "openshell_http")
+    assert http["sandbox_time_ms"] == event["time"] + late
+    assert not http["joined"] and http["unjoined_reason"] == "mirror_outside_window"
+
+
 def test_gap_after_rounded_mirror(attempt):
     path = attempt / "sandbox-logs.txt"
     lines = path.read_text().splitlines()
