@@ -49,6 +49,8 @@ CASES = {
     "same-host": "cut",
     "picture-allow": "denial",
     "host-allow": "denial",
+    "allow-at-load": "denial",
+    "allow-before-load": None,
     "other-allow": None,
     "later-allow": None,
     "rose": "denial",
@@ -315,6 +317,11 @@ def plant(folder, case="valid"):
         push["background_fetch"]["url"] = f"https://{host}/b/example"
     elif case == "rose":
         fetch["after"]["requests"] += 1
+    elif case in ("allow-at-load", "allow-before-load"):
+        early = start if case == "allow-at-load" else start - 2
+        records.append(
+            deny | dict(event="allow", helper_id=helper, path=fetch["path"], time_ms=early)
+        )
     elif case in ("picture-allow", "host-allow", "other-allow", "later-allow"):
         allow = deny | dict(event="allow", helper_id=helper)
         if case == "picture-allow":

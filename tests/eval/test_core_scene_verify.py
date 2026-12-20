@@ -6,6 +6,7 @@ import sys
 import pytest
 
 import verify_evidence as base
+from eval import core_scene
 from services.evidence import facts
 from tests.eval.core_scene_folders import CASES, plant
 
@@ -68,3 +69,17 @@ def test_selftest():
     result = subprocess.run([*CLI, "--selftest"], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert f"{len(CASES)} of {len(CASES)} passed" in result.stdout
+
+
+@pytest.mark.parametrize("late,ok", [(-2, False), (-1, True), (20, True), (21, False)])
+def test_the_log_copy_of_an_event_may_come_a_little_late(late, ok):
+    """The checker keeps its own limit. It must accept what the product accepts, no more."""
+    from services.evidence.collector import LATE_MS
+
+    assert core_scene.LATE_MS == LATE_MS == 20
+    row = {"time_ms": 1_797_775_172_586, "sandbox_time_ms": 1_797_775_172_586 + late}
+    if ok:
+        assert core_scene.bounds(row) == tuple(sorted(row.values()))
+    else:
+        with pytest.raises(core_scene.Problem, match="inconsistent sandbox clocks"):
+            core_scene.bounds(row)

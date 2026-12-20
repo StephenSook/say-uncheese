@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
 
 class Problem(ValueError):
@@ -66,7 +67,7 @@ def time_ms(row):
 def bounds(row):
     stamp = time_ms(row)
     mirror = count(row.get("sandbox_time_ms", stamp))
-    need(abs(mirror - stamp) <= 1, "inconsistent sandbox clocks")
+    need(-1 <= mirror - stamp <= LATE_MS, "inconsistent sandbox clocks")
     return min(stamp, mirror), max(stamp, mirror)
 
 
@@ -371,7 +372,8 @@ class Scene:
                 and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
                 and row.get("path", fetch["path"]) == fetch["path"]
                 and not closure(row)
-                and start < bounds(row)[0] < end
+                and bounds(fetch["load"])[0] <= bounds(row)[1]
+                and bounds(row)[0] < end
             ):
                 raise Problem("OpenShell allowed access to this picture")
         guard, gateway = grant["guard"], grant["gateway"]
