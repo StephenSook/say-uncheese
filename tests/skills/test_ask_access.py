@@ -586,12 +586,21 @@ def test_refuse_non_get(run, server, method):
     assert "--method" in server.output and "GET" in server.output and not server.calls
 
 
-def loaded_policy(name):
+def loaded_policy(name, path="/items"):
+    """As OpenShell 0.1.12 wrote an approved rule on 2026-12-20."""
     return f"""{BASE_POLICY}  {name}:
     name: {name}
     endpoints:
       - host: images.example
         port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow:
+              method: GET
+              path: {path}
+    binaries:
+      - path: {BINARY}
 """
 
 
@@ -630,24 +639,97 @@ def test_another_loaded_rule_does_not_answer_for_this_one(run, server, tmp_path,
     assert [c[0] for c in server.calls] == ["GET", "POST", "GET"]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "version: 1\n# {name}:\nnetwork_policies: {{}}\n",
-        "version: 1\nnetwork_policies:\n  other:\n    name: {name}\n",
-        "version: 1\nnetwork_policies:\n  {name}_wide:\n    name: x\n",
-        "version: 1\nother:\n  {name}:\n    name: x\nnetwork_policies: {{}}\n",
-    ],
-    ids=["comment", "name_only", "longer_name", "other_section"],
-)
-def test_only_the_rule_key_itself_counts_as_loaded(run, server, text):
+def ask_again_with(run, server, text):
+    """Ask once to learn the rule name, then ask with this text as the loaded policy."""
     assert run() == "APPROVED_AND_RELOADED"
     name = rule(server)["name"]
     server.calls.clear()
     server.replies[:] = [(202, ACCEPT), (200, LOADED)]
-    server.policy = (200, {"format": "yaml", "policy_yaml": text.format(name=name)})
+    server.policy = (200, {"format": "yaml", "policy_yaml": text(name)})
     assert run() == "APPROVED_AND_RELOADED"
-    assert "already loaded" not in server.output and len(server.calls) == 3
+    return "already loaded" in server.output
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda text, name: text.replace(f"  {name}:", f"  # {name}:"),
+        lambda text, name: text.replace(f"  {name}:", f"  {name}_wide:"),
+        lambda text, name: text.replace(f"  {name}:", "  other:"),
+        lambda text, name: text.replace("network_policies:", "other:"),
+        lambda text, name: text.replace(f"  {name}:", f"other:\n  {name}:"),
+    ],
+    ids=["comment", "longer_key", "other_key", "other_section", "later_section"],
+)
+def test_the_whole_rule_under_another_key_does_not_count(run, server, change):
+    def text(name):
+        changed = change(loaded_policy(name), name)
+        assert changed != loaded_policy(name)
+        return changed
+
+    assert not ask_again_with(run, server, text)
+    assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("images.example", "other.example"),
+        ("port: 443", "port: 8443"),
+        ("protocol: rest", "protocol: tcp"),
+        ("enforcement: enforce", "enforcement: audit"),
+        ("method: GET", "method: '*'"),
+        ("path: /items", "path: /items/**"),
+        (f"- path: {BINARY}", "- path: /usr/bin/python3.12"),
+    ],
+)
+def test_each_part_of_the_rule_is_compared(run, server, old, new):
+    assert loaded_policy("x").count(old) == 1
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name).replace(old, new))
+
+
+def test_the_name_alone_is_not_the_rule(run, server):
+    """The broker does not recompute the name, so a helper could file it with another path."""
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name, path="/other"))
+    assert len(server.calls) == 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["host: images", "port: 443", "protocol", "enforcement", "method: GET", "path: /items",
+     "- path: "],
+)  # fmt: skip
+def test_a_rule_with_a_missing_part_is_not_loaded(run, server, line):
+    def text(name):
+        rows = loaded_policy(name).splitlines()
+        start = rows.index(f"  {name}:")
+        left = [r for i, r in enumerate(rows) if i < start or line not in r]
+        assert len(left) == len(rows) - 1
+        return "\n".join(left) + "\n"
+
+    assert not ask_again_with(run, server, text)
+
+
+def test_a_rule_with_an_added_part_is_not_this_rule(run, server):
+    more = "      - path: /usr/bin/python3.12\n"
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name) + more)
+
+
+def test_a_rule_that_is_cut_short_is_not_loaded(run, server):
+    assert not ask_again_with(run, server, lambda name: loaded_policy(name).split("rules:")[0])
+
+
+def test_a_quoted_text_is_not_a_rule(run, server):
+    def text(name):
+        return f"""version: 1
+network_policies:
+  other:
+    name: "a text that runs on
+  {name}:
+    and ends here"
+"""
+
+    assert not ask_again_with(run, server, text)
 
 
 @pytest.mark.parametrize(
