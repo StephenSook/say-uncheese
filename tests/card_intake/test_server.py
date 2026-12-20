@@ -175,6 +175,7 @@ def test_serve_uses_threads(tmp_path):
 def test_default_timeouts(tmp_path):
     assert server._QuietHandler.timeout == 30
     assert IntakeApp(tmp_path).acquire_timeout == 30
+    assert IntakeApp(tmp_path).request_wait == 120
 
 
 def picture(fmt="PNG"):
@@ -224,6 +225,60 @@ def connect(tmp_path_factory):
         finally:
             httpd.shutdown()
             thread.join()
+
+
+@pytest.fixture
+def patient(tmp_path):
+    """A server that waits 3 seconds for a request, then 1 second for each part of it."""
+    app = IntakeApp(tmp_path, socket_timeout=1, request_wait=3)
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"], sandbox_id=SANDBOX)
+    with server._ThreadedServer(
+        ("127.0.0.1", 0), server._QuietHandler, bind_and_activate=False
+    ) as httpd:
+        httpd.server_name, httpd.server_port = "127.0.0.1", 0
+        httpd.setup_environ()
+        httpd.set_app(app)
+        httpd.handle_error = lambda *_: None
+        peers = []
+
+        def connect():
+            client, peer = socket.socketpair()
+            peers.append(client)
+            httpd.process_request(peer, ("127.0.0.1", 0))
+            client.settimeout(8)
+            return client
+
+        yield connect
+        for client in peers:
+            client.close()
+
+
+def test_a_connection_may_wait_for_the_picture_before_it_speaks(patient):
+    """The card worker opens the hand-in connection first, downloads, and then sends.
+
+    In the control run of 2026-12-20 13:30Z the download took 35 seconds. The server had hung
+    up after 30, so a whole picture ended in INTAKE_FAILED.
+    """
+    client = patient()
+    time.sleep(1.6)  # Longer than the limit for each part, shorter than the wait.
+    client.sendall(f"GET {PATH}/plan HTTP/1.0\r\nX-Sandbox-Id: {SANDBOX}\r\n\r\n".encode())
+    with HTTPResponse(client) as response:
+        response.begin()
+        assert response.status == 200
+
+
+@pytest.mark.parametrize(
+    ("sent", "least", "most"),
+    [(b"", 2.5, 5), (b"GET / HTTP/1.0\r\n", 0.5, 2.5)],
+    ids=["silent", "began"],
+)
+def test_a_connection_that_never_finishes_is_closed(patient, sent, least, most):
+    client = patient()
+    start = time.monotonic()
+    client.sendall(sent)
+    while client.recv(4096):
+        pass
+    assert least <= time.monotonic() - start <= most
 
 
 def raw_request(connect, data, status, *, eof=False):
