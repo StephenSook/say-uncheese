@@ -10,7 +10,8 @@ so no other caller can write between its steps.
    The inputs are then fixed for the run: each helper's replacement policy is copied into
    the record folder, and that copy is what is pushed and fingerprinted. A retry must name
    every helper (id and sandbox) any earlier attempt of this withdrawal named.
-2. Cut. Each helper gets its replacement policy (`openshell policy set --wait`), and the
+2. Cut. All helpers get their replacement policies at the same time (`openshell policy set
+   --wait`), because a sandbox asks for a new policy only every few seconds. Then each
    effective policy is read back. The readback must pass the gateway admission checks the
    guard makes, come from the sandbox's own policy, show the pushed version or newer, and
    grant none of the asset's withdrawn rules (every rule the ledger holds for this
@@ -55,6 +56,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -145,6 +147,7 @@ KNOWN_EVENTS = {
 RESERVED = frozenset({"event", "workshop", "asset", "revision", "time"})
 WHOLE_POLICY = "(whole policy)"
 LOADED_LINE = re.compile(r"(?:\u2713\s+)?Policy version (\d+) loaded \(active version: (\d+)\)")
+ACTIVE_WAIT = 5.0  # seconds to wait for the gateway's second write after "loaded"
 EVIDENCE_LIMIT = 16 * 1024  # bytes of JSON per observation; larger evidence is summarised
 LOCK_TIMEOUT = 120.0
 
@@ -749,8 +752,7 @@ class TakeBack:
         self.events, self.positions, self.bad = self._saved(result.revision)
         return result, fresh
 
-    def _cut(self, helper: _Bound, rules: list[dict]) -> bool:
-        version = self.policies.push(helper.sandbox, helper.policy)
+    def _cut(self, helper: _Bound, rules: list[dict], version: int) -> bool:
         self._event("policy.loaded", helper=helper.helper_id, version=version)
         got = self.policies.effective(helper.sandbox)
         if got.problem:
@@ -869,7 +871,22 @@ class TakeBack:
         for b in binds:
             if binding_print(b.binding) != b.print:
                 raise PolicyChanged(f"{b.helper_id}: saved policy changed before the push")
-        clean = [self._cut(b, rules) for b in binds]
+        # A helper that waits for another one could finish its download in that time.
+        with ThreadPoolExecutor(max_workers=max(1, len(binds))) as pool:
+            pushes = [pool.submit(self.policies.push, b.sandbox, b.policy) for b in binds]
+        done = [(b, p) for b, p in zip(binds, pushes, strict=True) if not p.exception()]
+        errors = [error for p in pushes if (error := p.exception())]
+        clean = []
+        for b, p in done:
+            try:
+                clean.append(self._cut(b, rules, p.result()))
+            except Exception as error:  # noqa: BLE001 - raised below, after the proof is saved
+                errors.append(error)
+        if errors:
+            # The next try finds these downloads closed. Save now what closed them.
+            for b, _ in done:
+                self._fact("cut", b, self.facts.cut(b.binding))
+            raise errors[0]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()
         # Only helpers with a clean readback are held; an unclean one already stops the run.
@@ -997,6 +1014,7 @@ class GatewayPolicies:
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         self.submitted.pop(sandbox, None)
+        end = time.monotonic() + timeout
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
             timeout=min(timeout, 120.0),
@@ -1013,7 +1031,7 @@ class GatewayPolicies:
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
         if len(loads) == 1:
             version, active = loads.pop()
-            if active >= version:
+            if active >= version or self._active(sandbox, version, end):
                 if len(submitted) == 1:
                     pair = submitted.pop()
                     if pair[0] == version:
@@ -1022,6 +1040,32 @@ class GatewayPolicies:
         raise subprocess.CalledProcessError(
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
+
+    def _active(self, sandbox: str, version: int, end: float) -> bool:
+        """Ask until the gateway names this version, or a newer one, as the active one.
+
+        The gateway marks a version loaded, then moves the active version in a second
+        write. The CLI reads once a second and stops at "loaded", so it can stop between
+        the two writes and report the old active version (live run, 2026-12-20).
+        """
+        from services.guard.gen import datamodel_pb2 as dm
+        from services.guard.gen import openshell_pb2 as osh
+        from services.guard.gen import openshell_pb2_grpc as rpc
+
+        query = osh.GetSandboxPolicyStatusRequest(
+            sandbox=sandbox,
+            version=version,
+            workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
+        )
+        end = min(end, time.monotonic() + ACTIVE_WAIT)
+        with self.gateway.channel() as channel:
+            stub = rpc.OpenShellStub(channel)
+            while (left := end - time.monotonic()) > 0:
+                got = stub.GetSandboxPolicyStatus(query, timeout=left)
+                if got.revision.version == version and got.active_version >= version:
+                    return True
+                time.sleep(0.05)
+        return False
 
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm

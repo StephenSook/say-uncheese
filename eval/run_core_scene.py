@@ -51,8 +51,9 @@ MIN_BYTES = 2 * 2048
 # The worker may wait 120 s for a cut helper to end its turn, then reads three settled logs,
 # for each of three helpers in turn: 405 s, plus the policy pushes. The web page has no limit.
 TAKEBACK_SECONDS = 480
-# At the installed pace this transfer spans the push but ends before cut collection.
-BACKGROUND = bytes(8 * 2048)
+# At the installed pace this transfer takes 14.5 s. A sandbox asks for its policy every 10 s,
+# so the transfer spans the load. It ends before the first cut is saved.
+BACKGROUND = bytes(30 * 2048)
 PRIVATE = re.compile(
     r"(?i)bearer\s|cookie|authorization|(?:token|password|secret|api[_-]?key)\b|"
     r"-----BEGIN |/(?:home|Users|root|tmp|etc/say-uncheese|opt/say-uncheese/state)/"
@@ -385,7 +386,7 @@ def product(work, picture, background, private):
         helper_id=helper,
         attempt=attempt.name,
         sandbox=sandbox,
-        pace={k: report[k] for k in ("chunk_size", "delay", "max_transfer_seconds")},
+        pace={k: report[k] for k in cp.PACE},
         picture_before=cut["before"],
         picture_after=cut["after"],
         background_before=baseline,

@@ -329,3 +329,19 @@ def test_worker_sets_socket_mode_and_cleans_up(tmp_path, monkeypatch, existing):
         assert modes == [0o660]
         assert not path.exists()
         stop.assert_called_once_with(build.return_value)
+
+
+@pytest.mark.parametrize("join_error", [None, RuntimeError("join failed")])
+def test_close_error_still_waits_for_cleanup(join_error):
+    from unittest.mock import Mock
+
+    from services.worker.runtime import stop_workshops
+
+    service = Mock()
+    error = ExceptionGroup("close", [OSError("retire")])
+    service.close.side_effect = error
+    service._cleaner.join.side_effect = join_error
+    with pytest.raises(ExceptionGroup) as caught:
+        stop_workshops(service)
+    assert caught.value is error
+    service._cleaner.join.assert_called_once_with(timeout=1800)

@@ -4,10 +4,10 @@ After=network.target
 
 [Service]
 User=uncheese-picture
-Environment="PICTURE_DELAY=0.5" "PICTURE_CHUNK_SIZE=2048" "PICTURE_MAX_TRANSFER_SECONDS=20"
+Environment="PICTURE_DELAY=0.5" "PICTURE_CHUNK_SIZE=2048" "PICTURE_MAX_TRANSFER_SECONDS=20" "PICTURE_HOLD_SECONDS=15"
 EnvironmentFile=/etc/say-uncheese/picture.env
 WorkingDirectory=/opt/say-uncheese/app
-ExecStart=/usr/bin/python3 -B -m services.picture serve --root /opt/say-uncheese/state/picture --host 127.0.0.1 --port 8090 --delay ${PICTURE_DELAY} --chunk-size ${PICTURE_CHUNK_SIZE} --max-transfer-seconds ${PICTURE_MAX_TRANSFER_SECONDS}
+ExecStart=/usr/bin/python3 -B -m services.picture serve --root /opt/say-uncheese/state/picture --host 127.0.0.1 --port 8090 --delay ${PICTURE_DELAY} --chunk-size ${PICTURE_CHUNK_SIZE} --max-transfer-seconds ${PICTURE_MAX_TRANSFER_SECONDS} --hold-seconds ${PICTURE_HOLD_SECONDS}
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

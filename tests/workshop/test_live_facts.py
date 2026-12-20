@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -374,3 +375,42 @@ def test_failed_summary_needs_independent_replacement_evidence(live):
     path = live.facts.attempts[HELPER] / "summary.json"
     path.write_text(json.dumps(json.loads(path.read_text()) | {"errors": ["TimeoutError"]}))
     assert live.facts.rebuild(HELP).status == "not_rebuilt"
+
+
+def test_repush_cannot_reuse_a_cut_from_the_first_load(live):
+    closed = {"helpers": {HELPER: OPEN}, "folded_ids": 0}
+    live.row.update(OPEN)
+    live.admin.counters.side_effect = lambda _: report({HELPER: live.row}, at_takeback=closed)
+    push(live)
+    live.row.update(SHORT)
+    live.logs.extend([STALE, at(DENY, LOAD_MS + 3)])
+    assert live.facts.cut(HELP).status == "cut"
+    live.facts.before_push(HELP, repush=True)
+    live.policies.push(BOX, HELP.replacement_policy)
+    live.logs.append(at(LOAD, LOAD_MS + 10))
+    assert live.facts._before[BOX][0] == SHORT
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status != "denied"
+
+
+def test_late_repush_snapshot_is_thrown_away(live):
+    push(live)
+    late = Event()
+    live.admin.counters.side_effect = lambda _: late.set() or report({HELPER: DONE})
+    live.facts.before_push(HELP, repush=True, late=late)
+    live.policies.push(BOX, HELP.replacement_policy)
+    live.logs.extend([at(LOAD, LOAD_MS + 10), at(DENY, LOAD_MS + 12)])
+    assert BOX not in live.facts._before
+    assert live.facts.denial(HELP)[0].status == "could_not_check"
+
+
+def test_failed_repush_snapshot_drops_the_old_baseline(live):
+    push(live)
+    live.logs.append(DENY)
+    assert live.facts.denial(HELP)[0].status == "denied"
+    live.admin.counters.side_effect = OSError
+    live.facts.before_push(HELP, repush=True)
+    live.admin.counters.side_effect = lambda _: report({HELPER: DONE})
+    live.policies.push(BOX, HELP.replacement_policy)
+    assert live.facts.cut(HELP).status == "not_cut"
+    assert live.facts.denial(HELP)[0].status == "could_not_check"

@@ -42,6 +42,7 @@ def main(app_class, default_port):
     serve.add_argument("--delay", type=float, default=argparse.SUPPRESS)
     serve.add_argument("--chunk-size", type=int, default=argparse.SUPPRESS)
     serve.add_argument("--max-transfer-seconds", type=float, default=argparse.SUPPRESS)
+    serve.add_argument("--hold-seconds", type=float, default=argparse.SUPPRESS)
     args = parser.parse_args()
 
     try:
@@ -51,7 +52,11 @@ def main(app_class, default_port):
                     f"Run put as the owner of --root. Use sudo -u uncheese-{app_class.kind} "
                     f"/usr/bin/python3 -B -m services.{app_class.kind} put ..."
                 )
-            asset_id = secrets.token_urlsafe(24) if args.asset_id == "auto" else args.asset_id
+            asset_id = args.asset_id
+            if asset_id == "auto":
+                asset_id = secrets.token_urlsafe(24)
+                while app_class.kind == "picture" and not asset_id[0].isalnum():
+                    asset_id = secrets.token_urlsafe(24)
             app = app_class(args.root)
             data = _read_asset(args.file, app.max_bytes)
             app.put(asset_id, data)
@@ -64,7 +69,7 @@ def main(app_class, default_port):
             parser.error(f"Set {app_class.token_env} to at least 32 characters.")
         if not 0 <= args.port <= 65535:
             parser.error("Use a port between 0 and 65535.")
-        pacing = {"delay", "chunk_size", "max_transfer_seconds"}
+        pacing = {"delay", "chunk_size", "max_transfer_seconds", "hold_seconds"}
         options = {k: v for k, v in vars(args).items() if k in pacing}
         app_class(args.root, **options).serve(args.host, args.port)
     except (OSError, ValueError) as exc:

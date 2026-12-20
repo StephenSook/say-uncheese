@@ -156,6 +156,8 @@ def check_facts(root: Path) -> list[str]:
             path = root / source.strip("`")
             if not path.is_file():
                 problems.append(f"{fid}: MEASURED source {source} is not a file in the repo")
+            elif path.suffix.lower() == ".json" and not at.strip("`").strip():
+                problems.append(f"{fid}: missing JSON pointer in at for {source}")
             elif at.strip("`"):
                 try:
                     stored = pointer(json.loads(path.read_text(encoding="utf-8")), at.strip("`"))
