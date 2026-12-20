@@ -726,9 +726,12 @@ def test_a_child_outside_the_group_cannot_hold_the_turn_open(tmp_path, monkeypat
 
 
 def test_a_turn_that_finished_first_stands(tmp_path):
-    prof = talking_profile(tmp_path, "echo '{}'\n")
-    late = Mock(is_set=Mock(side_effect=[False, True]))
+    ended = tmp_path / "ended"
+    prof = talking_profile(tmp_path, f"echo '{{}}'\n: > '{ended}'\n")
+    # The stop comes when the turn is over. A slow start on a busy machine is not a stop.
+    late = Mock(is_set=ended.exists)
     out = op._run_turn([str(prof.openclaw)], stop=late, timeout=10)
+    assert late.is_set()
     assert (out.returncode, out.stdout) == (0, "{}\n")
 
 
