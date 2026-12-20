@@ -408,6 +408,72 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun aLateEventKeepsTheFreshReceiptAfterASuccessfulRetry() {
+        var posted = false
+        var late = false
+        val next = log.last().replaceFirst(Regex(""""seq":\d+"""), """"seq":${events().last().seq + 1}""")
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to when {
+                    !posted -> log.joinToString("\n").replace("complete", "incomplete")
+                    late -> next
+                    else -> ""
+                }
+                "takeback" -> { posted = true; 200 to fixture("takeback.json") }
+                else -> 200 to if (posted) fixture("receipt-done.json")
+                    else """{"state":"ready","takeback":"incomplete"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            model.retry()
+            runCurrent()
+            assertEquals("done", model.receipt?.state)
+            late = true
+            advanceTimeBy(1_000)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertEquals("done", model.receipt?.state)
+        }
+    }
+
+    @Test fun failedRetryRestoresControlsWithoutWaitingForTheEventRead() {
+        var posts = 0
+        var late = false
+        val cursor = events().last().seq
+        val time = events().last().time
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> 200 to when {
+                    posts == 0 -> log.joinToString("\n").replace("complete", "incomplete")
+                    late -> """{"seq":${cursor + 1},"name":"receipt.ready","time":"$time","data":{"status":"complete"}}"""
+                    else -> log.last()
+                }
+                "takeback" -> { posts++; throw java.io.IOException() }
+                else -> if (posts == 2) throw java.io.IOException()
+                    else 200 to """{"state":"ready","takeback":"incomplete"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            val earlier = checkNotNull(model.receipt)
+            model.retry()
+            advanceTimeBy(3_000)
+            assertFalse(model.busy)
+            assertSame(earlier, model.receipt)
+            model.retry()
+            runCurrent()
+            assertEquals(2, posts)
+            advanceTimeBy(3_000)
+            assertFalse(model.busy)
+            assertSame(earlier, model.receipt)
+            late = true
+            advanceTimeBy(5_000)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertNull(model.receipt)
+            assertNull(model.error)
+        }
+    }
+
     @Test fun failedRetryWithNoNewEventsKeepsTheEarlierReceipt() {
         var checks = 0
         val previous = fixture("receipt-done.json").replace("complete", "incomplete")
@@ -425,7 +491,9 @@ class WorkshopClockTest {
             model.retry()
             runCurrent()
             assertEquals(3, checks)
+            assertEquals("Try again", model.error)
             advanceTimeBy(1_000)
+            assertFalse(model.busy)
             assertSame(earlier, model.receipt)
             assertTrue(model.canReadReceipt)
         }
