@@ -81,7 +81,7 @@ export const words = {
     build: "Build",
     stopped: "The photo stopped",
     cut: "The photo was taken back while a helper was loading it. OpenShell closed the download.",
-    control: "With the new policy held back, the same kind of download finished.",
+    control: "A script started the same download again, with the new policy held back. It finished.",
     push: "New policy",
     withhold: "Policy held back",
     bytes: "bytes",
