@@ -4,6 +4,8 @@
 
 Three AI helpers make Christmas cards with your picture. You hold one button to take the picture back. A download that is still running stops. Every card that had not gone out is made again without you, from a blank page.
 
+**Try it:** [say-uncheese-web.vercel.app](https://say-uncheese-web.vercel.app/), or the same page at [say-uncheese.netlify.app](https://say-uncheese.netlify.app/). One visit runs at a time. To see a saved run without starting a visit, open [/judge](https://say-uncheese-web.vercel.app/judge).
+
 Built for the [OpenClaw Challenge: Round 2](https://dev.to/challenges/openclaw-2026-12-16) with [OpenClaw](https://github.com/openclaw/openclaw) and [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell).
 
 ## How it works
