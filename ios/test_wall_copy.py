@@ -75,7 +75,10 @@ def test_grant_error_waits_for_evidence_before_offering_the_hold():
     assert "grant == .sent || wall.lastSeq > 0" in wall
     assert 'roomState == "granting"' in wall
     assert "try? await api.receipt(workshop)" in wall
+    assert wall.index("if grant == .retry && !started {") < wall.index("case .receipt, .broken:")
     retry = wall.split("if grant == .retry && !started {")[1].split("} else")[0]
+    assert "if wall.failure == .broken" in retry
+    assert "attempt += 1" in retry
     assert "Text(Words.common.offline)" in retry
     assert "Button(Words.draw.make)" in retry
     assert "Words.loader.loading" not in retry

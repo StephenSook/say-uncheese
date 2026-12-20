@@ -26,25 +26,17 @@ struct WallView: View {
                 if let receipt, !wall.busy {
                     ReceiptView(summary: receipt, checks: wall.checks, retry: { retry(.receipt) })
                 }
-                switch wall.failure {
-                case .receipt, .broken:
-                    if wall.failure == .broken {
-                        Text(Words.wall.broken)
-                    } else {
-                        Text(Words.native.receiptFailed)
+                if grant == .retry && !started {
+                    Text(Words.common.offline)
+                    Button(Words.draw.make) {
+                        if wall.failure == .broken {
+                            wall.failure = nil
+                            attempt += 1
+                        }
+                        grant = .start
                     }
-                    Button(Words.common.retry) { retry(.recover) }.disabled(wall.sending)
-                case .takeback:
-                    if !wall.checking { Text(Words.native.sendFailed) }
-                case .stuck, .expired:
-                    EmptyView()
-                case nil:
-                    if grant == .retry && !started {
-                        Text(Words.common.offline)
-                        Button(Words.draw.make) { grant = .start }
-                    } else if (wall.tiles.isEmpty || startFailed) && receipt == nil {
-                        Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
-                    }
+                } else {
+                    status
                 }
                 // Keep the hold reachable while a helper waits for an answer.
                 if receipt == nil {
@@ -175,6 +167,26 @@ struct WallView: View {
                 }
             } catch {
                 if owner == attempt && !Task.isCancelled { wall.failure = .broken }
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch wall.failure {
+        case .receipt, .broken:
+            if wall.failure == .broken {
+                Text(Words.wall.broken)
+            } else {
+                Text(Words.native.receiptFailed)
+            }
+            Button(Words.common.retry) { retry(.recover) }.disabled(wall.sending)
+        case .takeback:
+            if !wall.checking { Text(Words.native.sendFailed) }
+        case .stuck, .expired:
+            EmptyView()
+        case nil:
+            if (wall.tiles.isEmpty || startFailed) && receipt == nil {
+                Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
             }
         }
     }
