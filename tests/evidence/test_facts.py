@@ -8,7 +8,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from services.evidence import facts
-from services.evidence.collector import _gap, collect
+from services.evidence.collector import LATE_MS, _gap, collect
 
 FIXTURES = Path(__file__).parent / "fixtures"
 LOAD, STALE = (FIXTURES / "takeback.txt").read_text().splitlines()
@@ -902,6 +902,83 @@ def test_mirrored_hash_conflict(tmp_path, check, params, status):
     load = next(r for r in records if r["event"] == "LOADED")
     assert load["unjoined_reason"] == "mirror conflict: policy_hash"
     assert set(load["policy_hashes"]) == {HASH, other}
+
+
+def copies(folder, *pairs):
+    """Both files of one attempt. Each pair is a structured event and its log lines."""
+    events = [event for event, _ in pairs if event]
+    (folder / "ocsf-events.json").write_text(json.dumps(events))
+    return attempt(folder, *[line for _, lines in pairs for line in lines])
+
+
+def test_a_late_log_copy_is_not_a_second_event(tmp_path):
+    """OpenShell writes each event twice. On 2026-12-20 the log copy of one load came 2 ms
+    late and the copy of its stale denial 6 ms late. Both were read as second events, so a
+    real cut was reported as "could not check"."""
+    event = CONFIG_LOAD | {"time": LOAD_MS}
+    closure = NET | {"time": LOAD_MS + 20, "message": STALE.partition("[reason:")[2][:-1]}
+    records = copies(
+        tmp_path,
+        (event, [at(LOAD, LOAD_MS + 2)]),
+        (closure, [at(STALE, LOAD_MS + 26)]),
+    )
+    after = SHORT | {"closed_ms": LOAD_MS + 700}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == "cut", result.evidence.get("reason")
+    assert result.evidence["load"]["sandbox_time_ms"] == LOAD_MS + 2
+    assert result.evidence["deny"]["sandbox_time_ms"] == LOAD_MS + 26
+
+
+def both_files(records):
+    return [r for r in records if r["source"].startswith(("ocsf-events.json:", "sandbox-logs"))]
+
+
+OTHER_HOST = STALE.replace(HOST, "other.example.test")
+
+
+@pytest.mark.parametrize(
+    "event,lines",
+    [
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + LATE_MS + 1)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS - 2)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5).replace(HASH, "f" * 64)]),
+        (CONFIG_LOAD, [at(LOAD, LOAD_MS + 5), at(LOAD, LOAD_MS + 9)]),
+        (NET, [at(OTHER_HOST, LOAD_MS + 9)]),
+        (NET, [at(STALE, LOAD_MS + 9).replace(":443", ":444")]),
+        (NET | {"action": "Allowed"}, [at(STALE, LOAD_MS + 9)]),
+    ],
+    ids=["too-late", "early", "hash", "two-lines", "host", "port", "decision"],
+)
+def test_an_unclear_late_copy_stays_a_record_of_its_own(tmp_path, event, lines):
+    records = both_files(copies(tmp_path, (event, lines)))
+    assert len(records) == 1 + len(lines)
+    assert not any("sandbox_source" in r or r["event"] == "gap" for r in records)
+
+
+def test_one_line_cannot_be_the_late_copy_of_two_events(tmp_path):
+    records = copies(
+        tmp_path, (CONFIG_LOAD, []), (CONFIG_LOAD | {"time": LOAD_MS + 3}, [at(LOAD, LOAD_MS + 9)])
+    )
+    records = both_files(records)
+    assert len(records) == 3
+    assert not any("sandbox_source" in r for r in records)
+
+
+def test_an_event_with_a_prompt_copy_does_not_compete_for_a_late_one(tmp_path):
+    later = CONFIG_LOAD | {"time": LOAD_MS + 3}
+    records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), (later, [at(LOAD, LOAD_MS + 9)]))
+    first, second = [r for r in records if r["event"] == "LOADED"]
+    assert (first["time_ms"], first["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS)
+    assert (second["time_ms"], second["sandbox_time_ms"]) == (LOAD_MS + 3, LOAD_MS + 9)
+
+
+@pytest.mark.parametrize(
+    "late,status", [(-2, "not_cut"), (-1, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
+)
+def test_the_two_clocks_of_a_denial_stay_close(tmp_path, late, status):
+    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
+    records[2]["sandbox_time_ms"] = records[2]["time_ms"] + late
+    assert facts.cut(records, **CUT).status == status
 
 
 @pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])

@@ -406,13 +406,14 @@ def test_two_asks_same_chunk(attempt):
     assert not proposed["joined"] and not approved["joined"]
 
 
-@pytest.mark.parametrize("case", ["origin", "process", "delta", "case"])
+@pytest.mark.parametrize("case", ["origin", "process", "delta", "early", "case"])
 def test_mirror_identity(attempt, case):
     path = attempt / "sandbox-logs.txt"
     old, new = {
         "origin": ("[sandbox]", "[gateway]"),
         "process": (WORKER, "/tmp/card-worker"),
-        "delta": ("4645.178", "4645.180"),
+        "delta": ("4645.178", "4645.229"),
+        "early": ("4645.178", "4645.175"),
         "case": ("pictures.example.test", "PICTURES.EXAMPLE.TEST"),
     }[case]
     if case == "case":

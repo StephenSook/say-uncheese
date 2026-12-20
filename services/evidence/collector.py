@@ -788,6 +788,11 @@ def _signature(row):
     return tuple(row.get(k) for k in names)
 
 
+# OpenShell writes each event twice: one record, then one log line. They are 0 or 1 ms apart,
+# but on a busy machine the line can come later (up to 6 ms in 49 saved folders).
+LATE_MS = 50
+
+
 def _mirror_key(row):
     # Compare the endpoint and decision after pairing. Keep them in the
     # within-source signature so that different events cannot collapse.
@@ -796,6 +801,30 @@ def _mirror_key(row):
     if row["event"] == "LOADED":
         return row["origin"], row["layer"], row["event"]
     return _signature(row)
+
+
+def _late_copies(events, rows):
+    """Pair a late log line with its event, if each is the only choice for the other.
+
+    The two must name the same endpoint, decision and policy. Anything unclear stays two
+    records, which can stop a verdict but cannot make one.
+    """
+
+    def key(row):
+        facts = [row.get(k) for k in ("event", "host", "port")]
+        return _mirror_key(row), *facts, frozenset(policy_hashes(row))
+
+    free = defaultdict(list)
+    for event in events:
+        free[key(event)].append(event)
+    found = [
+        (row, [e for e in free.get(key(row), ()) if 1 < row["time_ms"] - e["time_ms"] <= LATE_MS])
+        for row in rows
+    ]
+    uses = Counter(id(e) for _, matches in found for e in matches)
+    return [
+        (row, matches) for row, matches in found if len(matches) == 1 and uses[id(matches[0])] == 1
+    ]
 
 
 def _deduplicate(rows, field):
@@ -895,10 +924,11 @@ def _events(structured, sandbox):
         yield event
 
     pairs = []
+    singles = []
     uses = Counter()
     for row in _deduplicate(sandbox, "log"):
         if row["event"] == "gap":
-            yield row
+            singles.append(row)
             continue
         signature = _mirror_key(row)
         matches = [
@@ -907,12 +937,19 @@ def _events(structured, sandbox):
             for event in mirrors.get((signature, row["time_ms"] + delta), ())
         ]
         if not matches:
-            yield row
+            singles.append(row)
             continue
         pairs.append((row, matches))
         uses.update(id(e) for e in matches)
 
-    for row, matches in pairs:
+    late = _late_copies(
+        [e for group in mirrors.values() for e in group if id(e) not in uses],
+        [row for row in singles if row["event"] != "gap"],
+    )
+    paired = {id(row) for row, _ in late}
+    yield from (row for row in singles if id(row) not in paired)
+    uses.update(id(event) for _, (event,) in late)
+    for row, matches in pairs + late:
         if len(matches) != 1 or uses[id(matches[0])] != 1:
             for event in matches:
                 event["unjoined_reason"] = "ambiguous_mirror"
