@@ -87,9 +87,9 @@ def test_svg_uses_wordmark_on_paper(name, width, height):
     labels = [text.text for text in svg.iter(SVG + "text")]
     assert labels == (["Say Uncheese", TAGLINE] if width != height else [])
     if labels:
-        style = svg.find(SVG + "style").text
-        assert TOKENS["fonts"]["display"]["family"] in style
-        assert "data:font/ttf;base64," in style
+        group = next(g for g in svg.iter(SVG + "g") if g.get("font-family"))
+        assert group.get("font-family") == TOKENS["fonts"]["display"]["family"]
+    assert "base64" not in (ROOT / name).read_text()
 
 
 def test_ios_single_universal_icon():

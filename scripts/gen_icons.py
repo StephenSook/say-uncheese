@@ -1,7 +1,6 @@
 """Generate the app icons and link preview from the card wordmark, or check them."""
 
 import argparse
-import base64
 import json
 import sys
 from pathlib import Path
@@ -35,17 +34,10 @@ def square(art, paper, size):
 
 
 def preview(art, paper, ink, display):
-    # Keep the existing display face available when the SVG is opened on its own.
-    font = (IOS / "Fonts/ProtestRiot-Regular.ttf").read_bytes()
-    encoded = base64.b64encode(font).decode("ascii")
+    # The face is named, not embedded: the shipped preview is the PNG, and a font in base64
+    # is noise that the private-string scan cannot tell from text.
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630"
      viewBox="0 0 1200 630">
-  <style>
-    @font-face {{
-      font-family: "{display}";
-      src: url("data:font/ttf;base64,{encoded}") format("truetype");
-    }}
-  </style>
   <rect width="1200" height="630" fill="{paper}"/>
   <g transform="translate(600 184) scale(4.2) translate(-50 -49.5)">
 {indent(art, "  ")}
