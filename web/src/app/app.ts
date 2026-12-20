@@ -1,5 +1,6 @@
 import { ApiError, type Workshop } from "../api/client";
 import { follow, parseEvent, type WorkshopEvent } from "../api/events";
+import { wallState } from "../c/card-wall";
 import { showSuccessCursor } from "../c/cursor";
 import { pillBar } from "../c/pill-bar";
 import { createReceipt } from "../c/receipt";
@@ -315,7 +316,7 @@ export function mount(root: HTMLElement) {
     try {
       const result = await api.receipt();
       if (signal.aborted) return;
-      receipt = createReceipt(panel, result, { onRetry: retry });
+      receipt = createReceipt(panel, result, { onRetry: retry, helpers: wallState(events).helpers });
       const links = document.createElement("div");
       links.className = "actions";
       panel.append(links);

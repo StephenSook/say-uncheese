@@ -18,6 +18,15 @@ test("draw, approve each helper, take back and open the released card", async ({
     /Envelope.*Unchanged/, /Tag.*Unchanged/,
   ]);
   await expect(page.locator('section [role="alert"]')).toHaveCount(0);
+  const checks = page.locator(".receipt-checks");
+  await expect(checks.getByRole("heading", { name: "Checks" })).toBeVisible();
+  await expect(checks.locator("strong")).toHaveText(["Open download", "New request", "Access again"]);
+  await expect(checks.locator("[data-stamp=cut]")).toHaveText("Stopped by OpenShell");
+  for (const [word, count] of [["Nothing open", 2], ["Blocked", 3], ["Refused", 3]] as const) {
+    await expect(checks.getByRole("img", { name: word + ", " + count + " helpers" })).toContainText("x" + count);
+  }
+  await page.reload();
+  await expect(checks.getByRole("img", { name: "Blocked, 3 helpers" })).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(1);
   const popup = context.waitForEvent("page");
   await page.getByRole("link", { name: "Open card 1" }).click();

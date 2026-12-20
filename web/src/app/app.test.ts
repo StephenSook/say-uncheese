@@ -778,6 +778,39 @@ test("finish loading before the dive, then Escape restores focus and cancels wor
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("keep helper checks when the visitor opens the receipt and reloads it", async () => {
+  const { send, Api } = await stream();
+  const receipt = { N: 2, K: 2, F: 0, pending: 0, unverified: 0, takeback: "complete" };
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue(receipt);
+  await visit();
+  for (const card of ["c1", "c2"]) {
+    await send("card.queued", queue(card));
+    await send("card.made", { card, helper: "helper-1" });
+  }
+  await send("takeback.committed");
+  for (const helper of ["helper-1", "helper-2", "helper-3"]) {
+    await send("download.none_open", { helper });
+    await send("fetch.denied", { helper });
+    await send("regrant.refused", { helper });
+  }
+  await send("card.rebuilt", { replaces: "c1", card: "c3" });
+  await send("card.rebuilt", { replaces: "c2", card: "c4" });
+  await send("receipt.ready", { status: "complete" });
+  expect(stamp("Rebuilt")).toHaveLength(2);
+  expect(root.querySelector(".card-wall")?.textContent).not.toMatch(/Nothing open|Blocked|Refused/);
+  button("Open receipt").click();
+  await tick();
+  const counts = () => [...root.querySelectorAll(".receipt-checks [role=img]")].map(el => el.getAttribute("aria-label"));
+  const expected = ["Nothing open, 3 helpers", "Blocked, 3 helpers", "Refused, 3 helpers"];
+  expect.soft(counts()).toEqual(expected);
+  window.dispatchEvent(new Event("pagehide"));
+  vi.resetModules();
+  const next = await import("../api/client");
+  vi.spyOn(next.Api.prototype, "receipt").mockResolvedValue(receipt);
+  await visit();
+  expect(counts()).toEqual(expected);
+});
+
 test("restore the full ledger without opening a new stream", async () => {
   const { Api, events } = await stream({ ...cards, ready: true, screen: "receipt" });
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({
@@ -786,6 +819,7 @@ test("restore the full ledger without opening a new stream", async () => {
   await visit();
   expect(root.querySelector(".card-receipt h2")?.textContent).toBe("Taken back");
   expect(root.querySelectorAll("dd")).toHaveLength(4);
+  expect(root.querySelector(".receipt-checks")).toBeNull();
   expect(events).not.toHaveBeenCalled();
 });
 
