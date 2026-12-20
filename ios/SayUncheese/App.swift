@@ -16,7 +16,7 @@ struct SayUncheeseApp: App {
                     if let baseURL {
                         WorkshopView(api: APIClient(baseURL: baseURL))
                     } else {
-                        Text(Words.native.apiMissing)
+                        PillScroll(title: Words.native.apiMissing) { EmptyView() }
                     }
                 }
                 .font(.script)

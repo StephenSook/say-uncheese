@@ -96,9 +96,6 @@ struct DrawView: View {
                     }
                     .clipped()
                     .paper(Ink.cardSnow, radius: 9)
-                    .overlay(alignment: .topTrailing) {
-                        BoilMark(kind: .star).frame(width: 36).offset(x: 16, y: -19)
-                    }
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
                         .onChanged { drag in
@@ -126,22 +123,37 @@ struct DrawView: View {
                     .accessibilityValue(drawing.strokes.isEmpty ? Words.native.blank : Words.native.drawing)
                 }
                 .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 440)
-                ViewThatFits {
-                    HStack { tools }
-                    VStack { tools }
+                .padding(16)
+                .background {
+                    let edge = UnevenRoundedRectangle(topLeadingRadius: 24, bottomLeadingRadius: 16,
+                                                      bottomTrailingRadius: 22, topTrailingRadius: 14)
+                    edge.fill(Ink.blueFrost)
+                        .overlay(edge.strokeBorder(Ink.inkChimney, lineWidth: 3))
+                        .background(edge.fill(Ink.inkChimney).offset(x: 7, y: 7))
+                        .rotationEffect(.degrees(1.5))
                 }
+                .overlay(alignment: .top) {
+                    GeometryReader { box in
+                        Ink.goldTinsel.border(Ink.inkChimney, width: 3)
+                            .frame(width: box.size.width * 0.31, height: 30)
+                            .rotationEffect(.degrees(-3))
+                            .position(x: box.size.width / 2, y: 7)
+                    }
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .frame(maxWidth: 512)
+                .padding(.bottom, 13)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { tools }
+                    VStack(spacing: 16) { tools }
+                }
+                Button(Words.native.doodle) { active = false; drawing = .doodle }
+                    .padding(.top, 6)
                 if let notice { Text(notice) }
                 if failed { Text(Words.native.startFailed) }
-                Button(busy ? Words.loader.loading : failed ? Words.common.retry : Words.native.make) {
-                    failed = false
-                    busy = true
-                }
-                .buttonStyle(SnowButton(icicles: true))
-                .disabled(drawing.strokes.isEmpty)
             }
             .disabled(busy)
-            .padding(24)
+            .padding(.horizontal, 20).padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
         .task(id: busy) {
@@ -155,6 +167,12 @@ struct DrawView: View {
 
     @ViewBuilder private var tools: some View {
         Button(Words.draw.clear) { active = false; drawing = Drawing() }
-        Button(Words.native.doodle) { active = false; drawing = .doodle }
+            .buttonStyle(SnowButton(fill: Ink.cardSnow))
+        Button(busy ? Words.loader.loading : failed ? Words.common.retry : Words.native.make) {
+            failed = false
+            busy = true
+        }
+        .buttonStyle(SnowButton(fill: Ink.redHolly, icicles: true))
+        .disabled(drawing.strokes.isEmpty)
     }
 }

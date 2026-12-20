@@ -13,39 +13,53 @@ struct SnowMotion {
     }
 }
 
+extension View {
+    func workshopButton(_ fill: Color, enabled: Bool) -> some View {
+        let edge = UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 10,
+                                          bottomTrailingRadius: 15, topTrailingRadius: 11)
+        return foregroundStyle(Ink.inkChimney)
+            .background(enabled ? fill : Ink.paperEggnog, in: edge)
+            .clipShape(edge)
+            .overlay(edge.strokeBorder(Ink.inkChimney, style: .init(lineWidth: 3, dash: enabled ? [] : [6])))
+            .background(edge.fill(Ink.inkChimney).offset(x: 4, y: 4))
+    }
+
+    func buttonLabel() -> some View {
+        font(.custom("ProtestRiot-Regular", size: 22, relativeTo: .headline))
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 17).padding(.vertical, 14)
+            .frame(minWidth: 44, minHeight: 44)
+    }
+}
+
 struct SnowButton: ButtonStyle {
+    var fill = Ink.goldTinsel
     var icicles = false
 
     func makeBody(configuration: Configuration) -> some View {
-        SnowLabel(configuration: configuration, icicles: icicles)
+        SnowLabel(configuration: configuration, fill: fill, icicles: icicles)
     }
 }
 
 private struct SnowLabel: View {
     let configuration: ButtonStyle.Configuration
+    let fill: Color
     let icicles: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
-    @ViewState private var ink = false
     @ViewState private var origin = UnitPoint.center
     @ViewState private var size = CGSize.zero
     @ViewState private var count = Int.random(in: 3...5)
 
     var body: some View {
         let motion = SnowMotion(pressed: configuration.isPressed, enabled: enabled, reduced: reduced)
-        let edge = UnevenRoundedRectangle(topLeadingRadius: 14, bottomLeadingRadius: 10,
-                                          bottomTrailingRadius: 15, topTrailingRadius: 11)
-        let dark = !enabled || (reduced ? motion.filled : ink)
         configuration.label
-            .font(.script)
-            .multilineTextAlignment(.center)
-            .foregroundStyle(dark ? Ink.inkChimney : Ink.paperEggnog)
-            .padding(.horizontal, 18).padding(.vertical, 12)
-            .frame(minWidth: 44, minHeight: 44)
+            .buttonLabel()
             .background {
                 GeometryReader { box in
                     let height = box.size.height
-                    Wave(snow: true).fill(Ink.goldTinsel)
+                    Wave(snow: true).fill(fill == Ink.cardSnow ? Ink.blueFrost : Ink.cardSnow)
                         .frame(height: height * 1.14)
                         .offset(y: motion.filled ? -height * 0.14 : height * 1.01)
                         .animation(!motion.filled && !reduced ? Tokens.TimingCurve.easeExit(motion.fill) : nil,
@@ -55,10 +69,8 @@ private struct SnowLabel: View {
                 .scaleEffect(motion.filled || reduced ? 1 : 0.001, anchor: origin)
                 .animation(reduced ? nil : motion.filled ? Tokens.TimingCurve.easeSnap(motion.fill)
                            : Tokens.TimingCurve.easeExit(motion.fill), value: motion.filled)
-                .background(enabled ? Ink.inkChimney : Ink.paperEggnog)
-                .clipShape(edge)
             }
-            .overlay(edge.strokeBorder(Ink.inkChimney, style: .init(lineWidth: 3, dash: enabled ? [] : [6])))
+            .workshopButton(fill, enabled: enabled)
             .background {
                 if icicles {
                     GeometryReader { box in
@@ -77,12 +89,6 @@ private struct SnowLabel: View {
             .scaleEffect(motion.scale)
             .animation(reduced ? nil : motion.filled ? Tokens.TimingCurve.easeSnap(motion.press)
                        : Tokens.TimingCurve.easeOvershoot(motion.press), value: motion.scale)
-            .task(id: motion.filled) {
-                if !reduced {
-                    do { try await Task.sleep(for: .seconds(motion.label)) } catch { return }
-                }
-                ink = motion.filled
-            }
     }
 }
 

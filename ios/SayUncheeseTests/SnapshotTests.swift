@@ -31,10 +31,10 @@ final class SnapshotTests: XCTestCase {
               !raw.isEmpty, raw != "$(UNCHEESE_SNAPSHOT_DIR)" else { return }
         let folder = try SnapshotFolder(raw)
         try await folder.save("intro", GeometryReader { box in
-            IntroView()
-                .frame(width: box.size.width * 0.7, height: box.size.height * 0.34)
-                .position(x: box.size.width / 2, y: box.size.height * 0.46)
-        })
+            let side = min(box.size.width * 0.65, box.size.height * 0.54, 416)
+            IntroView().frame(width: side, height: side)
+                .position(x: box.size.width / 2, y: box.size.height / 2)
+        }.background(Ink.blueFrost))
         try await folder.save("loader", PostmarkLoader(ready: {}, skip: {}))
         try await folder.save("draw", DrawView { _ in })
         for (index, facts) in groups.enumerated() {
@@ -50,7 +50,7 @@ final class SnapshotTests: XCTestCase {
         var wall = WallState()
         for event in try events() { wall.apply(event) }
         for name in ["receipt-pass", "receipt-warning"] {
-            try await folder.save(name, ScrollView { ReceiptView(summary: ReceiptSummary(receipt), checks: wall.checks, retry: {}).padding() })
+            try await folder.save(name, ReceiptView(summary: ReceiptSummary(receipt), checks: wall.checks, retry: {}))
             receipt.pending = 1
         }
     }

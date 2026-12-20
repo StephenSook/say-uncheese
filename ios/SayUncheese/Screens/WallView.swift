@@ -7,6 +7,7 @@ struct WallView: View {
     let workshop: Workshop
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var opened: OpenedCard?
+    @ViewState private var showingReceipt = false
     @ViewState private var sweeps = SweepQueue()
     @ViewState private var wall = WallState()
     @ViewState private var decided = Set<String>()
@@ -32,11 +33,9 @@ struct WallView: View {
                         }
                         grant = .start
                     }
+                    .buttonStyle(SnowButton(fill: Ink.redHolly))
                 } else {
                     status
-                }
-                if let receipt, !wall.busy {
-                    ReceiptView(summary: receipt, checks: wall.checks, retry: { retry(.receipt) })
                 }
                 // Keep the hold reachable while a helper waits for an answer.
                 if receipt == nil {
@@ -57,7 +56,7 @@ struct WallView: View {
                 }
                 .disabled(wall.busy)
             }
-            .padding(18)
+            .padding(.horizontal, 20).padding(.bottom, 32)
         }
         .onAppear { announceVerdicts() }
         .onDisappear { workshop.announcements.leave() }
@@ -74,7 +73,11 @@ struct WallView: View {
         }
         .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
-            if started, (receipt == nil || wall.busy) && wall.failure != .receipt && wall.failure != .broken {
+            if receipt != nil && !wall.busy {
+                Button(Words.receipt.open) { showingReceipt = true }
+                    .buttonStyle(SnowButton(fill: Ink.blueFrost))
+                    .wallFooter()
+            } else if started, wall.failure != .receipt && wall.failure != .broken {
                 Group {
                     if wall.failure == .stuck {
                         VStack {
@@ -87,17 +90,27 @@ struct WallView: View {
                         HoldButton(confirm: withdraw)
                     }
                 }
-                .padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
-                .overlay(alignment: .top) {
-                    Line().stroke(Ink.inkChimney, style: .init(lineWidth: 3, dash: [6])).frame(height: 1)
-                }
+                .wallFooter()
             }
         }
         .coordinateSpace(name: "wall")
-        .allowsHitTesting(opened == nil)
-        .accessibilityHidden(opened != nil)
+        .allowsHitTesting(opened == nil && !showingReceipt)
+        .accessibilityHidden(opened != nil || showingReceipt)
         .overlay {
-            if let opened { CardDetail(card: opened) { self.opened = nil } }
+            if let opened {
+                CardDetail(card: opened) { self.opened = nil }
+            } else if showingReceipt, let receipt {
+                ReceiptView(summary: receipt, checks: wall.checks, retry: {
+                    showingReceipt = false
+                    retry(.receipt)
+                }, close: { showingReceipt = false })
+            }
+        }
+        .onChange(of: showingReceipt) { _, _ in
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+        .onChange(of: receipt == nil) { _, missing in
+            if missing { showingReceipt = false }
         }
         // Keep the hold and the stream live even if the grant reply never arrives.
         .task(id: grant) {
@@ -238,6 +251,15 @@ struct WallView: View {
     }
 }
 
+extension View {
+    func wallFooter() -> some View {
+        padding(14).frame(maxWidth: .infinity).background(Ink.paperEggnog)
+            .overlay(alignment: .top) {
+                Line().stroke(Ink.inkChimney, style: .init(lineWidth: 3, dash: [6])).frame(height: 1)
+            }
+    }
+}
+
 private struct ApprovalPrompt: View {
     let request: AccessRequest
     let choose: (Bool) async throws -> Void
@@ -246,7 +268,7 @@ private struct ApprovalPrompt: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Text(Words.native.approval(request.helper)).accessibilityAddTraits(.isHeader)
+            Text(Words.native.approval(request.helper)).bold()
             if failed { Text(Words.native.approvalFailed) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { buttons }
@@ -271,12 +293,9 @@ private struct ApprovalPrompt: View {
         Button { decide(allow) } label: {
             Text(label)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .frame(minWidth: 44, minHeight: 44)
-                .paper(fill, radius: 12)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SnowButton(fill: fill))
+        .frame(minWidth: 44, minHeight: 44)
     }
 
     private func decide(_ allow: Bool) {

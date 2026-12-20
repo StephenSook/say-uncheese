@@ -46,6 +46,7 @@ struct PostmarkLoader: View {
                 Text(String(state.percent))
                     .font(.custom("ProtestRiot-Regular", fixedSize: size))
                     .frame(width: 1.9 * size, height: 1.9 * size)
+                    .background(Ink.pinkCandy, in: Circle())
                     .overlay {
                         Circle().strokeBorder(lineWidth: 3)
                         Circle().strokeBorder(lineWidth: 3).padding(5)
@@ -71,7 +72,14 @@ struct PostmarkLoader: View {
             .padding(.horizontal, box.size.width * 0.06).padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Ink.paperEggnog)
+        .background {
+            GeometryReader { box in
+                let side = min(box.size.width * 0.65, box.size.height * 0.54, 416)
+                IntroView().frame(width: side, height: side)
+                    .position(x: box.size.width / 2, y: box.size.height / 2)
+            }
+            .background(Ink.blueFrost.ignoresSafeArea())
+        }
         .task(id: attempt) { await load() }
         .task(id: attempt) {
             do { try await Task.sleep(for: .seconds(state.timeout)) } catch { return }
@@ -85,7 +93,7 @@ struct PostmarkLoader: View {
     }
 
     @ViewBuilder private var controls: some View {
-        Text(state.label)
+        Text(state.label).accessibilityAddTraits(.isHeader)
         Spacer()
         if state.stalled {
             Button(Words.common.retry) { state.retry(); attempt += 1 }

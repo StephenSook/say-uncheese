@@ -132,17 +132,15 @@ struct HoldButton: View {
 
 struct HoldFace: View {
     let progress: Double
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         Text(Words.hold.guide)
-            .font(.custom("ProtestRiot-Regular", size: 22, relativeTo: .headline))
-            .foregroundStyle(Ink.paperEggnog)
-            .padding(.horizontal, 24).padding(.vertical, 15)
-            .paper(Ink.inkChimney)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Ink.redHolly).offset(y: 4))
+            .buttonLabel()
+            .workshopButton(Ink.redHolly, enabled: enabled)
             .overlay {
                 RoundedRectangle(cornerRadius: 11).trim(from: 0, to: progress)
-                    .stroke(Ink.goldTinsel, lineWidth: 4).padding(4)
+                    .stroke(Ink.inkChimney, lineWidth: 4).padding(4)
             }
     }
 }

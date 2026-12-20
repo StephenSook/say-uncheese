@@ -11,18 +11,29 @@ struct ReceiptView: View {
     let summary: ReceiptSummary
     let checks: [WallState.Check]
     let retry: () -> Void
+    var close: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var start: Date?
 
     var body: some View {
+        PillScroll(title: Words.receipt.title) {
+            paperCard
+                .padding(.horizontal, 20)
+            Button(Words.wall.cards, action: close)
+                .keyboardShortcut(.cancelAction)
+                .padding(.vertical, 28)
+        }
+        .accessibilityAction(.escape, close)
+    }
+
+    private var paperCard: some View {
         VStack(spacing: 12) {
             Text(summary.headline)
-                .font(.display)
-                .foregroundStyle(Ink.paperEggnog)
-                .padding(16)
+                .font(.custom("ProtestRiot-Regular", size: 35, relativeTo: .largeTitle))
+                .padding(19)
                 .frame(maxWidth: .infinity)
-                .background(Ink.nightSpruce)
-                .accessibilityAddTraits(.isHeader)
+                .background(Ink.greenPine)
+                .overlay(alignment: .bottom) { Ink.inkChimney.frame(height: 3) }
             if summary.retry { Button(Words.common.retry, action: retry) }
             if let guide = summary.guide { Text(guide) }
             if let problem = summary.problem {
@@ -45,22 +56,28 @@ struct ReceiptView: View {
                 Text(check).font(.script)
             }
             if !checks.isEmpty {
-                Text(Words.receipt.checks).bold().accessibilityAddTraits(.isHeader)
+                Text(Words.receipt.checks).font(.custom("ProtestRiot-Regular", size: 17))
                 ForEach(checks, id: \.label) { row in
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(row.label)
-                        StampRows {
-                            ForEach(row.stamps, id: \.kind) { stamp in
-                                HStack(spacing: 6) {
-                                    VerdictStamp(stamp.kind)
-                                    if let count = stamp.multiplier { Text(count).fixedSize() }
-                                }
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(stamp.label)
-                            }
+                    let stamps = ForEach(row.stamps, id: \.kind) { stamp in
+                        HStack(spacing: 6) {
+                            VerdictStamp(stamp.kind)
+                            if let count = stamp.multiplier { Text(count).fixedSize() }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(stamp.label)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 9) {
+                            Text(row.label).bold()
+                            Spacer(minLength: 0)
+                            stamps
+                        }
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text(row.label).bold()
+                            StampRows { stamps }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 19)
                 }
             }
             ForEach(summary.cards, id: \.label) { card in
@@ -89,23 +106,33 @@ struct ReceiptView: View {
     }
 
     private func totals(elapsed: Double) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: 10)], spacing: 10) {
-            ForEach(Array(summary.counts.enumerated()), id: \.element.id) { index, count in
-                let value = ReceiptRoll.number(count.value, row: index, elapsed: elapsed,
-                                               reduced: reduced || start == nil)
-                VStack {
-                    Text(String(value)).font(.custom("ProtestRiot-Regular", size: 48, relativeTo: .largeTitle))
-                        .lineLimit(1).minimumScaleFactor(0.25)
-                    Text(count.label).bold()
+        Grid(horizontalSpacing: 10, verticalSpacing: 10) {
+            ForEach(0..<((summary.counts.count + 1) / 2), id: \.self) { row in
+                GridRow {
+                    box(row * 2, elapsed)
+                    if row * 2 + 1 < summary.counts.count { box(row * 2 + 1, elapsed) }
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity)
-                .paper(fill(index), radius: 7)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(count.label)
-                .accessibilityValue(String(count.value))
             }
-        }.padding(.horizontal, 16)
+        }
+        .padding(.horizontal, 19).padding(.top, 4)
+    }
+
+    private func box(_ index: Int, _ elapsed: Double) -> some View {
+        let count = summary.counts[index]
+        let value = ReceiptRoll.number(count.value, row: index, elapsed: elapsed,
+                                       reduced: reduced || start == nil)
+        return VStack(spacing: 0) {
+            Text(String(value)).font(.custom("ProtestRiot-Regular", size: 48, relativeTo: .largeTitle))
+                .lineLimit(1).minimumScaleFactor(0.25)
+            Text(count.label).font(.custom("ShantellSans-Light", size: 16).bold())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 10).padding(.horizontal, 6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .paper(fill(index), radius: 7)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(count.label)
+        .accessibilityValue(String(count.value))
     }
 
     private func fill(_ index: Int) -> Color {

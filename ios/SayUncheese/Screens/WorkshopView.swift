@@ -20,12 +20,14 @@ struct WorkshopView: View {
             if loading {
                 PostmarkLoader(ready: { loading = false }, skip: { skip = true; loading = false })
             } else if expired {
-                VStack {
-                    Text(Words.common.expired)
+                VStack(spacing: 20) {
+                    PillBar(scroll: 0)
+                    Text(Words.common.expired).font(.display).accessibilityAddTraits(.isHeader)
                     Button(Words.common.restart) {
                         skip = true
                         expired = false
                     }
+                    Spacer()
                 }
             } else if let workshop {
                 WallView(api: visitAPI, workshop: workshop, receipt: $receipt, roomState: $roomState)

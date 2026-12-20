@@ -1,39 +1,57 @@
 import SwiftUI
 
+struct LayerArt: View {
+    let layers: [CardLayer]
+    var card = false
+    var stretch = false
+
+    var body: some View {
+        Canvas { context, size in
+            let box = card ? CardArt.size : CGSize(width: 100, height: 100)
+            let scale = min(size.width / box.width, size.height / box.height)
+            let sx = stretch ? size.width / box.width : scale
+            let sy = stretch ? size.height / box.height : scale
+            let fit = CGAffineTransform(a: sx, b: 0, c: 0, d: sy,
+                                        tx: (size.width - box.width * sx) / 2,
+                                        ty: (size.height - box.height * sy) / 2)
+            for layer in layers {
+                let path = layer.path.applying(fit)
+                if let fill = layer.fill { context.fill(path, with: .color(fill)) }
+                if let line = layer.line {
+                    let width = card ? layer.width * scale : layer.width
+                    context.stroke(path, with: .color(line),
+                                   style: .init(lineWidth: width, lineCap: .round, lineJoin: .round))
+                }
+            }
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
 struct PlainArt: View {
     let item: PlainItem
 
     var body: some View {
-        Canvas { context, size in
-            let scale = min(size.width, size.height) / 100
-            context.translateBy(x: (size.width - 100 * scale) / 2, y: (size.height - 100 * scale) / 2)
-            context.scaleBy(x: scale, y: scale)
-            var paper = Path(), lines = Path()
-            let seal: Path
-            switch item {
-            case .envelope:
-                paper.addRoundedRect(in: CGRect(x: 12, y: 24, width: 76, height: 54),
-                                     cornerSize: CGSize(width: 5, height: 5))
-                lines.line([(14,27),(50,56),(86,27)])
-                lines.line([(14,75),(39,48)])
-                lines.line([(86,75),(61,48)])
-                seal = Path(ellipseIn: CGRect(x: 41, y: 46, width: 18, height: 18))
-            case .tag:
-                paper.line([(34,12),(66,12),(80,31),(80,88),(20,88),(20,31)])
-                paper.closeSubpath()
-                seal = Path(ellipseIn: CGRect(x: 44, y: 23, width: 12, height: 12))
-                lines.move(to: CGPoint(x: 50, y: 29))
-                lines.addQuadCurve(to: CGPoint(x: 74, y: 6), control: CGPoint(x: 58, y: 12))
-                lines.line([(34,54),(66,54)])
-                lines.line([(34,68),(58,68)])
+        LayerArt(layers: item == .envelope ? CardArt.envelope : CardArt.tag)
+    }
+}
+
+struct Studio: View {
+    var window = false
+
+    var body: some View {
+        GeometryReader { box in
+            let size = box.size
+            ZStack(alignment: .bottom) {
+                LayerArt(layers: CardArt.helper)
+                    .frame(width: size.width * (window ? 0.6 : 1),
+                           height: size.height * (window ? 0.7 : 0.93))
+                    .padding(.bottom, size.height * 0.09)
+                LayerArt(layers: CardArt.table, stretch: true)
+                    .frame(width: size.width * (window ? 0.82 : 1), height: size.height * 0.17)
             }
-            context.fill(paper, with: .color(Ink.cardSnow))
-            context.fill(seal, with: .color(item == .envelope ? Ink.redHolly : Ink.goldTinsel))
-            for path in [paper, lines, seal] {
-                context.stroke(path, with: .color(Ink.inkChimney),
-                               style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-            }
+            .frame(width: size.width, height: size.height, alignment: .bottom)
         }
-        .accessibilityHidden(true)
     }
 }

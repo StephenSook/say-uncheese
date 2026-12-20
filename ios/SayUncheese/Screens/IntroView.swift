@@ -29,12 +29,14 @@ struct WindowDive<Portal: View, Main: View>: View {
     var body: some View {
         GeometryReader { box in
             let size = box.size
-            let rect = target ?? CGRect(x: size.width * 0.15, y: size.height * 0.29,
-                                        width: size.width * 0.7, height: size.height * 0.34)
+            let side = min(size.width * 0.65, size.height * 0.54, 416)
+            let rect = target ?? CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2,
+                                        width: side, height: side)
             let plan = DivePlan(target: rect, screen: size, reduced: reduced)
             let playing = !done && plan.duration > 0
             ZStack {
                 if playing {
+                    if target == nil { Ink.blueFrost.ignoresSafeArea() }
                     portal()
                         .frame(width: rect.width, height: rect.height)
                         .scaleEffect(zoom ? plan.zoom : 1)
@@ -49,7 +51,7 @@ struct WindowDive<Portal: View, Main: View>: View {
                     .allowsHitTesting(!playing).accessibilityHidden(playing)
                 if playing {
                     Button(Words.loader.skip, action: finish)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(20)
                         .keyboardShortcut(.cancelAction)
                         .accessibilityAction(.escape, finish)
                         .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: finish))
@@ -87,16 +89,12 @@ struct IntroView: View {
     static let duration = Tokens.Duration.introDive
 
     var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "envelope.fill").accessibilityHidden(true)
-            Text(Words.native.title).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-            BoilMark(kind: .snowflake).frame(width: 48)
-        }
-        .font(.display)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .paper(Ink.redHolly, radius: 38)
-        .padding(7).paper(Ink.goldTinsel, radius: 44)
-        .rotationEffect(.degrees(-8))
+        let edge = UnevenRoundedRectangle(topLeadingRadius: 500, bottomLeadingRadius: 24,
+                                          bottomTrailingRadius: 24, topTrailingRadius: 500)
+        Studio(window: true)
+            .background(Ink.paperEggnog, in: edge)
+            .overlay(edge.strokeBorder(Ink.inkChimney, lineWidth: 3))
+            .background(edge.fill(Ink.inkChimney).offset(x: 7, y: 8))
     }
 }
 
