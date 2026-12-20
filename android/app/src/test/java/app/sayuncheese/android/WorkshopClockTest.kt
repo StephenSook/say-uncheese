@@ -127,6 +127,26 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun failedRoomReportsUnfinishedEvenWithQueuedCards() {
+        var checked = false
+        visit({ request ->
+            if (request.url.pathSegments.last() == "events") {
+                200 to log.take(if (checked) 3 else 2).joinToString("\n")
+            } else {
+                checked = true
+                200 to """{"state":"failed"}"""
+            }
+        }) { model ->
+            model.checkInWhileVisible(checkNotNull(model.checkInTarget))
+            assertEquals(1, model.wall?.tiles?.size)
+            advanceTimeBy(45_001)
+            assertEquals("Not finished", model.error)
+            advanceTimeBy(5_000)
+            assertEquals(2, model.wall?.tiles?.size)
+            assertEquals("Not finished", model.error)
+        }
+    }
+
     @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
         var posts = 0
         var reads = 0

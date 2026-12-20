@@ -186,7 +186,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 try {
                     val room = api.receipt(workshop)
                     val current = wall
-                    if (session === workshop && current != null && current.tiles.isEmpty() &&
+                    if (session === workshop && current != null &&
                         !current.committed && !busy && !canReadReceipt && room.state == "failed") {
                         error = Words.receipt.incomplete
                     }
@@ -210,7 +210,6 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     wall = (wall ?: WallState()).reduce(entry)
                     stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) recoverLateCommit()
-                    if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
                     if (entry.event is Event.ReceiptReady) {
                         canReadReceipt = true
                         stuck = false
