@@ -42,6 +42,7 @@
 }
 .transfers label + label { margin-top: 1.25rem; }
 .transfers strong { font: 1.5rem/1.2 "Protest Riot", sans-serif; }
+.transfers label span { margin-left: auto; }
 .transfers div { margin-top: .35rem; }
 .transfers meter {
   appearance: none;
@@ -59,5 +60,5 @@
 .transfers meter::-moz-meter-bar { background: none; }
 @media (max-width: 36rem) {
   .judge .card-receipt dl > div { flex-basis: 40%; }
-  .transfers strong { width: 100%; }
+  .transfers label span { width: 100%; }
 }

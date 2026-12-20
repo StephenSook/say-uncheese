@@ -50,8 +50,8 @@ function chart(saved: Run) {
     // Browsers draw their own meter parts at different heights, so the bar draws the fill.
     meter.style.setProperty("--part", 100 * sent / size + "%");
     const amount = sent.toLocaleString("en-US") + " " + copy.bytes;
-    label.append(element("strong", copy[key]), element("span", amount + " · " +
-      (finished ? copy.full : copy.short)), meter);
+    label.append(element("strong", copy[key]), element("b", finished ? copy.full : copy.short),
+      element("span", amount), meter);
     plot.append(label);
   }
   const scale = element("div");

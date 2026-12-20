@@ -32,11 +32,11 @@ test("the short transfer belongs to the new policy", () => {
   try {
     const labels = [...page.querySelectorAll("label")];
     expect(labels).toHaveLength(2);
-    expect(labels[0]!.textContent).toMatch(/New policy.*250 bytes.*Stopped/);
+    expect(labels[0]!.textContent).toMatch(/^New policyStopped250 bytes$/);
     expect(labels[0]!.querySelector("meter")?.value).toBe(250);
     const parts = labels.map(l => l.querySelector("meter")!.style.getPropertyValue("--part"));
     expect(parts).toEqual(["25%", "100%"]);
-    expect(labels[1]!.textContent).toMatch(/Policy held back.*1,000 bytes.*Finished/);
+    expect(labels[1]!.textContent).toMatch(/^Policy held backFinished1,000 bytes$/);
     expect(labels[1]!.querySelector("meter")?.value).toBe(1000);
   } finally { close(); }
 });
