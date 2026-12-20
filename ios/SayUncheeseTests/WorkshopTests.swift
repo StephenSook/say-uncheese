@@ -6,6 +6,7 @@ private final class Script: @unchecked Sendable {
     private let lock = NSLock()
     private var replies = [(Int, Data)]()
     private var requests = [String]()
+    private var queries = [String]()
     private var uploads = [String: Data]()
     private var event: Data?
 
@@ -14,6 +15,7 @@ private final class Script: @unchecked Sendable {
             self.event = event
             replies = responses
             requests = []
+            queries = []
             uploads = [:]
         }
         let config = URLSessionConfiguration.ephemeral
@@ -23,12 +25,14 @@ private final class Script: @unchecked Sendable {
     }
 
     var calls: [String] { lock.withLock { requests } }
+    var eventQueries: [String] { lock.withLock { queries } }
     var pictures: [String: Data] { lock.withLock { uploads } }
 
     func next(_ request: URLRequest) throws -> (Int, Data) {
         try lock.withLock {
             let url = try XCTUnwrap(request.url)
             requests.append(url.lastPathComponent)
+            if url.lastPathComponent == "events" { queries.append(url.query ?? "") }
             if url.lastPathComponent == "events", let event {
                 self.event = nil
                 return (200, event)
@@ -81,6 +85,90 @@ private final class WorkshopStub: URLProtocol, @unchecked Sendable {
 final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
+
+    func testBrokenWallRetryResumesAtTheNextApprovalWithoutPosting() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let log = try events()
+        let cursor = try XCTUnwrap(log.firstIndex { $0.name == "access.requested" })
+        let lines = try fixture("events.ndjson").split(separator: 10)
+        for state in ["granting", "ready", "failed"] {
+            var wall = WallState()
+            for item in log.prefix(cursor) { wall.apply(item) }
+            let api = try script.client([
+                (409, Data()), (200, JSONEncoder().encode(["state": state])),
+                (200, Data(lines.dropFirst(cursor).joined(separator: [10]))), (200, fixture("receipt-done.json"))
+            ])
+            let stream = EventStream(api: api, workshop: room)
+            do {
+                _ = try await stream.load(.follow, after: wall.lastSeq) { _ in XCTFail() }
+                XCTFail("Expected a broken stream")
+            } catch EventStream.Failure.broken {
+                wall.failure = .broken
+            }
+            XCTAssertTrue(wall.beginRequest())
+            var sawPrompt = false
+            let result = try await stream.load(.recover, after: wall.lastSeq, onResume: {
+                wall.sending = false
+            }) { event in
+                wall.apply(event)
+                if case .requested(let request) = event.data {
+                    sawPrompt = wall.requests.contains(request)
+                    XCTAssertFalse(wall.busy)
+                    XCTAssertNil(wall.failure)
+                    XCTAssertNil(wall.revision)
+                }
+            }
+            XCTAssertTrue(sawPrompt)
+            XCTAssertEqual(result.state, "done")
+            XCTAssertEqual(script.calls, ["events", "receipt", "events", "receipt"])
+            XCTAssertEqual(script.eventQueries, Array(repeating: "after=\(cursor)&wait=20", count: 2))
+        }
+    }
+
+    func testRecoveryFollowsARunningTakebackWithoutPosting() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        var wall = WallState()
+        let log = try events()
+        for item in log.dropLast() { wall.apply(item) }
+        let api = try script.client([
+            (200, Data(#"{"state":"taking_back"}"#.utf8)),
+            (200, JSONEncoder().encode(XCTUnwrap(log.last))), (200, fixture("receipt-done.json"))
+        ])
+        let stream = EventStream(api: api, workshop: room)
+        let result = try await stream.load(.recover, after: wall.lastSeq, onResume: {
+            XCTFail("The hold must stay disabled during take-back")
+        }) { wall.apply($0) }
+        XCTAssertEqual(wall.receiptStatus, "complete")
+        XCTAssertEqual(result.state, "done")
+        XCTAssertEqual(script.calls, ["receipt", "events", "receipt"])
+    }
+
+    func testRecoveryKeepsAReceiptAlreadySeenInTheStream() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let api = try script.client([(200, fixture("receipt-ready.json"))])
+        let stream = EventStream(api: api, workshop: room)
+        var wall = WallState()
+        for item in try events() { wall.apply(item) }
+        _ = try await stream.load(.recover, after: wall.lastSeq, receiptSeen: wall.receiptStatus != nil) { _ in
+            XCTFail("The receipt has already arrived")
+        }
+        XCTAssertEqual(script.calls, ["receipt"])
+    }
+
+    func testRecoveryStopsAtAnExpiredRoom() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        for code in [401, 403] {
+            var api = script.client([(code, Data())])
+            var expired = false
+            api.onExpiry = { expired = true }
+            do {
+                _ = try await EventStream(api: api, workshop: room).load(.recover, after: 0) { _ in XCTFail() }
+                XCTFail("Expected an expired session")
+            } catch EventStream.Failure.expired {}
+            XCTAssertTrue(expired)
+            XCTAssertEqual(script.calls, ["receipt"])
+        }
+    }
 
     func testExpiryStopsTheStreamEvenWhenTheErrorBodyIsLost() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))

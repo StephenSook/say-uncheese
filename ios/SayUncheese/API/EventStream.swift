@@ -35,16 +35,24 @@ struct EventStream: Sendable {
     }
 
     @MainActor
-    func load(_ action: Action, after: Int, onLostReply: () -> Void = {},
+    func load(_ action: Action, after: Int, receiptSeen: Bool = false,
+              onResume: () -> Void = {}, onLostReply: () -> Void = {},
               receive: @escaping @MainActor @Sendable (WorkshopEvent) -> Void) async throws -> Receipt {
-        if action != .follow {
+        let sendTakeback = action == .hold || action == .card || action == .receipt
+        if action == .recover {
+            let current = try await read()
+            try Task.checkCancellation()
+            if current.state != "taking_back" {
+                // An incomplete take-back can leave the room ready or failed again.
+                if current.state == "done" || current.takeback != nil || receiptSeen { return current }
+                onResume()
+            }
+        } else if sendTakeback {
             let current = try await read()
             if current.state == "taking_back" { throw Failure.takeback }
             // A hold can follow a busy reply before the helpers started.
             let makingCards = action == .hold && current.state == "granting"
-            guard action != .recover, makingCards || current.state == "ready" || current.state == "failed" else {
-                return current
-            }
+            guard makingCards || current.state == "ready" || current.state == "failed" else { return current }
         }
         try Task.checkCancellation()
         var ready = false
@@ -61,7 +69,7 @@ struct EventStream: Sendable {
                 catch { throw Failure.classify(error, fallback: .broken) }
                 return true
             }
-            if action != .follow {
+            if sendTakeback {
                 group.addTask {
                     try Task.checkCancellation()
                     do { _ = try await api.takeback(workshop) }
