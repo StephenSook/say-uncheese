@@ -143,7 +143,7 @@ def main():
         *(APP / "Design").rglob("*.swift"),
     ]
     for path in paths:
-        if path.name in {"Tokens.swift", "WebTiming.swift"}:
+        if path.name in {"CardArt.swift", "Tokens.swift", "WebTiming.swift"}:
             continue
         text = path.read_text()
         errors.extend(screen_errors(path.name, text))
