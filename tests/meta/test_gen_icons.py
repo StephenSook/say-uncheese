@@ -4,6 +4,7 @@ import json
 import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -202,8 +203,11 @@ def test_browser_rendered_png_files(page):
             if "filename" in image:
                 named.add(path.parent / image["filename"])
     assert expected <= named
-    missing = {path for path in named if not path.is_file()}
-    assert missing <= expected, missing - expected
-    if missing:
-        names = ", ".join(sorted(path.name for path in missing))
-        pytest.skip(f"Waiting for browser renders of {names}")
+    assert all(path.is_file() for path in named), sorted(p.name for p in named if not p.is_file())
+    # A browser renders these from the generated SVGs. The App Store refuses an icon with alpha.
+    sizes = {APP_ICON / "icon.png": (1024, 1024), ROOT / "web/public/preview.png": (1200, 630)}
+    for path, size in sizes.items():
+        head = path.read_bytes()[:26]
+        assert head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR", path.name
+        assert struct.unpack(">II", head[16:24]) == size, path.name
+        assert head[25] == 2, f"{path.name} must be RGB without alpha"
