@@ -333,6 +333,21 @@ def test_failed_boot_backoff_and_reset(setup):
     assert rooms._retry_at == clock.now + 60
 
 
+def test_the_retry_delay_counts_from_the_end_of_cleanup(setup):
+    start, factory, clock, root = setup
+    factory.error = PartialBoot(["helper-1"])
+    factory.remove.clear()
+    rooms = start()
+    wait(rooms, lambda: rooms._rooms[""].expired)
+    assert factory.envs[-1].cleaning.wait(1)
+    clock.now += 300
+    factory.remove.set()
+    wait(rooms, lambda: not rooms._rooms)
+    assert rooms._retry_at == clock.now + 60
+    rooms.create("visitor", None)
+    assert rooms._room("visitor").env is factory.envs[-1] and len(factory.envs) == 2
+
+
 def test_close_during_spare_boot_waits_to_tear_down(setup):
     start, factory, clock, root = setup
     factory.go.clear()

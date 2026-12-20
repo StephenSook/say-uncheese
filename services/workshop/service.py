@@ -782,6 +782,9 @@ class Workshops:
             self._made += room.made
             self._completed += room.completed
             del self._rooms[room.wid]
+            if not room.wid and self._retry_at:
+                # Count the delay from now, so a visitor who checks again finds a free slot.
+                self._retry_at = max(self._retry_at, self.clock() + 60)
             self._lock.notify_all()
 
     def _cleanup(self):
