@@ -58,7 +58,13 @@ fun WallScreen(
         }
     }
     Page(footer = {
-        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        Column(Modifier.widthIn(max = 704.dp).fillMaxWidth().drawBehind {
+            // An empty bar is only its padding, rounded up to whole pixels. It needs no line.
+            if (size.height < 30.dp.toPx()) return@drawBehind
+            val dash = 6.dp.toPx()
+            drawLine(P.inkChimney, Offset.Zero, Offset(size.width, 0f), 3.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
+        }.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (error != null) Label(error, P.textBerry)
             controls()
