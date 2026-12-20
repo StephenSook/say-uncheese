@@ -60,10 +60,6 @@ data class WallState(
         if (tile.photo && (!committed || (tile.word == stamp.sent && tile.version == tile.draft.card))) {
             add(wall.photo)
         }
-        if (tile.word == stamp.sent) {
-            add(Words.receipt.S)
-            return@buildList
-        }
         val helper = tile.draft.helper
         val open = stopped[helper] ?: tile.draft.card
         var routine: String? = null
@@ -78,11 +74,13 @@ data class WallState(
             }
         }
         if (tile.word == wall.not_made && stamp.cut !in this && stamp.not_cut !in this) {
-            clear()
             add(wall.not_made)
         }
-        if (tile.word == stamp.rebuilt || tile.word == stamp.not_rebuilt) add(tile.word)
-        else routine?.let { add(it) }
+        when (tile.word) {
+            stamp.sent -> add(Words.receipt.S)
+            stamp.rebuilt, stamp.not_rebuilt -> add(tile.word)
+            else -> routine?.let { add(it) }
+        }
     }
 
     val announcements get() = buildSet {

@@ -25,6 +25,32 @@ class VisitTest {
         assertEquals(listOf("Has your photo", "Already sent (demo)"), marks("c1"))
     }
 
+    @Test fun sentCardsKeepWarningsButNeverRoutineChecks() {
+        wall = events().takeWhile { it.event !is Event.Helper }.fold(WallState(), WallState::reduce)
+        fact("download.not_cut", 1)
+        fact("fetch.not_denied", 1)
+        fact("regrant.allowed", 1)
+        assertEquals(listOf("Has your photo", "Not stopped", "Not blocked", "Let back in",
+            "Already sent (demo)"), marks("c1"))
+        fact("fetch.could_not_check", 1)
+        fact("regrant.refused", 1)
+        assertEquals(listOf("Has your photo", "Not stopped", "Not checked", "Already sent (demo)"), marks("c1"))
+    }
+
+    @Test fun unmadeCardsKeepDoubtfulChecksThroughBothRebuildOutcomes() {
+        wall = events().take(9).fold(WallState(), WallState::reduce)
+        send("takeback.committed", """"revision":2""")
+        fact("download.none_open", 1)
+        fact("fetch.not_denied", 1)
+        fact("regrant.could_not_check", 1)
+        val warnings = listOf("Not blocked", "Not checked")
+        assertEquals(warnings + "Not made", marks("c2"))
+        send("card.not_rebuilt", """"card":"c9","replaces":"c2","reason":"failed"""")
+        assertEquals(warnings + "Not rebuilt yet", marks("c2"))
+        send("card.rebuilt", """"card":"c10","replaces":"c2"""")
+        assertEquals(warnings + "Rebuilt", marks("c2"))
+    }
+
     @Test fun newestRoutineCheckYieldsToTheFinalResult() {
         wall = events().takeWhile { it.event !is Event.Helper }.fold(WallState(), WallState::reduce)
         fact("download.none_open", 1)
