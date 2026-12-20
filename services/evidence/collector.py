@@ -19,8 +19,8 @@ WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 # OpenClaw gives each helper its skills here.
 _SKILLS = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
 # These tools are finished when they answer, and they leave no program running. OpenClaw
-# gives their answers no status and no exit code.
-_READERS = {"ls", "read"}
+# gives their answers no exit code, and a status only when they fail.
+_READERS = ("ls", "read")
 _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
@@ -323,6 +323,12 @@ def _transcript(source, row):
     return records or [_gap(source, "empty_message", time)]
 
 
+def _finished(result):
+    if result["result_tool"] in _READERS and result["status"] in (None, "error"):
+        return True
+    return result["status"] == "completed" and type(result["exit_code"]) is int
+
+
 def _calls(rows):
     counts = Counter(
         (r["session"], r["tool_call_id"], r["event"]) for r in rows if r["event"] != "gap"
@@ -335,11 +341,7 @@ def _calls(rows):
         key = row.pop("session"), row["tool_call_id"]
         if not key[0] or not key[0].strip():
             reason = "missing_session"
-        elif (
-            row["event"] == "result"
-            and row["result_tool"] not in _READERS
-            and (row["status"] != "completed" or type(row["exit_code"]) is not int)
-        ):
+        elif row["event"] == "result" and not _finished(row):
             reason = "incomplete_result"
         elif counts[*key, "call"] != 1 or counts[*key, "result"] != 1:
             row["unjoined_reason"] = "missing_or_ambiguous_partner"
@@ -375,20 +377,26 @@ def _active(call, time):
     return call["time_ms"] <= time <= call.get("end_ms", time)
 
 
-def _ran(call, skill, script, args):
+def _commands(skill, script, args):
+    """The ways a helper may write this command: from any folder, and by its own folder."""
+    home, short = _SKILLS + skill, f"skills/{skill}"
+    full = {f"cd {home} && python3 {script} {args}", f"python3 {home}/{script} {args}"}
+    workspace = {f"cd {short} && python3 {script} {args}", f"python3 {short}/{script} {args}"}
+    # A call without a folder starts in the workspace.
+    return full, {None: workspace, home: {f"python3 {script} {args}"}}
+
+
+def _command(call):
+    return (call.get("command") or "").replace("python3 -B ", "python3 ", 1)
+
+
+def _ran(call, commands):
     """The call ran this one script with exactly these arguments, by any of its paths."""
-    home = _SKILLS + skill
-    forms = {f"cd {home} && python3 {script}", f"python3 {home}/{script}"}
-    workdir = call.get("workdir")
-    if workdir is None:
-        forms |= {
-            f"cd skills/{skill} && python3 {script}",
-            f"python3 skills/{skill}/{script}",
-        }
-    elif workdir.removesuffix("/") == home:
-        forms.add(f"python3 {script}")
-    command = (call.get("command") or "").replace("python3 -B ", "python3 ", 1)
-    return call.get("tool") == "exec" and command in {f"{form} {args}" for form in forms}
+    full, by_folder = commands
+    folder = call.get("workdir")
+    folder = folder and folder.removesuffix("/")
+    known = full | by_folder.get(folder, set())
+    return call.get("tool") == "exec" and _command(call) in known
 
 
 def _times(event):
@@ -413,7 +421,8 @@ def _access(events, calls, transcript, path):
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
     args = f"--method GET --path {path}"
-    asks = [c for c in calls if _ran(c, "openshell-request-access", "ask_access.py", args)]
+    commands = _commands("openshell-request-access", "ask_access.py", args)
+    asks = [c for c in calls if _ran(c, commands)]
     retired = {
         r["chunk_id"]
         for r in events
@@ -433,6 +442,7 @@ def _access(events, calls, transcript, path):
         for p in proposals
         if not p["source"].startswith("sandbox-logs.txt:")
         and p.get("process") == WORKER
+        and p.get("method") == "GET"
         and p.get("path") == path
     ]
     trusted.sort(key=lambda p: p["time_ms"])
@@ -446,10 +456,12 @@ def _access(events, calls, transcript, path):
         if candidates[id(call)] > 1:
             problems.append(_gap(call["source"], "ambiguous_proposal", call["time_ms"]))
     claims = Counter()
-    # An orphaned result can still contradict another claim. A duplicate
-    # result must not clear a veto by breaking its own call pairing.
+    asked = commands[0].union(*commands[1].values())
+    # An orphaned result can still contradict another claim, and so can an ask by another
+    # tool or in another folder. A duplicate result must not clear a veto by breaking its
+    # own call pairing.
     for row in transcript:
-        if row["event"] != "result" and not any(row is call for call in asks):
+        if row["event"] != "result" and _command(row) not in asked:
             continue
         for line in (row.get("result") or "").split("\n"):
             if line.startswith("chunk="):
@@ -518,7 +530,7 @@ def _join(events, transcript, job):
     if job["event"] != "job":
         return
     job_id, path = job["job_id"], job["picture_path"]
-    args = f"--job {job_id} --recipe {job['recipe_id']}"
+    makes = _commands("make-card", "make_card.py", f"--job {job_id} --recipe {job['recipe_id']}")
     calls = [c for c in transcript if c["event"] == "call" or c.get("blocks_window")]
     _access(events, calls, transcript, path)
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
@@ -532,7 +544,7 @@ def _join(events, transcript, job):
         else:
             continue
         call = _window(calls, event)
-        if call and _ran(call, "make-card", "make_card.py", args):
+        if call and _ran(call, makes):
             _link(event, call, rule)
     events.extend(
         [

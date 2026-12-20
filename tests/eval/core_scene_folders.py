@@ -40,6 +40,18 @@ CASES = {
     "request-after-take-back": "started",
     "request-before-call": "started",
     "call-ended-before-cut": "started",
+    "call-ended-before-log-copy": None,
+    "call-not-linked": "started",
+    "call-without-partners": "started",
+    "call-without-answer-source": "started",
+    "connection-of-another-helper": "started",
+    "request-of-another-helper": "started",
+    "connection-to-another-port": "started",
+    "request-to-another-port": "started",
+    "request-in-doubt": "started",
+    "connection-copied-after-take-back": "started",
+    "request-before-connection": "started",
+    "connection-from-another-record": "started",
     "late-load": "order",
     "tie": "order",
     "early-fetch": "order",
@@ -253,7 +265,12 @@ def plant(folder, case="valid"):
         end_ms=cut["deny"]["sandbox_time_ms"] + 9,
         helper_id=helper,
         joined=True,
-        partners=["ocsf-events.json:3", "ocsf-events.json:4"],
+        partners=[
+            "ocsf-events.json:3",
+            "sandbox-logs.txt:5",
+            "ocsf-events.json:4",
+            "sandbox-logs.txt:6",
+        ],
         tool="exec",
         tool_call_id="call_fixture",
         command=f"cd skills/make-card && python3 make_card.py --job {job['job_id']}"
@@ -270,6 +287,8 @@ def plant(folder, case="valid"):
         origin="sandbox",
         host=host,
         time_ms=start - 9,
+        sandbox_source="sandbox-logs.txt:5",
+        sandbox_time_ms=start - 9,
         port=443,
         process="/usr/local/libexec/say-uncheese/card-worker",
         pid=170,
@@ -283,6 +302,8 @@ def plant(folder, case="valid"):
         message=f"L7_REQUEST allow GET {host}:443{job['picture_path']} reason=",
         source="ocsf-events.json:4",
         time_ms=start - 8,
+        sandbox_source="sandbox-logs.txt:6",
+        sandbox_time_ms=start - 7,
         method="GET",
         path=job["picture_path"],
         join_rule="window_no_process",
@@ -381,11 +402,33 @@ def plant(folder, case="valid"):
     elif case == "connection-of-another-program":
         opened["process"] = "/usr/bin/curl"
     elif case == "request-after-take-back":
-        asked["time_ms"] = commit["time_ms"]
+        asked["time_ms"] = asked["sandbox_time_ms"] = start - 2
     elif case == "request-before-call":
-        opened["time_ms"] = asked["time_ms"] = call["time_ms"] - 1
+        for line in (opened, asked):
+            line["time_ms"] = line["sandbox_time_ms"] = call["time_ms"] - 1
     elif case == "call-ended-before-cut":
         call["end_ms"] = cut["deny"]["time_ms"] - 1
+    elif case == "call-ended-before-log-copy":
+        assert cut["deny"]["sandbox_time_ms"] > cut["deny"]["time_ms"]
+        call["end_ms"] = cut["deny"]["time_ms"]
+    elif case == "call-not-linked":
+        call["joined"] = False
+    elif case == "call-without-partners":
+        call["partners"] = call["partners"][:2]
+    elif case == "call-without-answer-source":
+        del call["result_source"]
+    elif case in ("connection-of-another-helper", "request-of-another-helper"):
+        (opened if case.startswith("connection") else asked)["helper_id"] = "helper-9"
+    elif case in ("connection-to-another-port", "request-to-another-port"):
+        (opened if case.startswith("connection") else asked)["port"] = 80
+    elif case == "request-in-doubt":
+        asked["unjoined_reason"] = "overlapping_calls"
+    elif case == "connection-copied-after-take-back":
+        opened["sandbox_time_ms"] = start - 2
+    elif case == "request-before-connection":
+        asked["time_ms"] = asked["sandbox_time_ms"] = opened["time_ms"] - 1
+    elif case == "connection-from-another-record":
+        opened["call_source"] = "transcript.jsonl:1"
     elif case == "late-load":
         loaded["time_ms"] = saved + 1
     elif case == "tie":

@@ -361,6 +361,8 @@ CARD = "python3 -B skills/make-card/make_card.py "
         ("python3 make_card.py ", None, False),
         ("python3 make_card.py ", "/tmp", False),
         ("cd skills/make-card && python3 make_card.py ", "/tmp", False),
+        ("cd skills/make-card && python3 make_card.py ", "workspace", False),
+        ("cd skills/make-card && python3 make_card.py ", "", False),
         (f"python3 /tmp{HOME}make-card/make_card.py ", None, False),
         (f"python3 {HOME}other/make_card.py ", None, False),
         (f"uname -n; python3 {HOME}make-card/make_card.py ", None, False),
@@ -396,26 +398,88 @@ def test_a_helper_may_ask_for_access_by_the_full_path(attempt, tail):
     assert proposed["joined"] is approved["joined"] is (not tail)
 
 
-@pytest.mark.parametrize("tool", ["read", "ls"])
-@pytest.mark.parametrize("error", [False, True])
-def test_a_finished_read_does_not_hide_later_calls(attempt, tool, error):
-    """OpenClaw gives the answer of a read no status and no exit code."""
+@pytest.mark.parametrize("change", ["folder", "tool"])
+def test_an_ask_that_cannot_be_linked_still_contradicts_another(attempt, change):
+    """Two calls print the same chunk. One of them is not a clean ask, but it stays a doubt."""
     path = attempt / "transcript.jsonl"
-    data = rows(path)
-    before = collect(attempt)
-    call, result = rows(path)[2:4]
+    data, (call, result) = rows(path), rows(path)[4:6]
+    (block,), message = call["event"]["message"]["content"], result["event"]["message"]
+    assert "ask_access.py" in block["arguments"]["command"] and "chunk=" in str(message)
+    block["id"] = message["toolCallId"] = "other"
+    call["created_at"], result["created_at"] = 1, 2
+    if change == "folder":
+        block["arguments"]["workdir"] = "/sandbox/workspace"
+    else:
+        block["name"] = message["toolName"] = "write"
+    write_rows(path, [call, result, *data])
+    records = collect(attempt)
+    proposed, approved, *_ = layer(records, "openshell_policy")
+    assert not proposed["joined"] and not approved["joined"]
+    assert "conflicting_output" in [r["gap"] for r in records if r["event"] == "gap"]
+
+
+@pytest.mark.parametrize(("method", "linked"), [("GET", True), ("POST", False)])
+def test_only_a_proposal_to_read_is_linked_to_an_ask(attempt, method, linked):
+    path, log = attempt / "ocsf-events.json", attempt / "sandbox-logs.txt"
+    events = json.loads(path.read_text())
+    chunk = events[1]["message"].split("chunk:")[1].split(" ")[0]
+    target = json.loads((attempt / "job.json").read_text())["picture_path"]
+    events[1]["message"] = (
+        f"gateway proposed draft chunk {chunk}: add-rule allow_picture endpoints="
+        f"[pictures.example.test:443 allow=[{method} {target}]] binaries=[{WORKER}]"
+    )
+    path.write_text(json.dumps(events))
+    lines = log.read_text().split("\n")
+    log.write_text("\n".join(x for x in lines if "agent_authored proposal" not in x))
+    (proposed,) = [r for r in collect(attempt) if r["event"] == "PROPOSED"]
+    assert proposed["method"] == method and proposed["joined"] is linked
+
+
+def add_read(path, tool="read", **details):
+    """Put one call and its answer before the helper asks for access."""
+    data, (call, result) = rows(path), rows(path)[2:4]
     (block,), message = call["event"]["message"]["content"], result["event"]["message"]
     block.update(id="read-1", name=tool, arguments={"path": HOME + "make-card/SKILL.md"})
-    message.update(toolCallId="read-1", toolName=tool, isError=error)
-    message["details"] = {"kind": "text", "content": "x"}
+    message.update(toolCallId="read-1", toolName=tool, details=details)
     result["created_at"] = call["created_at"] = data[2]["created_at"] - 1
     write_rows(path, [*data[:2], call, result, *data[2:]])
+    return call, result
+
+
+@pytest.mark.parametrize("tool", ["read", "ls"])
+@pytest.mark.parametrize("details", [{"kind": "text"}, {"status": "error", "error": "x"}])
+def test_a_finished_read_does_not_hide_later_calls(attempt, tool, details):
+    """OpenClaw gives the answer of a read no exit code, and a status only for an error."""
+    path = attempt / "transcript.jsonl"
+    before = collect(attempt)
+    _, result = add_read(path, tool, **details)
     records = collect(attempt)
     links = [[r["joined"] for r in layer(rs, "openshell_network")] for rs in (before, records)]
     assert links == [[True, True], [True, True]]
     read = next(r for r in layer(records, "agent") if r["tool_call_id"] == "read-1")
     assert read["end_ms"] == result["created_at"] and not read["joined"]
     assert gaps(records, path.name) == gaps(before, path.name)
+
+
+@pytest.mark.parametrize(
+    ("tool", "details"),
+    [("read", {"status": "running"}), ("write", {}), ("exec", {}), ("process", {})],
+)
+def test_a_call_that_may_still_run_hides_later_calls(attempt, tool, details):
+    add_read(attempt / "transcript.jsonl", tool, **details)
+    records = collect(attempt)
+    assert "incomplete_result" in [r["gap"] for r in gaps(records, "transcript.jsonl")]
+    for event in layer(records, "openshell_network"):
+        assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
+
+
+@pytest.mark.parametrize("name", [[], {}, 7, None])
+def test_a_tool_name_that_is_not_text_never_stops_the_reader(attempt, name):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[1]["event"]["message"]["toolName"] = name
+    write_rows(path, data)
+    assert "tool_mismatch" in [r["gap"] for r in gaps(collect(attempt), path.name)]
 
 
 def test_an_unanswered_read_still_hides_later_calls(attempt):
