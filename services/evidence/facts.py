@@ -316,7 +316,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
     closures = [r for r in events if _closure(r)]
     if open_before:
-        closures = [r for r in closures if _first(r) > _last(load) and _last(r) < end]
+        closures = [r for r in closures if _last(r) < end]
     deny = closures[0] if closures else None
     gap = _log_gap(records, host)
     if len(closures) == 1:
@@ -344,6 +344,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
             return Fact("none_open", evidence)
     elif (
         len(closures) != 1
+        or _first(deny) <= _last(load)  # It may have come before the load.
         or deny["event"] != "deny"
         or not _stale(deny)
         or "unjoined_reason" in deny
@@ -382,9 +383,15 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if not _text(path):
         return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
     end = _next_load(records, helper_id, evidence["load"])
+    unclear = None
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if _first(row) <= _last(evidence["load"]) or row.get("path", path) != path or _closure(row):
+        if row.get("path", path) != path or _closure(row):
+            continue
+        if _first(row) <= _last(evidence["load"]):
+            # Nobody can say whether it came before or after the load.
+            if row["event"] != "deny" or "unjoined_reason" in row:
+                unclear = unclear or row
             continue
         if row.get("unjoined_reason", "").startswith("mirror conflict:"):
             return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})
@@ -409,6 +416,9 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if "deny" in evidence:
         if gap := _log_gap(records, host):
             return Fact("could_not_check", evidence | gap)
+        if unclear:
+            reason = "a request at the time of the load"
+            return Fact("could_not_check", evidence | {"reason": reason, "unclear": unclear})
         return Fact("denied", evidence)
     return Fact("could_not_check", evidence | {"reason": "no matching fetch after load"})
 

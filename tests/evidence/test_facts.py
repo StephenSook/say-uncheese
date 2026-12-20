@@ -1033,6 +1033,22 @@ def test_the_denial_comes_before_the_end_of_the_download(tmp_path, end, status):
         assert result.evidence["reason"] == "the download ended before the denial"
 
 
+@pytest.mark.parametrize("ms,status", [(-2, "denied"), (0, "could_not_check"), (1, "not_denied")])
+def test_an_allowed_request_at_the_time_of_the_load_is_unclear(tmp_path, ms, status):
+    """Proof must be clearly after the load. Anything that overlaps it speaks against."""
+    records = attempt(tmp_path, at(ALLOW, LOAD_MS + ms), LOAD, at(DENY, LOAD_MS + 40))
+    result = facts.fetch(records, **FETCH)
+    assert result.status == status
+    assert ("unclear" in result.evidence) == (status == "could_not_check")
+
+
+@pytest.mark.parametrize("ms,status", [(-2, "cut"), (0, "not_cut"), (1, "not_cut")])
+def test_a_second_denial_at_the_time_of_the_load_is_unclear(tmp_path, ms, status):
+    records = attempt(tmp_path, at(STALE, LOAD_MS + ms), LOAD, at(STALE, LOAD_MS + 20))
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    assert facts.cut(records, **(CUT | {"after": after})).status == status
+
+
 @pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])
 def test_mirrored_load_agrees(tmp_path, fields):
     records = mirrored(tmp_path, CONFIG_LOAD | {"unmapped": fields}, LOAD, STALE, DENY)
