@@ -104,7 +104,7 @@ def test_current_broker_fields_and_http_refusal(attempt):
     approvals.write_text(json.dumps(row))
     (attempt / "log-settle.json").write_text('{"waited":true,"reads":1,"allow_lines":0}')
     events = attempt / "ocsf-events.json"
-    http = json.loads(events.read_text())[-1]
+    http = json.loads(events.read_text())[3]
     http["action"] = "Denied"
     events.write_text(json.dumps([http]))
     (attempt / "sandbox-logs.txt").write_text("")
@@ -406,13 +406,14 @@ def test_two_asks_same_chunk(attempt):
     assert not proposed["joined"] and not approved["joined"]
 
 
-@pytest.mark.parametrize("case", ["origin", "process", "delta", "case"])
+@pytest.mark.parametrize("case", ["origin", "process", "delta", "early", "case"])
 def test_mirror_identity(attempt, case):
     path = attempt / "sandbox-logs.txt"
     old, new = {
         "origin": ("[sandbox]", "[gateway]"),
         "process": (WORKER, "/tmp/card-worker"),
-        "delta": ("4645.178", "4645.180"),
+        "delta": ("4645.178", "4645.199"),
+        "early": ("4645.178", "4645.175"),
         "case": ("pictures.example.test", "PICTURES.EXAMPLE.TEST"),
     }[case]
     if case == "case":
@@ -432,7 +433,7 @@ def test_partial_overlap_and_outside(attempt):
     data = rows(path)
     call, result = json.loads(json.dumps(data[-2:]).replace("call_kaja61ft", "other"))
     events = json.loads((attempt / "ocsf-events.json").read_text())
-    call["created_at"] = events[-1]["time"]
+    call["created_at"] = events[3]["time"]
     result["created_at"] += 1
     write_rows(path, data + [call, result])
     records = collect(attempt)
@@ -570,7 +571,7 @@ def test_bad_lines_keep_following_rows(attempt, name):
 
 def test_unknown_events_and_log_gaps(attempt):
     events = attempt / "ocsf-events.json"
-    net, proposal, _, http = json.loads(events.read_text())
+    net, proposal, _, http, _ = json.loads(events.read_text())
     events.write_text(
         json.dumps(
             [
@@ -1128,7 +1129,7 @@ def test_sandbox_approval_mirror(attempt):
     records = collect(attempt)
     (event,) = [r for r in records if r["time_ms"] == approval["time"]]
     assert event["joined"] and event["sandbox_source"] == "sandbox-logs.txt:8"
-    assert event["source"] == "ocsf-events.json:5"
+    assert event["source"] == "ocsf-events.json:6"
     assert event["sandbox_source"] in layer(records, "agent")[2]["partners"]
 
 
@@ -1145,10 +1146,25 @@ def test_bad_block_keeps_call(attempt, bad):
     assert gap["block_index"] == 1 and gap["source"] == "transcript.jsonl:7"
 
 
+@pytest.mark.parametrize("late", [1, 2, 6])
+def test_a_late_line_outside_its_tool_call_is_not_joined(attempt, late):
+    """The call must hold both times, however late the line is."""
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    event = json.loads((attempt / "ocsf-events.json").read_text())[3]
+    ends = [r for r in data if r["created_at"] >= event["time"]]
+    ends[0]["created_at"] = event["time"]
+    write_rows(path, data)
+    replace(attempt / "sandbox-logs.txt", "4653.339", f"4653.{event['time'] % 1000 + late}")
+    (http,) = layer(collect(attempt), "openshell_http")
+    assert http["sandbox_time_ms"] == event["time"] + late
+    assert not http["joined"] and http["unjoined_reason"] == "mirror_outside_window"
+
+
 def test_gap_after_rounded_mirror(attempt):
     path = attempt / "sandbox-logs.txt"
     lines = path.read_text().splitlines()
-    lines[0] = lines[0].replace("4645.178", "4645.177")
+    lines[0] = lines[0].replace("4645.178", "4645.179")
     lines.insert(1, "bad")
     path.write_text("\n".join(lines))
     records = collect(attempt)
@@ -1576,15 +1592,15 @@ def test_mirror_boundary(attempt, target):
     log = attempt / "sandbox-logs.txt"
     if target == "http":
         replace(log, "4653.339", "4653.340")
-        call["created_at"] = events[-1]["time"] + 1
+        call["created_at"] = events[3]["time"] + 1
     else:
-        replace(log, "4648.485", "4648.484")
-        call["created_at"] = events[1]["time"]
+        replace(log, "4648.485", "4648.486")
+        call["created_at"] = events[1]["time"] + 1
     write_rows(path, rows(path) + [call])
     records = collect(attempt)
     event = layer(records, "openshell_http" if target == "http" else "openshell_policy")[0]
     assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
-    assert event["sandbox_time_ms"] - event["time_ms"] == (1 if target == "http" else -1)
+    assert event["sandbox_time_ms"] - event["time_ms"] == 1
 
 
 @pytest.mark.parametrize("case", ["extra", "actor", "host", "process", "ambiguous", "no_actor"])
@@ -1602,7 +1618,7 @@ def test_rejection_details(attempt, case):
         )
     if case == "no_actor":
         del fields["actor"]
-    others = [event | {"time": 1001}] if case == "ambiguous" else []
+    others = [event | {"time": 999}] if case == "ambiguous" else []
     write_rows(path, [event, *others])
     actor = "gateway:other" if case == "actor" else "gateway:auto"
     (attempt / "sandbox-logs.txt").write_text(
@@ -1696,7 +1712,7 @@ def test_mirror_cannot_clear_output_conflict(attempt):
 def test_mirror_outside_call_counts_gap(attempt):
     path = attempt / "transcript.jsonl"
     data = rows(path)
-    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[-1]["time"]
+    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[3]["time"]
     write_rows(path, data)
     replace(attempt / "sandbox-logs.txt", "4653.339", "4653.340")
     records = collect(attempt)

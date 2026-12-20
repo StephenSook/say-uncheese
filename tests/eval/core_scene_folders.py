@@ -40,21 +40,30 @@ CASES = {
     "full-origin": "cut",
     "origin-first": "cut",
     "early-break": "cut",
+    "break-before-denial": "cut",
     "no-break-time": "cut",
     "no-closure": "cut",
     "wrong-generation": "cut",
+    "closure-only-in-line": "cut",
     "wrong-submission": "cut",
     "short-background": "cut",
     "same-host": "cut",
     "picture-allow": "denial",
     "host-allow": "denial",
+    "allow-at-load": "denial",
+    "allow-before-load": None,
     "other-allow": None,
     "later-allow": None,
     "rose": "denial",
     "unjoined": "denial",
     "other-operation": "denial",
+    "second-closure": "order",
+    "closure-at-load": "order",
+    "closure-before-load": None,
     "old-closure": "denial",
     "stale-message": "denial",
+    "no-message": "denial",
+    "second-wordless-denial": "order",
     "doubtful-denial": "denial",
     "other-port": "denial",
     "other-method": "denial",
@@ -173,11 +182,12 @@ def plant(folder, case="valid"):
     # The saved pairs are older than this counter.
     for counts in (push["picture_before"], cut["before"], push["picture_after"], cut["after"]):
         counts["closed_ms"] = 0
-    push["picture_after"]["closed_ms"] = cut["after"]["closed_ms"] = start + 2
+    push["picture_after"]["closed_ms"] = cut["after"]["closed_ms"] = cut["deny"]["time_ms"] + 2
     saved = int(push["background_fetch"]["ended"] * 1000) + 1
     deny = dict(
         layer="openshell_network",
         event="deny",
+        message=f"Transparent TCP denied before relay: endpoint {host}:443 is not allowed",
         source="sandbox-logs.txt:1",
         origin="sandbox",
         host=host,
@@ -297,6 +307,9 @@ def plant(folder, case="valid"):
         cut["after"]["closed_first"] = push["picture_after"]["closed_first"] = "server"
     elif case == "early-break":
         cut["after"]["closed_ms"] = push["picture_after"]["closed_ms"] = start - 1
+    elif case == "break-before-denial":
+        cut["deny"] |= dict(time_ms=start + 60, sandbox_time_ms=start + 60)
+        cut["after"]["closed_ms"] = push["picture_after"]["closed_ms"] = start + 30
     elif case == "no-break-time":
         del cut["after"]["closed_ms"], push["picture_after"]["closed_ms"]
     elif case == "no-closure":
@@ -311,6 +324,11 @@ def plant(folder, case="valid"):
         push["background_fetch"]["url"] = f"https://{host}/b/example"
     elif case == "rose":
         fetch["after"]["requests"] += 1
+    elif case in ("allow-at-load", "allow-before-load"):
+        early = start if case == "allow-at-load" else start - 2
+        records.append(
+            deny | dict(event="allow", helper_id=helper, path=fetch["path"], time_ms=early)
+        )
     elif case in ("picture-allow", "host-allow", "other-allow", "later-allow"):
         allow = deny | dict(event="allow", helper_id=helper)
         if case == "picture-allow":
@@ -326,8 +344,21 @@ def plant(folder, case="valid"):
         grant["guard"]["joined"] = False
     elif case == "other-operation":
         grant["gateway"]["request_id"] = "another"
+    elif case == "second-wordless-denial":
+        row = {k: v for k, v in deny.items() if k != "message"}
+        records.append(row | dict(helper_id=helper, time_ms=start + 2, source="x:1"))
+    elif case in ("second-closure", "closure-at-load", "closure-before-load"):
+        # `start` is the last moment of the load.
+        stamp = start + {"second-closure": 2, "closure-at-load": 0, "closure-before-load": -2}[case]
+        records.append(
+            cut["deny"] | dict(helper_id=helper, time_ms=stamp, sandbox_time_ms=stamp, source="x:1")
+        )
     elif case == "old-closure":
         fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
+    elif case == "closure-only-in-line":
+        cut["deny"] |= dict(message="network decision", sandbox_message=cut["deny"]["message"])
+    elif case == "no-message":
+        del deny["message"]
     elif case == "stale-message":
         deny["message"] = cut["deny"]["message"]
     elif case in ("host-fetch", "doubtful-denial"):

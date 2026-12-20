@@ -33,6 +33,13 @@ It has the same host and asset substitutions as the proposal.
 [1797604649.502] [sandbox] [OCSF ] [ocsf] CONFIG:APPROVED [INFO] chunk:bc305f93-c509-4876-8cec-178ed5051ebf approved on pictures.example.test:443 [GET /p/fixture_000000000000000000000000] by /usr/local/libexec/say-uncheese/card-worker [chunk_id:bc305f93-c509-4876-8cec-178ed5051ebf]
 ```
 
+## An added record
+
+The last record in `ocsf-events.json` (`fixture-load-0001`) is not from the original
+run. OpenShell writes one record for each log line, but this excerpt had none for the
+policy load in line 5 of `sandbox-logs.txt`. We wrote it from that line, in the form of
+a record that a live run saved on 2026-12-20.
+
 ## Repeated refusals
 
 Count matching draft checks and gateway retries as one refusal. Match the event,

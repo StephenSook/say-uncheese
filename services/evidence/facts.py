@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from services.evidence.collector import CONFIG, HTTP, NETWORK, WORKER, policy_hashes
+from services.evidence.collector import CONFIG, HTTP, LATE_MS, NETWORK, WORKER, policy_hashes
 from services.ledger.withdrawn_rules import dns_name
 
 
@@ -62,7 +62,7 @@ def _record_valid(row):
         if (
             not _timestamp(mirror)
             or not _timestamp(row.get("time_ms"))
-            or abs(mirror - row["time_ms"]) > 1
+            or not 0 <= mirror - row["time_ms"] <= LATE_MS
         ):
             return False
     if not _timestamp(row.get("time_ms")):
@@ -167,6 +167,18 @@ def _next_load(records, helper_id, load):
     )
 
 
+def _clearly_over(records, helper_id, load):
+    """The last moment at which the selected load could still be the policy in force."""
+    return min(
+        (
+            _last(r)
+            for r in _loads(records, helper_id)
+            if _first(r) > _last(load) and "unjoined_reason" not in r
+        ),
+        default=float("inf"),
+    )
+
+
 def _names(value, host):
     """Whether `value` is this host, or None when the two names cannot be compared."""
     if not value:
@@ -245,6 +257,11 @@ def _closure(row):
     )
 
 
+def _wordless(row):
+    """A denial whose record has no message. It could be a closure or a fresh refusal."""
+    return row["event"] == "deny" and not _text(row.get("message"))
+
+
 def _stale(row):
     captured = row.get("captured_generation")
     current = row.get("current_generation")
@@ -314,9 +331,11 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     load = evidence["load"]
     end = _next_load(records, helper_id, load)
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
-    closures = [r for r in events if _closure(r)]
+    # A denial without its words could be a closure, so it counts too.
+    closures = [r for r in events if _closure(r) or _wordless(r)]
     if open_before:
-        closures = [r for r in closures if _first(r) > _last(load) and _last(r) < end]
+        over = _clearly_over(records, helper_id, load)
+        closures = [r for r in closures if _first(r) <= over]
     deny = closures[0] if closures else None
     gap = _log_gap(records, host)
     if len(closures) == 1:
@@ -344,6 +363,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
             return Fact("none_open", evidence)
     elif (
         len(closures) != 1
+        or not _last(load) < _first(deny) <= _last(deny) < end  # Clearly under this policy.
         or deny["event"] != "deny"
         or not _stale(deny)
         or "unjoined_reason" in deny
@@ -360,6 +380,9 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     elif type(after.get("closed_ms")) is not int or after["closed_ms"] <= _last(load):
         # It ended by itself. The stale denial was about another connection of this helper.
         reason = "the download did not end under the new policy"
+    elif after["closed_ms"] < _first(deny):
+        # OpenShell names the stale tunnel first and then closes it.
+        reason = "the download ended before the denial"
     elif gap:
         return Fact("not_cut", evidence | gap)
     else:
@@ -379,9 +402,16 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if not _text(path):
         return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
     end = _next_load(records, helper_id, evidence["load"])
+    unclear = None
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if _first(row) <= _last(evidence["load"]) or row.get("path", path) != path or _closure(row):
+        if row.get("path", path) != path or (row["event"] == "deny" and _closure(row)):
+            continue
+        if _first(row) <= _last(evidence["load"]):
+            # Nobody can say whether it came before or after the load.
+            # A denial that was read without doubt gave nothing away in either case.
+            if row["event"] != "deny" or row.get("unjoined_reason", _NO_CALL[0]) not in _NO_CALL:
+                unclear = unclear or row
             continue
         if row.get("unjoined_reason", "").startswith("mirror conflict:"):
             return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})
@@ -392,6 +422,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
         # A denial under a later policy says nothing about the withdrawal's load.
         if (
             row["event"] == "deny"
+            and not _wordless(row)
             and row.get("port") == _PORT
             # A refused tunnel names no method. The proxy saw only the host and the port.
             and row.get("method") in (None, "GET")
@@ -406,6 +437,9 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if "deny" in evidence:
         if gap := _log_gap(records, host):
             return Fact("could_not_check", evidence | gap)
+        if unclear:
+            reason = "a request at the time of the load"
+            return Fact("could_not_check", evidence | {"reason": reason, "unclear": unclear})
         return Fact("denied", evidence)
     return Fact("could_not_check", evidence | {"reason": "no matching fetch after load"})
 

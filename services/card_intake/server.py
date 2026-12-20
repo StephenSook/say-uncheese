@@ -72,12 +72,19 @@ class _Job:
 
 class IntakeApp:
     def __init__(
-        self, root: Path, *, max_bytes=10 * 1024 * 1024, socket_timeout=None, acquire_timeout=30
+        self,
+        root: Path,
+        *,
+        max_bytes=10 * 1024 * 1024,
+        socket_timeout=None,
+        acquire_timeout=30,
+        request_wait=120,
     ):
         self.root = Path(root)
         self.max_bytes = max_bytes
         self.socket_timeout = socket_timeout
         self.acquire_timeout = acquire_timeout
+        self.request_wait = request_wait
         self.slots = BoundedSemaphore(2)
         self.lock = Lock()
         self._jobs_lock = Lock()
@@ -298,6 +305,14 @@ class _QuietHandler(WSGIRequestHandler):
         if timeout is not None:
             self.timeout = timeout
         super().setup()
+        # The card worker cannot open a connection after it seals itself. So it opens this one
+        # first, then downloads the picture, then sends the card. A quiet start is normal.
+        self.connection.settimeout(self.server.get_app().request_wait)
+
+    def parse_request(self):
+        # The request has begun. From here a sender that stalls gets the short limit.
+        self.connection.settimeout(self.timeout)
+        return super().parse_request()
 
     def send_error(self, code, message=None, explain=None):
         # Early parse errors can leave the version at HTTP/0.9, which omits headers.

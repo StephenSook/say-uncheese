@@ -39,7 +39,7 @@ HELPER = "helper-1"
 SESSION = "fixture-" + "x" * 40
 OPEN = cp.EMPTY | dict(requests=1, bytes_sent=8192)
 LOAD = base.loads(PAIR.read_bytes())["push"]["cut"]["evidence"]["load"]["time_ms"]
-AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 2)
+AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 50)
 PACE = dict(chunk_size=2048, delay=0.5, max_transfer_seconds=20, hold_seconds=15)
 
 
@@ -215,6 +215,7 @@ class Product:
             deny=dict(
                 layer="openshell_network",
                 event="deny",
+                message=f"Transparent TCP denied before relay: endpoint {HOST}:443 is not allowed",
                 port=443,
                 origin="sandbox",
                 host=HOST,
@@ -422,6 +423,31 @@ def test_a_reason_from_other_code_is_not_printed(case, monkeypatch, capsys, name
     assert "Core scene failed push CutError" in err and name not in err
 
 
+@pytest.mark.parametrize("name", ["picture", "background", "receipt", "all helper approvals"])
+def test_a_timeout_names_the_wait_that_ran_out(case, monkeypatch, capsys, name):
+    """The record of 2026-12-20 12:31Z said only CutError, so finding the wait took a search."""
+
+    def slow(*_):
+        cp._wait(lambda: None, name, 0)
+
+    monkeypatch.setattr(case.scene, "record_arm", slow)
+    assert case.run("push") != 0
+    row = json.loads((case.out / "attempts.jsonl").read_bytes())
+    assert row["outcome"] == "timeout" and row["waiting_for"] == name
+    assert f"Core scene failed push CutError: no {name} in time" in capsys.readouterr().err
+
+
+def test_a_wait_this_file_does_not_name_is_not_shown(case, monkeypatch, capsys):
+    def slow(*_):
+        cp._wait(lambda: None, "0123456789abcdef", 0)
+
+    monkeypatch.setattr(case.scene, "record_arm", slow)
+    assert case.run("push") != 0
+    row = (case.out / "attempts.jsonl").read_text()
+    assert json.loads(row)["outcome"] == "timeout"
+    assert "0123456789abcdef" not in row + capsys.readouterr().err
+
+
 def test_missing_worker_count(case):
     case.received = None
     assert case.run("push") != 0
@@ -500,18 +526,40 @@ def test_record_known_token_without_leaking_it(case):
     assert (case.out.parent.parent / "attempt.json").exists()
 
 
-def test_native_load_with_different_log_offsets_is_one_event(case, monkeypatch):
+def test_an_event_with_different_log_offsets_is_one_event(case, monkeypatch):
     collect = case.scene.collect
+    case.cut["deny"].setdefault("uid", "the-cut")
 
     def moved(attempt):
         records = collect(attempt)
         if attempt == case.attempt:
-            records.append(case.cut["load"] | {"sandbox_source": "sandbox-logs.txt:101"})
+            for row, line in ((case.cut["load"], 101), (case.cut["deny"], 102)):
+                records.append(row | {"sandbox_source": f"sandbox-logs.txt:{line}"})
         return records
 
     monkeypatch.setattr(case.scene, "collect", moved)
     assert case.run("push") == case.run("withhold") == case.run("finish") == 0
     assert not any(core_scene.verify(case.out).values())
+
+
+@pytest.mark.parametrize("change", [{}, {"message": None, "stale": None}])
+def test_a_second_denial_reaches_the_offline_check(case, monkeypatch, capsys, change):
+    """The product read one closure. A later, fuller read can hold one more."""
+    collect = case.scene.collect
+
+    def fuller(attempt):
+        records = collect(attempt)
+        if attempt == case.attempt:
+            same = case.cut["deny"] | {"sandbox_source": "sandbox-logs.txt:101"}
+            stamp = same["time_ms"] + 3
+            other = same | dict(time_ms=stamp, sandbox_time_ms=stamp, uid="second") | change
+            records += [same, {k: v for k, v in other.items() if v is not None}]
+        return records
+
+    monkeypatch.setattr(case.scene, "collect", fuller)
+    assert case.run("push") == case.run("withhold") == 0
+    assert case.run("finish") == 1
+    assert "failed finish Refused: verify order" in capsys.readouterr().err
 
 
 def test_repeated_control_never_launches_again(case, monkeypatch):
