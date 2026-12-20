@@ -1,11 +1,15 @@
 import os
 import re
 import secrets
+import socket
+import time
+from threading import Thread
 from unittest.mock import ANY, Mock
+from wsgiref.simple_server import make_server
 
 import pytest
 
-from services.picture.server import PictureApp, _Download
+from services.picture.server import PictureApp, _Download, _QuietHandler, _ThreadedServer
 from tests.picture.wsgi import ASSET, SECOND, counters, paused_download, request
 
 
@@ -295,6 +299,147 @@ def test_takeback_during_paced_download(tmp_path, admin, monkeypatch):
     assert row == completed(1, 5)
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock that only the pauses move."""
+    now = [100.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
+    return now
+
+
+@pytest.mark.parametrize("taken_back_at", [0, 2])
+def test_takeback_holds_an_open_download_for_a_bounded_time(tmp_path, admin, clock, taken_back_at):
+    app = PictureApp(tmp_path, chunk_size=10, hold_seconds=3)
+    app.put(ASSET, bytes(60))
+    app.put(SECOND, bytes(60))
+    got = []
+
+    def write(chunk):
+        got.append((clock[0], len(chunk)))
+        if len(got) == taken_back_at:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    if taken_back_at == 0:
+        # Admitted, but nothing sent yet when the picture is taken back.
+        stream = _Download(app, ASSET, bytes(60), app.counts[ASSET].row("elf"))
+        request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+        stream.send(lambda status, headers: write)
+    else:
+        request(app, f"/p/{ASSET}", helper="elf", write=write)
+    before, after = got[:taken_back_at], got[taken_back_at:]
+    assert before == [(100.0, 10)] * taken_back_at
+    held, rest = after[:6], after[6:]
+    assert [size for _, size in held] == [1] * 6
+    assert [at for at, _ in held] == [100.5, 101.0, 101.5, 102.0, 102.5, 103.0]
+    # Nothing but OpenShell ends the download: without a new policy it still finishes.
+    assert sum(size for _, size in got) == 60 and rest and rest[0][1] == 10
+    assert counters(app, admin)["helpers"]["elf"]["completed"] == 1
+    # Another picture keeps its pace.
+    clock[0] = 100.0
+    assert [len(c) for c in request(app, f"/p/{SECOND}", helper="elf")] == [10] * 6
+
+
+@pytest.mark.parametrize("left", [1, 2, 3])
+@pytest.mark.parametrize("delay", [0.0, 0.5])
+def test_the_last_byte_waits_for_the_end_of_the_hold(tmp_path, admin, clock, left, delay):
+    app = PictureApp(tmp_path, chunk_size=10, delay=delay, hold_seconds=3)
+    app.put(ASSET, bytes(10 + left))
+    got = []
+
+    def write(chunk):
+        got.append((clock[0], len(chunk)))
+        if len(got) == 1:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    request(app, f"/p/{ASSET}", helper="elf", write=write)
+    # A nearly finished download must not complete before OpenShell can load the new policy.
+    assert got[-1][0] >= 103.0 and all(at < 103.0 for at, _ in got[:-1])
+    assert got[-1][0] <= 103.5
+    assert sum(size for _, size in got) == 10 + left
+    assert counters(app, admin)["helpers"]["elf"]["completed"] == 1
+
+
+def test_a_reader_that_leaves_during_the_last_wait_is_dated_then(tmp_path, admin):
+    # A late date could make a download that ended by itself look like one OpenShell cut.
+    app = PictureApp(tmp_path, hold_seconds=5)
+    app.put(ASSET, bytes(2))
+    server = make_server("127.0.0.1", 0, app, _ThreadedServer, _QuietHandler)
+    Thread(target=server.serve_forever, daemon=True).start()
+
+    def wait_for(name):
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            row = counters(app, admin)["helpers"].get("elf")
+            if row and row[name] == 1:
+                return row
+            time.sleep(0.02)
+        raise AssertionError(f"{name} is not 1: {row}")
+
+    try:
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as reader:
+            app.held[ASSET] = time.monotonic() + app.hold_seconds
+            reader.sendall(f"GET /p/{ASSET} HTTP/1.0\r\nX-Helper-Id: elf\r\n\r\n".encode())
+            wait_for("bytes_sent")
+            # The reader is still there, so the last byte waits and nothing is closed.
+            time.sleep(0.7)
+            assert wait_for("bytes_sent")["closed_client"] == 0
+            left = time.time_ns() // 1_000_000
+        row = wait_for("closed_client")
+        assert 0 <= row["closed_ms"] - left < 1500 and not row["completed"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("delay", [0.125, 0.5])
+def test_the_hold_replaces_the_usual_pause(tmp_path, admin, clock, delay):
+    app = PictureApp(tmp_path, chunk_size=10, delay=delay, hold_seconds=2)
+    app.put(ASSET, bytes(60))
+    got = []
+
+    def write(chunk):
+        got.append((clock[0], len(chunk)))
+        if len(got) == 1:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    request(app, f"/p/{ASSET}", helper="elf", write=write)
+    held = [at for at, size in got if size == 1]
+    assert held[:4] == [100.5, 101.0, 101.5, 102.0][: len(held)] and len(held) >= 3
+
+
+def test_a_second_takeback_starts_a_new_hold(tmp_path, admin, clock):
+    app = PictureApp(tmp_path, chunk_size=10, hold_seconds=3)
+    app.put(ASSET, bytes(10))
+    for at in (100.0, 110.0):
+        clock[0] = at
+        request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+        assert app.held[ASSET] == at + 3
+    # A purge follows the confirmed take-back. It has no download left to hold.
+    clock[0] = 120.0
+    request(app, f"/admin/{ASSET}/purge", method="POST", auth=admin)
+    assert app.held[ASSET] == 113.0
+
+
+def test_a_download_cut_during_the_hold_is_dated_when_it_breaks(tmp_path, admin, clock):
+    app = PictureApp(tmp_path, chunk_size=10, hold_seconds=3)
+    app.put(ASSET, bytes(60))
+    sizes = []
+
+    def write(chunk):
+        if len(sizes) == 3:
+            raise BrokenPipeError
+        sizes.append(len(chunk))
+        if len(sizes) == 1:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    with pytest.raises(BrokenPipeError):
+        request(app, f"/p/{ASSET}", helper="elf", write=write)
+    assert sizes == [10, 1, 1] and clock[0] == 101.5
+    row = counters(app, admin)["helpers"]["elf"]
+    assert (row["bytes_sent"], row["completed"], row["closed_client"]) == (12, 0, 1)
+
+
 @pytest.mark.parametrize("chunks", [0, 1, 2])
 def test_close_at_chunk_boundary(tmp_path, admin, chunks):
     app = PictureApp(tmp_path, chunk_size=2)
@@ -388,6 +533,7 @@ def test_transfer_cap_limits_only_the_pauses(tmp_path, admin, monkeypatch, size,
     report = counters(app, admin)
     assert report["delay"] == 0.5
     assert report["max_transfer_seconds"] == cap
+    assert report["hold_seconds"] == 0
 
 
 @pytest.mark.parametrize(
@@ -399,6 +545,9 @@ def test_transfer_cap_limits_only_the_pauses(tmp_path, admin, monkeypatch, size,
         {"max_transfer_seconds": -1},
         {"max_transfer_seconds": float("inf")},
         {"max_transfer_seconds": float("nan")},
+        {"hold_seconds": -1},
+        {"hold_seconds": float("inf")},
+        {"hold_seconds": float("nan")},
     ],
 )
 def test_invalid_pace(tmp_path, options):
@@ -495,8 +644,8 @@ def test_two_open_downloads_close_once_each(tmp_path, admin):
     app.put(ASSET, b"abc")
     with app.lock:
         counts = app.counts[ASSET].row("elf")
-        first = _Download(app, b"abc", counts)
-        second = _Download(app, b"abc", counts)
+        first = _Download(app, ASSET, b"abc", counts)
+        second = _Download(app, ASSET, b"abc", counts)
 
     def still_open():
         row = counters(app, admin)["helpers"]["elf"]

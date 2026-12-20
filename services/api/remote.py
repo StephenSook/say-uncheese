@@ -16,7 +16,6 @@ def _connect(path):
     try:
         sock.settimeout(5)
         sock.connect(path)
-        sock.settimeout(120)
         return sock
     except BaseException:
         sock.close()
@@ -49,6 +48,7 @@ def _exchange(path, op, args, data=None):
         request += frame(data)
     try:
         with _connect(path) as sock, sock.makefile("rb") as reader:
+            sock.settimeout(900 if op == "take_back" else 120)
             sock.sendall(request)
             yield reader, sock
     except OSError:

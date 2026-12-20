@@ -6,8 +6,9 @@ import sys
 from io import BytesIO
 
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
 
+from services.renderer_py import artwork
 from services.renderer_py import render as cards
 
 from .fixtures import CARDS, ITEMS, RECIPES, snowman, stripes
@@ -67,6 +68,28 @@ def test_picture_free_items_in_every_run():
             assert len(im.getcolors(maxcolors=100000) or []) > 2
         with pytest.raises(ValueError):
             cards.grant(recipe, cards.digest(snowman()))
+
+
+def test_tag_greeting_matches_old_pixels_and_fits_long_text():
+    recipe = cards.read_json(RECIPES / "tag.json")
+    default = Image.open(BytesIO(cards.render(recipe)))
+    # Redraw the greeting band with the original fixed size and anchor.
+    old = default.copy()
+    old.paste(artwork.PINE, (31, 680, 719, 830))
+    ImageDraw.Draw(old).text(
+        (375, 747),
+        recipe["greeting"],
+        font=ImageFont.load_default(size=recipe["layout"]["text_size"]),
+        fill=artwork.PAPER,
+        anchor="mm",
+    )
+    assert default.tobytes() == old.tobytes()
+
+    recipe["greeting"] = "W" * 48
+    recipe["layout"]["text_size"] = 80
+    long_tag = Image.open(BytesIO(cards.render(recipe)))
+    left, _, right, _ = ImageChops.difference(default, long_tag).getbbox()
+    assert 31 <= left < right <= 719
 
 
 def test_bad_inputs():

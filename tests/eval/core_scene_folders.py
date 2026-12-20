@@ -46,6 +46,10 @@ CASES = {
     "wrong-submission": "cut",
     "short-background": "cut",
     "same-host": "cut",
+    "picture-allow": "denial",
+    "host-allow": "denial",
+    "other-allow": None,
+    "later-allow": None,
     "rose": "denial",
     "unjoined": "denial",
     "other-operation": "denial",
@@ -307,6 +311,17 @@ def plant(folder, case="valid"):
         push["background_fetch"]["url"] = f"https://{host}/b/example"
     elif case == "rose":
         fetch["after"]["requests"] += 1
+    elif case in ("picture-allow", "host-allow", "other-allow", "later-allow"):
+        allow = deny | dict(event="allow", helper_id=helper)
+        if case == "picture-allow":
+            allow["path"] = fetch["path"]
+        elif case == "other-allow":
+            records.extend([allow | dict(helper_id="other"), allow | dict(host="other")])
+            allow["path"] = "/p/other"
+        elif case == "later-allow":
+            records.append(load | dict(time_ms=saved + 2, sandbox_time_ms=saved + 2))
+            allow["time_ms"] = saved + 3
+        records.append(allow)
     elif case == "unjoined":
         grant["guard"]["joined"] = False
     elif case == "other-operation":

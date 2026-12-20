@@ -43,6 +43,7 @@ The deployment scripts set their own installation prefix.
 | `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
 | `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
 | `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
+| `PICTURE_HOLD_SECONDS` | Origin unit (seconds) | no | 15 |
 | `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
 | `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |

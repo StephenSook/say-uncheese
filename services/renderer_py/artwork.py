@@ -213,13 +213,20 @@ def title(d, text, y, height, color, thickness):
             d.arc((x - t // 2, y - t // 2, x + w + t // 2, y + h + t // 2), 40, 320, color, t)
 
 
-def greeting(d, recipe, y, color):
+def greeting(d, recipe, y, color, *, x=750, width=None):
     text = recipe["greeting"]
     size = recipe["layout"]["text_size"]
     font = ImageFont.load_default(size=size)
-    if font.getlength(text) > 1210:
+    if width is not None:
+        while size > 1:
+            left, _, right, _ = d.textbbox((0, 0), text, font=font, anchor="mm")
+            if max(-left, right) <= width // 2:
+                break
+            size -= 1
+            font = ImageFont.load_default(size=size)
+    elif font.getlength(text) > 1210:
         font = ImageFont.load_default(size=int(size * 1200 / font.getlength(text)))
-    d.text((750, y), text, font=font, fill=color, anchor="mm")
+    d.text((x, y), text, font=font, fill=color, anchor="mm")
 
 
 def globe(im, d, recipe, photo, shift):
@@ -347,13 +354,7 @@ def tag(im, d, recipe, photo, shift):
     window(im, recipe, None, (147, y - 228, 603, y + 228), "circle")
     for x in (98, 652):
         star(d, x, y, 35, GOLD)
-    d.text(
-        (375, 747),
-        recipe["greeting"],
-        font=ImageFont.load_default(size=recipe["layout"]["text_size"]),
-        fill=PAPER,
-        anchor="mm",
-    )
+    greeting(d, recipe, 747, PAPER, x=375, width=688)
     d.line((119, 909, 631, 909), PAPER, 3)
 
 

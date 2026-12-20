@@ -22,8 +22,10 @@ import json
 import re
 import time
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any, Protocol
 
 import grpc
@@ -163,6 +165,9 @@ class Settle:
     max_pushes: int = 3
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    # Reads the state before a second push. The event is set once its answer is too late.
+    before_repush: Callable[[str, Event], None] | None = None
+    proof_wait: float = 10.0
 
     def _remaining(self, end: float) -> float:
         left = end - self.clock()
@@ -210,6 +215,22 @@ class Settle:
         except Exception as error:  # a reason, so nothing is purged
             return f"grant check failed: {error!r}"
         return "the grant came back" if left else None
+
+    def _read_before_repush(self, sandbox: str, end: float) -> None:
+        """Give the proof a short head start. Closing the access again never waits for more."""
+        if self.before_repush is None:
+            return
+        late = Event()
+
+        def read() -> None:
+            # Without this read the second push cannot be confirmed, so nothing is claimed.
+            with suppress(Exception):
+                self.before_repush(sandbox, late)
+
+        reader = Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(max(0.0, min(self.proof_wait, (end - self.clock()) / 2)))
+        late.set()
 
     def _quiet(self, sandbox: str, end: float) -> bool:
         if self.drafts.pending(sandbox, timeout=self._remaining(end)):
@@ -278,12 +299,13 @@ class Settle:
                 if pushes >= self.max_pushes:
                     record("quarantine.could_not_settle", reason="the grant keeps coming back")
                     return NOT_SETTLED
-                remaining = end - self.clock()
-                if remaining <= 0:
+                if self.clock() >= end:
                     break
                 try:
+                    self._read_before_repush(sandbox, end)
+                    # The push is always tried, even when the read used up the time.
                     version = self.policies.push(
-                        sandbox, policy_path, timeout=min(remaining, 120.0)
+                        sandbox, policy_path, timeout=min(max(1.0, end - self.clock()), 120.0)
                     )
                 except Exception as error:  # recorded; the helper stays held
                     record("quarantine.could_not_settle", reason=f"push failed: {error!r}")
