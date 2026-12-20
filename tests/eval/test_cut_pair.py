@@ -245,9 +245,21 @@ class _Gateway:
     def __init__(self, out):
         self.out, self.calls = out, []
 
-    def run(self, *args, timeout):
+    def run(self, *args, timeout, check=True):
         self.calls.append(args)
         return self.out
+
+
+def test_failed_push_keeps_output_without_confirming(monkeypatch):
+    from services.broker.gateway import Gateway
+
+    out = _Out("Policy version 3 loaded (active version: 3)\n", "failed", 1)
+    monkeypatch.setattr("services.broker.gateway.subprocess.run", Mock(return_value=out))
+    gateway = Mock(cli="openshell")
+    gateway.run = Gateway.run.__get__(gateway)
+    version, seen = cp.push_policy(gateway, "sb", Path("p.yaml"))
+    assert version is None
+    assert seen == dict(returncode=1, stdout=out.stdout, stderr=out.stderr, submitted=None)
 
 
 def test_push_policy_returns_the_loaded_version_and_keeps_the_output():

@@ -65,10 +65,11 @@ class OriginCLI:
     def test_generated_prefix(self, monkeypatch, capsys):
         args = [self.module, "put", "--root", str(self.root), "--file", str(self.source)]
         monkeypatch.setattr(sys, "argv", args)
-        generated = "_-" + "a" * 30
-        with patch("secrets.token_urlsafe", return_value=generated) as generate:
+        candidates = ["_" + "a" * 31, "-" + "a" * 31, "1-" + "a" * 30]
+        generated = candidates[-1] if self.app.kind == "picture" else candidates[0]
+        with patch("secrets.token_urlsafe", side_effect=candidates) as generate:
             runpy.run_module(self.module, run_name="__main__")
-        generate.assert_called_once_with(24)
+        generate.assert_called_with(24)
         assert capsys.readouterr().out.split()[1] == generated
         app = self.app(self.root)
         assert b"".join(request(app, app.prefix + generated, helper="a")) == DATA
@@ -129,14 +130,15 @@ class OriginCLI:
         with patch("services.picture.server.make_server") as factory:
             server = factory.return_value.__enter__.return_value
             server.server_port = self.port
-            self.run_serve(*extra, *self.options, "--max-transfer-seconds", "1.5")
+            pace = ("--max-transfer-seconds", "1.5", "--hold-seconds", "2.5")
+            self.run_serve(*extra, *self.options, *pace)
             server.serve_forever.assert_called_once()
         address, port, app, cls, _ = factory.call_args.args
         assert (address, port) == (host, self.port)
         assert cls.address_family == (socket.AF_INET6 if host == "::1" else socket.AF_INET)
         assert capsys.readouterr().out == f"listening on {host}:{self.port}\n"
         assert isinstance(app, self.app)
-        assert app.max_transfer_seconds == 1.5
+        assert (app.max_transfer_seconds, app.hold_seconds) == (1.5, 2.5)
         if self.options:
             assert (app.delay, app.chunk_size) == (0.25, 2)
         assert b"".join(request(app, "/health")) == b"ok"

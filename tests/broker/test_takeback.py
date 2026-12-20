@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -185,6 +186,25 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     assert [e["event"] for e in saved] == ev
 
 
+def test_each_step_is_reported_once_it_is_saved_and_a_bad_listener_stops_nothing(tmp_path, ledger):
+    hs = helpers(tmp_path)
+    run, _, _ = make(tmp_path, ledger, hs)
+    heard = []
+
+    def listen(row):
+        saved = (tmp_path / "takeback/events.jsonl").read_text().splitlines()
+        heard.append((row["event"], json.loads(saved[-1])["event"], len(saved)))
+        row.get("bindings", {}).clear()
+        row.clear()
+        raise RuntimeError("the page went away")
+
+    run.on_event = listen
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert heard == [(name, name, i) for i, name in enumerate(names(report), 1)]
+    assert report.events[0]["bindings"] == {h.helper_id: h.sandbox for h in hs}
+
+
 def test_the_ledger_commit_also_arms_the_guard(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, _, _ = make(tmp_path, ledger, hs)
@@ -349,7 +369,7 @@ SET_OUTPUT = (
 
 class FakeGateway:
     def __init__(self, stdout, version=3, active=()):
-        self.stdout, self.calls, self.requests = stdout, [], []
+        self.stdout, self.calls, self.requests, self.waits = stdout, [], [], []
         self.version = version
         self.active = list(active)  # one active version per status read; the last one stays
 
@@ -371,6 +391,7 @@ class FakeGateway:
                 def call(request, timeout=None, **kw):
                     gateway.requests.append((path, request))
                     if path.endswith("/GetSandboxPolicyStatus"):
+                        gateway.waits.append(timeout)
                         active = gateway.active.pop(0) if gateway.active[1:] else gateway.active[0]
                         reply = osh.GetSandboxPolicyStatusResponse(active_version=active)
                         reply.revision.version = request.version
@@ -439,6 +460,15 @@ def test_push_fails_when_the_active_version_never_moves(tmp_path, monkeypatch):
         policies.push("sb-0", tmp_path / "p.yaml")
     assert len(gw.requests) > 1
     assert policies.submitted == {}
+
+
+def test_push_asks_again_only_inside_the_time_its_caller_gave(tmp_path):
+    gw = FakeGateway(EARLY, active=(2,))
+    started = time.monotonic()
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml", timeout=0.3)
+    assert time.monotonic() - started < tb.ACTIVE_WAIT / 2
+    assert gw.waits and all(0 < wait <= 0.3 for wait in gw.waits)
 
 
 def test_push_without_a_loaded_line_is_an_error(tmp_path):
@@ -1028,6 +1058,28 @@ def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):
     assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
     assert ("origin.purge", ORIGIN) not in log
     policies.push = real_push
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+
+
+def test_one_failed_readback_keeps_the_proof_of_every_cut(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_effective = policies.effective
+
+    def effective(sandbox, **kw):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_effective(sandbox, **kw)
+
+    policies.effective = effective
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError, match="gateway went away"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    cuts = [e["helper"] for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cuts == [h.helper_id for h in hs]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+    policies.effective = real_effective
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
 
 
@@ -2226,3 +2278,16 @@ def test_current_facts_after_resume_and_repush():
     ]
     assert tb.current_facts(events, ["a", "b", "c"]) == kept
     assert tb.current_facts(events[4:], ["a", "b"]) == []
+
+
+def test_a_newer_look_replaces_the_older_result_of_the_same_check():
+    def row(name, **fields):
+        return dict(event=name, helper="a", **fields)
+
+    events = [{"event": "takeback.committed"}, row("policy.loaded"), row("download.cut")]
+    denied, unsure = row("fetch.denied"), row("fetch.could_not_check")
+    assert tb.current_facts([*events, denied, unsure], ["a"]) == [events[2], unsure]
+    assert tb.current_facts([*events, unsure, denied], ["a"]) == [events[2], denied]
+    assert tb.current_facts([*events, denied, unsure | dict(unsupported=True)], ["a"]) == [
+        events[2]
+    ]

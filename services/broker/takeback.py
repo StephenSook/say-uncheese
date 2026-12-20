@@ -57,7 +57,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -94,7 +94,8 @@ FACT_EVENTS = {
         "not_rebuilt": "card.not_rebuilt",
     },
 }
-FACT_NAMES = {name for names in FACT_EVENTS.values() for name in names.values()}
+_KIND_OF = {name: kind for kind, names in FACT_EVENTS.items() for name in names.values()}
+FACT_NAMES = set(_KIND_OF)
 CONFIRMED = {
     "download.cut",
     "download.none_open",
@@ -304,7 +305,7 @@ def _helper_state(events: list[dict]) -> tuple[dict[str, set[str]], set[str], se
 
 
 def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
-    """Return the latest supported observations after each helper's last load."""
+    """Return the last look of each kind after each helper's last load, if it is supported."""
     attempt = _current_attempt(events)
     kinds, _, _ = _helper_state(attempt)
     loaded = kinds.keys() & set(helper_ids)
@@ -316,8 +317,8 @@ def current_facts(events: list[dict], helper_ids: list[str]) -> list[dict]:
             continue
         if name in LOADS:
             loaded.remove(helper)
-        elif name in FACT_NAMES and (name, helper) not in seen:
-            seen.add((name, helper))
+        elif name in FACT_NAMES and (_KIND_OF[name], helper) not in seen:
+            seen.add((_KIND_OF[name], helper))
             if not row.get("unsupported"):
                 rows.append(row)
     return rows[::-1]
@@ -469,6 +470,7 @@ class TakeBack:
     quarantine: Quarantine
     lock_timeout: float = LOCK_TIMEOUT
     final_deadline: float = 30.0
+    on_event: Callable[[dict], None] | None = None  # hears each event once it is saved
 
     def __post_init__(self) -> None:
         if not self.workshop_id:
@@ -508,6 +510,10 @@ class TakeBack:
             f.flush()
             os.fsync(f.fileno())
         self.events.append(row)
+        if self.on_event:
+            # A listener only shows progress. It cannot change or stop a take-back.
+            with suppress(Exception):
+                self.on_event(json.loads(line))
         return row
 
     def _fact(self, kind: str, helper: _Bound, obs: Observation) -> tuple[str, bool]:
@@ -869,12 +875,18 @@ class TakeBack:
         with ThreadPoolExecutor(max_workers=max(1, len(binds))) as pool:
             pushes = [pool.submit(self.policies.push, b.sandbox, b.policy) for b in binds]
         done = [(b, p) for b, p in zip(binds, pushes, strict=True) if not p.exception()]
-        clean = [self._cut(b, rules, p.result()) for b, p in done]
-        if len(done) < len(binds):
+        errors = [error for p in pushes if (error := p.exception())]
+        clean = []
+        for b, p in done:
+            try:
+                clean.append(self._cut(b, rules, p.result()))
+            except Exception as error:  # noqa: BLE001 - raised below, after the proof is saved
+                errors.append(error)
+        if errors:
             # The next try finds these downloads closed. Save now what closed them.
             for b, _ in done:
                 self._fact("cut", b, self.facts.cut(b.binding))
-            raise next(error for p in pushes if (error := p.exception()))
+            raise errors[0]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()
         # Only helpers with a clean readback are held; an unclean one already stops the run.
@@ -1002,6 +1014,7 @@ class GatewayPolicies:
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         self.submitted.pop(sandbox, None)
+        end = time.monotonic() + timeout
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
             timeout=min(timeout, 120.0),
@@ -1018,7 +1031,7 @@ class GatewayPolicies:
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
         if len(loads) == 1:
             version, active = loads.pop()
-            if active >= version or self._active(sandbox, version):
+            if active >= version or self._active(sandbox, version, end):
                 if len(submitted) == 1:
                     pair = submitted.pop()
                     if pair[0] == version:
@@ -1028,7 +1041,7 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def _active(self, sandbox: str, version: int) -> bool:
+    def _active(self, sandbox: str, version: int, end: float) -> bool:
         """Ask until the gateway names this version, or a newer one, as the active one.
 
         The gateway marks a version loaded, then moves the active version in a second
@@ -1044,16 +1057,15 @@ class GatewayPolicies:
             version=version,
             workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
         )
-        end = time.monotonic() + ACTIVE_WAIT
+        end = min(end, time.monotonic() + ACTIVE_WAIT)
         with self.gateway.channel() as channel:
             stub = rpc.OpenShellStub(channel)
-            while True:
-                got = stub.GetSandboxPolicyStatus(query, timeout=5.0)
+            while (left := end - time.monotonic()) > 0:
+                got = stub.GetSandboxPolicyStatus(query, timeout=left)
                 if got.revision.version == version and got.active_version >= version:
                     return True
-                if time.monotonic() >= end:
-                    return False
                 time.sleep(0.05)
+        return False
 
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm

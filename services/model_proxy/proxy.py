@@ -169,6 +169,21 @@ def _has_percent_bytes(text):
     return False
 
 
+def _joined_text_parts(items):
+    parts = []
+    for item in items:
+        if isinstance(item, tuple) and ("type", "text") in item:
+            texts = [v for k, v in item if k == "text" and isinstance(v, str)]
+            if texts:
+                parts.extend(texts)
+                continue
+        if len(parts) > 1:
+            yield "".join(parts)
+        parts.clear()
+    if len(parts) > 1:
+        yield "".join(parts)
+
+
 def _inspect(body, digests):
     if any(digest.encode() in body for digest in digests):
         return "picture_digest"
@@ -195,6 +210,12 @@ def _inspect(body, digests):
                 type(n) in (int, float) and -128 <= n <= 255 and n.is_integer() for n in item
             ):
                 return "bytes"
+            # Inspect the visible text as well as every original key and value.
+            for joined in _joined_text_parts(item):
+                if _alphabet_run(joined, _HEX, 0) >= 256:
+                    return "hex"
+                if _alphabet_run(joined, _BASE64, 0) >= 256:
+                    return "base64"
             pending.extend(reversed(item))
         elif isinstance(item, str):
             if digests:

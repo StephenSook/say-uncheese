@@ -117,6 +117,23 @@ test.each([["new", "Draw your face"], ["failed", "Your cards"]])(
   },
 );
 
+test("clear a lost grant reply warning when the first card arrives", async () => {
+  sessionStorage.setItem("workshop", JSON.stringify({ workshop, state: advance(initial, "upload") }));
+  const { grant } = start();
+  const message = "Check your connection and try again.";
+  grant.mockRejectedValue(new ApiError(0, "network", message));
+  let log!: ReadableStreamDefaultController<Uint8Array>;
+  vi.mocked(Api.prototype.events).mockResolvedValue(new ReadableStream({ start(c) { log = c; } }));
+  await make();
+  const alert = root.querySelector('[role="alert"]')!;
+  expect(alert.textContent).toBe(message);
+  const data = { card: "c1", helper: "helper-1", template: "star", picture: true };
+  const row = { seq: 1, name: "card.queued", time: new Date().toISOString(), data };
+  log.enqueue(new TextEncoder().encode(JSON.stringify(row) + "\n"));
+  await vi.waitFor(() => expect(root.textContent).toContain("Your cards"));
+  expect(alert.textContent).toBe("");
+});
+
 function busy() {
   vi.useFakeTimers();
   const { open, grant } = start();

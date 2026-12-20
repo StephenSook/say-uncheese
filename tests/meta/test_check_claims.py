@@ -150,6 +150,17 @@ def test_each_planted_defect_fails(tmp_path, name, overrides, args, needle):
     assert needle in result.stderr, f"{name}: {result.stderr}"
 
 
+@pytest.mark.parametrize("source", ["evidence/run.json", "src/run.py"])
+def test_measured_pointer_required_for_json(tmp_path, source):
+    facts = FACTS.replace("evidence/run.json", source).replace("`/count`", "")
+    result = run(tree(tmp_path, **{"FACTS.md": facts}))
+    if source.endswith(".json"):
+        assert result.returncode == 1
+        assert "F01: missing JSON pointer" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
 def test_an_extra_surface_outside_the_repo_is_checked(tmp_path):
     root = tree(tmp_path / "repo")
     post = tmp_path / "post.md"

@@ -14,19 +14,24 @@ function count(value: unknown): value is number {
 function outcomeMessage(status: unknown) {
   switch (status) {
     case "complete": return "Take-back complete";
+    case "no_helpers":
     case "already_taken_back": return "Already taken back";
     case "superseded": return "Replaced";
-    case "no_helpers": return "No helper started";
     default: return "Take-back incomplete";
   }
 }
 
-export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, status?: string) {
+export async function receipt(api: Api, tiles: Tile[], signal: AbortSignal, status?: string, again?: Node) {
   const result = await api.receipt();
   const section = document.createElement("section");
   const notice = document.createElement("p");
-  notice.textContent = outcomeMessage(result.takeback ?? status);
+  const outcome = result.takeback ?? status;
+  notice.textContent = outcomeMessage(outcome);
   section.append(notice);
+  // With no helpers the room stays failed, but the picture was withdrawn.
+  if (again && outcome !== "no_helpers" && (result.state === "ready" || result.state === "failed")) {
+    section.append(again);
+  }
   const { N, K, F, pending, unverified, D } = result;
   if (!count(N) || !count(K) || !count(F) || !count(pending) || !count(unverified) ||
       K + F + pending + unverified !== N || D !== 0) {

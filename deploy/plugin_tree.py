@@ -66,14 +66,27 @@ def swap(target, link):
     parent = os.path.dirname(target)
     if not os.path.isdir(target):
         raise SystemExit(f"plugin_tree: {target} is not a folder")
-    if os.path.lexists(link) and not os.path.islink(link):
-        os.rename(link, os.path.join(parent, "openshell-unmanaged-" + secrets.token_hex(4)))
     temp = os.path.join(parent, ".link." + secrets.token_hex(8))
-    os.symlink(target, temp)
+    backup = None
+    if os.path.lexists(link) and not os.path.islink(link):
+        backup = os.path.join(parent, "openshell-unmanaged-" + secrets.token_hex(4))
+        os.rename(link, backup)
+    linked = False
     try:
+        os.symlink(target, temp)
+        linked = True
         os.replace(temp, link)
-    except OSError:
-        os.unlink(temp)
+    except OSError as error:
+        if backup:
+            try:
+                os.rename(backup, link)
+            except OSError as restore:
+                error.add_note(f"Could not restore {backup}: {restore}")
+        if linked:
+            try:
+                os.unlink(temp)
+            except OSError as cleanup:
+                error.add_note(f"Could not remove {temp}: {cleanup}")
         raise
 
 

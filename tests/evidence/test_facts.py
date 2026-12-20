@@ -412,6 +412,36 @@ def test_a_denied_fetch_needs_no_tool_call(tmp_path, reason):
     assert (result.status, result.evidence["deny"]) == ("denied", records[2])
 
 
+@pytest.mark.parametrize("reason", ["overlapping_calls", "mirror_outside_window"])
+def test_a_denied_fetch_is_read_from_the_collector_own_marks(tmp_path, reason):
+    calls = (FIXTURES / "transcript.jsonl").read_text().splitlines()[-2:]
+    start, end = (json.loads(call)["created_at"] for call in calls)
+    lines = [at(LOAD, start - 1), at(DENY, end)]
+    if reason == "overlapping_calls":
+        calls.append(calls[0].replace('"id": "call_kaja61ft"', '"id": "parallel"'))
+        assert calls[-1] != calls[0]
+    else:
+        # The same refusal in both logs, one millisecond to each side of the call's end.
+        deny = json.loads((FIXTURES / "ocsf-events.json").read_text())[0] | {"time": end}
+        (tmp_path / "ocsf-events.json").write_text(json.dumps([deny]))
+        lines[1] = at(DENY, end + 1)
+    (tmp_path / "transcript.jsonl").write_text("\n".join(calls) + "\n")
+    records = attempt(tmp_path, *lines)
+    result = facts.fetch(records, **FETCH)
+    assert (result.status, result.evidence["deny"]["unjoined_reason"]) == ("denied", reason)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"method": "POST"}, {"method": "CONNECT"}, {"port": 8091}, {"process": "/usr/bin/curl"}],
+)
+def test_only_a_refused_read_of_the_picture_counts(tmp_path, change):
+    records = attempt(tmp_path, LOAD, DENY)
+    assert facts.fetch(records, **FETCH).status == "denied"
+    records[2] |= change
+    assert facts.fetch(records, **FETCH).status == "could_not_check"
+
+
 @pytest.mark.parametrize(
     "reason", ["ambiguous_mirror", "mirror conflict: host", "conflicting_log", "invalid_port"]
 )

@@ -551,6 +551,21 @@ def test_provider_chat_boundaries(app, upstream):
     assert upstream.return_value.request.call_args.kwargs["body"] == body
 
 
+@pytest.mark.parametrize(("part", "rule"), [("FA" * 32, "hex"), ("Z" * 64, "base64")])
+def test_adjacent_text_parts(app, upstream, part, rule):
+    parts = [{"type": "text", "text": part}, {"text": part, "type": "text"}] * 2
+    body = json.dumps({"messages": [{"role": "user", "content": parts}]}).encode()
+    assert_refused(app, upstream, body, rule)
+
+
+def test_normal_chat_with_text_parts(app, upstream):
+    parts = [{"type": "text", "text": word} for word in ("Please check ", "the next card.")]
+    messages = [{"role": "user", "content": parts} for _ in range(100)]
+    body = json.dumps({"messages": messages}).encode()
+    assert request(app, body)[0] == 200
+    assert upstream.return_value.request.call_args.kwargs["body"] == body
+
+
 def test_run_boundaries_and_resets(app, upstream):
     assert_refused(app, upstream, json.dumps(["Z" * 240, "Z" * 16]).encode(), "base64")
     allowed = [

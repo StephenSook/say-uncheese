@@ -46,12 +46,19 @@ CASES = {
     "wrong-submission": "cut",
     "short-background": "cut",
     "same-host": "cut",
+    "picture-allow": "denial",
+    "host-allow": "denial",
+    "other-allow": None,
+    "later-allow": None,
     "rose": "denial",
     "unjoined": "denial",
     "other-operation": "denial",
     "old-closure": "denial",
     "stale-message": "denial",
     "doubtful-denial": "denial",
+    "other-port": "denial",
+    "other-method": "denial",
+    "other-program": "denial",
     "unrelated-binding": "denial",
     "wrong-path": "denial",
     "failed-release": "release",
@@ -304,6 +311,17 @@ def plant(folder, case="valid"):
         push["background_fetch"]["url"] = f"https://{host}/b/example"
     elif case == "rose":
         fetch["after"]["requests"] += 1
+    elif case in ("picture-allow", "host-allow", "other-allow", "later-allow"):
+        allow = deny | dict(event="allow", helper_id=helper)
+        if case == "picture-allow":
+            allow["path"] = fetch["path"]
+        elif case == "other-allow":
+            records.extend([allow | dict(helper_id="other"), allow | dict(host="other")])
+            allow["path"] = "/p/other"
+        elif case == "later-allow":
+            records.append(load | dict(time_ms=saved + 2, sandbox_time_ms=saved + 2))
+            allow["time_ms"] = saved + 3
+        records.append(allow)
     elif case == "unjoined":
         grant["guard"]["joined"] = False
     elif case == "other-operation":
@@ -316,6 +334,12 @@ def plant(folder, case="valid"):
         deny["unjoined_reason"] = (
             "overlapping_calls" if case == "host-fetch" else "ambiguous_mirror"
         )
+    elif case == "other-port":
+        deny["port"] = 8091
+    elif case == "other-method":
+        deny["method"] = "POST"
+    elif case == "other-program":
+        deny["process"] = "/usr/bin/curl"
     elif case == "unrelated-binding":
         grant["bindings"].append(summary | {"job_id": "different"})
     elif case == "wrong-path":

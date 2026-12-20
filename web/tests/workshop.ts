@@ -28,7 +28,8 @@ export async function makeCards(page: Page) {
     await allow.click();
     expect(await (await approved).json()).toEqual({ approved: true });
     await expect(prompt).toHaveCount(0);
-    await expect(stamp(page, "Has your photo")).toHaveCount(n);
+    // The second download is still open when the visitor takes the picture back.
+    await expect(stamp(page, "Has your photo")).toHaveCount(n === 3 ? 2 : 1);
   }
   await expect(page.getByRole("listitem")).toHaveCount(3);
 }
@@ -47,7 +48,7 @@ export async function takeBack(page: Page) {
 
 export async function expectResult(page: Page) {
   await expect(stamp(page, "Stopped by OpenShell")).toHaveCount(1);
-  await expect(stamp(page, "Refused")).toHaveCount(2);
+  await expect(stamp(page, "Refused")).toHaveCount(1);
   await expect(stamp(page, "Rebuilt")).toHaveCount(1);
   await expect(stamp(page, "Not rebuilt yet")).toHaveCount(1);
   await expect(stamp(page, "Has your photo")).toHaveCount(1);

@@ -95,6 +95,7 @@ export function mount(root: HTMLElement) {
       restart.textContent = "Start over";
       restart.onclick = () => location.reload();
       panel.replaceChildren(restart);
+      page.abort();
     }
   }
 
@@ -106,6 +107,15 @@ export function mount(root: HTMLElement) {
     showCards();
   }, fail);
   const actions = document.createElement("div");
+  let attempt = 0;
+  let posting = false;
+  async function takeBack() {
+    const id = ++attempt;
+    posting = true;
+    try { await api.takeBack(); }
+    catch (error) { if (id === attempt && posting) throw error; }
+    finally { if (id === attempt) posting = false; }
+  }
   const back = hold(async () => {
     back.button.disabled = true;
     alert.textContent = "";
@@ -118,7 +128,7 @@ export function mount(root: HTMLElement) {
         back.button.disabled = false;
         return;
       }
-      await api.takeBack();
+      await takeBack();
       if (state.screen !== "cards" || page.signal.aborted) return;
       state = advance(state, "takeback");
       showCards();
@@ -128,6 +138,46 @@ export function mount(root: HTMLElement) {
     }
   });
 
+  let stuck = false;
+  const again = document.createElement("button");
+  again.textContent = "Try again";
+  again.onclick = async () => {
+    if (posting) return;
+    stuck = false;
+    alert.textContent = "";
+    const previous = state;
+    // Keep the receipt status until the first fact of the new attempt.
+    state = { ...state, screen: "takeback", ready: false };
+    showCards();
+    if (!stream || stream.signal.aborted) connect();
+    try { await takeBack(); }
+    catch (error) { await settle(error, previous); }
+  };
+
+  /** The request can end before the take-back does. Offer another try only after the room stops. */
+  async function settle(error?: unknown, previous?: State) {
+    const id = attempt;
+    const going = () => id === attempt && state.screen === "takeback" && !state.ready && !page.signal.aborted;
+    while (going()) {
+      let room;
+      try { room = await api.receipt(); }
+      catch (problem) {
+        if (problem instanceof ApiError && [401, 403].includes(problem.status)) return fail(problem);
+      }
+      if (!going()) return;
+      if (room?.state === "ready" || room?.state === "failed") {
+        posting = false;
+        if (previous?.ready && state.after === previous.after) {
+          state = { ...previous, screen: "takeback" };
+        }
+        stuck = true;
+        showCards();
+        return fail(error);
+      }
+      await new Promise(resolve => window.setTimeout(resolve, 2000));
+    }
+  }
+
   async function showReceipt() {
     stream?.abort();
     alert.textContent = "";
@@ -135,7 +185,7 @@ export function mount(root: HTMLElement) {
     title.focus();
     panel.replaceChildren();
     try {
-      const view = await receipt(api, state.tiles, page.signal, state.status);
+      const view = await receipt(api, state.tiles, page.signal, state.status, again);
       if (!page.signal.aborted) panel.replaceChildren(view);
     } catch (error) {
       panel.append(open);
@@ -161,11 +211,13 @@ export function mount(root: HTMLElement) {
     prompts.show(state.screen === "cards" && !state.ready ? state.pending : []);
     if (state.ready) {
       back.cancel();
+      if (stuck) alert.textContent = "";
+      stuck = false;
       actions.replaceChildren(open);
       stream?.abort();
     } else if (state.screen === "takeback") {
       back.cancel();
-      actions.replaceChildren();
+      actions.replaceChildren(...stuck ? [again] : []);
     } else if (!actions.contains(back.button)) {
       actions.replaceChildren(back.button, back.hint);
     }
@@ -187,9 +239,15 @@ export function mount(root: HTMLElement) {
         save();
       },
       onEvent(event) {
-        if (state.screen === "upload") state = advance(state, "grant");
+        if (state.screen === "upload") {
+          alert.textContent = "";
+          state = advance(state, "grant");
+        }
         state = receive(state, event);
+        if (state.ready) posting = false;
         showCards();
+        // The room can stop even if the request never returns.
+        if (event.name === "takeback.committed") void settle();
       },
     }).catch(error => {
       if (signal.aborted) return;
@@ -264,7 +322,7 @@ export function mount(root: HTMLElement) {
   if (state.screen === "draw") draw();
   else if (state.screen === "upload") retryGrant();
   else if (state.screen === "receipt") void showReceipt();
-  else { showCards(); connect(); }
+  else { showCards(); connect(); void settle(); }
 
   // An unused workshop can go to the next visitor. Only a tab someone can see keeps it.
   const beat = setInterval(() => {
@@ -272,12 +330,12 @@ export function mount(root: HTMLElement) {
       void api.receipt().catch(() => {});
     }
   }, 45_000);
+  page.signal.addEventListener("abort", () => clearInterval(beat), { once: true });
 
   window.addEventListener("offline", () => stream?.abort(), { signal: page.signal });
   window.addEventListener("online", connect, { signal: page.signal });
   return () => {
     page.abort();
-    clearInterval(beat);
     stream?.abort();
     prompts.show([]);
     back.cancel();
