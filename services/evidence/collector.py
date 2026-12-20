@@ -562,6 +562,17 @@ _LOG = re.compile(
 _TARGET = r" on ([\w.-]+):([0-9]+) \[GET (\S+)\] by (\S+)"
 _PROPOSAL = r"agent_authored proposal chunk:([\w-]+)"
 _APPROVAL = r"chunk:([\w-]+) approved"
+_REJECTION = r"chunk:([\w-]+) rejected"
+# OpenShell quotes the reviewer's reason, or says there was none.
+_REASON = r' reason:(?:".*"|\(no guidance\))'
+# A bracket value escapes backslashes, brackets and spaces.
+_ESCAPED = r"((?:[^\\\]\s]|\\.)*)"
+
+
+def _unescape(value):
+    return re.sub(
+        r"\\(?:u\{([0-9a-f]+)\}|(.))", lambda m: chr(int(m[1], 16)) if m[1] else m[2], value
+    )
 
 
 def _problem(row, reason, **details):
@@ -579,10 +590,13 @@ def _rejection(row, text, sandbox_log):
     elif text.startswith("already covered by approved chunk "):
         # Coverage in the message can explain a duplicate, even without a reason field.
         row.setdefault("rejection_reason", text)
+    # Only the gateway's record names who rejected the draft. The sandbox writes its own
+    # record while the helper waits on the draft, and it never has one (OpenShell 0.1.12).
+    needed = ("chunk_id", "rejection_reason", "actor")
+    if row["origin"] == "sandbox":
+        needed = needed[:2]
     missing = [
-        name
-        for name in ("chunk_id", "rejection_reason", "actor")
-        if not isinstance(row.get(name), str) or not row[name].strip()
+        name for name in needed if not isinstance(row.get(name), str) or not row[name].strip()
     ]
     if missing:
         return [row, _problem(row, "incomplete_rejection", missing=missing)]
@@ -602,8 +616,9 @@ def _policy(row, chunk, *, sandbox_log=False, info=True):
     if action == "LOADED":
         return row
 
-    prefix = _PROPOSAL if action == "PROPOSED" else _APPROVAL
-    target = re.match(prefix, text) if action != "REJECTED" else None
+    prefix = {"PROPOSED": _PROPOSAL, "APPROVED": _APPROVAL, "REJECTED": _REJECTION}[action]
+    target = re.match(prefix, text)
+    rejected = action == "REJECTED"
     draft = re.match(rf"gateway {action.lower()} draft chunk ([\w-]+):", text)
     leading = target or draft
     if sandbox_log and leading:
@@ -617,13 +632,25 @@ def _policy(row, chunk, *, sandbox_log=False, info=True):
         return [row, _problem(row, "conflicting_chunk_id", values=list(dict.fromkeys(ids)))]
 
     if target:
-        pattern = prefix + _TARGET + (r" \[chunk_id:\1\]" if sandbox_log else "")
+        if rejected:
+            # The sandbox's own rejection is written at LOW and carries no actor.
+            tail = r" \[chunk_id:\1 rejection_reason:" + _ESCAPED + r"\]"
+            pattern = prefix + _TARGET + _REASON + (tail if sandbox_log else "")
+        else:
+            pattern = prefix + _TARGET + (r" \[chunk_id:\1\]" if sandbox_log else "")
         match = re.fullmatch(pattern, text)
-        if row["origin"] != "sandbox" or not info or not match or match[1] != row["chunk_id"]:
+        if (
+            row["origin"] != "sandbox"
+            or not (info or rejected)
+            or not match
+            or match[1] != row["chunk_id"]
+        ):
             return [row, _problem(row, "invalid_policy_target")]
         row.update(
             host=match[2].lower(), port=int(match[3]), method="GET", path=match[4], process=match[5]
         )
+        if rejected and sandbox_log:
+            row["rejection_reason"] = _unescape(match[6])
         if sandbox_log and action == "PROPOSED":
             row.update(proposal_source=row["source"], proposal_time_ms=row["time_ms"])
     elif draft:
