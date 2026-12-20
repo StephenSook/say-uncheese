@@ -69,7 +69,7 @@ I ran the same download with and without the new policy.
 | Download finished | no | yes |
 | Sandbox afterwards | still running | still running |
 
-The live site also slows the download down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. It never closes the download. OpenShell does. The two runs above were recorded before this slowdown was added.
+The live site also slows the download down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. OpenShell closes the download. If the picture server ended one itself, the receipt would not count it as stopped. The two runs above were recorded before this slowdown was added.
 
 Two recorded pairs gave the same numbers. The raw files are in [`evidence/os04`](evidence/os04), and [FACTS.md](FACTS.md) lists every number shown here with its source.
 
