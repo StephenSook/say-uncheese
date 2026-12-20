@@ -50,8 +50,10 @@ ProtectProc=invisible
 # With all three limits, Node 24 os.cpus() returned [] (control returned 4 CPUs). In OpenClaw it appears only in a darwin x64 check and a try block in dist/gateway-prewarm.js that accepts an empty list.
 ProcSubset=pid
 RestrictRealtime=yes
-# The worker shares memory with the OpenShell gateway and OpenClaw helpers.
-MemoryMax=4G
+# The worker shares memory with the OpenShell gateway and three OpenClaw helpers.
+# Measured on su-worker: a helper peaks at 1.1 to 1.4 GB, a visit at 3.1 to 4.0 GB, and one
+# visit in about 16 was killed at 4G. The machine has 16 GB. The other services may use 1.5G.
+MemoryMax=8G
 # OpenClaw helper processes run alongside the gateway threads.
 TasksMax=1024
 # The gateway keeps sandbox connections and audit files open together.
