@@ -219,6 +219,7 @@ export function mount(root: HTMLElement) {
   /** The request can end before the take-back does. Offer another try only after the room stops. */
   async function settle(error?: unknown, before?: State) {
     const going = () => !signal.aborted && state.screen === "takeback" && !state.ready;
+    if (before && going()) fail(error);
     let lost: ApiError | undefined;
     while (going()) {
       const room = await api.receipt().catch((problem: unknown) => {
@@ -230,16 +231,25 @@ export function mount(root: HTMLElement) {
       if (lost) return fail(lost);
       if (room?.state === "ready" || room?.state === "failed") {
         if (before?.ready && state.after === before.after) {
-          // The stream can still be delivering this attempt after the POST failed.
-          await new Promise<void>(resolve => { api.onProgress = resolve; });
+          // Give queued events a chance, but keep listening if the poll takes too long.
+          const timedOut = await new Promise<boolean>(resolve => {
+            const timer = window.setTimeout(() => resolve(true), 3000);
+            api.onProgress = () => {
+              window.clearTimeout(timer);
+              resolve(false);
+            };
+          });
           api.onProgress = undefined;
           if (!going()) return;
-          if (state.after === before.after) state = { ...before, screen: "takeback" };
+          if (state.after === before.after) {
+            state = { ...before, screen: "takeback" };
+            stuck = timedOut;
+            return showCards();
+          }
         }
-        stuck = !state.ready;
+        stuck = true;
         showCards();
-        fail(error);
-        if (stuck && !signal.aborted) alert.textContent = words.receipt.incomplete;
+        alert.textContent = words.receipt.incomplete;
         return;
       }
       await new Promise(resolve => window.setTimeout(resolve, 2000));
@@ -324,13 +334,13 @@ export function mount(root: HTMLElement) {
     const hadHold = wall.hold.isConnected;
     wall.show(state, events, event, stuck);
     if (hadHold && !wall.hold.isConnected && document.activeElement === document.body) title.focus();
-    if (state.ready) stream?.abort();
+    if (state.ready && !stuck) stream?.abort();
     save();
   }
 
   function connect() {
     stream?.abort();
-    if (signal.aborted || !api.workshop || state.ready || state.screen === "draw") return;
+    if (signal.aborted || !api.workshop || (state.ready && !stuck) || state.screen === "draw" || state.screen === "receipt") return;
     const controller = stream = new AbortController();
     const updates = document.createElement("div");
     updates.role = "status";
@@ -348,6 +358,12 @@ export function mount(root: HTMLElement) {
       },
       onEvent(event) {
         api.onProgress?.();
+        // A late event supersedes the earlier receipt shown after the timeout.
+        if (state.ready && stuck) {
+          state = { ...state, ready: false };
+          stuck = false;
+          alert.textContent = "";
+        }
         if (state.screen === "upload") state = advance(state, "grant");
         const wasOnCards = state.screen === "cards";
         state = receive(state, event);
@@ -359,7 +375,7 @@ export function mount(root: HTMLElement) {
             void settle();
           }
         }
-        if (state.ready && stuck) {
+        if (state.ready) {
           stuck = false;
           alert.textContent = "";
         }

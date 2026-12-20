@@ -850,6 +850,35 @@ test.each(["empty stream", "empty response"])("keep the earlier receipt when a r
   expect(root.querySelector(".card-receipt")).toBeTruthy();
 });
 
+test.each(["pending", "offline"])("restore a failed retry while events are %s", async mode => {
+  const { Api, events } = await unfinished();
+  const { ApiError } = await import("../api/client");
+  const post = vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new ApiError(0, "network", ""));
+  if (mode === "offline") events.mockRejectedValue(new Error("offline"));
+  button("Try again").click();
+  await tick();
+  expect.soft(root.querySelector("[role=alert]")?.textContent).toBe("Check your connection");
+  expect(button("Open receipt")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect.soft(button("Open receipt")).toBeTruthy();
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+test("let queued retry events replace the earlier result before offering it again", async () => {
+  const { Api, send } = await unfinished();
+  vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  button("Try again").click();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(button("Open receipt")).toBeUndefined();
+  await send("card.rebuilt", { replaces: "c1", card: "c3" });
+  await send("receipt.ready", { status: "complete" });
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  expect(stamp("Rebuilt")).toHaveLength(1);
+  expect(button("Open receipt")).toBeTruthy();
+});
+
 test("offer another try when a take-back stops after the withdrawal", async () => {
   const { send, Api } = await stream();
   const { ApiError } = await import("../api/client");
@@ -1020,8 +1049,9 @@ test("keep late retry events after a lost reply and a stopped room", async () =>
   vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
   button("Try again").click();
   await vi.advanceTimersByTimeAsync(5000);
-  expect(button("Open receipt")).toBeUndefined();
+  expect(button("Open receipt")).toBeTruthy();
   await send("regrant.refused", { helper: "helper-1" });
+  expect(button("Open receipt")).toBeUndefined();
   expect(stamp("Refused")).toHaveLength(1);
   await send("card.rebuilt", { replaces: "c1", card: "c3" });
   await send("receipt.ready", { status: "complete" });
