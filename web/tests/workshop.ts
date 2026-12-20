@@ -56,15 +56,15 @@ export async function takeBack(page: Page) {
 
 export async function expectResult(page: Page) {
   await expect(stamp(page, "Stopped by OpenShell")).toHaveCount(1);
-  await expect(stamp(page, "Refused")).toHaveCount(5);
   await expect(stamp(page, "Rebuilt")).toHaveCount(4);
   await expect(stamp(page, "Not rebuilt yet")).toHaveCount(1);
   await expect(stamp(page, "Has your photo")).toHaveCount(1);
   await expect(page.getByRole("listitem")).toHaveCount(8);
   await expect(page.getByRole("button", { name: "Open receipt" })).toBeVisible();
+  await expect(stamp(page, "Refused")).toHaveCount(0);
+  await expect(page.locator('.card-wall [data-verdict="denied"], .card-wall [data-verdict="none_open"]')).toHaveCount(0);
   await expect(page.locator('[data-card="c1"] [data-stamp]')).toHaveCount(1);
   // The stopped download belongs to card 4, which is now its replacement.
   await expect(page.locator('[data-card="c11"]')).toContainText("Stopped by OpenShell");
-  await expect(page.locator('[data-card="c6"]')).toContainText("Refused");
   await expect(page.locator('[data-card="c6"]')).toContainText("Not rebuilt yet");
 }

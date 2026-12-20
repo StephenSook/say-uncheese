@@ -66,41 +66,53 @@ function reconcile(tiles: Tile[], receipt: Receipt, versions: Map<string, Tile>)
   }
 }
 
+export function wallChecks(row: ReadonlyMap<string, Verdict> | undefined, final: boolean) {
+  const checks = [...new Set(row?.values())];
+  const routine = (s: Verdict) => s === "denied" || s === "refused";
+  const latest = final ? undefined : checks.filter(routine).at(-1);
+  return checks.filter(s => s !== "none_open" && (!routine(s) || s === latest));
+}
+
 export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   const tiles: Tile[] = [];
   const versions = new Map<string, Tile>();
   const helpers = new Map<string, Map<string, Verdict>>();
   const none = new Set<string>();
   const stopped = new Map<string, string>();
+  const made = new Set<string>();
   let committed = false, finished = false, last = 0;
   for (const { seq, name, data } of [...events].sort((a, b) => a.seq - b.seq)) {
     if (!Number.isSafeInteger(seq) || seq <= last) continue;
     last = seq;
+    const helper = data.helper;
+    const hasHelper = typeof helper === "string" && helper;
+    const helperStep = hasHelper && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name));
+    if (finished && (name === "takeback.committed" || name === "receipt.ready" || helperStep)) {
+      helpers.clear();
+      none.clear();
+      finished = false;
+    }
     if (name === "takeback.committed") committed = true;
     if (name === "receipt.ready") finished = true;
-    const helper = data.helper;
-    if (committed && typeof helper === "string" && helper) {
-      if (finished && (name === "policy.loaded" || name === "card.none_unsent" || facts.has(name))) {
-        helpers.clear();
-        none.clear();
-        finished = false;
-      }
+    if (committed && hasHelper) {
       // A second policy makes the helper's earlier facts old.
       if (name === "policy.loaded") helpers.delete(helper);
       if (name === "card.none_unsent") none.add(helper);
       const fact = facts.get(name);
       if (fact) {
         const row = helpers.get(helper) ?? new Map<string, Verdict>();
-        row.set(name.split(".")[0]!, fact);
+        const check = name.split(".")[0]!;
+        // Keep checks in event order even when the same check runs again.
+        row.delete(check);
+        row.set(check, fact);
         helpers.set(helper, row);
       }
     }
     const id = data.card ?? data.card_id;
     if (!validID(id)) continue;
     if (name === "card.queued" && !versions.has(id)) {
-      if (typeof helper !== "string" || !helper || typeof data.template !== "string" ||
-          typeof data.picture !== "boolean") continue;
-      const tile: Tile = { id, current: id, helper, template: data.template,
+      if (typeof helper !== "string" || !helper || typeof data.picture !== "boolean") continue;
+      const tile: Tile = { id, current: id, helper, template: typeof data.template === "string" ? data.template : "",
         picture: data.picture, state: "queued", photo: false, stamps: [] };
       versions.set(id, tile);
       tiles.push(tile);
@@ -133,6 +145,7 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
       } else if (tile.state === "queued" || tile.state === "fetching") {
         if (name === "card.fetching") tile.state = "fetching";
         if (name === "card.made") {
+          made.add(id);
           tile.state = "made";
           tile.photo = tile.picture && !committed;
         }
@@ -143,14 +156,16 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
   for (const tile of tiles) {
     const { state } = tile;
     const open = stopped.get(tile.helper);
-    const unfinished = tile.picture && (state === "queued" || state === "fetching");
-    tile.stamps = [...new Set(helpers.get(tile.helper)?.values())].filter(s => {
-      if (open) return open === tile.id || (s !== "cut" && s !== "not_cut");
-      return s !== "cut" || unfinished;
-    });
-    if (state === "sent" || state === "rebuilt" || state === "not_rebuilt") tile.stamps.push(state);
+    const final = state === "sent" || state === "rebuilt" || state === "not_rebuilt";
+    if (tile.picture && state !== "sent") {
+      tile.stamps = wallChecks(helpers.get(tile.helper), final).filter(s => {
+        if (open) return open === tile.id || (s !== "cut" && s !== "not_cut");
+        return s !== "cut" || !made.has(tile.id);
+      });
+    }
+    if (final) tile.stamps.push(state);
   }
-  return { tiles, noneUnsent: [...none] };
+  return { tiles, noneUnsent: [...none], helpers };
 }
 
 type Options = { onRetry(): void; art?(rebuilt: boolean, index: number, item?: PlainItem): Element };
@@ -334,7 +349,9 @@ export function createCardWall(root: HTMLElement, options: Options) {
     reconcile(latest: Receipt) {
       if (destroyed) return;
       receipt = latest;
-      render();
+      const model = wallState(history, receipt);
+      render(undefined, model);
+      return model.helpers;
     },
     destroy() {
       destroyed = true;

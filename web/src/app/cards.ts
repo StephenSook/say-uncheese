@@ -1,5 +1,5 @@
 import type { WorkshopEvent } from "../api/events";
-import { createCardWall, wallState, type WallTile } from "../c/card-wall";
+import { createCardWall, wallChecks, wallState, type WallTile } from "../c/card-wall";
 import { createHoldButton } from "../c/hold-button";
 import { reducedMotion } from "../c/motion";
 import { stickerPlan } from "../c/sticker";
@@ -8,19 +8,23 @@ import type { State } from "../plain/flow";
 import { art } from "./art";
 
 function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
-  const { tiles } = wallState(events);
+  const { tiles, helpers } = wallState(events);
   const plan = stickerPlan(events);
   return state.tiles.map(({ id: current, original, helper, stamps, released, picture }) => {
     // Keep the view and its sticker keyed to the slot while the card changes.
     const id = original?.id ?? current;
     const version = tiles.find(tile => tile.id === id);
+    const rebuilt = stamps.includes(words.stamp.rebuilt);
+    const failed = stamps.includes(words.stamp.not_rebuilt);
+    const checks = version?.stamps ?? wallChecks(helpers.get(helper ?? ""), rebuilt || failed)
+      .filter(s => s !== "cut" || stamps.includes(words.stamp.cut));
     // After a take-back, no helper makes a card that was still waiting.
     const waiting = version?.picture && (version.state === "queued" || version.state === "fetching");
     if (stamps.includes(words.wall.not_made) || (state.committed && waiting && !released)) {
-      const stopped = version && (version.stamps.includes("cut") || stamps.includes(words.stamp.not_cut));
+      const stopped = checks.includes("cut") || checks.includes("not_cut");
       return {
         id, current, helper: helper ?? id, template: version?.template ?? "", state: stopped ? "queued" : "not_made",
-        picture: false, photo: false, sticker: "none", stamps: stopped ? version.stamps : [],
+        picture: false, photo: false, sticker: "none", stamps: checks,
       };
     }
     const sticker = plan.get(id) ?? "none";
@@ -32,15 +36,12 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
       return { ...version, photo, sticker, stamps: labels };
     }
 
-    // The flow can still show a card if its queue event lacked a template.
-    const rebuilt = stamps.includes(words.stamp.rebuilt);
-    const failed = stamps.includes(words.stamp.not_rebuilt);
+    // The flow can still show a card without a queue event.
     const reason = failed && events.filter(({ name, data }) =>
       name === "card.not_rebuilt" && (data.replaces ?? data.card) === id).at(-1)?.data.reason;
     const fetching = events.some(e => e.name === "card.fetching" && e.data.card === id);
-    if (!rebuilt && !failed && !stamps.includes(words.wall.photo) && stamps.includes(words.stamp.cut)) labels.push("cut");
-    if (stamps.includes(words.stamp.refused)) labels.push("refused");
     if (released) labels.push("sent");
+    else if (original?.picture ?? picture) labels.push(...checks);
     if (rebuilt) labels.push("rebuilt");
     if (failed) labels.push("not_rebuilt");
     return {
@@ -77,6 +78,10 @@ export function cards(panel: HTMLElement, actions: Actions) {
 
   return {
     hold,
+    awaitGrant() {
+      row.replaceChildren();
+      count.textContent = "";
+    },
     failedStart() {
       if (count.textContent !== words.receipt.incomplete) count.textContent = words.receipt.incomplete;
     },
@@ -101,7 +106,9 @@ export function cards(panel: HTMLElement, actions: Actions) {
         }
       }
       const rebuilt = tiles.filter(tile => tile.state === "rebuilt").length;
-      count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
+      if (state.screen !== "cards" || count.textContent !== words.receipt.incomplete) {
+        count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
+      }
       if (state.ready || state.screen === "takeback") {
         if (row.contains(hold)) handle.destroy();
         const next = state.ready ? open : stuck ? again : undefined;
