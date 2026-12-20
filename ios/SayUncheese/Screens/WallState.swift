@@ -117,8 +117,10 @@ struct WallState: Equatable {
                   let i = unsent(replacement.replaces) else { return }
             markRebuilt(i, version: replacement.card)
         case .notRebuilt(let item):
-            guard revision != nil, Receipt.validID(item.card), !hasCard(item.card),
-                  let i = unsent(item.replaces) else { return }
+            guard revision != nil, Receipt.validID(item.card), item.card != item.replaces,
+                  let i = unsent(item.replaces),
+                  tiles[i].version == item.card || !hasCard(item.card) else { return }
+            tiles[i].version = item.replaces
             tiles[i].failedVersion = item.card
             let reason = item.reason.replacingOccurrences(of: "_", with: " ")
             tiles[i].reason = reason == "failed" ? nil : reason.prefix(1).uppercased() + reason.dropFirst()
@@ -167,6 +169,6 @@ struct WallState: Equatable {
     }
 
     private func unsent(_ id: String) -> Int? {
-        tiles.firstIndex { $0.version == id && $0.state != .sent && $0.queue.picture }
+        tiles.firstIndex { $0.id == id && $0.state != .sent && $0.queue.picture }
     }
 }
