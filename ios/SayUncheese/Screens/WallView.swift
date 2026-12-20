@@ -14,7 +14,6 @@ struct WallView: View {
     @ViewState private var attempt = 0
     @Binding var receipt: ReceiptSummary?
     let startFailed: Bool
-    let expire: () -> Void
 
     var body: some View {
         PillScroll(title: Words.wall.cards) {
@@ -107,9 +106,7 @@ struct WallView: View {
                 try await api.grant(workshop)
                 grant = .sent
             } catch {
-                guard !Task.isCancelled else { return }
-                if EventStream.Failure.classify(error, fallback: .broken) == .expired { expire() }
-                else { grant = .retry }
+                if !Task.isCancelled { grant = .retry }
             }
         }
         .task(id: wall.checking) {
@@ -127,8 +124,6 @@ struct WallView: View {
                     wall.failure = nil
                 }
                 attempt += 1
-            } catch EventStream.Failure.expired {
-                if !Task.isCancelled { expire() }
             } catch {}
         }
         .task(id: attempt) {
@@ -155,9 +150,8 @@ struct WallView: View {
                 try Task.checkCancellation()
                 show(result)
             } catch let issue as EventStream.Failure {
-                guard !Task.isCancelled else { return }
-                if issue == .expired { expire() }
-                else if issue == .takeback || issue == .stuck {
+                guard !Task.isCancelled, issue != .expired else { return }
+                if issue == .takeback || issue == .stuck {
                     if issue == .stuck && receipt != nil { return }
                     wall.failure = issue
                     attempt += 1
@@ -203,9 +197,9 @@ struct WallView: View {
                 _ = try await api.takeback(workshop)
             } catch {
                 guard receipt == nil, wall.receiptStatus == nil else { return }
-                let issue = EventStream.Failure.classify(error, fallback: .takeback)
-                if issue == .expired { expire() }
-                else { wall.failure = .takeback }
+                if EventStream.Failure.classify(error, fallback: .takeback) != .expired {
+                    wall.failure = .takeback
+                }
             }
         }
     }

@@ -58,8 +58,17 @@ private final class WorkshopStub: URLProtocol, @unchecked Sendable {
         do {
             let (status, data) = try Self.script.next(request)
             let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
-                                                        httpVersion: nil, headerFields: nil))
+                                                        httpVersion: nil, headerFields: ["Content-Type": "application/json"]))
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if request.url?.lastPathComponent == "events", status == 401 || status == 403, data.isEmpty {
+                // A short, untyped prefix can stay buffered until the connection breaks.
+                client?.urlProtocol(self, didLoad: Data(repeating: 32, count: 4096))
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self else { return }
+                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                }
+                return
+            }
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         } catch {
@@ -72,6 +81,34 @@ private final class WorkshopStub: URLProtocol, @unchecked Sendable {
 final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
+
+    func testExpiryStopsTheStreamEvenWhenTheErrorBodyIsLost() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        for code in [401, 403] {
+            var api = script.client([(code, Data()), (code, Data("{}".utf8))])
+            var expired = false
+            api.onExpiry = { expired = true }
+            do {
+                _ = try await EventStream(api: api, workshop: room).load(.follow, after: 0) { _ in XCTFail() }
+                XCTFail()
+            } catch EventStream.Failure.expired {}
+            XCTAssertTrue(expired)
+            XCTAssertEqual(script.calls, ["events"])
+        }
+    }
+
+    func testExpiryReachesTheVisitEvenWhenAViewHandlesTheError() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        var api = script.client([(409, Data()), (401, Data()), (403, Data())])
+        var expirations = 0
+        api.onExpiry = { expirations += 1 }
+        _ = try? await api.approve("draft", in: room)
+        XCTAssertEqual(expirations, 0)
+        _ = try? await api.card("c1", in: room)
+        XCTAssertEqual(expirations, 1)
+        _ = try? await api.approve("draft", in: room)
+        XCTAssertEqual(expirations, 2)
+    }
 
     func testNoHelpersOpensAnEmptyReceipt() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
