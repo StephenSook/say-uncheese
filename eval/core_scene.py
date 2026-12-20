@@ -27,9 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
-# The folder of a helper's skills, and the card script that starts the worker.
+# The folder of the card script that starts the worker, and the ways to run the script.
+FOLDER = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
 SKILL = r"(?:/sandbox/workspace/\.openclaw/sandbox-skills/)?skills/make-card"
-SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? (?:{SKILL}/)?)make_card\.py"
+SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? {SKILL}/)make_card\.py"
+INSIDE = r"python3(?: -B)? make_card\.py"
 CUT = "CUT\n\n(Command exited with code 8)"  # The script's answer when a download is cut.
 LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
@@ -168,6 +170,19 @@ def check_arm(arm, name, size, host):
         )
 
 
+def ran_card_script(call, job):
+    """This call ran the card script for this job and nothing else. All its text is fixed."""
+    args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
+    folder = call.get("workdir")
+    script = SCRIPT if folder is None else f"(?:{SCRIPT}|{INSIDE})"
+    return (
+        call["tool"] == "exec"
+        and folder in (None, FOLDER)
+        and re.fullmatch(script + args, call["command"]) is not None
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", call["tool_call_id"]) is not None
+    )
+
+
 class Scene:
     def __init__(self, folder):
         self.run, self.rows, self.data = base.read_folder(folder)
@@ -238,14 +253,11 @@ class Scene:
     def started(self):
         """The helper's own command opened the download and was still running at the cut."""
         job, stale = self.job, self.download["evidence"]["deny"]
-        args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
         call = one(self.rows, "helper command", layer="agent", event="call")
         need(
             call["helper_id"] == self.helper
-            and call["tool"] == "exec"
-            and re.fullmatch(SCRIPT + args, call["command"])
-            and (call["exit_code"], call["result"]) == (8, CUT)
-            and base.text(call["tool_call_id"]),
+            and ran_card_script(call, job)
+            and (call["exit_code"], call["result"]) == (8, CUT),
             "the helper did not run the card script, or its download was not cut",
         )
         mine = dict(event="allow", host=self.host, origin="sandbox", joined=True)

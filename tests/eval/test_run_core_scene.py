@@ -494,6 +494,56 @@ def test_a_download_without_its_helper_call_is_refused(case, monkeypatch, capsys
     assert "no helper call for the download" in capsys.readouterr().err
 
 
+def test_only_fixed_text_of_a_helper_call_is_saved(case, monkeypatch):
+    """A helper may put any words in the folder of its command. The folder is not published."""
+    save = save_call
+
+    def wordy(path, *args):
+        save(path, *args)
+        rows = [json.loads(r) for r in (path / "transcript.jsonl").read_bytes().splitlines()]
+        (block,) = rows[0]["event"]["message"]["content"]
+        block["arguments"].update(workdir="/private words", note="more private words")
+        (path / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    monkeypatch.setitem(globals(), "save_call", wordy)
+    assert case.run("push") == 0
+    saved = [p.read_text() for p in case.room.parent.rglob("push.json")]
+    assert saved and all("make_card.py" in text for text in saved)
+    assert not any("private words" in text for text in saved)
+
+
+def test_a_command_with_other_words_is_never_saved():
+    from eval import run_core_scene as scene
+
+    job = dict(job_id="j", recipe_id="globe-v1", picture_path="/p/x")
+    link = dict(source="transcript.jsonl:7", tool_call_id="call_1")
+    request = dict(
+        layer="openshell_http",
+        event="allow",
+        method="GET",
+        path="/p/x",
+        joined=True,
+        call_source=link["source"],
+        tool_call_id="call_1",
+    )
+    call = link | dict(
+        layer="agent",
+        event="call",
+        tool="exec",
+        command="python3 skills/make-card/make_card.py --job j --recipe globe-v1",
+        result="CARD_READY",
+        note="private",
+    )
+    assert "note" not in scene.helper_call([request, call], job)
+    for change in (
+        {"command": call["command"] + " # private words"},
+        {"command": "python3 make_card.py --job j --recipe globe-v1", "workdir": "/private"},
+        {"tool": "read"},
+    ):
+        with pytest.raises(scene.Refused, match="unexpected helper command"):
+            scene.helper_call([request, call | change], job)
+
+
 @pytest.mark.parametrize("answer", ["CUT. Here is my plan", "", "CUT\n\nMore words"])
 def test_only_the_fixed_answer_of_the_card_script_is_saved(case, capsys, answer):
     case.answer = answer

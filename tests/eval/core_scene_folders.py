@@ -28,6 +28,9 @@ CASES = {
     "read-only-call": "started",
     "other-job-command": "started",
     "longer-command": "started",
+    "inside-no-folder": "started",
+    "other-folder": "started",
+    "words-in-call-id": "started",
     "not-cut-answer": "started",
     "other-helper-call": "started",
     "unlinked-request": "started",
@@ -346,8 +349,14 @@ def plant(folder, case="valid"):
         home = "/sandbox/workspace/.openclaw/sandbox-skills/"
         call["command"] = call["command"].replace("cd skills/make-card && python3 ", "python3 -B ")
         call["command"] = call["command"].replace("make_card", home + "skills/make-card/make_card")
-    elif case == "inside-folder":
+    elif case in ("inside-folder", "inside-no-folder"):
         call["command"] = call["command"].removeprefix("cd skills/make-card && ")
+        if case == "inside-folder":
+            call["workdir"] = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
+    elif case == "other-folder":
+        call["workdir"] = "/sandbox/words of a helper"
+    elif case == "words-in-call-id":
+        call["tool_call_id"] = opened["tool_call_id"] = asked["tool_call_id"] = "words of a helper"
     elif case == "no-call":
         records.remove(call)
     elif case == "two-calls":
