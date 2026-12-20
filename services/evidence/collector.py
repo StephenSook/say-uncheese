@@ -16,6 +16,8 @@ NETWORK = "openshell_network"
 HTTP = "openshell_http"
 CONFIG = "openshell_policy"
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# OpenClaw gives each helper its skills here.
+_SKILLS = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
 # These tools are finished when they answer, and they leave no program running. OpenClaw
 # gives their answers no status and no exit code.
 _READERS = {"ls", "read"}
@@ -284,14 +286,19 @@ def _transcript(source, row):
                 if block["type"] != "toolCall":
                     raise _Invalid("non_call_block")
                 command = block.get("arguments", {}).get("command")
+                workdir = block.get("arguments", {}).get("workdir")
                 name = block["name"]
                 if (
                     not isinstance(name, str)
                     or not name.strip()
                     or (command is not None and not isinstance(command, str))
+                    or (workdir is not None and not isinstance(workdir, str))
                 ):
                     raise _Invalid("invalid_call")
-                records.append(entry("call", block["id"], tool=name, command=command, result=None))
+                call = entry("call", block["id"], tool=name, command=command, result=None)
+                if workdir is not None:
+                    call["workdir"] = workdir
+                records.append(call)
         except (_Invalid, KeyError, TypeError, AttributeError) as exc:
             reason = str(exc) if isinstance(exc, _Invalid) else "invalid_block"
             gap = _gap(source, reason, time) | {"block_index": index}
@@ -368,6 +375,22 @@ def _active(call, time):
     return call["time_ms"] <= time <= call.get("end_ms", time)
 
 
+def _ran(call, skill, script, args):
+    """The call ran this one script with exactly these arguments, by any of its paths."""
+    home = _SKILLS + skill
+    forms = {f"cd {home} && python3 {script}", f"python3 {home}/{script}"}
+    workdir = call.get("workdir")
+    if workdir is None:
+        forms |= {
+            f"cd skills/{skill} && python3 {script}",
+            f"python3 skills/{skill}/{script}",
+        }
+    elif workdir.removesuffix("/") == home:
+        forms.add(f"python3 {script}")
+    command = (call.get("command") or "").replace("python3 -B ", "python3 ", 1)
+    return call.get("tool") == "exec" and command in {f"{form} {args}" for form in forms}
+
+
 def _times(event):
     return {event["time_ms"], event.get("sandbox_time_ms", event["time_ms"])}
 
@@ -384,12 +407,13 @@ def _window(calls, event):
     return None
 
 
-def _access(events, calls, transcript, ask, path):
+def _access(events, calls, transcript, path):
     """Only OpenShell can supply the proposal id. Output can corroborate a weaker match."""
     proposals = [r for r in events if r["event"] == "PROPOSED"]
     counts = Counter(r["chunk_id"] for r in proposals)
     by_chunk = {p["chunk_id"]: p for p in proposals if counts[p["chunk_id"]] == 1}
-    asks = [c for c in calls if c.get("command") == ask and c.get("tool") == "exec"]
+    args = f"--method GET --path {path}"
+    asks = [c for c in calls if _ran(c, "openshell-request-access", "ask_access.py", args)]
     retired = {
         r["chunk_id"]
         for r in events
@@ -425,7 +449,7 @@ def _access(events, calls, transcript, ask, path):
     # An orphaned result can still contradict another claim. A duplicate
     # result must not clear a veto by breaking its own call pairing.
     for row in transcript:
-        if row["event"] != "result" and row.get("command") != ask:
+        if row["event"] != "result" and not any(row is call for call in asks):
             continue
         for line in (row.get("result") or "").split("\n"):
             if line.startswith("chunk="):
@@ -494,14 +518,9 @@ def _join(events, transcript, job):
     if job["event"] != "job":
         return
     job_id, path = job["job_id"], job["picture_path"]
-    args = f" --job {job_id} --recipe {job['recipe_id']}"
-    commands = {
-        "python3 -B skills/make-card/make_card.py" + args,
-        "cd skills/make-card && python3 make_card.py" + args,
-    }
-    ask = f"python3 -B skills/openshell-request-access/ask_access.py --method GET --path {path}"
+    args = f"--job {job_id} --recipe {job['recipe_id']}"
     calls = [c for c in transcript if c["event"] == "call" or c.get("blocks_window")]
-    _access(events, calls, transcript, ask, path)
+    _access(events, calls, transcript, path)
     paths = {path, f"/intake/{job_id}", f"/intake/{job_id}/plan"}
     for event in events:
         if "unjoined_reason" in event:
@@ -513,7 +532,7 @@ def _join(events, transcript, job):
         else:
             continue
         call = _window(calls, event)
-        if call and call["command"] in commands:
+        if call and _ran(call, "make-card", "make_card.py", args):
             _link(event, call, rule)
     events.extend(
         [

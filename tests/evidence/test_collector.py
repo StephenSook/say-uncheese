@@ -346,6 +346,54 @@ def test_require_real_commands(attempt, bad):
 
 
 HOME = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
+CARD = "python3 -B skills/make-card/make_card.py "
+
+
+@pytest.mark.parametrize(
+    ("command", "workdir", "linked"),
+    [
+        (f"python3 {HOME}make-card/make_card.py ", None, True),
+        (f"python3 -B {HOME}make-card/make_card.py ", "/sandbox", True),
+        (f"cd {HOME}make-card && python3 make_card.py ", None, True),
+        ("cd skills/make-card && python3 -B make_card.py ", None, True),
+        ("python3 make_card.py ", HOME + "make-card", True),
+        ("python3 make_card.py ", HOME + "make-card/", True),
+        ("python3 make_card.py ", None, False),
+        ("python3 make_card.py ", "/tmp", False),
+        ("cd skills/make-card && python3 make_card.py ", "/tmp", False),
+        (f"python3 /tmp{HOME}make-card/make_card.py ", None, False),
+        (f"python3 {HOME}other/make_card.py ", None, False),
+        (f"uname -n; python3 {HOME}make-card/make_card.py ", None, False),
+    ],
+)
+def test_a_helper_may_reach_the_card_script_by_any_of_its_paths(attempt, command, workdir, linked):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    arguments = data[-2]["event"]["message"]["content"][0]["arguments"]
+    assert CARD in arguments["command"]
+    arguments["command"] = arguments["command"].replace(CARD, command)
+    if workdir is not None:
+        arguments["workdir"] = workdir
+    write_rows(path, data)
+    records = collect(attempt)
+    (http,), retry = layer(records, "openshell_http"), layer(records, "agent")[-1]
+    assert http["joined"] is retry["joined"] is linked
+    assert retry.get("workdir") == workdir
+
+
+@pytest.mark.parametrize("tail", ["", " --method GET", "; uname -n"])
+def test_a_helper_may_ask_for_access_by_the_full_path(attempt, tail):
+    replace(
+        attempt / "transcript.jsonl",
+        "python3 -B skills/openshell-request-access/",
+        f"python3 {HOME}openshell-request-access/",
+    )
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[4]["event"]["message"]["content"][0]["arguments"]["command"] += tail
+    write_rows(path, data)
+    proposed, approved, *_ = layer(collect(attempt), "openshell_policy")
+    assert proposed["joined"] is approved["joined"] is (not tail)
 
 
 @pytest.mark.parametrize("tool", ["read", "ls"])
