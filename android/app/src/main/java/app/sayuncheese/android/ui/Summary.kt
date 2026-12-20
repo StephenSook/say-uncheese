@@ -59,9 +59,13 @@ class Summary(data: Receipt) {
     }
 }
 
-internal fun cardVerdict(state: String) = when (state) {
+internal fun cardVerdict(state: String, plain: Boolean = false) = when (state) {
     "released", "sent", "already_sent", "already sent" -> Words.stamp.sent
     "rebuilt" -> Words.stamp.rebuilt
     "not_rebuilt", "not_rebuilt_yet", "not rebuilt" -> Words.stamp.not_rebuilt
+    "failed" -> Words.wall.not_made
+    "unchanged" -> Words.stamp.unchanged
+    "changed" -> Words.stamp.changed
+    "unknown" -> if (plain) Words.stamp.unchecked else receipt.unknown
     else -> receipt.unknown
 }

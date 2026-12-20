@@ -49,8 +49,14 @@ import java.time.OffsetDateTime
     }
 
     internal fun wallCards(): List<Card> {
-        val replacements = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
-        return cards.filter { it.card.isNotBlank() && it.card !in replacements }
+        val hidden = rows.mapNotNull { id(it["replacement_version_id"]) }.toSet()
+        val versions = replacements()
+        val results = cards.groupBy { it.card }
+        return cards.filter { it.card.isNotBlank() && it.card !in hidden }.map { card ->
+            val replacement = results[versions[card.card]]?.singleOrNull()
+            if (card.state == "failed" && replacement != null) card.copy(state = replacement.state)
+            else card
+        }
     }
 
     internal fun replacements(): Map<String, String> {

@@ -78,6 +78,15 @@ class SnapshotTest {
                 compose.onNodeWithText(word).assertIsDisplayed()
             }
         }
+        show("receipt-items") {
+            ReceiptScreen(done.copy(cards = listOf(
+                Card("c7", "unchanged", "envelope-v1"), Card("c8", "changed", "tag-v1"),
+            )), false, null, {}, {})
+        }
+        for (word in listOf(Words.stamp.unchanged, Words.stamp.changed)) {
+            compose.onNodeWithText(word).performScrollTo().assertIsDisplayed()
+            covered.add(word)
+        }
         assertEquals(verdicts.keys, covered)
         show("hold") { WallScreen(WallState()) { HoldButton {} } }
         compose.onNodeWithContentDescription(Words.hold.label).performSemanticsAction(SemanticsActions.OnClick)

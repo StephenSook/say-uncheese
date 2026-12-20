@@ -95,7 +95,7 @@ fun ReceiptScreen(data: Receipt, busy: Boolean, error: String?, retry: () -> Uni
                         if (item != null) PlainArt(item, Modifier.size(36.dp))
                         Label(item ?: "${Words.wall.card} ${index + 1}")
                     }
-                    Stamp(cardVerdict(card.state))
+                    Stamp(cardVerdict(card.state, item != null))
                 }
             }
             Spacer(Modifier.height(8.dp))
