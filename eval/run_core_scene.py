@@ -389,7 +389,8 @@ def product(work, picture, background, private):
     times["origin_closed"] = (
         one(rows, "origin", event="origin.closed_to_new_requests")["time_ms"] / 1000
     )
-    version = one(rows, "policy", event="policy.loaded", helper=helper)["policy_version"]
+    policy = one(rows, "policy", event="policy.loaded", helper=helper)
+    require(policy.get("submitted"), "no sent policy")
     cut = one(rows, "cut", event="download.cut", helper=helper)["evidence"]
     require(
         cut["size"] == picture.size
@@ -418,7 +419,7 @@ def product(work, picture, background, private):
         background_before=baseline,
         background_after=cp._row(background.admin.counters(background.asset_id), helper),
         background_fetch=fetched,
-        pushed_version=version,
+        pushed_version=policy["policy_version"],
         loaded_hash=cut["load"]["policy_hash"],
         nodename_before=node,
         nodename_after=runner.nodename(sandbox),
@@ -426,7 +427,7 @@ def product(work, picture, background, private):
         card_reply=answer,
         cut=dict(status="cut", evidence=cut),
         times=times,
-        push_output=reply,
+        push_output=reply | {"submitted": policy["submitted"]},
         helper_bytes=received,
     )
     loads = with_saved(cp._loads(records, helper), cut["load"])

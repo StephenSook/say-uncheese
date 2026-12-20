@@ -45,6 +45,7 @@ class FakePolicies:
             self.policy[name] = p
         self.keep = set(keep_rule_after_push)
         self.pushes = []
+        self.submitted = {}
         self.fail_push = None
         self.stale = set()
         self.problem = {}
@@ -58,6 +59,7 @@ class FakePolicies:
         if sandbox in self.keep:
             new.network_policies["picture"].CopyFrom(picture_rule())
         self.policy[sandbox] = new
+        self.submitted[sandbox] = (new.version, f"{new.version:012x}")
         return new.version
 
     def effective(self, sandbox, *, timeout=20):
@@ -1035,6 +1037,29 @@ def test_every_helper_gets_its_policy_at_the_same_time(tmp_path, ledger):
     assert [e["helper"] for e in report.events if e["event"] == "policy.loaded"] == [
         h.helper_id for h in hs
     ]
+
+
+def test_the_saved_load_names_the_policy_that_was_sent(tmp_path, ledger):
+    # An outside reader compares this with the hash that OpenShell logs when it loads a
+    # policy. Two audits of a passed run could not, because only the version was saved.
+    hs = helpers(tmp_path, 2)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push, sent = policies.push, {hs[0].sandbox: (2, "41b3ac09213d")}
+
+    def push(sandbox, path):
+        version = real_push(sandbox, path)
+        policies.submitted.pop(sandbox)
+        if sandbox in sent:
+            policies.submitted[sandbox] = sent[sandbox]
+        return version
+
+    policies.push = push
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    run.run(ASSET, ORIGIN, RULE, hs)
+    saved = [json.loads(line) for line in (run.evidence / "events.jsonl").read_text().splitlines()]
+    first, second = [e for e in saved if e["event"] == "policy.loaded"]
+    assert first["version"] == 2 and first["submitted"] == [2, "41b3ac09213d"]
+    assert second["version"] == 2 and "submitted" not in second  # never a guess
 
 
 def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):

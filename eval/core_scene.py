@@ -205,6 +205,7 @@ class Scene:
         self.card = one(cards, "rebuild", helper=h)
         self.steps = [self.loaded, self.download, self.fetch, self.refusal, self.card]
         for row in self.steps:
+            need(row["layer"] == self.commit["layer"] == "broker", "fact from another source")
             need(
                 all(row[k] == self.commit[k] for k in ("revision", "workshop", "asset"))
                 and row.get("sandbox", self.sandbox) == self.sandbox
@@ -303,14 +304,15 @@ class Scene:
             and count(arm["times"]["prior_load_ms"]) < bounds(load)[0],
             "wrong policy load",
         )
-        if "submitted" in arm["push_output"]:
-            version, prefix = arm["push_output"]["submitted"]
-            need(
-                version == arm["pushed_version"]
-                and re.fullmatch("[a-f0-9]{8,64}", prefix)
-                and arm["loaded_hash"].startswith(prefix),
-                "submission differs from loaded policy",
-            )
+        version, prefix = arm["push_output"]["submitted"]
+        need(
+            self.loaded["submitted"] == [version, prefix]
+            and count(version) == count(self.loaded["submitted"][0])
+            and version == count(arm["pushed_version"]) == count(self.loaded["policy_version"])
+            and re.fullmatch("[a-f0-9]{8,64}", prefix)
+            and arm["loaded_hash"].startswith(prefix),
+            "submission differs from loaded policy",
+        )
         need(
             deny["layer"] == "openshell_network"
             and deny["stale"] is True
