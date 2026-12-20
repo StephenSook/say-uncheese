@@ -129,14 +129,15 @@ class OriginCLI:
         with patch("services.picture.server.make_server") as factory:
             server = factory.return_value.__enter__.return_value
             server.server_port = self.port
-            self.run_serve(*extra, *self.options, "--max-transfer-seconds", "1.5")
+            pace = ("--max-transfer-seconds", "1.5", "--hold-seconds", "2.5")
+            self.run_serve(*extra, *self.options, *pace)
             server.serve_forever.assert_called_once()
         address, port, app, cls, _ = factory.call_args.args
         assert (address, port) == (host, self.port)
         assert cls.address_family == (socket.AF_INET6 if host == "::1" else socket.AF_INET)
         assert capsys.readouterr().out == f"listening on {host}:{self.port}\n"
         assert isinstance(app, self.app)
-        assert app.max_transfer_seconds == 1.5
+        assert (app.max_transfer_seconds, app.hold_seconds) == (1.5, 2.5)
         if self.options:
             assert (app.delay, app.chunk_size) == (0.25, 2)
         assert b"".join(request(app, "/health")) == b"ok"
