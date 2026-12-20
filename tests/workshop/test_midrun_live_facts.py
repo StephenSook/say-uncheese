@@ -92,21 +92,33 @@ def test_a_helper_that_goes_on_after_the_cut_is_stopped(live, pending):
     assert 4.0 <= clock.elapsed < 5.0
 
 
-def test_helpers_share_one_grace_period(live, pending):
-    # They all lost the picture at the same moment, so the next one gets no second wait.
+def test_helpers_share_one_grace_period(live, pending, tmp_path):
+    # They all lost the picture at the same moment, so one deadline stops all that still run.
     clock, _ = pending
     other = replace(HELP, helper_id="helper-2")
-    live.facts.attempts[other.helper_id] = live.facts.attempts[HELPER]
+    for name in ("helper-2", "helper-3"):
+        live.facts.attempts[name] = tmp_path / name
+        live.facts.attempts[name].mkdir()
+    (tmp_path / "helper-3" / "summary.json").write_text("{}")
     live.facts.clock = lambda: clock.elapsed
     live.facts.turn_grace_seconds = 3.0
     live.facts.turn_wait_seconds = 4.0
     stopped = []
-    live.facts.stop_turn = lambda helper: stopped.append((helper, clock.elapsed))
+
+    def stop(helper):
+        stopped.append((helper, clock.elapsed))
+        if helper == HELPER:
+            raise OSError
+
+    live.facts.stop_turn = stop
     settle = live.facts.settle_seconds
     assert live.facts.cut(HELP).status == "not_cut"
+    assert stopped == [(HELPER, settle + 3.0), ("helper-2", settle + 3.0)]
+    # The next one gets no second wait, also when an earlier stop did not arrive.
+    stopped.clear()
     second = clock.elapsed + settle
     live.facts.cut(other)
-    assert stopped == [(HELPER, settle + 3.0), ("helper-2", second)]
+    assert ("helper-2", second) in stopped
 
 
 def test_a_stop_that_fails_still_waits_for_the_turn(live, pending):

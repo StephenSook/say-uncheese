@@ -214,6 +214,13 @@ class LiveFacts:
             after=self._row(helper, self._report()),
         )
 
+    def _stop_unfinished(self):
+        # The next helpers are checked later, but their time is up as well.
+        for helper_id, attempt in self.attempts.items():
+            if not (attempt / "summary.json").is_file():
+                with suppress(Exception):
+                    self.stop_turn(helper_id)
+
     def cut(self, helper: HelperBinding) -> Observation:
         try:
             # The turn and the gateway logs share the same settling window.
@@ -233,8 +240,7 @@ class LiveFacts:
                     raise ValueError("Missing picture job")
                 if not stopped and self.clock() >= self._grace_ends:
                     stopped = True
-                    with suppress(Exception):
-                        self.stop_turn(helper.helper_id)
+                    self._stop_unfinished()
                 time.sleep(_TURN_POLL)
                 waited += _TURN_POLL
             records = self._records(helper)
