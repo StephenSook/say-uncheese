@@ -46,7 +46,7 @@ struct WorkshopCheckIn {
     func run(api: APIClient, start: ContinuousClock.Instant = .now,
              sleep: (ContinuousClock.Instant) async throws -> Void = {
                  try await Task.sleep(until: $0, clock: .continuous)
-             }, expire: () -> Void = {}, startFailed: (Bool) -> Void = { _ in }) async {
+             }, expire: () -> Void = {}, update: (String) -> Void = { _ in }) async {
         guard let room else { return }
         let interval = Duration.seconds(45)
         var deadline = start
@@ -57,7 +57,7 @@ struct WorkshopCheckIn {
             do {
                 let state = try await api.receipt(room).state
                 guard !Task.isCancelled, state != "done" else { return }
-                startFailed(state == "failed")
+                update(state)
             } catch let error as APIError where error.status == 401 || error.status == 403 {
                 if !Task.isCancelled { expire() }
                 return

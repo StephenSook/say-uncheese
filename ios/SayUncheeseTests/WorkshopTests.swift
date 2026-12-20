@@ -118,7 +118,7 @@ final class WorkshopTests: XCTestCase {
         var expired = false
         await check.run(api: waiting, sleep: { _ in
             if self.script.calls.count >= 2 { throw CancellationError() }
-        }, expire: { expired = true }, startFailed: { failed = $0 })
+        }, expire: { expired = true }, update: { failed = $0 == "failed" })
         XCTAssertTrue(failed)
         XCTAssertTrue(expired)
         XCTAssertEqual(script.calls, ["receipt", "receipt"])
@@ -263,7 +263,7 @@ final class WorkshopTests: XCTestCase {
         var failed = false
         await check.run(api: api, sleep: { _ in
             if self.script.calls.last == "receipt" { throw CancellationError() }
-        }, startFailed: { failed = $0 })
+        }, update: { failed = $0 == "failed" })
         XCTAssertTrue(failed)
     }
 

@@ -44,8 +44,7 @@ struct WallState: Equatable {
 
     var failure: EventStream.Failure?
     var sending = false
-    // A failed reply and the commit can arrive in either order.
-    var checking: Bool { failure == .takeback && revision != nil }
+    var checking = false
     var busy: Bool { sending || checking }
 
     mutating func beginRequest() -> Bool {
@@ -95,6 +94,7 @@ struct WallState: Equatable {
         case .committed(let commit):
             guard revision != commit.revision else { return }
             revision = commit.revision
+            checking = true
             for i in tiles.indices where tiles[i].queue.picture {
                 if tiles[i].sticker == .placed { tiles[i].sticker = .peeled }
                 if [.queued, .fetching].contains(tiles[i].state) { tiles[i].state = .notMade }
@@ -104,16 +104,14 @@ struct WallState: Equatable {
             receiptStatus = nil
         case .fact(let fact, let source):
             guard revision != nil, helpers.contains(source.helper) else { return }
-            if receiptStatus != nil {
+            if receiptStatus != nil && !complete {
+                checking = true
                 facts.removeAll()
                 receiptStatus = nil
             }
             if fact == .policy { facts[source.helper] = nil }
-            guard facts[source.helper]?.last != fact else { return }
-            if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
-                facts[source.helper]?[index] = fact
-                return
-            }
+            // Keep each check once, in event order.
+            facts[source.helper]?.removeAll { $0.group == fact.group }
             facts[source.helper, default: []].append(fact)
         case .rebuilt(let replacement):
             guard revision != nil, Receipt.validID(replacement.card), !hasCard(replacement.card),
@@ -129,6 +127,8 @@ struct WallState: Equatable {
             tiles[i].reason = reason == "failed" ? nil : reason.prefix(1).uppercased() + reason.dropFirst()
             tiles[i].state = .notRebuilt
         case .receipt(let result):
+            sending = false
+            checking = false
             receiptStatus = result.status
             failure = nil
         case .unknown:
@@ -138,7 +138,11 @@ struct WallState: Equatable {
 
     // A retry can return the new receipt before the stream resumes.
     mutating func reconcile(_ receipt: Receipt) {
-        if receipt.state == "done" && !complete { receiptStatus = receipt.state }
+        if receipt.state == "done" {
+            sending = false
+            checking = false
+            if !complete { receiptStatus = receipt.state }
+        }
         var states = [String: String]()
         for card in receipt.cards ?? [] {
             guard Receipt.validID(card.card), states[card.card] == nil else { return }

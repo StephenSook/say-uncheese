@@ -1,3 +1,33 @@
+extension WallState {
+    struct Check {
+        struct Stamp {
+            let kind: Verdict
+            let count: Int
+            var multiplier: String? { count > 1 ? Words.native.multiplier(count) : nil }
+            var label: String { count > 1 ? Words.native.counted(kind.word, count) : kind.word }
+        }
+
+        let label: String
+        let stamps: [Stamp]
+    }
+
+    var checks: [Check] {
+        let rows: [(String, [HelperFact])] = [
+            (Words.native.openDownload, [.cut, .notCut, .noneOpen]),
+            (Words.native.newRequest, [.denied, .notDenied, .fetchUnchecked]),
+            (Words.native.accessAgain, [.refused, .allowed, .regrantUnchecked])
+        ]
+        return rows.compactMap { label, results in
+            let stamps = results.compactMap { fact -> Check.Stamp? in
+                let count = facts.values.filter { $0.contains(fact) }.count
+                guard count > 0, let kind = fact.verdict else { return nil }
+                return Check.Stamp(kind: kind, count: count)
+            }
+            return stamps.isEmpty ? nil : Check(label: label, stamps: stamps)
+        }
+    }
+}
+
 struct ReceiptSummary {
     struct Count: Identifiable {
         let label: String

@@ -23,22 +23,26 @@ extension WallState {
 
     func stamps(for tile: Tile) -> [Verdict] {
         guard tile.queue.picture else { return [] }
-        if tile.state == .sent { return [.sent] }
-        var kinds = [Verdict]()
+        var kinds: [Verdict] = tile.sticker == .placed || tile.sticker == .kept ? [.photo] : []
+        var routine: Verdict?
         for fact in facts[tile.queue.helper] ?? [] {
             if fact == .cut && tile.originalMade { continue }
-            if [.cut, .notCut, .noneOpen].contains(fact),
+            guard let kind = fact.verdict, kind != .noneOpen else { continue }
+            if kind == .denied || kind == .refused {
+                routine = kind
+                continue
+            }
+            if kind == .cut || kind == .notCut,
                let target = stopped[tile.queue.helper], target != tile.id { continue }
-            if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }
+            if !kinds.contains(kind) { kinds.append(kind) }
         }
         switch tile.state {
-        case .notMade:
-            if !kinds.contains(.cut) && !kinds.contains(.notCut) {
-                return kinds.contains(.noneOpen) ? [.noneOpen, .notMade] : [.notMade]
-            }
+        case .sent: kinds.append(.sent)
+        case .notMade where !kinds.contains(.cut) && !kinds.contains(.notCut):
+            kinds.append(.notMade)
         case .rebuilt: kinds.append(.rebuilt)
         case .notRebuilt: kinds.append(.notRebuilt)
-        default: break
+        default: if let routine { kinds.append(routine) }
         }
         return kinds
     }
@@ -65,7 +69,7 @@ final class WallAnnouncements {
             for kind in wall.stamps(for: tile) {
                 let key = Key(card: kind == .rebuilt ? tile.version : tile.id, kind: kind)
                 guard !delivered.contains(key), !interrupted.contains(key) else { continue }
-                let message = Words.native.verdict(tile.label, kind.word)
+                let message = Words.native.verdict(tile.label, kind.wallWord)
                 pending = (key, message)
                 send(message)
                 if pending != nil { return }
@@ -171,7 +175,7 @@ struct CardTile: View {
             .paper(pink ? Ink.pinkCandy : Ink.blueFrost, radius: 7)
             Text(tile.label).font(.script)
             StampRows {
-                ForEach(stamps, id: \.self) { VerdictStamp($0) }
+                ForEach(stamps, id: \.self) { VerdictStamp($0, onWall: true) }
             }
             if tile.state == .notRebuilt {
                 if let reason = tile.reason { Text(reason) }
