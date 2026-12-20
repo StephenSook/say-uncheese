@@ -57,7 +57,7 @@ sequenceDiagram
 | A person approves, after `openshell-prover` checks the result against a fixed limit | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
 | The take-back loads a new policy into a running sandbox and reads it back | [`services/broker/takeback.py`](services/broker/takeback.py) |
 | A gateway interceptor checks later writes against the record of withdrawals | [`services/guard`](services/guard) |
-| The receipt uses OpenShell's own OCSF log lines | [`services/evidence/collector.py`](services/evidence/collector.py) |
+| The receipt uses OpenShell's own OCSF event records | [`services/evidence/collector.py`](services/evidence/collector.py) |
 
 ### Was it really OpenShell that stopped the download?
 
