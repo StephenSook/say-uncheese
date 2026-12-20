@@ -73,6 +73,37 @@ final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
 
+    func testNoHelpersOpensAnEmptyReceipt() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let check = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        let waiting = script.client([(200, Data(#"{"state":"failed"}"#.utf8)), (403, Data())])
+        var failed = false
+        var expired = false
+        await check.run(api: waiting, sleep: { _ in
+            if self.script.calls.count >= 2 { throw CancellationError() }
+        }, expire: { expired = true }, startFailed: { failed = $0 })
+        XCTAssertTrue(failed)
+        XCTAssertTrue(expired)
+        XCTAssertEqual(script.calls, ["receipt", "receipt"])
+        let result = #"""
+        {"state":"failed","takeback":"no_helpers","N":0,"K":0,"F":0,"pending":0,"unverified":0,"cards":[]}
+        """#
+        let commit = try JSONSerialization.data(withJSONObject: [
+            "seq": 1, "time": Date().ISO8601Format(), "name": "takeback.committed", "data": ["revision": 2]
+        ])
+        let ready = try testEvent(2, "receipt.ready", ["status": "no_helpers"])
+        let api = script.client([(200, Data(result.utf8))], event: commit + Data([10]) + ready)
+        var wall = WallState()
+        let receipt = try await EventStream(api: api, workshop: room).load(.follow, after: 0) { wall.apply($0) }
+        XCTAssertEqual(wall.receiptStatus, "no_helpers")
+        XCTAssertTrue(wall.tiles.isEmpty)
+        let summary = ReceiptSummary(receipt)
+        XCTAssertTrue(summary.cards.isEmpty)
+        XCTAssertEqual(summary.guide, Words.receipt.guide)
+        XCTAssertEqual(summary.headline, Words.common.takenBack)
+        XCTAssertEqual(script.calls, ["events", "receipt"])
+    }
+
     func testSettleWaitsForTheRoomAndStopsOnExpiry() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let running = (200, Data(#"{"state":"taking_back"}"#.utf8))

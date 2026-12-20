@@ -12,6 +12,7 @@ struct WorkshopView: View {
     @ViewState private var receipt: ReceiptSummary?
     @ViewState private var notice: String?
     @ViewState private var expired = false
+    @ViewState private var startFailed = false
 
     var body: some View {
         let checkIn = WorkshopCheckIn(openRoom, foreground: phase == .active, receiptVisible: receipt != nil)
@@ -21,7 +22,8 @@ struct WorkshopView: View {
             } else if expired {
                 Text(Words.common.expired)
             } else if let workshop {
-                WallView(api: api, workshop: workshop, receipt: $receipt, expire: sessionExpired)
+                WallView(api: api, workshop: workshop, receipt: $receipt,
+                         startFailed: startFailed, expire: sessionExpired)
             } else {
                 WindowDive(target: skip || seen && !started ? .zero : nil) {
                     IntroView()
@@ -36,7 +38,7 @@ struct WorkshopView: View {
         .transaction { if reduced { $0.disablesAnimations = true } }
         .task(id: checkIn.id) {
             guard checkIn.id != nil else { return }
-            await checkIn.run(api: api, expire: sessionExpired)
+            await checkIn.run(api: api, expire: sessionExpired, startFailed: { startFailed = $0 })
             if !Task.isCancelled { openRoom = nil }
         }
     }

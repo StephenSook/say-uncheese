@@ -19,6 +19,15 @@ def test_pending_approvals_leave_the_hold_reachable():
     assert "api.takeback(workshop)" in source
 
 
+def test_empty_wall_reports_start_failure_without_hiding_the_hold():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
+    assert "HoldButton(confirm: withdraw)" in inset
+    assert "tiles" not in inset and "startFailed" not in inset
+    assert "wall.tiles.isEmpty && receipt == nil" in wall
+    assert "Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)" in wall
+
+
 def test_each_pending_request_gets_a_paper_strip():
     wall, prompt = (APP / "Screens/WallView.swift").read_text().split("struct ApprovalPrompt:")
     assert "ForEach(wall.requests.filter { !decided.contains($0.id) })" in wall

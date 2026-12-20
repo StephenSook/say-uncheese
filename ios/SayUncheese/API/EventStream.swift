@@ -86,7 +86,7 @@ struct EventStream: Sendable {
                     failures = 0
                     checkingBacklog = false
                     if case .receipt(let result) = event.data {
-                        if ["complete", "already_taken_back"].contains(result.status) { return }
+                        if ["complete", "already_taken_back", "no_helpers"].contains(result.status) { return }
                         // An earlier receipt may have a retry already in the log.
                         checkingBacklog = true
                         break

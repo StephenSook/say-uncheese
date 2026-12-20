@@ -12,6 +12,7 @@ struct WallView: View {
     @ViewState private var action = EventStream.Action.follow
     @ViewState private var attempt = 0
     @Binding var receipt: ReceiptSummary?
+    let startFailed: Bool
     let expire: () -> Void
     @ViewState private var sending = false
     private var busy: Bool { sending || failure == .checking }
@@ -35,7 +36,9 @@ struct WallView: View {
                 case .checking, .stuck, .expired:
                     EmptyView()
                 case nil:
-                    if wall.tiles.isEmpty && receipt == nil { Text(Words.loader.loading) }
+                    if wall.tiles.isEmpty && receipt == nil {
+                        Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)
+                    }
                 }
                 // Keep the hold reachable while a helper waits for an answer.
                 if receipt == nil {
