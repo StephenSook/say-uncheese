@@ -1,5 +1,8 @@
-"""Take-back refuses new picture requests and leaves admitted downloads running.
-An OpenShell policy push cuts an open transfer, which can finish without the push.
+"""Take-back refuses new picture requests and never ends an admitted download.
+
+An OpenShell policy push cuts an open transfer, which can finish without the push. A sandbox
+asks for its policy only every 10 s, so the origin can hold open transfers back for a few
+seconds: almost nothing more leaves, and none can finish before the new policy loads.
 """
 
 import hmac
@@ -24,6 +27,8 @@ _ASSET = r"[A-Za-z0-9_-]{22,100}"
 # Keep previously issued IDs addressable for withdrawal and existing downloads.
 _STORED = rf"(?:{_ASSET}|[A-Za-z0-9][A-Za-z0-9_.-]{{0,99}})"
 _HELPER = r"[A-Za-z0-9_-]{1,64}"
+# While a download is held, one byte at a time still shows whether its reader has gone.
+HELD_PAUSE = 0.5
 _HELP = b"Set X-Helper-Id to 1-64 ASCII letters, digits, underscores or hyphens."
 
 
@@ -93,10 +98,11 @@ class _Helpers:
 
 
 class _Download:
-    """Keep an immutable snapshot. Never check withdrawal after admission."""
+    """Keep an immutable snapshot. A withdrawal can slow this download but never end it."""
 
-    def __init__(self, origin, data, counts):
+    def __init__(self, origin, asset_id, data, counts):
         self.origin = origin
+        self.asset_id = asset_id
         self.data = data
         self.counts = counts
         self.offset = 0
@@ -111,7 +117,11 @@ class _Download:
     def _deliver(self, write):
         if self.offset and self.pause:
             time.sleep(self.pause)
-        chunk = self.data[self.offset : self.offset + self.origin.chunk_size]
+        size = self.origin.chunk_size
+        if time.monotonic() < self.origin.held.get(self.asset_id, 0):
+            time.sleep(HELD_PAUSE)
+            size = 1
+        chunk = self.data[self.offset : self.offset + size]
         write(chunk)
         with self.origin.lock:
             self.offset += len(chunk)
@@ -163,6 +173,7 @@ class Origin:
         chunk_size=65536,
         delay=0.0,
         max_transfer_seconds: float = 0.0,
+        hold_seconds: float = 0.0,
     ):
         if not isinstance(chunk_size, int) or chunk_size <= 0:
             raise ValueError("Use a positive chunk_size in bytes.")
@@ -170,6 +181,8 @@ class Origin:
             raise ValueError("Use a finite, nonnegative delay in seconds.")
         if max_transfer_seconds < 0 or not math.isfinite(max_transfer_seconds):
             raise ValueError("Use a finite, nonnegative max_transfer_seconds.")
+        if hold_seconds < 0 or not math.isfinite(hold_seconds):
+            raise ValueError("Use a finite, nonnegative hold_seconds.")
         self.directory = Path(root) / self.kind
         # A link swap must not change the version of a still-running process.
         try:
@@ -180,11 +193,13 @@ class Origin:
         self.chunk_size = chunk_size
         self.delay = delay
         self.max_transfer_seconds = max_transfer_seconds
+        self.hold_seconds = hold_seconds
         self.lock = Lock()
         self.counts = defaultdict(_Helpers)
         # A restart forgets every count. A new name tells a reader not to trust a zero.
         self.run = secrets.token_hex(16)
         self.closed = {}  # Each picture's counts at the moment it stopped being served.
+        self.held = {}  # Each withdrawn picture's end of the hold, on the monotonic clock.
 
     def _path(self, asset_id):
         # Hex keeps IDs distinct even on case-insensitive disks.
@@ -240,6 +255,7 @@ class Origin:
                     "chunk_size": self.chunk_size,
                     "delay": self.delay,
                     "max_transfer_seconds": self.max_transfer_seconds,
+                    "hold_seconds": self.hold_seconds,
                     **self.counts[asset_id].report(),
                 }
                 data = json.dumps(report).encode()
@@ -258,6 +274,8 @@ class Origin:
                 raise
             with file:
                 os.fsync(file.fileno())
+            if action == "takeback":
+                self.held[asset_id] = time.monotonic() + self.hold_seconds
             if action == "purge":
                 path.unlink(missing_ok=True)
             directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -303,7 +321,7 @@ class Origin:
                 data = source.read_bytes()
             except FileNotFoundError:
                 return _response(start_response, "404 Not Found")
-            stream = _Download(self, data, self.counts[asset_id].row(helper))
+            stream = _Download(self, asset_id, data, self.counts[asset_id].row(helper))
         stream.send(start_response)
         return []
 
