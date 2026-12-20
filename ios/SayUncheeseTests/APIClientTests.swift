@@ -23,6 +23,7 @@ func testEvent(_ seq: Int, _ name: String, _ data: [String: String]) throws -> D
 private final class RequestLog: @unchecked Sendable {
     private let lock = NSLock()
     private var entries = [String]()
+    func mark(_ name: String) { lock.withLock { entries.append(name) } }
     func record(_ request: URLRequest) {
         lock.withLock { entries.append((request.httpMethod ?? "") + " " + (request.url?.path ?? "")) }
     }
@@ -68,6 +69,15 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                 }
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
                                                             httpVersion: nil, headerFields: nil))
+                if url.host == "ready.slow.invalid", url.lastPathComponent == "takeback" {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [self] in
+                        Self.requests.mark("reply")
+                        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                        client?.urlProtocol(self, didLoad: body)
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
+                    return
+                }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 client?.urlProtocol(self, didLoad: body)
                 client?.urlProtocolDidFinishLoading(self)
@@ -215,7 +225,16 @@ final class APIClientTests: XCTestCase {
     }
 
     @MainActor
-    func testCardAndReceiptRetriesReadFirstAndResumeOnlyAfterPost() async throws {
+    func testRetryReadsEventsWhileThePostIsRunning() async throws {
+        let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let stream = EventStream(api: client("ready.slow"), workshop: workshop)
+        _ = try await stream.load(.card, after: 39) { _ in Stub.requests.mark("event") }
+        let calls = Stub.requests.take()
+        XCTAssertLessThan(try XCTUnwrap(calls.firstIndex(of: "event")), try XCTUnwrap(calls.firstIndex(of: "reply")))
+    }
+
+    @MainActor
+    func testCardAndReceiptRetriesReadFirstAndResumeDuringPost() async throws {
         let workshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let path = "/v1/workshops/\(workshop.workshop_id)"
         for source in [EventStream.Action.card, .receipt, .recover] {
@@ -226,7 +245,10 @@ final class APIClientTests: XCTestCase {
                 let post = source != .recover && state != "done"
                 var expected = ["GET \(path)/receipt"]
                 if post { expected += ["POST \(path)/takeback", "GET \(path)/events", "GET \(path)/receipt"] }
-                XCTAssertEqual(Stub.requests.take(), expected)
+                let calls = Stub.requests.take()
+                XCTAssertEqual(calls.first, expected.first)
+                XCTAssertEqual(calls.last, expected.last)
+                XCTAssertEqual(calls.sorted(), expected.sorted())
                 XCTAssertEqual(sequences, post ? [40] : [])
                 XCTAssertEqual(result.state, state)
                 XCTAssertEqual(ReceiptSummary(result).headline, Words.common.takenBack)

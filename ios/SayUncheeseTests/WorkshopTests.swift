@@ -7,9 +7,11 @@ private final class Script: @unchecked Sendable {
     private var replies = [(Int, Data)]()
     private var requests = [String]()
     private var uploads = [String: Data]()
+    private var event: Data?
 
-    func client(_ responses: [(Int, Data)]) -> APIClient {
+    func client(_ responses: [(Int, Data)], event: Data? = nil) -> APIClient {
         lock.withLock {
+            self.event = event
             replies = responses
             requests = []
             uploads = [:]
@@ -27,6 +29,10 @@ private final class Script: @unchecked Sendable {
         try lock.withLock {
             let url = try XCTUnwrap(request.url)
             requests.append(url.lastPathComponent)
+            if url.lastPathComponent == "events", let event {
+                self.event = nil
+                return (200, event)
+            }
             if url.lastPathComponent == "picture" {
                 let stream = try XCTUnwrap(request.httpBodyStream)
                 stream.open()
@@ -66,6 +72,34 @@ private final class WorkshopStub: URLProtocol, @unchecked Sendable {
 final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
+
+    func testSettleWaitsForTheRoomAndStopsOnExpiry() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let running = (200, Data(#"{"state":"taking_back"}"#.utf8))
+        for state in ["ready", "failed"] {
+            let last = try JSONEncoder().encode(["state": state])
+            let api = script.client([running, (500, Data()), (200, last)])
+            var waits = [Duration]()
+            let result = try await EventStream(api: api, workshop: room).settle { interval in
+                waits.append(interval)
+                if waits.count > 2 { throw CancellationError() }
+            }
+            XCTAssertEqual(result.state, state)
+            XCTAssertEqual(waits, [.seconds(2), .seconds(2)])
+            XCTAssertEqual(script.calls, ["receipt", "receipt", "receipt"])
+        }
+        for code in [401, 403] {
+            let api = script.client([(code, Data())])
+            do {
+                _ = try await EventStream(api: api, workshop: room).settle { _ in
+                    XCTFail()
+                    throw CancellationError()
+                }
+                XCTFail()
+            } catch EventStream.Failure.expired {}
+            XCTAssertEqual(script.calls, ["receipt"])
+        }
+    }
 
     func testCheckInOnlyWhileForegroundWithAnOpenWorkshopAndNoReceipt() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
@@ -109,8 +143,8 @@ final class WorkshopTests: XCTestCase {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let api = try script.client([
             busy, (200, Data(#"{"state":"granting"}"#.utf8)), (200, fixture("takeback.json")),
-            (200, testEvent(3, "receipt.ready", ["status": "complete"])), (200, fixture("receipt-done.json"))
-        ])
+            (200, fixture("receipt-done.json"))
+        ], event: testEvent(3, "receipt.ready", ["status": "complete"]))
         do {
             _ = try await api.takeback(room)
             XCTFail()
@@ -127,7 +161,9 @@ final class WorkshopTests: XCTestCase {
         hold.advance(elapsed: Tokens.Duration.holdConfirm, haptic: {}, confirm: { action = .hold })
         let stream = EventStream(api: api, workshop: room)
         let result = try await stream.load(XCTUnwrap(action), after: wall.lastSeq) { wall.apply($0) }
-        XCTAssertEqual(script.calls, ["takeback", "receipt", "takeback", "events", "receipt"])
+        XCTAssertEqual(script.calls.prefix(2), ["takeback", "receipt"])
+        XCTAssertEqual(script.calls.dropFirst(2).dropLast().sorted(), ["events", "takeback"])
+        XCTAssertEqual(script.calls.last, "receipt")
         XCTAssertEqual(wall.receiptStatus, "complete")
         XCTAssertEqual(result.state, "done")
     }

@@ -11,14 +11,17 @@ struct WorkshopView: View {
     @ViewState private var openRoom: Workshop?
     @ViewState private var receipt: ReceiptSummary?
     @ViewState private var notice: String?
+    @ViewState private var expired = false
 
     var body: some View {
         let checkIn = WorkshopCheckIn(openRoom, foreground: phase == .active, receiptVisible: receipt != nil)
         ZStack {
             if loading {
                 PostmarkLoader(ready: { loading = false }, skip: { skip = true; loading = false })
+            } else if expired {
+                Text(Words.common.expired)
             } else if let workshop {
-                WallView(api: api, workshop: workshop, receipt: $receipt)
+                WallView(api: api, workshop: workshop, receipt: $receipt, expire: sessionExpired)
             } else {
                 WindowDive(target: skip || seen && !started ? .zero : nil) {
                     IntroView()
@@ -33,9 +36,14 @@ struct WorkshopView: View {
         .transaction { if reduced { $0.disablesAnimations = true } }
         .task(id: checkIn.id) {
             guard checkIn.id != nil else { return }
-            await checkIn.run(api: api)
+            await checkIn.run(api: api, expire: sessionExpired)
             if !Task.isCancelled { openRoom = nil }
         }
+    }
+
+    private func sessionExpired() {
+        openRoom = nil
+        expired = true
     }
 
     @ViewState private var started = false

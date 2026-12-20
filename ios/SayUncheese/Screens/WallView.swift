@@ -12,13 +12,15 @@ struct WallView: View {
     @ViewState private var action = EventStream.Action.follow
     @ViewState private var attempt = 0
     @Binding var receipt: ReceiptSummary?
+    let expire: () -> Void
     @ViewState private var sending = false
+    private var busy: Bool { sending || failure == .checking }
 
     var body: some View {
         PillScroll(title: Words.wall.cards) {
             VStack(spacing: 20) {
-                if let receipt {
-                    ReceiptView(summary: receipt, retry: { retry(.receipt) }).disabled(sending)
+                if let receipt, !busy {
+                    ReceiptView(summary: receipt, retry: { retry(.receipt) })
                 }
                 switch failure {
                 case .receipt, .broken:
@@ -30,6 +32,8 @@ struct WallView: View {
                     Button(Words.common.retry) { retry(.recover) }.disabled(sending)
                 case .takeback:
                     Text(Words.native.sendFailed)
+                case .checking, .stuck, .expired:
+                    EmptyView()
                 case nil:
                     if wall.tiles.isEmpty && receipt == nil { Text(Words.loader.loading) }
                 }
@@ -50,7 +54,7 @@ struct WallView: View {
                 CardWall(wall: wall, sweeps: sweeps, retry: { retry(.card) }, open: { opened = $0 }) { id in
                     try await api.card(id, in: workshop)
                 }
-                .disabled(sending)
+                .disabled(busy)
             }
             .padding(18)
         }
@@ -69,9 +73,14 @@ struct WallView: View {
         }
         .onChange(of: reduced) { _, still in if still { sweeps = SweepQueue() } }
         .safeAreaInset(edge: .bottom) {
-            if receipt == nil && failure != .receipt && failure != .broken {
+            if (receipt == nil || busy) && failure != .receipt && failure != .broken {
                 Group {
-                    if sending || (wall.revision != nil && failure != .takeback) {
+                    if failure == .stuck {
+                        VStack {
+                            Text(Words.receipt.incomplete)
+                            Button(Words.common.retry) { retry(.receipt) }
+                        }
+                    } else if busy || wall.revision != nil {
                         Text(Words.loader.loading)
                     } else {
                         HoldButton(confirm: withdraw)
@@ -86,16 +95,37 @@ struct WallView: View {
         .overlay {
             if let opened { CardDetail(card: opened) { self.opened = nil } }
         }
+        .task(id: failure == .checking) {
+            guard failure == .checking else { return }
+            do {
+                let room = try await EventStream(api: api, workshop: workshop).settle()
+                guard !Task.isCancelled, failure == .checking else { return }
+                if room.state == "done" {
+                    show(room)
+                } else if receipt == nil {
+                    failure = .stuck
+                    return
+                } else {
+                    // No event displaced the previous receipt.
+                    failure = nil
+                }
+                attempt += 1
+            } catch EventStream.Failure.expired {
+                if !Task.isCancelled { expire() }
+            } catch {}
+        }
         .task(id: attempt) {
             let request = action
             // Reappearing must never repeat a POST.
             action = .follow
-            if request == .follow && (receipt != nil || failure != nil) { return }
+            if request == .follow && receipt != nil && failure != .checking { return }
             defer { if request != .follow { sending = false } }
             do {
                 let stream = EventStream(api: api, workshop: workshop)
                 let result = try await stream.load(request, after: wall.lastSeq) {
+                    receipt = nil
                     wall.apply($0)
+                    if case .receipt = $0.data { failure = nil }
                     announceVerdicts()
                     if case .rebuilt(let item) = $0.data,
                        wall.tiles.contains(where: { $0.id == item.replaces && $0.version == item.card && $0.state == .rebuilt }) {
@@ -107,20 +137,29 @@ struct WallView: View {
                     }
                 }
                 try Task.checkCancellation()
-                failure = nil
-                receipt = ReceiptSummary(result)
-                wall.reconcile(result)
-                announceVerdicts()
+                show(result)
             } catch let issue as EventStream.Failure {
-                if !Task.isCancelled { failure = issue }
+                guard !Task.isCancelled else { return }
+                if issue == .expired { expire() }
+                else if issue == .takeback {
+                    failure = wall.revision == nil ? .takeback : .checking
+                    attempt += 1
+                } else if failure != .checking && failure != .stuck { failure = issue }
             } catch {
                 if !Task.isCancelled { failure = .broken }
             }
         }
     }
 
+    private func show(_ result: Receipt) {
+        failure = nil
+        receipt = ReceiptSummary(result)
+        wall.reconcile(result)
+        announceVerdicts()
+    }
+
     private func retry(_ source: EventStream.Action) {
-        guard !sending else { return }
+        guard !busy else { return }
         failure = nil
         sending = true
         action = source
@@ -148,7 +187,10 @@ struct WallView: View {
             do {
                 _ = try await api.takeback(workshop)
             } catch {
-                if receipt == nil && failure == nil { failure = .takeback }
+                guard receipt == nil, wall.receiptStatus == nil else { return }
+                let issue = EventStream.Failure.classify(error, fallback: .takeback)
+                if issue == .expired { expire() }
+                else { failure = wall.revision == nil ? .takeback : .checking }
             }
         }
     }
