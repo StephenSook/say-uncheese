@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "design/tokens.json"
@@ -228,10 +227,10 @@ def test_css_covers_every_duration_in_both_modes():
         assert actual == sorted((key, str(time[field])) for key, time in times.items())
 
 
-def test_ci_runs_the_check():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    runs = [step.get("run") for step in workflow["jobs"]["python"]["steps"]]
-    assert "python -I scripts/gen_tokens.py --check" in runs
+def test_the_generated_files_match_their_source():
+    # CI runs this suite. The core gate keeps ci.yml out of a design change.
+    result = check(ROOT)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_check_rejects_hand_edited_typescript(tmp_path):

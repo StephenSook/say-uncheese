@@ -132,8 +132,6 @@ jobs:
         run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
         run: python -I scripts/check_live.py --selftest
-      - name: Design tokens match their source and pass contrast
-        run: python -I scripts/gen_tokens.py --check
       - name: Check the evidence verifier on temporary runs
         run: python3 -I verify_evidence.py --selftest
 
