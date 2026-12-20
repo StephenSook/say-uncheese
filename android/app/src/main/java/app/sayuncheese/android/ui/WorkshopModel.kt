@@ -370,6 +370,10 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
 
     fun showReceipt() = action { readReceipt() }
 
+    fun recoverStream() = action {
+        if (streamBroken) readReceipt()
+    }
+
     fun retryWall() = action {
         val current = wall ?: return@action
         if (!current.committed || current.complete) return@action
@@ -385,7 +389,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private suspend fun readReceipt(retry: Boolean = false) {
         val workshop = checkNotNull(session)
         var result = api.receipt(workshop)
-        if (retry && result.acceptsRetry()) {
+        if (streamBroken) {
+            val running = result.state == "taking_back"
+            val hasReceipt = result.state == "done" || result.takeback != null || wall?.receiptStatus != null
+            if (running || !hasReceipt) {
+                stuck = false
+                canReadReceipt = false
+                follow(workshop)
+                // Keep the hold disabled until the running take-back reaches its receipt.
+                if (running) reader?.join()
+                return
+            }
+            streamBroken = false
+            canReadReceipt = true
+        } else if (retry && result.acceptsRetry()) {
             val fromStuck = stuck
             val previous = if (canReadReceipt) lastReceipt else null
             reader?.cancelAndJoin()

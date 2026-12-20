@@ -27,6 +27,82 @@ import org.robolectric.Shadows.shadowOf
 class ShellTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun retryBrokenWall(room: Pair<Int, String>, check: () -> Unit) {
+        val lines = fixture("events.ndjson").trim().lines()
+        // Replay only the facts needed here, without triggering card preview requests.
+        fun event(name: String, seq: Int) = lines.first { it.contains(name) }
+            .replaceFirst(Regex(""""seq":\d+"""), """"seq":$seq""")
+        val next = if (room.second.contains("taking_back")) {
+            event("takeback.committed", 2) + "\n" + event("receipt.ready", 3)
+        } else event("access.requested", 2)
+        val calls = mutableListOf<String>()
+        var recovering = false
+        val model = testWorkshop { request ->
+            val route = request.url.pathSegments.last()
+            val after = request.url.queryParameter("after")
+            if (recovering) calls.add("${request.method} $route" + (after?.let { " $it" } ?: ""))
+            when (route) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to when {
+                    after == "0" -> lines.first() + "\n{"
+                    !recovering -> "{"
+                    after == "1" -> next
+                    else -> ""
+                }
+                "receipt" -> if (calls.size == 1) room else 200 to fixture("receipt-done.json")
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            shadowOf(Looper.getMainLooper()).idleFor(4, TimeUnit.SECONDS)
+            compose.onNodeWithText(Words.wall.broken).assertExists()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
+            recovering = true
+            compose.onNodeWithText(Words.common.retry).performClick()
+            check()
+            compose.runOnIdle {
+                assertEquals("GET receipt", calls.first())
+                if (room.first == 200) {
+                    assertEquals("GET events 1", calls[1])
+                    assertFalse(model.streamBroken)
+                    assertNull(model.error)
+                } else assertEquals(listOf("GET receipt"), calls)
+                assertTrue(calls.none { it.contains("takeback") })
+            }
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun brokenWallRetryShowsTheNextApprovalAndHoldWithoutPosting() =
+        retryBrokenWall(200 to fixture("receipt-ready.json")) {
+            compose.onNodeWithText(Words.approve.allow).assertIsDisplayed()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertIsDisplayed()
+            compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
+        }
+
+    @Test fun brokenWallRetryFollowsARunningTakebackWithoutPosting() =
+        retryBrokenWall(200 to """{"state":"taking_back"}""") {
+            compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
+            compose.onNodeWithText(Words.receipt.open).performClick()
+            compose.onNodeWithText(Words.common.takenBack).assertExists()
+            compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
+        }
+
+    private fun expiredWall(status: Int) = retryBrokenWall(status to "{}") {
+        compose.onNodeWithText(Words.common.restart).assertIsDisplayed()
+        compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
+        compose.onNodeWithText(Words.receipt.open).assertDoesNotExist()
+        compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
+    }
+
+    @Test fun unauthorizedWallRetryOnlyOffersStartOver() = expiredWall(401)
+    @Test fun forbiddenWallRetryOnlyOffersStartOver() = expiredWall(403)
+
     private fun receiptFor(facts: List<String>, check: () -> Unit) {
         val time = events().first().time
         val log = buildList {
