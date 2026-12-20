@@ -807,13 +807,17 @@ test("show the steps of a retry while its request still runs", async () => {
   expect(root.querySelector("[role=alert]")?.textContent).toBe("");
 });
 
-test("keep the earlier receipt when a retry changed nothing", async () => {
-  const { Api } = await unfinished();
+test.each(["empty stream", "empty response"])("keep the earlier receipt when a retry changed nothing (%s)", async kind => {
+  const { Api, events } = await unfinished();
   const { ApiError } = await import("../api/client");
+  events.mockResolvedValueOnce(new Response("").body!).mockRejectedValueOnce(new Error("offline"));
+  if (kind === "empty stream") events.mockResolvedValueOnce(new Response("").body!);
+  else events.mockRejectedValueOnce(new ApiError(200, "response", ""));
   vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new ApiError(500, "server", "Server detail"));
   button("Try again").click();
-  await tick();
-  await tick();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(button("Open receipt")).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(500);
   expect(root.querySelector("[role=alert]")?.textContent).toBe("Try again");
   button("Open receipt").click();
   await tick();
@@ -983,4 +987,20 @@ test.each(["complete", "already_taken_back"])("keep the failure stamp without re
   expect(root.textContent).toContain("render failed");
   expect(button("Open receipt")).toBeTruthy();
   expect(button("Try again")).toBeUndefined();
+});
+
+test("keep late retry events after a lost reply and a stopped room", async () => {
+  const { Api, send } = await unfinished();
+  vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  button("Try again").click();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(button("Open receipt")).toBeUndefined();
+  await send("regrant.refused", { helper: "helper-1" });
+  expect(stamp("Refused")).toHaveLength(1);
+  await send("card.rebuilt", { replaces: "c1", card: "c3" });
+  await send("receipt.ready", { status: "complete" });
+  expect(stamp("Rebuilt")).toHaveLength(1);
+  expect(button("Open receipt")).toBeTruthy();
+  expect(root.querySelector("[role=alert]")?.textContent).toBe("");
+  expect(JSON.parse(sessionStorage.getItem("workshop")!).state.status).toBe("complete");
 });

@@ -66,6 +66,30 @@ function wallEvent({ name, time, seq, data }: WorkshopEvent) {
   return { name, time, seq, data: { card, helper, template, picture, replaces, reason } };
 }
 
+// Only a clean, empty poll started after the room stopped can rule out a backlog.
+class WallApi extends WorkshopApi {
+  // Wake settle on the next event or the first confirmed empty poll.
+  onProgress?: () => void;
+
+  override async events(after: number, signal: AbortSignal) {
+    const quiet = this.onProgress;
+    if (!quiet) return super.events(after, signal);
+    const body = await super.events(after, signal).catch(error => {
+      // An empty 200 can arrive without a body.
+      if (!signal.aborted && error instanceof ApiError && error.status === 200) quiet();
+      throw error;
+    });
+    let empty = true;
+    return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (chunk.length) empty = false;
+        controller.enqueue(chunk);
+      },
+      flush() { if (empty && !signal.aborted) quiet(); },
+    }));
+  }
+}
+
 export function mount(root: HTMLElement) {
   const saved = restore();
   let state = saved?.state ?? initial;
@@ -103,7 +127,7 @@ export function mount(root: HTMLElement) {
   const waiting = document.createElement("div");
   waiting.className = "studio";
   waiting.append(art("helper"), art("table"));
-  const api = new WorkshopApi(saved?.workshop, signal, {
+  const api = new WallApi(saved?.workshop, signal, {
     busy(fix, first) {
       // The estimate can change on each check. Only the notice is live.
       estimate.textContent = fix;
@@ -140,6 +164,7 @@ export function mount(root: HTMLElement) {
   function close() {
     if (signal.aborted) return;
     page.abort();
+    api.onProgress?.();
     prompts.show([]);
     stream?.abort();
     intro?.destroy();
@@ -205,10 +230,13 @@ export function mount(root: HTMLElement) {
       if (lost) return fail(lost);
       if (room?.state === "ready" || room?.state === "failed") {
         if (before?.ready && state.after === before.after) {
-          // This try changed nothing, so the earlier result still holds.
-          stream?.abort();
-          state = { ...before, screen: "takeback" };
-        } else stuck = true;
+          // The stream can still be delivering this attempt after the POST failed.
+          await new Promise<void>(resolve => { api.onProgress = resolve; });
+          api.onProgress = undefined;
+          if (!going()) return;
+          if (state.after === before.after) state = { ...before, screen: "takeback" };
+        }
+        stuck = !state.ready;
         showCards();
         fail(error);
         if (stuck && !signal.aborted) alert.textContent = words.receipt.incomplete;
@@ -314,10 +342,12 @@ export function mount(root: HTMLElement) {
         updates.textContent = stalled ? words.wall.broken + ". " + words.wall.retrying : "";
       },
       onSkip(after) {
+        api.onProgress?.();
         state = { ...state, after };
         save();
       },
       onEvent(event) {
+        api.onProgress?.();
         if (state.screen === "upload") state = advance(state, "grant");
         const wasOnCards = state.screen === "cards";
         state = receive(state, event);
