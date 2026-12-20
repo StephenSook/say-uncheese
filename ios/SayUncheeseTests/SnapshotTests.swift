@@ -83,7 +83,12 @@ final class SnapshotTests: XCTestCase {
                 .padding(18)
         }
         .safeAreaInset(edge: .bottom) {
-            if asking { HoldButton(asking: true, confirm: {}).padding(12) }
+            if asking {
+                HoldButton(asking: true, confirm: {}).padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
+                    .overlay(alignment: .top) {
+                        Line().stroke(Ink.inkChimney, style: .init(lineWidth: 3, dash: [6])).frame(height: 1)
+                    }
+            }
         }
     }
 }

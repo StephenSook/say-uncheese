@@ -117,11 +117,13 @@ struct ReceiptView: View {
         }
     }
 
-    private struct Line: Shape {
-        func path(in rect: CGRect) -> Path {
-            var p = Path()
-            p.line([(0,0),(rect.width,0)])
-            return p
-        }
+}
+
+/// The dashed cut line between receipt rows and above the take-back bar.
+struct Line: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.line([(0,0),(rect.width,0)])
+        return p
     }
 }

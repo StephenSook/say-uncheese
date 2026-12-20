@@ -88,6 +88,9 @@ struct WallView: View {
                     }
                 }
                 .padding(12).frame(maxWidth: .infinity).background(Ink.paperEggnog)
+                .overlay(alignment: .top) {
+                    Line().stroke(Ink.inkChimney, style: .init(lineWidth: 3, dash: [6])).frame(height: 1)
+                }
             }
         }
         .coordinateSpace(name: "wall")
