@@ -27,6 +27,98 @@ import org.robolectric.Shadows.shadowOf
 class ShellTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun receiptFor(facts: List<String>, check: () -> Unit) {
+        val time = events().first().time
+        val log = buildList {
+            fun event(name: String, data: String) {
+                add("""{"seq":${size + 1},"name":"$name","time":"$time","data":{$data}}""")
+            }
+            event("takeback.committed", """"revision":2""")
+            for (fact in facts) {
+                if (fact == "receipt.ready") event(fact, """"status":"incomplete"""")
+                else event(fact.substringBefore(' '), """"helper":"helper-${fact.last()}"""")
+            }
+            event("receipt.ready", """"status":"complete"""")
+        }.joinToString("\n")
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "grant" -> 200 to "{}"
+                "events" -> 200 to log
+                "receipt" -> 200 to fixture("receipt-done.json")
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            compose.onNodeWithText(Words.app.receipt).performClick()
+            check()
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
+    @Test fun receiptCountsEachHelperOnceInCheckOrder() = receiptFor(listOf(
+        "regrant.allowed 1", "regrant.could_not_check 2", "regrant.refused 3",
+        "fetch.denied 1", "fetch.denied 2", "fetch.denied 3", "fetch.denied 1",
+        "download.not_cut 3", "download.cut 2", "download.none_open 1",
+    )) {
+        val labels = listOf("Checks", "Open download", "New request", "Access again", "Card 1")
+        val tops = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot().top }
+        assertTrue(tops.zipWithNext().all { (a, b) -> a < b })
+        compose.onNodeWithContentDescription("Blocked, 3 helpers").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("x3", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("x1", useUnmergedTree = true).assertDoesNotExist()
+        for (word in listOf("Stopped by OpenShell", "Not stopped", "Nothing open",
+            "Let back in", "Not checked", "Refused")) compose.onNodeWithText(word).assertExists()
+    }
+
+    @Test fun receiptDropsOldAttemptsAndSupersededChecks() = receiptFor(listOf(
+        "download.cut 1", "receipt.ready", "regrant.allowed 2", "policy.loaded 2",
+        "fetch.not_denied 1", "fetch.could_not_check 2",
+    )) {
+        compose.onNodeWithText("New request").assertExists()
+        compose.onNodeWithText("Not checked").assertExists()
+        compose.onNodeWithText("Not blocked").assertExists()
+        compose.onNodeWithText("Open download").assertDoesNotExist()
+        compose.onNodeWithText("Access again").assertDoesNotExist()
+    }
+
+    @Test fun receiptNumbersAloneNeverCreateChecks() = receiptFor(listOf("card.none_unsent 1")) {
+        compose.onNodeWithText("Card 1").assertExists()
+        compose.onNodeWithText("Checks").assertDoesNotExist()
+    }
+
+    @Test fun retryStartsHelpersOnTheSameUploadInsteadOfOfferingTheHold() {
+        var uploads = 0
+        var grants = 0
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> { uploads++; 200 to fixture("picture.json") }
+                "grant" -> if (++grants == 1) 500 to """{"error":"start","fix":"Try later"}""" else 200 to "{}"
+                "events" -> 200 to ""
+                "receipt" -> 200 to """{"state":"picture"}"""
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            compose.runOnIdle { model.start(byteArrayOf()) }
+            compose.setContent { Shell(model) }
+            compose.onNodeWithText("Try later").assertIsDisplayed()
+            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithText(Words.loader.loading).assertDoesNotExist()
+            compose.onNodeWithText(Words.common.retry).performClick()
+            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed()
+            assertEquals(1, uploads)
+            assertEquals(2, grants)
+        } finally {
+            model.viewModelScope.cancel()
+        }
+    }
+
     @Test fun holdIsAvailableBeforeGrantReturns() {
         var calls = 0
         var grant: Runnable? = null

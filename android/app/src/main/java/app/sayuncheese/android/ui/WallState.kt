@@ -45,25 +45,42 @@ data class WallState(
         return next.copy(last = entry.seq)
     }
 
+    internal fun checks() = buildMap<String, Map<String, Int>> {
+        fun row(label: String, matches: (String) -> Boolean) {
+            val words = stamps.values.mapNotNull { facts -> facts.entries.find { matches(it.key) }?.value }
+            if (words.isNotEmpty()) put(label, words.groupingBy { it }.eachCount())
+        }
+        row(Words.app.open_download) { it == "download" }
+        row(Words.app.new_request) { it == "fetch" }
+        row(Words.app.access_again) { it == "regrant" }
+    }
+
     internal fun marks(tile: Tile): List<String> = buildList {
         if (!tile.draft.picture) return@buildList
-        if (tile.word == stamp.sent) {
-            add(stamp.sent)
-            return@buildList
+        if (tile.photo && (!committed || (tile.word == stamp.sent && tile.version == tile.draft.card))) {
+            add(wall.photo)
         }
         val helper = tile.draft.helper
         val open = stopped[helper] ?: tile.draft.card
+        var routine: String? = null
         for ((kind, word) in stamps[helper].orEmpty()) {
             if (kind == "download" && open != tile.draft.card) continue
             // A made card keeps its photo history even after a rebuild.
             if (word == stamp.cut && tile.photo) continue
-            if (word != wall.none_unsent && word !in this) add(word)
+            when (word) {
+                stamp.denied, stamp.refused -> routine = word
+                stamp.none_open, wall.none_unsent -> continue
+                else -> if (word !in this) add(word)
+            }
         }
         if (tile.word == wall.not_made && stamp.cut !in this && stamp.not_cut !in this) {
-            clear()
             add(wall.not_made)
         }
-        if (tile.word == stamp.rebuilt || tile.word == stamp.not_rebuilt) add(tile.word)
+        when (tile.word) {
+            stamp.sent -> add(Words.receipt.S)
+            stamp.rebuilt, stamp.not_rebuilt -> add(tile.word)
+            else -> routine?.let { add(it) }
+        }
     }
 
     val announcements get() = buildSet {
@@ -173,7 +190,9 @@ data class WallState(
             "card.none_unsent" -> wall.none_unsent
             else -> return this
         }
-        val facts = stamps[event.helper].orEmpty() + (event.fact.substringBefore('.') to word)
+        // Reinsert a repeated check so iteration follows the latest event order.
+        val kind = event.fact.substringBefore('.')
+        val facts = stamps[event.helper].orEmpty() - kind + (kind to word)
         return copy(stamps = stamps + (event.helper to facts))
     }
 }

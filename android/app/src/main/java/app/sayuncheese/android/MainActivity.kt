@@ -56,6 +56,14 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
                 model.restart()
             }
         }
+        wall == null && workshop != null && !model.busy -> Page {
+            val error = model.error
+            if (error == null) Label(Words.loader.loading)
+            else {
+                Label(error, Tokens.Palette.textBerry)
+                Action(Words.common.retry, onClick = model::retryStart)
+            }
+        }
         intro && wall == null -> IntroScreen(onSkip = { intro = false }) {
             dive = true
             intro = false
@@ -66,7 +74,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
         wall == null -> DrawScreen(model.busy, model.error, model::start)
         receipt != null -> {
             BackHandler { if (!model.busy) model.closeReceipt() }
-            ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt)
+            ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt, wall)
         }
         else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall,
             streamBroken = model.streamBroken, prepareAnnouncements = model.verdicts::prepare,

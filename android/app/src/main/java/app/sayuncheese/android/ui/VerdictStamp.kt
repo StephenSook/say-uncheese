@@ -25,6 +25,7 @@ private const val ticket = "M2 5H30V12Q23 16 30 20V27H2V20Q9 16 2 12Z"
 private const val burst = "M16 1L20 6L27 5L26 12L31 16L26 20L27 27L20 26L16 31L12 26L5 27L6 20L1 16L6 12L5 5L12 6Z"
 
 internal val verdicts = mapOf(
+    Words.wall.photo to Verdict(square, "M7 8H25V24H7ZM8 21L14 15L18 19L21 16L25 20M20 12H21", P.goldTinsel),
     stamp.cut to Verdict(square, "M9 9L23 23M9 23L23 9", P.greenPine),
     stamp.denied to Verdict(circle, "M8 16H24", P.greenPine),
     stamp.refused to Verdict(ticket, "M22 20V14H11M15 10L11 14L15 18", P.greenPine),
@@ -45,7 +46,7 @@ internal fun stampScale(ms: Int, still: Boolean) =
 
 @Composable
 internal fun Stamp(word: String) {
-    val mark = verdicts[word] ?: return Label(word)
+    val mark = verdicts[if (word == Words.receipt.S) stamp.sent else word] ?: return Label(word)
     val outline = remember(mark) { PathParser().parsePathString(mark.shape).toPath() }
     val icon = remember(mark) { PathParser().parsePathString(mark.icon).toPath() }
     val shape = if (mark.shape == circle) RoundedCornerShape(32.dp)
