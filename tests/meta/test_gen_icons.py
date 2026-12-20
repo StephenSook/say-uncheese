@@ -7,9 +7,12 @@ import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "ios/SayUncheese/Assets.xcassets"
@@ -22,6 +25,11 @@ WORDMARK = json.loads((ROOT / "design/cards.json").read_text())["art"]["wordmark
 TOKENS = json.loads((ROOT / "design/tokens.json").read_text())
 COLORS = {name: entry["hex"] for name, entry in TOKENS["palette"].items()}
 TAGLINE = "I took my photo back from the Christmas card."
+SITE = "https://say-uncheese-web.vercel.app"
+DESCRIPTION = (
+    "I said cheese for the Christmas card, then took my photo back, "
+    "and every card that had not gone out came back without me."
+)
 
 
 def generate(root, *args):
@@ -127,3 +135,75 @@ def test_android_layers_fit_safe_circle():
             radius = scale * float(path.attrib[ANDROID + "strokeWidth"]) / 2
             for x, y in zip(coords[::2], coords[1::2], strict=True):
                 assert math.hypot(dx + x * scale, dy + y * scale) + radius <= 33
+
+
+def test_android_manifest_points_to_launcher():
+    manifest = ET.parse(RES.parent / "AndroidManifest.xml")
+    assert manifest.find("application").get(ANDROID + "icon") == "@mipmap/ic_launcher"
+    assert LAUNCHER.is_file()
+
+
+def test_ios_project_selects_app_icon():
+    project = yaml.safe_load((ROOT / "ios/project.yml").read_text())
+    settings = project["targets"]["SayUncheese"]["settings"]["base"]
+    assert settings["ASSETCATALOG_COMPILER_APPICON_NAME"] == APP_ICON.stem
+    assert (APP_ICON / "Contents.json").is_file()
+
+
+class Page(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.meta = {}
+        self.files = []
+        self.icons = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and "content" in attrs:
+            name = attrs.get("property") or attrs.get("name")
+            self.meta[name] = attrs["content"]
+        if tag == "link" and attrs.get("rel") == "icon":
+            self.icons.append((attrs["type"], attrs["href"]))
+        for key in ("src", "href"):
+            if key in attrs:
+                self.files.append(attrs[key])
+
+
+@pytest.fixture
+def page():
+    parser = Page()
+    parser.feed((ROOT / "web/index.html").read_text())
+    parser.close()
+    return parser
+
+
+def test_page_icon_and_preview(page):
+    assert page.icons == [("image/svg+xml", "/icon.svg")]
+    assert page.meta["description"] == page.meta["og:description"] == DESCRIPTION
+    assert page.meta["og:title"] == "Say Uncheese"
+    assert page.meta["og:type"] == "website"
+    assert page.meta["og:url"] == SITE + "/"
+    assert page.meta["og:image"] == SITE + "/preview.png"
+    assert page.meta["og:image:alt"].strip()
+    assert page.meta["twitter:card"] == "summary_large_image"
+    for url in page.files:
+        name = urlsplit(url).path.lstrip("/")
+        base = ROOT / "web"
+        assert (base / name).is_file() or (base / "public" / name).is_file(), url
+
+
+def test_browser_rendered_png_files(page):
+    # Only these exact files may be absent until the two SVGs are rendered.
+    preview = ROOT / "web/public" / urlsplit(page.meta["og:image"]).path.lstrip("/")
+    expected = {APP_ICON / "icon.png", ROOT / "web/public/preview.png"}
+    named = {preview}
+    for path in CATALOG.rglob("Contents.json"):
+        for image in json.loads(path.read_text()).get("images", []):
+            if "filename" in image:
+                named.add(path.parent / image["filename"])
+    assert expected <= named
+    missing = {path for path in named if not path.is_file()}
+    assert missing <= expected, missing - expected
+    if missing:
+        names = ", ".join(sorted(path.name for path in missing))
+        pytest.skip(f"Waiting for browser renders of {names}")
