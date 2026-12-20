@@ -23,9 +23,6 @@ struct WallView: View {
     var body: some View {
         PillScroll(title: Words.wall.cards) {
             VStack(spacing: 20) {
-                if let receipt, !wall.busy {
-                    ReceiptView(summary: receipt, checks: wall.checks, retry: { retry(.receipt) })
-                }
                 if grant == .retry && !started {
                     Text(Words.common.offline)
                     Button(Words.draw.make) {
@@ -37,6 +34,9 @@ struct WallView: View {
                     }
                 } else {
                     status
+                }
+                if let receipt, !wall.busy {
+                    ReceiptView(summary: receipt, checks: wall.checks, retry: { retry(.receipt) })
                 }
                 // Keep the hold reachable while a helper waits for an answer.
                 if receipt == nil {

@@ -78,13 +78,13 @@ struct EventStream: Sendable {
                 return false
             } catch Failure.takeback {
                 group.cancelAll()
+                if !ready && !Task.isCancelled { onLostReply() }
                 return true
             }
         }
         if lostReply && !ready {
             guard action == .card || action == .receipt else { throw Failure.takeback }
             try Task.checkCancellation()
-            onLostReply()
             let room = try await settle()
             // Only a fresh poll after the room stops can rule out a late result.
             do { try await follow(after: cursor, backlogOnly: true, receive: apply) }

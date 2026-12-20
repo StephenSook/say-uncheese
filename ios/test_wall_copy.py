@@ -87,8 +87,9 @@ def test_grant_error_waits_for_evidence_before_offering_the_hold():
 def test_failed_retry_reports_before_settle_and_keeps_listening():
     wall = (APP / "Screens/WallView.swift").read_text()
     stream = (APP / "API/EventStream.swift").read_text()
-    lost = stream.split("if lostReply && !ready {")[1]
-    assert "onLostReply()" in lost.split("try await settle()")[0]
+    lost = stream.split("catch Failure.takeback {")[1]
+    assert "onLostReply()" in lost.split("return true")[0]
+    assert wall.index("    status\n") < wall.index("ReceiptView(summary:")
     assert "onLostReply: {" in wall
     assert "if issue == .stuck && receipt != nil { return }" not in wall
     assert "receipt != nil && wall.failure != .takeback" in wall
