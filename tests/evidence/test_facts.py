@@ -68,8 +68,9 @@ def record(line):
     """The structured record of a log line. OpenShell writes one for each line."""
     stamp = {"time": int(line[1:].partition("]")[0].replace(".", ""))}
     text = line.partition("]")[2]
-    if text == LOAD.partition("]")[2]:
-        return CONFIG_LOAD | stamp
+    if "CONFIG:LOADED" in text:
+        digest = text.split("[policy_hash:")[1].split("]")[0]
+        return CONFIG_LOAD | stamp | {"unmapped": {"policy_hash": digest}}
     if text == STALE.partition("]")[2]:
         return CLOSURE | stamp
     (event,) = [
