@@ -157,8 +157,9 @@ struct WallView: View {
             } catch let issue as EventStream.Failure {
                 guard !Task.isCancelled else { return }
                 if issue == .expired { expire() }
-                else if issue == .takeback {
-                    wall.failure = .takeback
+                else if issue == .takeback || issue == .stuck {
+                    if issue == .stuck && receipt != nil { return }
+                    wall.failure = issue
                     attempt += 1
                 } else if !wall.checking && wall.failure != .stuck { wall.failure = issue }
             } catch {
