@@ -919,6 +919,10 @@ def _events(structured, sandbox):
     # Match in both directions before consuming any row. Optional rejection
     # details may disprove a pairing but cannot select one.
     mirrors = defaultdict(list)
+    recorded = any(
+        row["source"].startswith("ocsf-events.json") and row.get("gap") != "missing"
+        for row in structured
+    )
     for event in _deduplicate(structured, "uid"):
         if event["event"] != "gap":
             mirrors[_mirror_key(event), event["time_ms"]].append(event)
@@ -953,7 +957,18 @@ def _events(structured, sandbox):
         [row for row in singles if row["event"] != "gap" and "unjoined_reason" not in row],
     )
     paired = {id(row) for row, _ in late}
-    yield from (row for row in singles if id(row) not in paired)
+    for row in singles:
+        if id(row) in paired:
+            continue
+        if (
+            recorded
+            and row["event"] in ("allow", "deny", "LOADED")
+            and row.get("origin") == "sandbox"
+        ):
+            # A line says when it was written, not when the event was. Alone it proves nothing.
+            row.setdefault("unjoined_reason", "line_without_record")
+            row.pop("refused_by", None)
+        yield row
     uses.update(id(event) for _, (event,) in late)
     for row, matches in pairs + late:
         if len(matches) != 1 or uses[id(matches[0])] != 1:

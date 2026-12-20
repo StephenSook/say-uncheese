@@ -927,6 +927,17 @@ def test_mirrored_hash_conflict(tmp_path, check, params, status):
     assert set(load["policy_hashes"]) == {HASH, other}
 
 
+@pytest.mark.parametrize("missing", [LOAD, STALE, DENY])
+def test_a_line_whose_record_is_missing_proves_nothing(tmp_path, missing):
+    lines = [LOAD, STALE, DENY]
+    for gone, cut, fetch in ((None, "cut", "denied"), (missing, "not_cut", "could_not_check")):
+        events = [record(line) for line in lines if line != gone]
+        (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
+        records = attempt(tmp_path, *lines)
+        assert missing == DENY or facts.cut(records, **CUT).status == cut
+        assert missing == STALE or facts.fetch(records, **FETCH).status == fetch
+
+
 def copies(folder, *pairs):
     """Both files of one attempt. Each pair is a structured event and its log lines.
 
