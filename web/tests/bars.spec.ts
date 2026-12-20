@@ -20,4 +20,21 @@ for (const [name, viewport] of [
     const frame = await page.locator(".pill-bar").evaluate(node => getComputedStyle(node).borderTopWidth);
     expect(frame).toBe("0px");
   });
+
+  test(`the take-back bar never cuts through a card label: ${name}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await makeCards(page);
+    await page.evaluate(() => scrollTo(0, 0));
+    const bar = (await page.locator(".workshop .actions").boundingBox())!;
+    const wall = (await page.locator(".card-wall").boundingBox())!;
+    const shadow = 4;
+    expect(bar.x).toBeLessThanOrEqual(wall.x);
+    expect(bar.x + bar.width).toBeGreaterThanOrEqual(wall.x + wall.width + shadow);
+    expect(Math.round(bar.y + bar.height)).toBe(viewport.height);
+    // It must not make the page scroll sideways, and the last card must clear it at the end.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    const last = (await page.locator(".card-wall li").last().boundingBox())!;
+    expect(last.y + last.height + shadow).toBeLessThanOrEqual((await page.locator(".workshop .actions").boundingBox())!.y);
+  });
 }

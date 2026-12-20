@@ -127,13 +127,13 @@ main:has(.workshop) { max-width: 70rem; }
 /* The take-back and the receipt stay in reach below a long list of cards. */
 .workshop[data-screen="cards"] .actions:not(:empty) {
   position: sticky;
-  bottom: max(.75rem, env(safe-area-inset-bottom));
+  bottom: 0;
   z-index: 1;
-  width: fit-content;
-  margin-inline: auto;
-  padding: .5rem;
+  /* As wide as the wall and its shadows, so it covers a whole row and never half a label. */
+  margin-inline: -.5rem;
+  padding: .75rem .5rem max(.9rem, env(safe-area-inset-bottom));
   background: var(--c-paper-eggnog) var(--paper-grain);
-  border-radius: 1.2rem;
+  border-top: 3px dashed var(--c-ink-chimney);
 }
 /* A focused button in a card must not end up under it. */
 .workshop[data-screen="cards"] .card-wall button { scroll-margin-block: 6rem; }
