@@ -15,7 +15,8 @@ python3 -B skills/openshell-request-access/ask_access.py \
 ```
 
 The broker sets the worker executable, picture host and port in
-`/etc/say-uncheese/access.json`. The skill checks denials, files the request
+`/etc/say-uncheese/access.json`. If the sandbox already loaded this exact rule,
+the skill says so and files nothing. If not, it checks denials, files the request
 and waits. It never contacts the picture host. Only the card worker makes
 the one fetch.
 
