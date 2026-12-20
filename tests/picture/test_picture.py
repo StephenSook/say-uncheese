@@ -336,6 +336,22 @@ def test_takeback_holds_an_open_download_for_a_bounded_time(tmp_path, admin, clo
     assert [len(c) for c in request(app, f"/p/{SECOND}", helper="elf")] == [10] * 6
 
 
+@pytest.mark.parametrize("delay", [0.125, 0.5])
+def test_the_hold_replaces_the_usual_pause(tmp_path, admin, clock, delay):
+    app = PictureApp(tmp_path, chunk_size=10, delay=delay, hold_seconds=2)
+    app.put(ASSET, bytes(60))
+    got = []
+
+    def write(chunk):
+        got.append((clock[0], len(chunk)))
+        if len(got) == 1:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    request(app, f"/p/{ASSET}", helper="elf", write=write)
+    held = [at for at, size in got if size == 1]
+    assert held[:4] == [100.5, 101.0, 101.5, 102.0][: len(held)] and len(held) >= 3
+
+
 def test_a_second_takeback_starts_a_new_hold(tmp_path, admin, clock):
     app = PictureApp(tmp_path, chunk_size=10, hold_seconds=3)
     app.put(ASSET, bytes(10))

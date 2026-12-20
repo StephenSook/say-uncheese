@@ -115,11 +115,12 @@ class _Download:
             counts.completed += 1
 
     def _deliver(self, write):
-        if self.offset and self.pause:
-            time.sleep(self.pause)
+        pause = self.pause if self.offset else 0.0
+        if pause:
+            time.sleep(pause)
         size = self.origin.chunk_size
         if time.monotonic() < self.origin.held.get(self.asset_id, 0):
-            time.sleep(HELD_PAUSE)
+            time.sleep(max(0.0, HELD_PAUSE - pause))
             size = 1
         chunk = self.data[self.offset : self.offset + size]
         write(chunk)
