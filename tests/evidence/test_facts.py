@@ -911,12 +911,15 @@ def copies(folder, *pairs):
     return attempt(folder, *[line for _, lines in pairs for line in lines])
 
 
+CLOSURE = NET | {"message": STALE.partition("[reason:")[2][:-1]}
+
+
 def test_a_late_log_copy_is_not_a_second_event(tmp_path):
     """OpenShell writes each event twice. On 2026-12-20 the log copy of one load came 2 ms
     late and the copy of its stale denial 6 ms late. Both were read as second events, so a
     real cut was reported as "could not check"."""
     event = CONFIG_LOAD | {"time": LOAD_MS}
-    closure = NET | {"time": LOAD_MS + 20, "message": STALE.partition("[reason:")[2][:-1]}
+    closure = CLOSURE | {"time": LOAD_MS + 20}
     records = copies(
         tmp_path,
         (event, [at(LOAD, LOAD_MS + 2)]),
@@ -925,8 +928,10 @@ def test_a_late_log_copy_is_not_a_second_event(tmp_path):
     after = SHORT | {"closed_ms": LOAD_MS + 700}
     result = facts.cut(records, **(CUT | {"after": after}))
     assert result.status == "cut", result.evidence.get("reason")
-    assert result.evidence["load"]["sandbox_time_ms"] == LOAD_MS + 2
-    assert result.evidence["deny"]["sandbox_time_ms"] == LOAD_MS + 26
+    load, deny = result.evidence["load"], result.evidence["deny"]
+    assert (load["time_ms"], load["sandbox_late_ms"]) == (LOAD_MS, 2)
+    assert (deny["time_ms"], deny["sandbox_late_ms"]) == (LOAD_MS + 20, 6)
+    assert "sandbox_time_ms" not in load and "sandbox_time_ms" not in deny
 
 
 def both_files(records):
@@ -946,8 +951,13 @@ OTHER_HOST = STALE.replace(HOST, "other.example.test")
         (NET, [at(OTHER_HOST, LOAD_MS + 9)]),
         (NET, [at(STALE, LOAD_MS + 9).replace(":443", ":444")]),
         (NET | {"action": "Allowed"}, [at(STALE, LOAD_MS + 9)]),
+        (
+            CLOSURE,
+            [at(STALE, LOAD_MS + 9).replace("captured_generation:4", "captured_generation:3")],
+        ),
+        (CLOSURE, [at(STALE, LOAD_MS + 9).replace("current_generation:5", "current_generation:6")]),
     ],
-    ids=["too-late", "early", "hash", "two-lines", "host", "port", "decision"],
+    ids="too-late early hash two-lines host port decision captured current".split(),
 )
 def test_an_unclear_late_copy_stays_a_record_of_its_own(tmp_path, event, lines):
     records = both_files(copies(tmp_path, (event, lines)))
@@ -969,16 +979,46 @@ def test_an_event_with_a_prompt_copy_does_not_compete_for_a_late_one(tmp_path):
     records = copies(tmp_path, (CONFIG_LOAD, [LOAD]), (later, [at(LOAD, LOAD_MS + 9)]))
     first, second = [r for r in records if r["event"] == "LOADED"]
     assert (first["time_ms"], first["sandbox_time_ms"]) == (LOAD_MS, LOAD_MS)
-    assert (second["time_ms"], second["sandbox_time_ms"]) == (LOAD_MS + 3, LOAD_MS + 9)
+    assert (second["time_ms"], second["sandbox_late_ms"]) == (LOAD_MS + 3, 6)
 
 
-@pytest.mark.parametrize(
-    "late,status", [(-2, "not_cut"), (-1, "cut"), (LATE_MS, "cut"), (LATE_MS + 1, "not_cut")]
-)
-def test_the_two_clocks_of_a_denial_stay_close(tmp_path, late, status):
-    records = attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 20))
-    records[2]["sandbox_time_ms"] = records[2]["time_ms"] + late
-    assert facts.cut(records, **CUT).status == status
+def late_load(folder, *pairs):
+    """A load whose log line came 6 ms late, and the events around it."""
+    return copies(folder, (CONFIG_LOAD, [at(LOAD, LOAD_MS + 6)]), *pairs)
+
+
+def test_an_allowed_request_before_the_late_line_still_counts(tmp_path):
+    """The load is true from its own time. A request at 3 ms came after it, line or no line."""
+    records = late_load(
+        tmp_path, (None, [at(ALLOW, LOAD_MS + 3)]), (None, [at(DENY, LOAD_MS + 70)])
+    )
+    result = facts.fetch(records, **FETCH)
+    assert result.status == "not_denied" and result.evidence["allow"]["time_ms"] == LOAD_MS + 3
+
+
+def test_a_denial_before_the_late_line_still_counts(tmp_path):
+    records = late_load(
+        tmp_path, (None, [at(STALE, LOAD_MS + 3)]), (None, [at(STALE, LOAD_MS + 20)])
+    )
+    after = SHORT | {"closed_ms": LOAD_MS + 60}
+    result = facts.cut(records, **(CUT | {"after": after}))
+    assert result.status == "not_cut" and len(result.evidence["closures"]) == 2
+
+
+def test_a_late_line_keeps_an_unread_line_in_its_place(tmp_path):
+    other = NET | {"time": LOAD_MS + 4}
+    records = late_load(tmp_path, (None, ["not a log line"]), (other, []))
+    kinds = [r["event"] for r in both_files(records)]
+    assert kinds == ["LOADED", "deny", "gap"]
+
+
+def test_a_record_in_conflict_takes_no_late_line(tmp_path):
+    first = CONFIG_LOAD | {"metadata": {"uid": "one"}}
+    records = copies(
+        tmp_path, (first, []), (first | {"time": LOAD_MS + 1}, [at(LOAD, LOAD_MS + 9)])
+    )
+    assert not any("sandbox_source" in r for r in records)
+    assert any(r.get("gap") == "conflicting_uid" for r in records)
 
 
 @pytest.mark.parametrize("fields", [{"policy_hash": HASH}, {}])

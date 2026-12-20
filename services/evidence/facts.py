@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from services.evidence.collector import CONFIG, HTTP, LATE_MS, NETWORK, WORKER, policy_hashes
+from services.evidence.collector import CONFIG, HTTP, NETWORK, WORKER, policy_hashes
 from services.ledger.withdrawn_rules import dns_name
 
 
@@ -62,7 +62,7 @@ def _record_valid(row):
         if (
             not _timestamp(mirror)
             or not _timestamp(row.get("time_ms"))
-            or not -1 <= mirror - row["time_ms"] <= LATE_MS
+            or abs(mirror - row["time_ms"]) > 1
         ):
             return False
     if not _timestamp(row.get("time_ms")):

@@ -789,8 +789,9 @@ def _signature(row):
 
 
 # OpenShell writes each event twice: one record, then one log line. They are 0 or 1 ms apart,
-# but on a busy machine the line can come later (up to 6 ms in 49 saved folders).
-LATE_MS = 50
+# but on a busy machine the line can come later (up to 6 ms in 49 saved folders). A line
+# without its record has not been seen.
+LATE_MS = 20
 
 
 def _mirror_key(row):
@@ -806,13 +807,13 @@ def _mirror_key(row):
 def _late_copies(events, rows):
     """Pair a late log line with its event, if each is the only choice for the other.
 
-    The two must name the same endpoint, decision and policy. Anything unclear stays two
-    records, which can stop a verdict but cannot make one.
+    The two must name the same endpoint, decision, policy and generations. Anything unclear
+    stays two records, which can stop a verdict but cannot make one.
     """
+    names = ("event", "host", "port", "stale", "captured_generation", "current_generation")
 
     def key(row):
-        facts = [row.get(k) for k in ("event", "host", "port")]
-        return _mirror_key(row), *facts, frozenset(policy_hashes(row))
+        return _mirror_key(row), *(row.get(k) for k in names), frozenset(policy_hashes(row))
 
     free = defaultdict(list)
     for event in events:
@@ -943,8 +944,13 @@ def _events(structured, sandbox):
         uses.update(id(e) for e in matches)
 
     late = _late_copies(
-        [e for group in mirrors.values() for e in group if id(e) not in uses],
-        [row for row in singles if row["event"] != "gap"],
+        [
+            event
+            for group in mirrors.values()
+            for event in group
+            if id(event) not in uses and "unjoined_reason" not in event
+        ],
+        [row for row in singles if row["event"] != "gap" and "unjoined_reason" not in row],
     )
     paired = {id(row) for row, _ in late}
     yield from (row for row in singles if id(row) not in paired)
@@ -960,8 +966,14 @@ def _events(structured, sandbox):
             yield gap
             continue
         event = matches[0]
-        event.update(sandbox_source=row["source"], sandbox_time_ms=row["time_ms"])
-        row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
+        event["sandbox_source"] = row["source"]
+        if id(row) in paired:
+            # The record holds the time of the event. A late line says only when it was
+            # written. As a time, it would hide what happened in between from order checks.
+            event["sandbox_late_ms"] = row["time_ms"] - event["time_ms"]
+        else:
+            event["sandbox_time_ms"] = row["time_ms"]
+            row["time_ms"] = event["time_ms"]  # Anchor nearby gaps in source order.
         if "unjoined_reason" in row:
             event["unjoined_reason"] = row["unjoined_reason"]
             event.pop("refused_by", None)

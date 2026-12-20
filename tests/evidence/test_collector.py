@@ -412,7 +412,7 @@ def test_mirror_identity(attempt, case):
     old, new = {
         "origin": ("[sandbox]", "[gateway]"),
         "process": (WORKER, "/tmp/card-worker"),
-        "delta": ("4645.178", "4645.229"),
+        "delta": ("4645.178", "4645.199"),
         "early": ("4645.178", "4645.175"),
         "case": ("pictures.example.test", "PICTURES.EXAMPLE.TEST"),
     }[case]
