@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from services.evidence.collector import CONFIG, HTTP, NETWORK, policy_hashes
+from services.evidence.collector import CONFIG, HTTP, NETWORK, WORKER, policy_hashes
 
 
 @dataclass(frozen=True)
@@ -371,6 +371,8 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
             and row.get("port") == _PORT
             # A refused tunnel names no method. The proxy saw only the host and the port.
             and row.get("method") in (None, "GET")
+            # Another program's refusal does not show that the card worker was refused.
+            and row.get("process") in (None, "", WORKER)
             and row.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
             and _last(row) < end
         ):

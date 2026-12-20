@@ -431,7 +431,10 @@ def test_a_denied_fetch_is_read_from_the_collector_own_marks(tmp_path, reason):
     assert (result.status, result.evidence["deny"]["unjoined_reason"]) == ("denied", reason)
 
 
-@pytest.mark.parametrize("change", [{"method": "POST"}, {"method": "CONNECT"}, {"port": 8091}])
+@pytest.mark.parametrize(
+    "change",
+    [{"method": "POST"}, {"method": "CONNECT"}, {"port": 8091}, {"process": "/usr/bin/curl"}],
+)
 def test_only_a_refused_read_of_the_picture_counts(tmp_path, change):
     records = attempt(tmp_path, LOAD, DENY)
     assert facts.fetch(records, **FETCH).status == "denied"
