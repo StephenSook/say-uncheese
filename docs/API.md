@@ -42,9 +42,10 @@ helper as soon as the broker has saved them, while the call still runs. A second
 rebuilt cards and `receipt.ready` come at the end. `receipt.ready` gives the
 same status. Only `complete` and `already_taken_back`
 confirm completion. Show `incomplete` or `superseded` as reported. `no_helpers`
-means no helper started (boot or worker start failed): the picture was withdrawn
-and its origin removed, so no helper fact applies. The room stays `failed` and
-`takebacks_completed` does not count it.
+means no card was queued yet, because the helpers were still starting or their start
+failed. No helper had the picture's address. The picture was withdrawn and its origin
+removed, so no helper fact applies. This answer never waits for the start. The room
+stays `failed` and `takebacks_completed` does not count it.
 
 `/status.json` reports `workshops_open`. `/numbers.json` also reports
 `cards_made` and `takebacks_completed` since process start. Only picture cards
