@@ -248,6 +248,30 @@ class Policy:
         return result
 
 
+def already_loaded(policy, name):
+    """Say whether the sandbox's loaded policy holds the rule this request would add.
+
+    A helper can lose the answer to its first request and ask again. Nobody approves the
+    second one, so it would wait until the limit. The rule name hashes the host, port,
+    method, path and worker, so the same name is the same rule. This answer only lets the
+    helper try the card worker again. OpenShell still decides on the worker's own request.
+    """
+    try:
+        state = policy.call("/v1/policy/current")
+    except (PolicyError, *NETWORK_ERRORS):
+        return False  # Ask as usual.
+    text = state.get("policy_yaml")
+    if state.get("format") != "yaml" or not isinstance(text, str):
+        return False
+    section = None
+    for line in text.splitlines():
+        if line[:1].strip():
+            section = line.rstrip()
+        elif section == "network_policies:" and line.rstrip() == f"  {name}:":
+            return True
+    return False
+
+
 def check_rule(response, expected):
     """Check every supplied rule field, including fields on an embedded chunk."""
     found = False
@@ -465,6 +489,9 @@ def run(a):
     if len(data) > 65536:
         raise Refused("shorten --intent or --path. The proposal exceeds 64 KiB")
     policy = Policy()
+    if already_loaded(policy, request["operations"][0]["addRule"]["ruleName"]):
+        print("The rule for this picture is already loaded. No new request was filed.")
+        return "APPROVED_AND_RELOADED (the broker confirms the rule)"
     check_denials(policy, a)
     deadline = time.monotonic() + a.wait
     for _ in range(RESUBMITS):
