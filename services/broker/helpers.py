@@ -369,6 +369,8 @@ class HelperRunner:
     log_settle: float = 20.0
     log_poll: float = 1.0
     model_proxy: ModelProxy | None = None
+    # A stopped turn cannot name its session. It is the one this helper started with.
+    warm_turn: dict = field(default_factory=dict)
 
     def _turn(self, attempt: Attempt, session: str, message: str):
         if self.model_proxy is None:
@@ -535,7 +537,7 @@ class HelperRunner:
             summary = dict(job_id=job.job_id, errors=errors, **counts)
             try:
                 if binding is not None:
-                    self.save_transcript(attempt, warm_turn, turn)
+                    self.save_transcript(attempt, warm_turn, turn or self.warm_turn)
                     result = self._finish_card(
                         attempt, job, binding, turn, watcher, errors, render=prepared is None
                     )

@@ -295,6 +295,7 @@ class LiveEnvironment:
             boundary_base=self.boundary,
         )
         self.bindings: dict[str, tuple[str, str]] = {}
+        self.warm_turns: dict[str, dict] = {}
         self.attempts: dict[str, Path] = {}
         self.versions: dict[str, list[int]] = {}
         self.failed: set[int] = set()
@@ -376,6 +377,7 @@ class LiveEnvironment:
             self.root / "attempts",
             decide,
             model_proxy=self.proxy,
+            warm_turn=self.warm_turns.get(helper, {}),
         )
 
     def _start_listeners(self):
@@ -450,10 +452,11 @@ class LiveEnvironment:
                         offset = self.proxy.record.stat().st_size
                     except OSError:
                         offset = 0
-                    box, node, _ = runner.warm(f"agent:main:{helper}", attempt)
+                    box, node, warm = runner.warm(f"agent:main:{helper}", attempt)
                     if any(box == s or node == n for s, n in self.bindings.values()):
                         raise GatewayError("Warm sessions share a sandbox.")
                     self.bindings[helper] = (box, node)
+                    self.warm_turns[helper] = warm
                     self.versions[helper] = []
             return list(self.bindings)
         except BaseException as exc:
