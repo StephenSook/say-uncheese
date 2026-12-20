@@ -167,6 +167,18 @@ def _next_load(records, helper_id, load):
     )
 
 
+def _clearly_over(records, helper_id, load):
+    """The last moment at which the selected load could still be the policy in force."""
+    return min(
+        (
+            _last(r)
+            for r in _loads(records, helper_id)
+            if _first(r) > _last(load) and "unjoined_reason" not in r
+        ),
+        default=float("inf"),
+    )
+
+
 def _names(value, host):
     """Whether `value` is this host, or None when the two names cannot be compared."""
     if not value:
@@ -316,7 +328,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     # A later load ends proof of a cut, but a later closure still contradicts idle counters.
     closures = [r for r in events if _closure(r)]
     if open_before:
-        closures = [r for r in closures if _last(r) < end]
+        over = _clearly_over(records, helper_id, load)
+        closures = [r for r in closures if _first(r) <= over]
     deny = closures[0] if closures else None
     gap = _log_gap(records, host)
     if len(closures) == 1:
@@ -344,7 +357,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
             return Fact("none_open", evidence)
     elif (
         len(closures) != 1
-        or _first(deny) <= _last(load)  # It may have come before the load.
+        or not _last(load) < _first(deny) <= _last(deny) < end  # Clearly under this policy.
         or deny["event"] != "deny"
         or not _stale(deny)
         or "unjoined_reason" in deny
