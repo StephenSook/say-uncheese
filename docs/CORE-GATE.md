@@ -21,12 +21,14 @@ Keep these groups in separate PRs, even after the gate opens.
 | Group | Paths |
 | --- | --- |
 | Gated work | `web/src/c/`, `web/src/base/`, `design/`, `art/`, `ios/`, `android/`, `crates/` |
-| Gate files | `scripts/core_gate.sh`, `scripts/check_core_gate.py`, `eval/core_scene.py`, `.github/workflows/ci.yml` (it runs the gate), everything under `evidence/core-scene/` |
+| Gate files | `scripts/core_gate.sh`, `scripts/check_core_gate.py`, `eval/core_scene.py`, `verify_evidence.py`, `.github/workflows/ci.yml` (it runs the gate), everything under `evidence/core-scene/` |
 
 A PR with only gate files passes this check. Review the proof before merging it.
 For gated work, the checker reads `evidence/core-scene/GATE.json` from the
 same main commit. Its status must be `PASS`. The checker copies the named
-run folder and `eval/core_scene.py` from that commit into a temporary directory.
+run folder, `eval/core_scene.py`, `verify_evidence.py` and the four code files that
+each run names from that commit into a temporary directory. If one of those code files
+changes after the run, the run is stale and the gate closes until a new run is recorded.
 It runs the verifier there with `--verify` and requires success.
 
 A stacked PR into a design branch exits successfully and prints
