@@ -48,6 +48,38 @@ def at(line, ms):
     return f"[{sec}.{fraction:03}]" + line.partition("]")[2]
 
 
+NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
+NET = {
+    "class_name": "Network Activity",
+    "action": "Denied",
+    "time": LOAD_MS + 2,
+    "dst_endpoint": {"domain": HOST, "port": 443},
+}
+CLOSURE = NET | {"message": STALE.partition("[reason:")[2][:-1]}
+CONFIG_LOAD = {
+    "class_name": "Device Config State Change",
+    "state": "LOADED",
+    "time": LOAD_MS,
+    "unmapped": {"policy_hash": HASH},
+}
+
+
+def record(line):
+    """The structured record of a log line. OpenShell writes one for each line."""
+    stamp = {"time": int(line[1:].partition("]")[0].replace(".", ""))}
+    text = line.partition("]")[2]
+    if text == LOAD.partition("]")[2]:
+        return CONFIG_LOAD | stamp
+    if text == STALE.partition("]")[2]:
+        return CLOSURE | stamp
+    (event,) = [
+        e
+        for e, known in zip((NET_EVENTS[0], NET_EVENTS[3]), (DENY, ALLOW), strict=True)
+        if text == known.partition("]")[2]
+    ]
+    return event | stamp | {"metadata": {"uid": f"{event['metadata']['uid']}-{stamp['time']}"}}
+
+
 def test_cut_keeps_both_records_and_rows(tmp_path):
     records = attempt(tmp_path, LOAD, STALE)
     result = facts.cut(records, **CUT)
@@ -422,8 +454,8 @@ def test_a_denied_fetch_is_read_from_the_collector_own_marks(tmp_path, reason):
         assert calls[-1] != calls[0]
     else:
         # The same refusal in both logs, one millisecond to each side of the call's end.
-        deny = json.loads((FIXTURES / "ocsf-events.json").read_text())[0] | {"time": end}
-        (tmp_path / "ocsf-events.json").write_text(json.dumps([deny]))
+        events = [record(lines[0]), record(lines[1])]
+        (tmp_path / "ocsf-events.json").write_text(json.dumps(events))
         lines[1] = at(DENY, end + 1)
     (tmp_path / "transcript.jsonl").write_text("\n".join(calls) + "\n")
     records = attempt(tmp_path, *lines)
@@ -452,12 +484,11 @@ def test_a_denial_with_a_doubtful_record_proves_nothing(tmp_path, reason):
 
 
 INTAKE = "host.openshell.internal"
-NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
 
 
 def with_twins(folder, *lines, host=INTAKE, other=None, offsets=(0, 1), change=None, tail=""):
     """Add two connections of the card worker, a millisecond apart, and their log lines."""
-    events = []
+    events = [record(line) for line in lines]
     for n, offset in enumerate(offsets):
         name = other if n and other else host
         stamp = LOAD_MS - 100 + offset
@@ -559,11 +590,11 @@ def test_fetch_request_growth_overrides_deny(tmp_path):
 
 
 def test_fetch_structured_decisions(tmp_path):
-    deny, _, _, allow = json.loads((FIXTURES / "ocsf-events.json").read_text())
+    deny, allow = NET_EVENTS[0], NET_EVENTS[3]
     events = tmp_path / "ocsf-events.json"
-    events.write_text(json.dumps([deny]))
+    events.write_text(json.dumps([CONFIG_LOAD, deny]))
     assert facts.fetch(attempt(tmp_path, LOAD), **FETCH).status == "denied"
-    events.write_text(json.dumps([deny, allow]))
+    events.write_text(json.dumps([CONFIG_LOAD, deny, allow]))
     assert facts.fetch(attempt(tmp_path, LOAD), **FETCH).status == "not_denied"
 
 
@@ -826,10 +857,10 @@ def test_policy_hash_cannot_disagree_with_text(tmp_path):
         "unmapped": {"policy_hash": "f" * 64},
     }
     path = tmp_path / "ocsf-events.json"
-    path.write_text(json.dumps([event]))
+    path.write_text(json.dumps([event, CLOSURE]))
     assert facts.cut(attempt(tmp_path, STALE), **CUT).status == "not_cut"
     event["unmapped"]["policy_hash"] = HASH
-    path.write_text(json.dumps([event]))
+    path.write_text(json.dumps([event, CLOSURE]))
     assert facts.cut(attempt(tmp_path, STALE), **CUT).status == "cut"
 
 
@@ -853,22 +884,13 @@ def test_failed_write_cannot_prove_restored_access(tmp_path):
 
 
 IDLE = CUT | {"before": DONE, "after": DONE}
-NET = {
-    "class_name": "Network Activity",
-    "action": "Denied",
-    "time": LOAD_MS + 2,
-    "dst_endpoint": {"domain": HOST, "port": 443},
-}
-CONFIG_LOAD = {
-    "class_name": "Device Config State Change",
-    "state": "LOADED",
-    "time": LOAD_MS,
-    "unmapped": {"policy_hash": HASH},
-}
 
 
 def mirrored(folder, event, *lines):
-    (folder / "ocsf-events.json").write_text(json.dumps([event]))
+    """`event` is the record of the line of its class. The other lines get their own."""
+    config = event["class_name"] == CONFIG_LOAD["class_name"]
+    others = [record(line) for line in lines if ("CONFIG:" in line) != config]
+    (folder / "ocsf-events.json").write_text(json.dumps([event, *others]))
     return attempt(folder, *lines)
 
 
@@ -905,13 +927,15 @@ def test_mirrored_hash_conflict(tmp_path, check, params, status):
 
 
 def copies(folder, *pairs):
-    """Both files of one attempt. Each pair is a structured event and its log lines."""
-    events = [event for event, _ in pairs if event]
+    """Both files of one attempt. Each pair is a structured event and its log lines.
+
+    Without an event, each line gets a record of the same time.
+    """
+    events = []
+    for event, lines in pairs:
+        events += [event] if event else [record(line) for line in lines if "[ocsf]" in line]
     (folder / "ocsf-events.json").write_text(json.dumps(events))
     return attempt(folder, *[line for _, lines in pairs for line in lines])
-
-
-CLOSURE = NET | {"message": STALE.partition("[reason:")[2][:-1]}
 
 
 def test_a_late_log_copy_is_not_a_second_event(tmp_path):
@@ -1157,7 +1181,7 @@ def test_mirrored_closure_keeps_both_messages(tmp_path):
 
 
 def test_mirrored_http_hash_conflict(tmp_path):
-    http = json.loads((FIXTURES / "ocsf-events.json").read_text())[-1]
+    http = NET_EVENTS[3]
     http.update(action="Denied", unmapped={"policy_hash": HASH})
     line = ALLOW.replace("ALLOWED", "DENIED") + " [policy_hash:other]"
     records = mirrored(tmp_path, http, LOAD, line)

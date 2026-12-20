@@ -104,7 +104,7 @@ def test_current_broker_fields_and_http_refusal(attempt):
     approvals.write_text(json.dumps(row))
     (attempt / "log-settle.json").write_text('{"waited":true,"reads":1,"allow_lines":0}')
     events = attempt / "ocsf-events.json"
-    http = json.loads(events.read_text())[-1]
+    http = json.loads(events.read_text())[3]
     http["action"] = "Denied"
     events.write_text(json.dumps([http]))
     (attempt / "sandbox-logs.txt").write_text("")
@@ -433,7 +433,7 @@ def test_partial_overlap_and_outside(attempt):
     data = rows(path)
     call, result = json.loads(json.dumps(data[-2:]).replace("call_kaja61ft", "other"))
     events = json.loads((attempt / "ocsf-events.json").read_text())
-    call["created_at"] = events[-1]["time"]
+    call["created_at"] = events[3]["time"]
     result["created_at"] += 1
     write_rows(path, data + [call, result])
     records = collect(attempt)
@@ -571,7 +571,7 @@ def test_bad_lines_keep_following_rows(attempt, name):
 
 def test_unknown_events_and_log_gaps(attempt):
     events = attempt / "ocsf-events.json"
-    net, proposal, _, http = json.loads(events.read_text())
+    net, proposal, _, http, _ = json.loads(events.read_text())
     events.write_text(
         json.dumps(
             [
@@ -1129,7 +1129,7 @@ def test_sandbox_approval_mirror(attempt):
     records = collect(attempt)
     (event,) = [r for r in records if r["time_ms"] == approval["time"]]
     assert event["joined"] and event["sandbox_source"] == "sandbox-logs.txt:8"
-    assert event["source"] == "ocsf-events.json:5"
+    assert event["source"] == "ocsf-events.json:6"
     assert event["sandbox_source"] in layer(records, "agent")[2]["partners"]
 
 
@@ -1151,7 +1151,7 @@ def test_a_late_line_outside_its_tool_call_is_not_joined(attempt, late):
     """The call must hold both times, however late the line is."""
     path = attempt / "transcript.jsonl"
     data = rows(path)
-    event = json.loads((attempt / "ocsf-events.json").read_text())[-1]
+    event = json.loads((attempt / "ocsf-events.json").read_text())[3]
     ends = [r for r in data if r["created_at"] >= event["time"]]
     ends[0]["created_at"] = event["time"]
     write_rows(path, data)
@@ -1592,7 +1592,7 @@ def test_mirror_boundary(attempt, target):
     log = attempt / "sandbox-logs.txt"
     if target == "http":
         replace(log, "4653.339", "4653.340")
-        call["created_at"] = events[-1]["time"] + 1
+        call["created_at"] = events[3]["time"] + 1
     else:
         replace(log, "4648.485", "4648.484")
         call["created_at"] = events[1]["time"]
@@ -1712,7 +1712,7 @@ def test_mirror_cannot_clear_output_conflict(attempt):
 def test_mirror_outside_call_counts_gap(attempt):
     path = attempt / "transcript.jsonl"
     data = rows(path)
-    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[-1]["time"]
+    data[-1]["created_at"] = json.loads((attempt / "ocsf-events.json").read_text())[3]["time"]
     write_rows(path, data)
     replace(attempt / "sandbox-logs.txt", "4653.339", "4653.340")
     records = collect(attempt)
