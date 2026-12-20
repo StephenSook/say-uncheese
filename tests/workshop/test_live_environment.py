@@ -595,11 +595,18 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
         monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
         stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
         original = HelperProfile.agent_turn
+        other_done = Event()
 
         def interrupt(profile, session, *args):
             if session.endswith("2" if failure == "second" else "1"):
+                # The helpers start at the same time. Fail only after the other helper's
+                # first turn is over, so that helper is always bound when boot stops.
+                assert other_done.wait(30)
                 fail()
-            return original(profile, session, *args)
+            try:
+                return original(profile, session, *args)
+            finally:
+                other_done.set()
 
         monkeypatch.setattr(HelperProfile, "agent_turn", interrupt)
     env = stack.env
