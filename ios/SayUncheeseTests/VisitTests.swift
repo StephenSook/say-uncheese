@@ -181,6 +181,20 @@ final class VisitTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPhotoAndSentLabelsStayOnTheReleasedCard() throws {
+        var wall = WallState()
+        let speech = WallAnnouncements()
+        let log = try events()
+        for item in log.prefix(15) { wall.apply(item) }
+        XCTAssertEqual(speech.deliver(wall), ["Card 1, Has your photo"])
+        wall.apply(log[15])
+        XCTAssertEqual(speech.deliver(wall), ["Card 1, Already sent (demo)"])
+        for item in log.dropFirst(16) { wall.apply(item) }
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]).first?.word, Words.wall.photo)
+        XCTAssertFalse(wall.stamps(for: wall.tiles[1]).contains { $0.word == Words.wall.photo })
+    }
+
     func testScriptedVisit() throws {
         // tests/web/scripted_api.py with all drafts approved in order.
         var wall = WallState()
@@ -220,7 +234,7 @@ final class VisitTests: XCTestCase {
         XCTAssertTrue(wall.requests.isEmpty)
         XCTAssertEqual(wall.tiles.map(\.version), ["c1", "c9", "c10", "c11", "c12", "c6", "c7", "c8"])
         XCTAssertEqual(wall.tiles.map(wall.stamps), [
-            [.sent], [.noneOpen, .denied, .refused, .rebuilt],
+            [.photo, .sent], [.noneOpen, .denied, .refused, .rebuilt],
             [.denied, .refused, .rebuilt], [.cut, .denied, .refused, .rebuilt],
             [.noneOpen, .denied, .refused, .rebuilt], [.noneOpen, .denied, .refused, .notRebuilt], [], []
         ])

@@ -2,12 +2,14 @@ import SwiftUI
 
 enum Verdict: CaseIterable {
     case cut, denied, refused, notCut, notDenied, allowed, unchecked, noneOpen, sent, rebuilt, notRebuilt
-    case unchanged, changed, notMade
+    case unchanged, changed, notMade, photo
     enum Outline { case circle, square, ticket, burst }
 
     static func press(_ reduced: Bool) -> Double {
         reduced ? Tokens.ReducedDuration.press : Tokens.Duration.press
     }
+
+    var wallWord: String { self == .sent ? Words.receipt.S : word }
 
     var word: String {
         switch self {
@@ -25,13 +27,14 @@ enum Verdict: CaseIterable {
         case .unchanged: Words.stamp.unchanged
         case .changed: Words.stamp.changed
         case .notMade: Words.wall.not_made
+        case .photo: Words.wall.photo
         }
     }
 
     var fill: Color {
         switch self {
         case .sent, .noneOpen, .unchanged: Ink.blueFrost
-        case .unchecked, .notRebuilt: Ink.goldTinsel
+        case .unchecked, .notRebuilt, .photo: Ink.goldTinsel
         case .cut, .denied, .refused, .rebuilt: Ink.greenPine
         default: Ink.pinkCandy
         }
@@ -91,6 +94,10 @@ enum Verdict: CaseIterable {
         case .sent: p.line([(9,11),(23,11),(23,21),(9,21),(9,11)]); p.line([(9,11),(16,17),(23,11)])
         case .rebuilt: p.line([(9,16),(14,21),(23,11)])
         case .notRebuilt: p.line([(12,10),(12,22)]); p.line([(20,10),(20,22)])
+        case .photo:
+            p.line([(7,8),(25,8),(25,24),(7,24),(7,8)])
+            p.line([(8,21),(14,15),(18,19),(21,16),(25,20)])
+            p.line([(20,12),(21,12)])
         case .notMade: p.line([(9,16),(23,16)])
         case .unchanged, .changed:
             p.line([(9,13),(23,13)])
@@ -112,7 +119,12 @@ struct VerdictStamp: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var landed = false
 
-    init(_ kind: Verdict) { self.kind = kind }
+    private let label: String
+
+    init(_ kind: Verdict, onWall: Bool = false) {
+        self.kind = kind
+        label = onWall ? kind.wallWord : kind.word
+    }
 
     var body: some View {
         let edge = kind.shape == .circle
@@ -126,7 +138,7 @@ struct VerdictStamp: View {
                 kind.outline.stroke(style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
                 kind.icon.stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
             }.frame(width: 32, height: 32)
-            Text(kind.word).font(.custom("ProtestRiot-Regular", size: 17, relativeTo: .body))
+            Text(label).font(.custom("ProtestRiot-Regular", size: 17, relativeTo: .body))
         }
         .foregroundStyle(Ink.inkChimney)
         .padding(.vertical, 6).padding(.leading, 7).padding(.trailing, 11)
@@ -135,7 +147,7 @@ struct VerdictStamp: View {
         .rotationEffect(.degrees(-2))
         .scaleEffect(landed || reduced ? 1 : 1.15)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(kind.word)
+        .accessibilityLabel(label)
         .onAppear {
             withAnimation(reduced ? nil : Tokens.TimingCurve.easeSnap(Verdict.press(reduced))) {
                 landed = true

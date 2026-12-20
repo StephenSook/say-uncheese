@@ -30,7 +30,7 @@ final class ScreenTests: XCTestCase {
         var replay = WallState()
         for item in log { replay.apply(item) }
         XCTAssertEqual(live, replay)
-        XCTAssertEqual(live.stamps(for: live.tiles[0]), [.sent])
+        XCTAssertEqual(live.stamps(for: live.tiles[0]), [.photo, .sent])
         XCTAssertEqual(live.stamps(for: live.tiles[1]), [])
         XCTAssertEqual(live.facts["helper-2"], [.policy, .cut])
         XCTAssertEqual(live.stamps(for: live.tiles[2]), [])

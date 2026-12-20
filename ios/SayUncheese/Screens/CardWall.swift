@@ -23,7 +23,8 @@ extension WallState {
 
     func stamps(for tile: Tile) -> [Verdict] {
         guard tile.queue.picture else { return [] }
-        if tile.state == .sent { return [.sent] }
+        if tile.state == .sent { return tile.sticker == .kept ? [.photo, .sent] : [.sent] }
+        if tile.sticker == .placed { return [.photo] }
         var kinds = [Verdict]()
         for fact in facts[tile.queue.helper] ?? [] {
             if fact == .cut && tile.originalMade { continue }
@@ -65,7 +66,7 @@ final class WallAnnouncements {
             for kind in wall.stamps(for: tile) {
                 let key = Key(card: kind == .rebuilt ? tile.version : tile.id, kind: kind)
                 guard !delivered.contains(key), !interrupted.contains(key) else { continue }
-                let message = Words.native.verdict(tile.label, kind.word)
+                let message = Words.native.verdict(tile.label, kind.wallWord)
                 pending = (key, message)
                 send(message)
                 if pending != nil { return }
@@ -171,7 +172,7 @@ struct CardTile: View {
             .paper(pink ? Ink.pinkCandy : Ink.blueFrost, radius: 7)
             Text(tile.label).font(.script)
             StampRows {
-                ForEach(stamps, id: \.self) { VerdictStamp($0) }
+                ForEach(stamps, id: \.self) { VerdictStamp($0, onWall: true) }
             }
             if tile.state == .notRebuilt {
                 if let reason = tile.reason { Text(reason) }
