@@ -1,0 +1,136 @@
+import { art } from "../app/art";
+import { pillBar } from "../c/pill-bar";
+import { createReceipt } from "../c/receipt";
+import { words } from "../c/words";
+import { run } from "./run.gen";
+import "./judge.css";
+
+const repo = "https://github.com/StephenSook/say-uncheese";
+const files = repo + "/blob/main/";
+const copy = words.judge;
+
+type Transfer = { sent: number; arrived: number; size: number; finished: boolean };
+type Run = {
+  id: string; build: string; day: string;
+  push: Transfer; withhold: Transfer;
+  elapsedMs: number; captured: number; current: number; message: string;
+  event: string; denial: string;
+  receipt: Record<"N" | "K" | "F" | "pending" | "unverified" | "S" | "U" | "U_changed" | "U_unknown" | "D", number>;
+};
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function link(label: string, href: string) {
+  const a = element("a", label);
+  a.href = href;
+  return a;
+}
+
+function section(title: string, ...children: HTMLElement[]) {
+  const block = element("section");
+  block.append(element("h2", title), ...children);
+  return block;
+}
+
+function chart(saved: Run) {
+  const plot = element("div");
+  plot.className = "transfers";
+  const size = saved.push.size;
+  for (const key of ["push", "withhold"] as const) {
+    const { sent, arrived, finished } = saved[key];
+    const label = element("label");
+    const meter = element("meter");
+    meter.min = 0;
+    meter.max = size;
+    meter.value = sent;
+    // Browsers draw their own meter parts at different heights, so the bar draws the fill.
+    meter.style.setProperty("--part", 100 * sent / size + "%");
+    const amount = sent.toLocaleString("en-US") + " " + copy.bytes + " " + copy.sent + " · " +
+      arrived.toLocaleString("en-US") + " " + copy.arrived;
+    label.append(element("strong", copy[key]), element("b", finished ? copy.full : copy.short),
+      element("span", amount), meter);
+    plot.append(label);
+  }
+  const scale = element("div");
+  scale.append(element("span", "0"), element("span", size.toLocaleString("en-US") + " " + copy.bytes));
+  plot.append(scale);
+  return plot;
+}
+
+function commands(folder: string) {
+  const text = [
+    "git clone " + repo + ".git",
+    "cd say-uncheese",
+    "python3 -I -B eval/core_scene.py --verify " + folder,
+  ].join("\n");
+  const pre = element("pre");
+  const code = element("code", text);
+  pre.append(code);
+  const button = element("button", copy.copy);
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = copy.copied;
+    } catch {
+      window.getSelection()?.selectAllChildren(code);
+      button.textContent = copy.select;
+    }
+  };
+  return section(copy.check, pre, button);
+}
+
+function results(page: HTMLElement, saved: Run) {
+  const folder = "evidence/core-scene/" + saved.id;
+  const raw = files + folder + "/";
+  function record(title: string, file = "records.json") {
+    const a = link(copy.record, raw + file);
+    a.ariaLabel = copy.record + ", " + title;
+    return a;
+  }
+
+  const meta = element("div");
+  meta.className = "actions";
+  meta.append(link(saved.day + " · " + saved.id, raw + "run.json"),
+    link(copy.build + " " + saved.build.slice(0, 8), repo + "/commit/" + saved.build));
+
+  const details = element("p", (saved.elapsedMs / 1000).toFixed(1) + " " + copy.elapsed + " · " +
+    copy.policy + " " + saved.captured + " → " + saved.current);
+  const links = element("div");
+  links.className = "actions";
+  links.append(record(copy.stopped), link(copy.pair, raw + "controls.json"));
+  const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control), chart(saved), details, element("pre", saved.message), links);
+  // OpenShell closed the connection itself, so there is no web status to show.
+  const answer = copy.shell + " " + saved.event;
+  const blocked = section(copy.blocked, element("p", copy.request), element("strong", answer),
+    element("pre", saved.denial), record(copy.blocked));
+
+  page.append(element("p", copy.guide), meta, stopped, blocked);
+  const receipt = createReceipt(page, { ...saved.receipt, takeback: "complete" });
+  page.querySelector(".card-receipt h2")!.textContent = copy.cards;
+  page.querySelector(".card-receipt")!.append(record(copy.cards, "receipt.json"));
+  page.append(commands(folder));
+  return receipt;
+}
+
+export function mount(root: HTMLElement, saved: Run | null = run) {
+  const page = element("div");
+  page.className = "workshop judge";
+  const header = element("header");
+  header.append(art("wordmark"), words.common.brand);
+  page.append(header, element("h1", copy.title));
+  const bar = pillBar(header);
+  const receipt = saved ? results(page, saved) : undefined;
+  if (!saved) page.append(link(copy.check, files + "docs/EVIDENCE.md"));
+  const visit = element("footer");
+  visit.append(link(copy.visit, "/"), element("p", copy.busy));
+  page.append(visit);
+  root.replaceChildren(page);
+  return () => {
+    receipt?.destroy();
+    bar.destroy();
+  };
+}

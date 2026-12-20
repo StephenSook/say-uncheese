@@ -29,6 +29,7 @@ def web_words(text):
     groups = json.loads(body, object_pairs_hook=unique)
     if not groups or not all(isinstance(group, dict) and group for group in groups.values()):
         raise ValueError("expected nonempty groups in words.ts")
+    groups.pop("judge", None)  # Only the web app shows the saved run.
     return {f"{g}.{k}": v for g, fields in groups.items() for k, v in fields.items()}
 
 

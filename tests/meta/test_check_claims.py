@@ -87,6 +87,21 @@ def test_a_clean_tree_passes_both_ways(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ('package app.requesty.ui\n\nconst val TITLE = "Cards"\n', 0),
+        ('package app.requesty.ui\n\nconst val TITLE = "Requesty cards"\n', 1),
+        ('const val TITLE = "Cards"\npackage app.requesty.ui\n', 1),
+    ],
+)
+def test_only_the_package_line_of_a_kotlin_file_is_skipped(tmp_path, text, code):
+    words = tmp_path / "Words.kt"
+    words.write_text(text, encoding="utf-8")
+    result = run(tree(tmp_path / "repo"), "--surface", str(words))
+    assert result.returncode == code, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
     ("name", "overrides", "args", "needle"),
     [
         ("orphan file", {"src/run.py": None}, (), "orphan, file src/run.py"),
@@ -159,6 +174,32 @@ def test_measured_pointer_required_for_json(tmp_path, source):
         assert "F01: missing JSON pointer" in result.stderr
     else:
         assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("Gated: `requesty/`, `web/requesty/`.", 0),
+        ("Gated: `requesty/`. Models come from Requesty.", 1),
+        ("Run `requesty` first.", 1),
+        ("See `requesty/client.py`.", 1),
+        ("It is in requesty/ now.", 1),
+    ],
+)
+def test_only_a_folder_name_in_code_is_no_claim(tmp_path, text, code):
+    root = tree(tmp_path / "repo")
+    post = tmp_path / "post.md"
+    post.write_text(text, encoding="utf-8")
+    assert run(root, "--surface", str(post)).returncode == code
+
+
+def test_lowercase_product_on_an_extra_surface(tmp_path):
+    root = tree(tmp_path / "repo")
+    post = tmp_path / "post.md"
+    post.write_text("Models come from requesty.", encoding="utf-8")
+    result = run(root, "--surface", str(post))
+    assert result.returncode == 1
+    assert "names 'Requesty' but no WIRED claim" in result.stderr
 
 
 def test_an_extra_surface_outside_the_repo_is_checked(tmp_path):
