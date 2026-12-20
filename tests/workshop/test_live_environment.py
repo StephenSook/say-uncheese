@@ -929,6 +929,7 @@ def test_teardown_asks_the_gateway_when_a_helper_list_fails(stack, monkeypatch, 
     gw.stop = Mock(wraps=gw.stop)
     gw.sandboxes.clear()
     env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+    (env.profiles[HELPER].dir / "tool-calls.jsonl").write_text("{}\n")
     if gateway != "answers":
         answer = Mock(side_effect=OSError) if gateway == "fails" else Mock(return_value=None)
         with monkeypatch.context() as patch:
@@ -938,6 +939,7 @@ def test_teardown_asks_the_gateway_when_a_helper_list_fails(stack, monkeypatch, 
         # Nobody named the sandbox yet, so the gateway must stay up for the next try.
         gw.stop.assert_not_called()
     env.teardown()
+    assert (env.root / "tool-calls" / f"{HELPER}.jsonl").read_text() == "{}\n"
     assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == 1
     assert not env.profiles and gw.state is None
     gw.stop.assert_called_once()

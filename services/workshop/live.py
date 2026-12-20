@@ -785,13 +785,14 @@ class LiveEnvironment:
 
     def _keep_tool_record(self, helper, profile):
         # The gateway deletes the profile folder, so copy the plugin's record first.
+        # A cleanup that has to run again copies it again.
         try:
             rows = (profile.dir / "tool-calls.jsonl").read_bytes()
         except FileNotFoundError:
             return  # The helper never asked for a tool.
         folder = self.root / "tool-calls"
         folder.mkdir(mode=0o700, exist_ok=True)
-        fd = os.open(folder / f"{helper}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(folder / f"{helper}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as kept:
             kept.write(rows)
 
