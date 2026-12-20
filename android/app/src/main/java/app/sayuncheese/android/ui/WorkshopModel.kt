@@ -206,6 +206,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         reader = viewModelScope.launch {
             attempt {
                 stream.follow(workshop, cursor).collect { entry ->
+                    if (wall == null) error = null
                     wall = (wall ?: WallState()).reduce(entry)
                     stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) recoverLateCommit()

@@ -108,6 +108,25 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun firstEventClearsTheStartErrorEvenIfTheReceiptWasUnreachable() {
+        var polls = 0
+        clock({ request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "picture" -> 200 to fixture("picture.json")
+                "events" -> 200 to if (++polls == 1) "" else log.first()
+                else -> throw java.io.IOException()
+            }
+        }) { model ->
+            model.start(byteArrayOf())
+            runCurrent()
+            assertNotNull(model.error)
+            advanceTimeBy(501)
+            assertEquals(1L, model.wall?.last)
+            assertNull(model.error)
+        }
+    }
+
     @Test fun aLateCommitStartsRecoveryAndRepeatedTapsSendOnlyOnePost() {
         var posts = 0
         var reads = 0
