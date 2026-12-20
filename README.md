@@ -61,17 +61,20 @@ sequenceDiagram
 
 ### Was it really OpenShell that stopped the download?
 
-I ran the same download with and without the new policy.
+On the live site, an OpenClaw helper was loading the picture when I took it back. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
 
 | | New policy loaded | New policy held back |
 | --- | --- | --- |
-| Bytes sent | 59,392 | 118,599 |
+| Started by | an OpenClaw helper | a script |
+| Bytes of the picture that reached the sandbox | 48,905 of 996,302 | 996,302 of 996,302 |
 | Download finished | no | yes |
 | Sandbox afterwards | still running | still running |
 
-The live site also slows the download down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. OpenShell closes the download. If the picture server ended one itself, the receipt would not count it as stopped. The two runs above were recorded before this slowdown was added.
+OpenShell's own log gives the reason for the first one: `L7 tunnel closed before inspection because policy changed`. A harmless download that was open in that sandbox at the same time finished. When my app ran the download program again in the same sandbox, OpenShell denied the request.
 
-Two recorded pairs gave the same numbers. The raw files are in [`evidence/os04`](evidence/os04), and [FACTS.md](FACTS.md) lists every number shown here with its source.
+Both runs slow the picture down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. If the picture server ended one itself, the receipt would not count it as stopped.
+
+The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
 
 ## Check it yourself
 
@@ -86,7 +89,15 @@ python3.12 -m venv .venv
 .venv/bin/python -B -m pytest -q -m "not live" tests/broker tests/evidence tests/guard
 ```
 
-The first check compares every public claim with the code that does it, and every measured number with the file that holds it. [CLAIMS.md](CLAIMS.md) is the list.
+To check the saved run above you need Python 3.12 and nothing else:
+
+```sh
+python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z
+```
+
+It prints one `ok` line for each of its ten checks and exits with 0. If a file was changed, it prints `FAIL` with the reason and exits with 1.
+
+The first check in the list compares every public claim with the code that does it, and every measured number with the file that holds it. [CLAIMS.md](CLAIMS.md) is the list.
 
 ## Run a workshop
 
