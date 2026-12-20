@@ -1050,6 +1050,28 @@ def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):
     assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
 
 
+def test_one_failed_readback_keeps_the_proof_of_every_cut(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_effective = policies.effective
+
+    def effective(sandbox, **kw):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_effective(sandbox, **kw)
+
+    policies.effective = effective
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError, match="gateway went away"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    cuts = [e["helper"] for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cuts == [h.helper_id for h in hs]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+    policies.effective = real_effective
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
+
+
 # --- Codex review round 3 on PR 21 -------------------------------------------------
 
 
