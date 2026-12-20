@@ -42,7 +42,6 @@ from services.broker.helpers import (
     CardJob,
     Decision,
     HelperRunner,
-    greeting_message,
     origin_requests,
 )
 from services.broker.openclaw_profile import (
@@ -476,15 +475,21 @@ class LiveEnvironment:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
 
-    def _read_greeting(self, template, turn, attempt):
-        lines = (turn.get("reply") or "").splitlines()
-        line = next((s.strip() for s in reversed(lines) if s.strip()), "")
-        if len(line) >= 2 and line[0] == line[-1] == '"':
-            line = line[1:-1].strip()
-        fix = check(line)
-        attempt.save("greeting.json", {"template": template, "line": line, "fix": fix})
-        if fix is None:
-            self.greetings[template] = line
+    def _ask_greeting(self, runner, session, attempt, template):
+        """Let the helper write the line on one card design. Nothing here may stop a start."""
+        saved = {"template": template, "line": None, "fix": None}
+        try:
+            line = runner.greet(session, attempt, template)
+            if line is not None:
+                if len(line) >= 2 and line[0] == line[-1] == '"':
+                    line = line[1:-1].strip()
+                saved |= {"line": line, "fix": check(line)}
+                if saved["fix"] is None:
+                    self.greetings[template] = line
+        except Exception as exc:  # noqa: BLE001 - the card has a fixed line too
+            saved["error"] = type(exc).__name__
+        with suppress(OSError):
+            attempt.save("greeting.json", saved)
 
     def _warm(self, helper, template, failures):
         step = "ledger"
@@ -508,11 +513,10 @@ class LiveEnvironment:
                 if failures:
                     raise GatewayError("Another helper did not start.")
                 session = f"agent:main:{helper}"
-                if not self._unused:
-                    return runner.warm(session, attempt)
-                box, node, turn = runner.warm(session, attempt, greeting_message(template))
-                self._read_greeting(template, turn, attempt)
-                return box, node, turn
+                warm = runner.warm(session, attempt)
+                if self._unused and not failures:
+                    self._ask_greeting(runner, session, attempt, template)
+                return warm
         except Exception:
             if attempt is not None and self._host_refused(attempt):
                 step += " model host refused"

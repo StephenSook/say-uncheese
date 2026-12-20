@@ -33,14 +33,19 @@ def warm_room(stack, monkeypatch):
     settings = replace(stack.settings, config=config, helper_count=len(CARDS))
     messages = {}
     replies = {
-        "helper-1": reply('Checked.\n  "Welcome to our street!"   \n  '),
-        "helper-2": reply("Warm wishes\nA new photo!"),
-        "helper-3": done(""),
+        "helper-1": reply('Checked.\nGREETING:  "Welcome to our street!"   \n  '),
+        "helper-2": reply("GREETING: A new photo!"),
+        "helper-3": OSError("no model"),
     }
 
     def turn(profile, session, message, timeout):
         messages.setdefault(profile.name, []).append(message)
         stack.boxes[session] = ["box-" + profile.name]
+        if message == helpers.WARM_MESSAGE:
+            return done("")
+        assert timeout == 60  # An unused room has 300 seconds for its whole start.
+        if isinstance(replies[profile.name], Exception):
+            raise replies[profile.name]
         return replies[profile.name]
 
     monkeypatch.setattr(HelperProfile, "agent_turn", turn)
@@ -55,15 +60,17 @@ def test_waiting_room_greetings(warm_room, tmp_path):
     env = LiveEnvironment("", path, settings)
     env._warm_helpers()
     assert env.greetings == {"globe-v1": "Welcome to our street!"}
-    lines = ["Welcome to our street!", "A new photo!", ""]
+    assert list(env.bindings) == ["helper-1", "helper-2", "helper-3"]
+    lines = ["Welcome to our street!", "A new photo!", None]
     for i, (design, line) in enumerate(zip(CARDS, lines, strict=True)):
         helper = f"helper-{i + 1}"
-        assert messages[helper] == [helpers.greeting_message(design)]
+        assert messages[helper] == [helpers.WARM_MESSAGE, helpers.greeting_message(design)]
         [folder] = (env.root / "attempts").glob(f"*-{helper}")
         assert json.loads((folder / "turn-warm.json").read_text()) == env.warm_turns[helper]
         saved = json.loads((folder / "greeting.json").read_text())
         assert saved["template"] == design and saved["line"] == line
-        assert bool(saved["fix"]) == (i != 0)
+        assert bool(saved["fix"]) == (i == 1)
+        assert saved.get("error") == ("OSError" if i == 2 else None)
 
 
 def test_ordinary_room_keeps_the_original_warm_message(warm_room, stack):

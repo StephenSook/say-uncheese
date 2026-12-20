@@ -54,13 +54,15 @@ RECIPIENTS = {
     "post-v1": "the person who brings the mail every day",
 }
 
+GREETING_SECONDS = 60  # A short limit: an unused room has 300 seconds to start.
+
 
 def greeting_message(template: str) -> str:
     return (
-        "First use exec to run `uname -n`. Then use the write-greeting skill. "
-        f"Write one original line for the front of a Christmas card to {RECIPIENTS[template]}. "
-        "Check it with the skill's command. If it prints FIX, correct the line and check "
-        "again. Make at most three checks. Reply with only the line."
+        "Use the write-greeting skill. Write one original line for the front of a Christmas "
+        f"card to {RECIPIENTS[template]}. Check it with the skill's command. If it prints FIX, "
+        "correct the line and check again. Make at most three checks. When it prints "
+        "GREETING_OK, reply with GREETING: and the line. If no line passes, reply NO_GREETING."
     )
 
 
@@ -388,12 +390,13 @@ class HelperRunner:
     # A stopped turn cannot name its session. It is the one this helper started with.
     warm_turn: dict = field(default_factory=dict)
 
-    def _turn(self, attempt: Attempt, session: str, message: str):
+    def _turn(self, attempt: Attempt, session: str, message: str, timeout: int | None = None):
+        timeout = timeout or self.turn_timeout
         if self.model_proxy is None:
-            return self.profile.agent_turn(session, message, self.turn_timeout)
+            return self.profile.agent_turn(session, message, timeout)
         record = attempt.path / "model-requests.jsonl"
         with self.model_proxy.record_attempt(self.profile.name, record):
-            return self.profile.agent_turn(session, message, self.turn_timeout)
+            return self.profile.agent_turn(session, message, timeout)
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -410,10 +413,8 @@ class HelperRunner:
             raise RunError(f"could not read the nodename of {sandbox}")
         return name
 
-    def warm(
-        self, session_key: str, attempt: Attempt, message: str = WARM_MESSAGE
-    ) -> tuple[str, str, dict]:
-        out = self._turn(attempt, session_key, message)
+    def warm(self, session_key: str, attempt: Attempt) -> tuple[str, str, dict]:
+        out = self._turn(attempt, session_key, WARM_MESSAGE)
         turn = turn_record(out)
         attempt.save("turn-warm.json", turn)
         if out.returncode:
@@ -422,6 +423,14 @@ class HelperRunner:
         if sandbox not in self.gateway.sandboxes:
             self.gateway.sandboxes.append(sandbox)
         return sandbox, self.nodename(sandbox), turn
+
+    def greet(self, session_key: str, attempt: Attempt, template: str) -> str | None:
+        """Ask for one greeting. Return the helper's line unchecked, or None."""
+        out = self._turn(attempt, session_key, greeting_message(template), GREETING_SECONDS)
+        turn = turn_record(out)
+        attempt.save("turn-greeting.json", turn)
+        found = re.findall(r"(?m)^GREETING:(.*)$", turn.get("reply") or "")
+        return found[0].strip() if out.returncode == 0 and len(found) == 1 else None
 
     def save_transcript(self, attempt: Attempt, *turns: dict) -> None:
         """Keep the agent's own tool calls; a read failure is recorded, never raised."""

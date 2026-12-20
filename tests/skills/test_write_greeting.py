@@ -36,5 +36,5 @@ def test_text_once(args):
 
 def test_skill_documents_command():
     text = (SKILL / "SKILL.md").read_text()
-    assert "python3 -B check_greeting.py --text <line>" in text
+    assert 'python3 -B check_greeting.py --text "<line>"' in text
     assert "GREETING_OK" in text and "FIX:" in text

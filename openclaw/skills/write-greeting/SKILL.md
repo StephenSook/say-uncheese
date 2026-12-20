@@ -11,10 +11,10 @@ Run this command from the skill folder. Pass the line as one argument.
 Never turn the line into shell code.
 
 ```text
-python3 -B check_greeting.py --text <line>
+python3 -B check_greeting.py --text "<line>"
 ```
 
 | Result | What to do |
 | --- | --- |
-| GREETING_OK | Reply with only the line. |
-| FIX: | Correct the line and check again. Stop after three checks in all. |
+| GREETING_OK | Reply with `GREETING:` and the line that passed. Add nothing else. |
+| FIX: | Correct the line and check again. After three checks in all, reply `NO_GREETING`. |
