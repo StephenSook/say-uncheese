@@ -120,6 +120,56 @@ def test_skill_ends_the_job_when_the_picture_is_taken_back(word):
     assert "Rebuild with" not in guide and "The host rebuilds the card" in guide
 
 
+PART = '{"picture_bytes_received": 438025, "picture_bytes_declared": 996302}'
+
+
+def test_a_cut_job_stays_cut(main, monkeypatch, tmp_path, capsys):
+    # A live helper ran the command again after CUT, read NO_ACCESS and went looking (2026-12-20).
+    monkeypatch.setitem(main.__globals__, "STATE", str(tmp_path / "{}.json"))
+    (tmp_path / "job-1.json").write_text(PART)
+    done = subprocess.CompletedProcess([], WORDS["NO_ACCESS"], "NO_ACCESS\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: done)
+    assert main(ARGS) == WORDS["CUT"]
+    assert capsys.readouterr() == ("CUT\n", "")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        None,
+        "",
+        "[]",
+        "{}",
+        "null",
+        '{"picture_bytes_received": 5, "picture_bytes_declared": null}',
+        '{"picture_bytes_received": "1", "picture_bytes_declared": "2"}',
+        '{"picture_bytes_received": false, "picture_bytes_declared": true}',
+        '{"picture_bytes_received": -1, "picture_bytes_declared": 2}',
+        '{"picture_bytes_received": 996302, "picture_bytes_declared": 996302}',
+    ],
+)
+def test_a_job_that_received_nothing_can_ask_for_access(main, monkeypatch, tmp_path, capsys, state):
+    monkeypatch.setitem(main.__globals__, "STATE", str(tmp_path / "{}.json"))
+    if state is not None:
+        (tmp_path / "job-1.json").write_text(state)
+    (tmp_path / "job-2.json").write_text(PART)  # Another job's picture says nothing here.
+    done = subprocess.CompletedProcess([], WORDS["NO_ACCESS"], "NO_ACCESS\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: done)
+    assert main(ARGS) == WORDS["NO_ACCESS"]
+    assert capsys.readouterr() == ("NO_ACCESS\n", "")
+
+
+@pytest.mark.parametrize("word", [w for w in WORDS if w not in ("NO_ACCESS", "NO_PLAN")])
+def test_only_a_lost_access_becomes_cut(main, monkeypatch, tmp_path, capsys, word):
+    # A picture can also stop partway for another reason. The worker's own word stands.
+    monkeypatch.setitem(main.__globals__, "STATE", str(tmp_path / "{}.json"))
+    (tmp_path / "job-1.json").write_text(PART)
+    done = subprocess.CompletedProcess([], WORDS[word], word + "\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: done)
+    assert main(ARGS) == WORDS[word]
+    assert capsys.readouterr() == (word + "\n", "")
+
+
 @pytest.mark.parametrize("second", ["CARD_READY", "NO_PLAN", "NO_ACCESS", "INTAKE_FAILED"])
 def test_retry_no_plan_once(main, monkeypatch, capsys, second):
     calls = []
