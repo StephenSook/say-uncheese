@@ -95,6 +95,7 @@ export function mount(root: HTMLElement) {
       restart.textContent = "Start over";
       restart.onclick = () => location.reload();
       panel.replaceChildren(restart);
+      page.abort();
     }
   }
 
@@ -317,12 +318,12 @@ export function mount(root: HTMLElement) {
       void api.receipt().catch(() => {});
     }
   }, 45_000);
+  page.signal.addEventListener("abort", () => clearInterval(beat), { once: true });
 
   window.addEventListener("offline", () => stream?.abort(), { signal: page.signal });
   window.addEventListener("online", connect, { signal: page.signal });
   return () => {
     page.abort();
-    clearInterval(beat);
     stream?.abort();
     prompts.show([]);
     back.cancel();

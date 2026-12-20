@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { Api } from "../api/client";
+import { Api, ApiError } from "../api/client";
 import { mount } from "./app";
 import { advance, initial } from "./flow";
 
@@ -312,5 +312,24 @@ test("retry an incomplete take-back from its receipt, one request at a time", as
     await vi.advanceTimersByTimeAsync(1);
     expect(root.textContent).toContain("Take-back complete");
     expect(find("Try again")).toBeUndefined();
+  } finally { leave(close); }
+});
+
+test("stop every check once the visit is refused", async () => {
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
+  const { close, events, find } = visit("cards");
+  events.mockRejectedValue(new ApiError(401, "unauthorized", "Start over."));
+  try {
+    window.dispatchEvent(new Event("offline"));
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(find("Start over")).toBeTruthy();
+    const [checks, streams] = [receipt.mock.calls.length, events.mock.calls.length];
+    await vi.advanceTimersByTimeAsync(90_000);
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(receipt).toHaveBeenCalledTimes(checks);
+    expect(events).toHaveBeenCalledTimes(streams);
+    expect(find("Start over")).toBeTruthy();
   } finally { leave(close); }
 });
