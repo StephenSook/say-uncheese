@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -178,7 +179,7 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     )
     # Nothing was deleted or pushed before the ledger and the origin had both moved.
     assert log[0] == ("origin.takeback", ORIGIN) and log[-1] == ("origin.purge", ORIGIN)
-    assert policies.pushes == [(h.sandbox, "helper.base.yaml") for h in hs]
+    assert sorted(policies.pushes) == [(h.sandbox, "helper.base.yaml") for h in hs]
     saved = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
     assert [e["event"] for e in saved] == ev
 
@@ -456,7 +457,7 @@ def test_a_retry_after_a_crash_resumes_and_finishes(tmp_path, ledger):
     policies.fail_push = None
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.changed and report.status == "complete"
-    assert policies.pushes == [(h.sandbox, "helper.base.yaml") for h in hs]
+    assert sorted(policies.pushes) == [(h.sandbox, "helper.base.yaml") for h in hs]
     assert log.count(("origin.takeback", ORIGIN)) == 2 and log[-1] == ("origin.purge", ORIGIN)
     events = saved(tmp_path)
     assert "takeback.resumed" in [e["event"] for e in events]
@@ -963,6 +964,50 @@ def test_a_torn_start_row_never_hides_the_next_attempt_from_a_later_retry(tmp_pa
         fresh.run(ASSET, ORIGIN, RULE, hs[:1])
     again = fresh.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
+
+
+def test_every_helper_gets_its_policy_at_the_same_time(tmp_path, ledger):
+    # A sandbox asks for a new policy only now and then. Helpers that wait in turn
+    # let the last one download for that whole time.
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push, together = policies.push, threading.Barrier(3)
+
+    def push(sandbox, path):
+        together.wait(timeout=5)  # breaks unless all three pushes run at once
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert [e["helper"] for e in report.events if e["event"] == "policy.loaded"] == [
+        h.helper_id for h in hs
+    ]
+
+
+def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push = policies.push
+
+    def push(sandbox, path):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, log, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert {sandbox for sandbox, _ in policies.pushes} == {h.sandbox for h in hs[1:]}
+    # The next try finds those two downloads closed. It needs the proof of who closed them.
+    cuts = [e["helper"] for e in saved(tmp_path) if e["event"] == "download.cut"]
+    assert cuts == [h.helper_id for h in hs[1:]]
+    assert saved(tmp_path)[-1]["event"] == "takeback.interrupted"
+    assert ("origin.purge", ORIGIN) not in log
+    policies.push = real_push
+    assert run.run(ASSET, ORIGIN, RULE, hs).status == "complete"
 
 
 # --- Codex review round 3 on PR 21 -------------------------------------------------
@@ -2103,7 +2148,7 @@ def test_a_policy_changed_before_the_push_stops_the_run_and_a_retry_completes(
     report = run.run(ASSET, ORIGIN, RULE, hs)
     assert report.status == "complete"
     assert "takeback.resumed" in names(report)
-    assert pushed == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
+    assert sorted(pushed) == [(h.sandbox, data) for h, data in zip(hs, originals, strict=True)]
 
 
 def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, ledger):
@@ -2128,7 +2173,8 @@ def test_a_policy_changed_after_the_push_is_restored_before_a_repush(tmp_path, l
     assert "quarantine.repushed" in names(report)
     restored = [e for e in report.events if e["event"] == "policy.copy_restored"]
     assert [e["helper"] for e in restored] == ["helper-0"]
-    assert [sandbox for sandbox, _ in pushed] == ["sb-0", "sb-1", "sb-0"]
+    order = [sandbox for sandbox, _ in pushed]
+    assert sorted(order[:2]) == ["sb-0", "sb-1"] and order[2:] == ["sb-0"]
     assert all(data == original for _, data in pushed)
     (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
     assert receipt["helpers"]["helper-0"] == tb._digest(b"helper-0", b"sb-0", original)

@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+import verify_evidence
+from tests.eval.core_scene_folders import plant
+
 WRAPPER = "scripts/core_gate.sh"
 CHECKER = "scripts/check_core_gate.py"
 GATE = "evidence/core-scene/GATE.json"
@@ -117,6 +120,28 @@ def test_reads_only_base_files(repo, path):
     code, output = run(repo)
     assert code == 0, output
     assert "1 gated" in output
+
+
+def test_the_real_verifier_runs_on_a_real_run_folder(repo):
+    # The checker copies files from the base commit. A verifier that misses one of its own
+    # modules, or a code file that the run names, would keep the gate closed for ever.
+    folder = repo / "evidence/core-scene/real"
+    plant(folder, "valid")
+    proof = {str(p.relative_to(repo)): p.read_text() for p in folder.iterdir()}
+    code = [VERIFY, "verify_evidence.py", *verify_evidence.INPUTS]
+    proof |= {name: Path(name).read_text() for name in code}
+    base = revision(repo, {GATE: PASS.replace('"run":"run"', '"run":"real"'), **proof}, "HEAD")
+    git(repo, "update-ref", "refs/remotes/origin/main", base)
+    revision(repo, {"ios/x": ""}, "HEAD")
+    code, output = run(repo)
+    assert code == 0, output
+    assert "1 gated" in output
+    # Evidence from older code must close the gate again.
+    stale = revision(repo, {"services/ledger/ledger.py": "changed"}, base)
+    git(repo, "update-ref", "refs/remotes/origin/main", stale)
+    revision(repo, {"ios/y": ""}, "HEAD")
+    code, output = run(repo)
+    assert code == 1 and "CLOSED" in output, output
 
 
 def test_closed_base_and_event_routing(repo):

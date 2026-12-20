@@ -1,6 +1,7 @@
 """Exercise the public workflow with fake transports and a real saved folder."""
 
 import json
+import re
 import subprocess
 import sys
 from contextlib import closing, contextmanager
@@ -471,6 +472,18 @@ def test_release_marker_and_real_directory(tmp_path, monkeypatch):
     (release / "RELEASE").write_text("b" * 40)
     with pytest.raises(ValueError):
         scene.installed_release()
+
+
+def test_the_background_transfer_outlasts_the_slowest_policy_load():
+    # Measured on the live site: OpenShell loaded the policy up to 11.2 s after the
+    # take-back, and the first cut was saved 10.7 s or more after the last load.
+    from eval import run_core_scene as scene
+
+    unit = (scene.ROOT / "deploy/systemd/say-uncheese-background.service").read_text()
+    pace = {k: float(v) for k, v in re.findall(r'"BACKGROUND_([A-Z_]+)=([0-9.]+)"', unit)}
+    pauses = len(scene.BACKGROUND) / pace["CHUNK_SIZE"] - 1
+    seconds = min(pauses * pace["DELAY"], pace["MAX_TRANSFER_SECONDS"])
+    assert 13 < seconds < 16
 
 
 def test_background_rule_is_scoped_to_the_new_room(case):
