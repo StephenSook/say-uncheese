@@ -75,7 +75,7 @@ export function mount(root: HTMLElement) {
   let intro: ReturnType<typeof welcome>;
   let cursor: ReturnType<typeof showSuccessCursor> | undefined;
   let photo: string | undefined;
-  let retrying = false;
+  let takingBack = false;
   let stuck = false;
   const urls = new Set<string>();
   const main = document.createElement("div");
@@ -168,7 +168,8 @@ export function mount(root: HTMLElement) {
   }
 
   async function takeBack() {
-    if (!wall || wall.hold.disabled || signal.aborted) return;
+    if (!wall || wall.hold.disabled || takingBack || signal.aborted) return;
+    takingBack = true;
     wall.hold.disabled = true;
     alert.textContent = "";
     try {
@@ -183,7 +184,7 @@ export function mount(root: HTMLElement) {
       if (state.screen !== "cards" && state.screen !== "upload") return;
       wall.hold.disabled = false;
       fail(error);
-    }
+    } finally { takingBack = false; }
   }
 
   /** The request can end before the take-back does. Offer another try only after the room stops. */
@@ -214,9 +215,9 @@ export function mount(root: HTMLElement) {
   }
 
   async function retry() {
-    if (retrying || signal.aborted) return;
+    if (takingBack || signal.aborted) return;
     const source = wall;
-    retrying = true;
+    takingBack = true;
     alert.textContent = "";
     try {
       const latest = await api.receipt();
@@ -234,7 +235,7 @@ export function mount(root: HTMLElement) {
       connect();
       await api.takeBack().catch(error => settle(error, before));
     } catch (error) { fail(error); }
-    finally { retrying = false; }
+    finally { takingBack = false; }
   }
 
   async function open() {

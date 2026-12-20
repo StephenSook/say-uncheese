@@ -890,3 +890,31 @@ test("clear an expired session and offer a local restart message", async () => {
   expect(sessionStorage.getItem("workshop")).toBeNull();
   expect(root.querySelector(".card-wall,.hold-button")).toBeNull();
 });
+
+test.each(["wall", "receipt"])("block a retry from the %s until the hold request ends", async source => {
+  const { Api, send } = await stream();
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({
+    state: "failed", takeback: "incomplete", N: 1, K: 0, F: 1, pending: 0, unverified: 0,
+  });
+  let finish!: () => void;
+  const post = vi.spyOn(Api.prototype, "takeBack").mockImplementationOnce(() =>
+    new Promise(resolve => { finish = () => resolve({}); })).mockResolvedValue({});
+  await visit();
+  await send("card.queued", queue("c1"));
+  await holdToTakeBack();
+  await send("takeback.committed");
+  await send("card.not_rebuilt", { card: "c2", replaces: "c1" });
+  await send("receipt.ready", { status: "incomplete" });
+  if (source === "receipt") {
+    button("Open receipt").click();
+    await tick();
+  }
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledOnce();
+  finish();
+  await tick();
+  button("Try again").click();
+  await tick();
+  expect(post).toHaveBeenCalledTimes(2);
+});
