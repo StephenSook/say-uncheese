@@ -16,12 +16,19 @@ STALE = (
     "L7 tunnel closed before inspection because policy changed: policy generation is stale "
     "[captured_generation:4 current_generation:5]"
 )
+LOADS = ("load", "next", "again")
 PROGRAM = {"process": {"name": WORKER, "pid": 9}}
 
 
 @dataclass(frozen=True)
 class Event:
-    """`at` and `late` are ms. The withdrawal's load is at 0. `late` None is a lost line."""
+    """`at` and `late` are ms. The withdrawal's load is at 0. `late` None is a lost line.
+
+    load: the withdrawal's policy. next: another policy. again: the withdrawal's hash, later
+    or before it. stale: a closed download. mute: the same, but its record has no message.
+    elsewhere: a closed download of another host. deny: a refused card worker. bare: a
+    refusal that names no program. connect, get: allowed requests.
+    """
 
     kind: str
     at: int
@@ -30,19 +37,27 @@ class Event:
 
 def _both(event, uid):
     """The structured record of an event, and the text of its log line."""
-    load = event.kind in ("load", "next")
+    load = event.kind in LOADS
     record = {"time": LOAD_MS + event.at, "metadata": {"uid": f"uid-{uid}"}}
     if load:
-        tag = HASH if event.kind == "load" else OTHER
+        tag = OTHER if event.kind == "next" else HASH
         text = f"Policy reloaded successfully [policy_hash:{tag}]"
         record |= {"class_name": "Device Config State Change", "state": "LOADED"}
         return record | {"message": text, "unmapped": {"policy_hash": tag}}, (
             f"CONFIG:LOADED [INFO] {text} [hash:{tag}]"
         )
-    record |= {"class_name": "Network Activity", "dst_endpoint": {"domain": HOST, "port": 443}}
-    if event.kind == "stale":
-        return record | {"action": "Denied", "message": STALE}, (
-            f"NET:OPEN [MED] DENIED {HOST}:443 [policy:- engine:opa] [reason:{STALE}]"
+    host = "other.example.test" if event.kind == "elsewhere" else HOST
+    record |= {"class_name": "Network Activity", "dst_endpoint": {"domain": host, "port": 443}}
+    if event.kind in ("stale", "mute", "elsewhere"):
+        message = {} if event.kind == "mute" else {"message": STALE}
+        return record | {"action": "Denied"} | message, (
+            f"NET:OPEN [MED] DENIED {host}:443 [policy:- engine:opa] [reason:{STALE}]"
+        )
+    if event.kind == "bare":
+        text = f"Transparent TCP denied before relay: endpoint {HOST}:443 is not allowed"
+        return record | {"action": "Denied", "message": text}, (
+            f"NET:OPEN [MED] DENIED {HOST}:443 [policy:- engine:opa] "
+            "[reason:transparent_tcp_policy_denied]"
         )
     if event.kind == "deny":
         text = f"Transparent TCP denied before relay: endpoint {HOST}:443 is not allowed"
@@ -87,20 +102,29 @@ def judge(folder, events, end):
     )
     rows = collect(folder)
     after = SHORT | {"closed_ms": LOAD_MS + end}
+    # What a read just before the push could see of the older loads.
+    seen = {"prior_load_ms": LOAD_MS - 1000}
+    for e in events:
+        if e.kind in LOADS and e.at < 0:
+            line = e.at if e.late is None or e.at + e.late >= 0 else e.at + e.late
+            seen["prior_load_ms"] = max(seen["prior_load_ms"], LOAD_MS + line)
     return (
-        facts.cut(rows, **(CUT | {"after": after})).status,
-        facts.fetch(rows, **FETCH).status,
+        facts.cut(rows, **(CUT | seen | {"after": after})).status,
+        facts.fetch(rows, **(FETCH | seen)).status,
     )
 
 
 def truth(events, end):
     """Whether the download was cut, and whether a new fetch was refused, by the true times."""
-    last = min((e.at for e in events if e.kind == "next" and e.at >= 0), default=10**9)
-    stale = [e.at for e in events if e.kind == "stale" and 0 <= e.at <= last]
+    last = min((e.at for e in events if e.kind in LOADS[1:] and e.at >= 0), default=10**9)
+    stale = [e.at for e in events if e.kind in ("stale", "mute") and 0 <= e.at <= last]
     cut = len(stale) == 1 and 0 < stale[0] < last and end >= stale[0]
-    refused = any(e.kind == "deny" and 0 < e.at < last for e in events)
+    refused = any(e.kind in ("deny", "bare") and 0 < e.at < last for e in events)
     allowed = any(e.kind in ("connect", "get") and e.at >= 0 for e in events)
     return cut, refused and not allowed
+
+
+RARE = ("mute", "elsewhere", "bare")
 
 
 def random_history(rnd, max_late):
@@ -114,10 +138,9 @@ def random_history(rnd, max_late):
 
     events = [Event("load", 0, late())]
     for _ in range(rnd.randint(1, 5)):
-        kind = rnd.choice(["stale", "stale", "deny", "deny", "connect", "get"])
+        kind = rnd.choice(["stale", "stale", "deny", "deny", "connect", "get", *RARE])
         events.append(Event(kind, rnd.randint(-span, span), late()))
-    if rnd.random() < 0.25:
-        events.append(Event("next", rnd.randint(1, span + 5), late()))
-    if rnd.random() < 0.1:
-        events.append(Event("next", rnd.randint(-span, -1), late()))
+    for chance, low, high in ((0.25, 1, span + 5), (0.1, 1, span + 5), (0.2, -span, -1)):
+        if rnd.random() < chance:
+            events.append(Event(rnd.choice(LOADS[1:]), rnd.randint(low, high), late()))
     return events, rnd.randint(1, span + 40)
