@@ -45,7 +45,7 @@ struct WallState: Equatable {
     var failure: EventStream.Failure?
     var sending = false
     // A failed reply and the commit can arrive in either order.
-    var checking: Bool { failure == .takeback && revision != nil }
+    var checking: Bool { failure == .takeback && revision != nil && receiptStatus == nil }
     var busy: Bool { sending || checking }
 
     mutating func beginRequest() -> Bool {

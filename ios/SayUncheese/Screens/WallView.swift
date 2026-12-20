@@ -139,11 +139,16 @@ struct WallView: View {
             let request = action
             // Reappearing must never repeat a POST.
             action = .follow
-            if request == .follow && receipt != nil && !wall.checking { return }
-            defer { if request != .follow { wall.sending = false } }
+            if request == .follow && receipt != nil && wall.failure != .takeback { return }
+            defer { if request != .follow && !Task.isCancelled { wall.sending = false } }
             do {
                 let stream = EventStream(api: api, workshop: workshop)
-                let result = try await stream.load(request, after: wall.lastSeq) {
+                let result = try await stream.load(request, after: wall.lastSeq, onLostReply: {
+                    if receipt != nil {
+                        wall.failure = .takeback
+                        wall.sending = false
+                    }
+                }) {
                     receipt = nil
                     wall.apply($0)
                     announceVerdicts()
@@ -161,8 +166,7 @@ struct WallView: View {
             } catch let issue as EventStream.Failure {
                 guard !Task.isCancelled, issue != .expired else { return }
                 if issue == .takeback || issue == .stuck {
-                    if issue == .stuck && receipt != nil { return }
-                    wall.failure = issue
+                    wall.failure = receipt == nil ? issue : .takeback
                     attempt += 1
                 } else if !wall.checking && wall.failure != .stuck { wall.failure = issue }
             } catch {

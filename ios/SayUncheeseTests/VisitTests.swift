@@ -49,6 +49,24 @@ final class VisitTests: XCTestCase {
         XCTAssertEqual(wall.tiles.map(\.version), ["c12", "c2"])
     }
 
+    func testFailedRetryKeepsEarlierReceiptAvailableUntilLateFactsArrive() throws {
+        var wall = WallState()
+        for item in try events().prefix(29) { wall.apply(item) }
+        try send(&wall, "receipt.ready", ["status": "incomplete"])
+        XCTAssertTrue(wall.beginRequest())
+        wall.failure = .takeback
+        wall.sending = false
+        XCTAssertEqual(wall.receiptStatus, "incomplete")
+        XCTAssertFalse(wall.busy)
+        var retry = wall
+        XCTAssertTrue(retry.beginRequest())
+        try send(&wall, "policy.loaded", ["helper": "helper-2"])
+        XCTAssertNil(wall.receiptStatus)
+        try send(&wall, "receipt.ready", ["status": "complete"])
+        XCTAssertNil(wall.failure)
+        XCTAssertTrue(wall.complete)
+    }
+
     func testOnlyOneRequestAndCheckAfterCommitInEitherOrder() throws {
         for late in [false, true] {
             var wall = WallState()

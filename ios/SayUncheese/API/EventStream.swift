@@ -35,7 +35,7 @@ struct EventStream: Sendable {
     }
 
     @MainActor
-    func load(_ action: Action, after: Int,
+    func load(_ action: Action, after: Int, onLostReply: () -> Void = {},
               receive: @escaping @MainActor @Sendable (WorkshopEvent) -> Void) async throws -> Receipt {
         if action != .follow {
             let current = try await read()
@@ -77,6 +77,8 @@ struct EventStream: Sendable {
         }
         if lostReply && !ready {
             guard action == .card || action == .receipt else { throw Failure.takeback }
+            try Task.checkCancellation()
+            onLostReply()
             let room = try await settle()
             // Only a fresh poll after the room stops can rule out a late result.
             do { try await follow(after: cursor, backlogOnly: true, receive: apply) }

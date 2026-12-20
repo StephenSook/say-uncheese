@@ -79,3 +79,13 @@ def test_grant_error_waits_for_evidence_before_offering_the_hold():
     assert "Text(Words.common.offline)" in retry
     assert "Button(Words.draw.make)" in retry
     assert "Words.loader.loading" not in retry
+
+
+def test_failed_retry_reports_before_settle_and_keeps_listening():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    stream = (APP / "API/EventStream.swift").read_text()
+    lost = stream.split("if lostReply && !ready {")[1]
+    assert "onLostReply()" in lost.split("try await settle()")[0]
+    assert "onLostReply: {" in wall
+    assert "if issue == .stuck && receipt != nil { return }" not in wall
+    assert "receipt != nil && wall.failure != .takeback" in wall
