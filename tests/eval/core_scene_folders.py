@@ -21,6 +21,37 @@ CASES = {
     "other-sandbox": "facts",
     "unsupported": "facts",
     "incomplete": "facts",
+    "full-path": None,
+    "inside-folder": None,
+    "no-call": "started",
+    "two-calls": "started",
+    "read-only-call": "started",
+    "other-job-command": "started",
+    "longer-command": "started",
+    "inside-no-folder": "started",
+    "other-folder": "started",
+    "words-in-call-id": "started",
+    "not-cut-answer": "started",
+    "other-helper-call": "started",
+    "unlinked-request": "started",
+    "unlinked-connection": "started",
+    "request-of-another-call": "started",
+    "connection-of-another-program": "started",
+    "request-after-take-back": "started",
+    "request-before-call": "started",
+    "call-ended-before-cut": "started",
+    "call-ended-before-log-copy": None,
+    "call-not-linked": "started",
+    "call-without-partners": "started",
+    "call-without-answer-source": "started",
+    "connection-of-another-helper": "started",
+    "request-of-another-helper": "started",
+    "connection-to-another-port": "started",
+    "request-to-another-port": "started",
+    "request-in-doubt": "started",
+    "connection-copied-after-take-back": "started",
+    "request-before-connection": "started",
+    "connection-from-another-record": "started",
     "late-load": "order",
     "tie": "order",
     "early-fetch": "order",
@@ -226,6 +257,57 @@ def plant(folder, case="valid"):
             **fields,
         )
 
+    call = dict(
+        layer="agent",
+        event="call",
+        source="transcript.jsonl:7",
+        time_ms=start - 20,
+        end_ms=cut["deny"]["sandbox_time_ms"] + 9,
+        helper_id=helper,
+        joined=True,
+        partners=[
+            "ocsf-events.json:3",
+            "sandbox-logs.txt:5",
+            "ocsf-events.json:4",
+            "sandbox-logs.txt:6",
+        ],
+        tool="exec",
+        tool_call_id="call_fixture",
+        command=f"cd skills/make-card && python3 make_card.py --job {job['job_id']}"
+        f" --recipe {job['recipe_id']}",
+        exit_code=8,
+        result="CUT\n\n(Command exited with code 8)",
+        result_source="transcript.jsonl:8",
+    )
+    opened = dict(
+        layer="openshell_network",
+        event="allow",
+        message=f"CONNECT_L7 allowed {host}:443",
+        source="ocsf-events.json:3",
+        origin="sandbox",
+        host=host,
+        time_ms=start - 9,
+        sandbox_source="sandbox-logs.txt:5",
+        sandbox_time_ms=start - 9,
+        port=443,
+        process="/usr/local/libexec/say-uncheese/card-worker",
+        pid=170,
+        joined=True,
+        join_rule="unique_window",
+        tool_call_id=call["tool_call_id"],
+        call_source=call["source"],
+    )
+    asked = {k: v for k, v in opened.items() if k not in ("process", "pid")} | dict(
+        layer="openshell_http",
+        message=f"L7_REQUEST allow GET {host}:443{job['picture_path']} reason=",
+        source="ocsf-events.json:4",
+        time_ms=start - 8,
+        sandbox_source="sandbox-logs.txt:6",
+        sandbox_time_ms=start - 7,
+        method="GET",
+        path=job["picture_path"],
+        join_rule="window_no_process",
+    )
     commit = event("takeback.committed", start - 2, bindings={helper: sandbox})
     loaded = event("policy.loaded", start + 1, helper=helper)
     loaded["policy_version"] = push["pushed_version"]
@@ -247,6 +329,9 @@ def plant(folder, case="valid"):
         job,
         other,
         summary,
+        call,
+        opened,
+        asked,
         commit,
         load,
         loaded,
@@ -281,6 +366,69 @@ def plant(folder, case="valid"):
         grant["sandbox"] = "another"
     elif case == "unsupported":
         denied["unsupported"] = True
+    elif case == "full-path":
+        home = "/sandbox/workspace/.openclaw/sandbox-skills/"
+        call["command"] = call["command"].replace("cd skills/make-card && python3 ", "python3 -B ")
+        call["command"] = call["command"].replace("make_card", home + "skills/make-card/make_card")
+    elif case in ("inside-folder", "inside-no-folder"):
+        call["command"] = call["command"].removeprefix("cd skills/make-card && ")
+        if case == "inside-folder":
+            call["workdir"] = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
+    elif case == "other-folder":
+        call["workdir"] = "/sandbox/words of a helper"
+    elif case == "words-in-call-id":
+        call["tool_call_id"] = opened["tool_call_id"] = asked["tool_call_id"] = "words of a helper"
+    elif case == "no-call":
+        records.remove(call)
+    elif case == "two-calls":
+        records.append(call | dict(source="transcript.jsonl:9"))
+    elif case == "read-only-call":
+        call["tool"] = "read"
+    elif case == "other-job-command":
+        call["command"] = call["command"].replace(job["job_id"], "another")
+    elif case == "longer-command":
+        call["command"] += " && uname -n"
+    elif case == "not-cut-answer":
+        call.update(exit_code=0, result="CARD_READY")
+    elif case == "other-helper-call":
+        call["helper_id"] = "another"
+    elif case in ("unlinked-request", "unlinked-connection"):
+        line = asked if case == "unlinked-request" else opened
+        line.update(joined=False, unjoined_reason="overlapping_calls")
+        for key in ("join_rule", "tool_call_id", "call_source"):
+            del line[key]
+    elif case == "request-of-another-call":
+        asked["tool_call_id"] = "call_other"
+    elif case == "connection-of-another-program":
+        opened["process"] = "/usr/bin/curl"
+    elif case == "request-after-take-back":
+        asked["time_ms"] = asked["sandbox_time_ms"] = start - 2
+    elif case == "request-before-call":
+        for line in (opened, asked):
+            line["time_ms"] = line["sandbox_time_ms"] = call["time_ms"] - 1
+    elif case == "call-ended-before-cut":
+        call["end_ms"] = cut["deny"]["time_ms"] - 1
+    elif case == "call-ended-before-log-copy":
+        assert cut["deny"]["sandbox_time_ms"] > cut["deny"]["time_ms"]
+        call["end_ms"] = cut["deny"]["time_ms"]
+    elif case == "call-not-linked":
+        call["joined"] = False
+    elif case == "call-without-partners":
+        call["partners"] = call["partners"][:2]
+    elif case == "call-without-answer-source":
+        del call["result_source"]
+    elif case in ("connection-of-another-helper", "request-of-another-helper"):
+        (opened if case.startswith("connection") else asked)["helper_id"] = "helper-9"
+    elif case in ("connection-to-another-port", "request-to-another-port"):
+        (opened if case.startswith("connection") else asked)["port"] = 80
+    elif case == "request-in-doubt":
+        asked["unjoined_reason"] = "overlapping_calls"
+    elif case == "connection-copied-after-take-back":
+        opened["sandbox_time_ms"] = start - 2
+    elif case == "request-before-connection":
+        asked["time_ms"] = asked["sandbox_time_ms"] = opened["time_ms"] - 1
+    elif case == "connection-from-another-record":
+        opened["call_source"] = "transcript.jsonl:1"
     elif case == "late-load":
         loaded["time_ms"] = saved + 1
     elif case == "tie":

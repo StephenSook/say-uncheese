@@ -27,6 +27,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# The folder of the card script that starts the worker, and the ways to run the script.
+FOLDER = "/sandbox/workspace/.openclaw/sandbox-skills/skills/make-card"
+SKILL = r"(?:/sandbox/workspace/\.openclaw/sandbox-skills/)?skills/make-card"
+SCRIPT = rf"(?:cd {SKILL} && python3(?: -B)? |python3(?: -B)? {SKILL}/)make_card\.py"
+INSIDE = r"python3(?: -B)? make_card\.py"
+CUT = "CUT\n\n(Command exited with code 8)"  # The script's answer when a download is cut.
 LATE_MS = 20  # The log copy of an event may come this much later than the event.
 
 
@@ -164,6 +170,24 @@ def check_arm(arm, name, size, host):
         )
 
 
+def ran_card_script(call, job):
+    """This call ran the card script for this job and nothing else. All its text is fixed."""
+    args = rf" --job {re.escape(job['job_id'])} --recipe {re.escape(job['recipe_id'])}"
+    folder = call.get("workdir")
+    script = SCRIPT if folder is None else f"(?:{SCRIPT}|{INSIDE})"
+    return (
+        call["tool"] == "exec"
+        and folder in (None, FOLDER)
+        and re.fullmatch(script + args, call["command"]) is not None
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", call["tool_call_id"]) is not None
+    )
+
+
+def was_cut(call):
+    """The card script gave its fixed answer for a download that was cut."""
+    return type(call["exit_code"]) is int and (call["exit_code"], call["result"]) == (8, CUT)
+
+
 class Scene:
     def __init__(self, folder):
         self.run, self.rows, self.data = base.read_folder(folder)
@@ -229,6 +253,45 @@ class Scene:
             and self.fetch["evidence"]["helper_id"] == h
             and self.refusal["evidence"]["sandbox"] == self.sandbox,
             "missing fact identity",
+        )
+
+    def started(self):
+        """The helper's own command opened the download and was still running at the cut."""
+        job, stale = self.job, self.download["evidence"]["deny"]
+        call = one(self.rows, "helper command", layer="agent", event="call")
+        need(
+            call["helper_id"] == self.helper
+            and call["joined"] is True
+            and ran_card_script(call, job)
+            and was_cut(call)
+            and base.text(call["result_source"]),
+            "the helper did not run the card script, or its download was not cut",
+        )
+        mine = dict(event="allow", host=self.host, port=443, origin="sandbox", joined=True)
+        mine |= {"tool_call_id": call["tool_call_id"], "call_source": call["source"]}
+        opened = one(self.rows, "connection", layer="openshell_network", process=WORKER, **mine)
+        asked = one(
+            self.rows,
+            "picture request",
+            layer="openshell_http",
+            method="GET",
+            path=job["picture_path"],
+            **mine,
+        )
+        for row in (opened, asked):
+            sources = {row["source"], row.get("sandbox_source", row["source"])}
+            need(
+                "unjoined_reason" not in row
+                and row.get("helper_id", self.helper) == self.helper
+                and sources <= set(call["partners"]),
+                "the command and the download do not name each other",
+            )
+        # The log copy of the closing can come after the answer. The event itself cannot.
+        need(
+            count(call["time_ms"]) <= bounds(opened)[0] <= bounds(asked)[0]
+            and max(bounds(opened)[1], bounds(asked)[1]) < time_ms(self.commit)
+            and bounds(stale)[0] <= count(call["end_ms"]),
+            "the download did not start in the helper's command before the take-back",
         )
 
     def order(self):
@@ -516,6 +579,7 @@ def verify(folder):
         return result | {"control": "missing or malformed cut-pair control"}
     for check in (
         scene.facts,
+        scene.started,
         scene.order,
         scene.cleanup,
         scene.cut,

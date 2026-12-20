@@ -38,6 +38,7 @@ BOX = "workshop-box"
 HELPER = "helper-1"
 SESSION = "fixture-" + "x" * 40
 OPEN = cp.EMPTY | dict(requests=1, bytes_sent=8192)
+FIXTURES = Path(__file__).resolve().parents[1] / "evidence/fixtures"
 LOAD = base.loads(PAIR.read_bytes())["push"]["cut"]["evidence"]["load"]["time_ms"]
 AFTER = OPEN | dict(bytes_sent=16384, closed_first="client", closed_client=1, closed_ms=LOAD + 50)
 PACE = dict(chunk_size=2048, delay=0.5, max_transfer_seconds=20, hold_seconds=15)
@@ -59,6 +60,26 @@ def save_job(path, job, received, size):
     )
 
 
+def save_call(path, job, load, result="CUT\n\n(Command exited with code 8)"):
+    """The helper's command, its answer and the two lines OpenShell wrote for its download."""
+    call, answer = map(json.loads, (FIXTURES / "transcript.jsonl").read_bytes().splitlines()[6:8])
+    call["created_at"], answer["created_at"] = load - 40, load + 60
+    (block,) = call["event"]["message"]["content"]
+    block["arguments"]["command"] = (
+        f"python3 /sandbox/workspace/.openclaw/sandbox-skills/skills/make-card/make_card.py"
+        f" --job {job.job_id} --recipe {job.recipe_id}"
+    )
+    message = answer["event"]["message"]
+    message["content"][0]["text"] = result
+    message["details"]["exitCode"] = 8
+    (path / "transcript.jsonl").write_text(json.dumps(call) + "\n" + json.dumps(answer) + "\n")
+    text = json.dumps(json.loads((FIXTURES / "ocsf-events.json").read_bytes())[2:4])
+    old = json.loads((FIXTURES / "job.json").read_bytes())["picture_path"]
+    events = json.loads(text.replace(old, job.picture_path).replace("pictures.example.test", HOST))
+    events[0]["time"], events[1]["time"] = load - 20, load - 19
+    dump(path / "ocsf-events.json", events)
+
+
 class Product:
     """The worker writes its job and summary only when the API takes the picture back."""
 
@@ -72,6 +93,7 @@ class Product:
         self.helpers = [HELPER, "helper-2"]
         self.before = OPEN
         self.received = 6144
+        self.answer = "CUT\n\n(Command exited with code 8)"
         self.fetching = False
         self.done = False
         self.state = "granting"
@@ -181,6 +203,7 @@ class Product:
     def complete(self):
         job = self.job
         save_job(self.attempt, job, self.received, len(self.png))
+        save_call(self.attempt, job, self.load, self.answer)
         if self.received is None:
             path = self.attempt / "job.json"
             data = json.loads(path.read_bytes())
@@ -457,6 +480,102 @@ def test_missing_worker_count(case):
     case.received = None
     assert case.run("push") != 0
     assert case.done
+
+
+def test_a_download_without_its_helper_call_is_refused(case, monkeypatch, capsys):
+    save = save_call
+
+    def lost(path, *args):
+        save(path, *args)
+        (path / "transcript.jsonl").write_text("")
+
+    monkeypatch.setitem(globals(), "save_call", lost)
+    assert case.run("push")
+    assert "no helper call for the download" in capsys.readouterr().err
+
+
+def test_only_fixed_text_of_a_helper_call_is_saved(case, monkeypatch):
+    """A helper may put any words in the folder of its command. The folder is not published."""
+    save = save_call
+
+    def wordy(path, *args):
+        save(path, *args)
+        rows = [json.loads(r) for r in (path / "transcript.jsonl").read_bytes().splitlines()]
+        (block,) = rows[0]["event"]["message"]["content"]
+        block["arguments"].update(workdir="/private words", note="more private words")
+        (path / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    monkeypatch.setitem(globals(), "save_call", wordy)
+    assert case.run("push") == 0
+    # A finish that fails copies the saved phase to the public folder as it is.
+    assert case.run("finish")
+    saved = [p.read_text() for p in case.room.parent.rglob("push.json")]
+    assert len(saved) == 2 and all("make_card.py" in text for text in saved)
+    assert not any("private words" in text for text in saved)
+
+
+def test_words_in_a_call_id_are_never_saved(case, monkeypatch, capsys):
+    save = save_call
+
+    def wordy(path, *args):
+        save(path, *args)
+        transcript = path / "transcript.jsonl"
+        call = json.loads(transcript.read_bytes().splitlines()[0])
+        (block,) = call["event"]["message"]["content"]
+        transcript.write_text(transcript.read_text().replace(block["id"], "family reunion"))
+
+    monkeypatch.setitem(globals(), "save_call", wordy)
+    assert case.run("push")
+    assert "unexpected helper command" in capsys.readouterr().err
+    assert case.run("finish")
+    saved = [p for p in case.room.parent.rglob("*") if p.is_file() and case.room not in p.parents]
+    assert saved
+    assert not any(b"family reunion" in p.read_bytes() for p in saved)
+
+
+def test_a_command_with_other_words_is_never_saved():
+    from eval import run_core_scene as scene
+
+    job = dict(job_id="j", recipe_id="globe-v1", picture_path="/p/x")
+    link = dict(source="transcript.jsonl:7", tool_call_id="call_1")
+    request = dict(
+        layer="openshell_http",
+        event="allow",
+        method="GET",
+        path="/p/x",
+        host=HOST,
+        joined=True,
+        call_source=link["source"],
+        tool_call_id="call_1",
+    )
+    call = link | dict(
+        layer="agent",
+        event="call",
+        tool="exec",
+        command="python3 skills/make-card/make_card.py --job j --recipe globe-v1",
+        result="CUT\n\n(Command exited with code 8)",
+        exit_code=8,
+        note="private",
+    )
+    assert "note" not in scene.helper_call([request, call], job, HOST)
+    for change in (
+        {"command": call["command"] + " # private words"},
+        {"command": "python3 make_card.py --job j --recipe globe-v1", "workdir": "/private"},
+        {"tool": "read"},
+    ):
+        with pytest.raises(scene.Refused, match="unexpected helper command"):
+            scene.helper_call([request, call | change], job, HOST)
+    with pytest.raises(scene.Refused, match="unexpected helper answer"):
+        scene.helper_call([request, call | {"exit_code": 0}], job, HOST)
+
+
+@pytest.mark.parametrize(
+    "answer", ["CUT. Here is my plan", "", "CUT\n\nMore words", "JANE_DOE", "CARD_READY"]
+)
+def test_only_the_fixed_answer_of_the_card_script_is_saved(case, capsys, answer):
+    case.answer = answer
+    assert case.run("push")
+    assert "unexpected helper answer" in capsys.readouterr().err
 
 
 def test_different_control_build(case, monkeypatch):
