@@ -1754,3 +1754,73 @@ def test_parallel_boot_refusal_belongs_to_failing_turn(stack, monkeypatch, own):
         assert caught.value.__cause__.boot_step == "warm helper-1" + suffix
     finally:
         env.teardown()
+
+
+def test_ready_boot_is_idempotent_and_rejects_late_scene(stack):
+    env = stack.env
+    try:
+        assert env.boot() == [HELPER]
+        assert env.boot() == [HELPER]
+        assert stack.listen.call_count == 2
+        scene = env.root / "core-scene.yaml"
+        live_module.control_policy(
+            live_module._POLICY / "helper.base.yaml", env.settings.background_host, scene
+        )
+        with pytest.raises(ValueError, match=live_module._INVALID_SCENE):
+            env.boot()
+    finally:
+        env.teardown()
+
+
+def test_ready_health_checks_process_guard_and_all_sandboxes(stack, monkeypatch):
+    env = stack.env
+    assert not env.healthy()
+    try:
+        env.boot()
+        assert env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env.gateway.proc.poll, "return_value", 1)
+            assert not env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env.gateway, "guard_alive", lambda: False)
+            assert not env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env, "_listed", Mock(side_effect=[None, [], ["other"], OSError]))
+            for _ in range(4):
+                assert not env.healthy()
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("picture", [False, True])
+def test_ready_proxy_exception_ends_at_adoption(stack, picture):
+    from dataclasses import replace
+
+    from tests.model_proxy.test_proxy import request as send
+
+    path = stack.path if picture else stack.path.with_name("empty.db")
+    Ledger(path).close()
+    settings = replace(stack.settings, config=replace(stack.settings.config, ready_room=True))
+    env = LiveEnvironment("", path, settings)
+    env.proxy.connect = Mock(side_effect=AssertionError("Unexpected forwarding"))
+    if picture:
+        assert env._picture_digests() == {DIGEST}
+        send(env.proxy, json.dumps({"text": DIGEST}).encode())
+        assert json.loads(env.proxy.record.read_text())["verdict"] == "picture_digest"
+    else:
+        assert env._picture_digests() == set()
+    env.adopt("visitor")
+    assert env.workshop_id == "visitor"
+    if not picture:
+        assert send(env.proxy, b"{}")[0] == 503
+        assert json.loads(env.proxy.record.read_text())["verdict"] == "digests_unavailable"
+        with pytest.raises(ValueError):
+            LiveEnvironment("ordinary", path, stack.settings)._picture_digests()
+    env.proxy.connect.assert_not_called()
+
+
+def test_ready_proxy_requires_feature_and_no_visitor(stack):
+    path = stack.path.with_name("empty.db")
+    Ledger(path).close()
+    with pytest.raises(ValueError, match="Missing or invalid"):
+        LiveEnvironment("", path, stack.settings)._picture_digests()

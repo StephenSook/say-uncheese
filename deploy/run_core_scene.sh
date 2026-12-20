@@ -91,6 +91,33 @@ done
 sudo -u "$SUDO_USER" mkdir -m 700 "$stage"
 work=$(sudo -u "$user" mktemp -d /tmp/su-core.XXXXXXXXXX)
 restore=0
+evidence=/opt/say-uncheese/state/gw/evidence
+switch=$evidence/ready-room.off
+started=0
+wait_for_room() {
+  # The worker removes the marker only after it releases the gateway.
+  local end=$((SECONDS + 1800)) code
+  while (( SECONDS < end )); do
+    if sudo -u "$user" "$python" -I -B -c '
+import json, sys
+from pathlib import Path
+for marker in Path(sys.argv[1]).glob("tmp*/teardown.json"):
+    try:
+        if json.loads(marker.read_bytes())["workshop"] == "":
+            sys.exit(10)
+    except FileNotFoundError:
+        continue
+' "$evidence"; then
+      return 0
+    else
+      code=$?
+      if (( code != 10 )); then return "$code"; fi
+    fi
+    sleep 1
+  done
+  echo "Ready room cleanup timed out" >&2
+  return 1
+}
 phase() {
   systemd-run --quiet --wait --pipe --collect "${properties[@]}" -- \
     "$python" -B -m eval.run_core_scene "$1" "$work" "$stamp" </dev/null >/dev/null
@@ -110,7 +137,7 @@ cleanup() {
   trap '' HUP TERM INT
   set +e
   if (( restore )); then restart || failed=$?; fi
-  if (( status || failed )); then phase abort; fi
+  if (( started && (status || failed) )); then phase abort; fi
   if sudo -u "$user" test -s "$work/background"; then
     sudo -u "$user" cat "$work/background" | sudo -u uncheese-background "$python" -B -c '
 import sys
@@ -122,11 +149,15 @@ origin._path(sys.stdin.read().strip()).unlink(missing_ok=True)
   sudo -u "$user" tar -C "$work/public/$stamp" -cf - . |
     { sudo -u "$SUDO_USER" tar -C "$stage" -xf - && cat >/dev/null; } || failed=$?
   sudo -u "$user" rm -rf -- "${work:?}" || failed=$?
+  sudo -u "$user" rm -f -- "$switch" || failed=$?
   if (( status )); then exit "$status"; fi
   exit "$failed"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP TERM INT
+sudo -u "$user" touch "$switch"
+wait_for_room
+started=1
 sudo -u uncheese-background "$python" -B -c '
 import secrets
 from eval.run_core_scene import BACKGROUND

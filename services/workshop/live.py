@@ -255,6 +255,8 @@ class LiveEnvironment:
 
     def __init__(self, workshop_id: str, path: Path, settings: LiveSettings):
         self.workshop_id = workshop_id
+        self._unused = settings.config.ready_room and workshop_id == ""
+        self._booted = False
         self.path = path
         self.settings = settings
         self.host = settings.config.picture_host
@@ -302,11 +304,27 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def adopt(self, workshop_id: str) -> None:
+        self._unused = False
+        self.workshop_id = workshop_id
+
+    def healthy(self) -> bool:
+        try:
+            gw = self.gateway
+            if not self._booted or gw.proc.poll() is not None or not gw.guard_alive():
+                return False
+            names = self._listed(timeout=1.0)
+            return names is not None and all(box in names for box, _ in self.bindings.values())
+        except Exception:
+            return False
+
     def _picture_digests(self) -> set[str]:
-        # Grant precedes boot. Keep withdrawn pictures covered until teardown.
+        # Only an unused room warms before grant. Check any picture it already has.
         uri = self.path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             digests = {row[0] for row in db.execute("SELECT asset FROM current_consent")}
+        if not digests and self._unused and not self._booted:
+            return set()
         if not digests or any(not re.fullmatch("[0-9a-f]{64}", d) for d in digests):
             raise ValueError("Missing or invalid workshop picture digest.")
         return digests
@@ -473,6 +491,10 @@ class LiveEnvironment:
             raise error
 
     def boot(self) -> list[str]:
+        if self._booted:
+            if not self.core_scene_background and self._core_scene_policy() is not None:
+                raise ValueError(_INVALID_SCENE)
+            return list(self.bindings)
         step = "openshell cli"
         try:
             _check_cli(self.gateway.cli)
@@ -490,6 +512,7 @@ class LiveEnvironment:
             self._start_listeners()
             step = "helpers"
             self._warm_helpers()
+            self._booted = True
             return list(self.bindings)
         except BaseException as exc:
             if isinstance(exc, Exception) and not hasattr(exc, "boot_step"):

@@ -11,7 +11,7 @@ import secrets
 import shutil
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -160,6 +160,7 @@ class _Workshop:
         self.made = 0
         self.completed = False
         self.result = {}
+        self.boot_result: Future[list[str]] | None = None
         self.worker = Thread(target=self.run, daemon=True)
 
     def require(self, *states):
@@ -314,7 +315,13 @@ class _Workshop:
             with self.changed:
                 self.require("granting")
             try:
-                helpers = self.env.boot()
+                if self.boot_result is None:
+                    helpers = self.env.boot()
+                else:
+                    helpers = self.boot_result.result()
+                    # A late scene request must pass the live boot policy check.
+                    if os.path.lexists(self.path.with_name("core-scene.yaml")):
+                        self.env.boot()
             except PartialBoot as exc:
                 with self.changed:
                     self.helpers = list(dict.fromkeys(exc.helpers))
@@ -559,6 +566,9 @@ class Workshops:
 
         self._closed = False
         root = config.evidence_root
+        self._switch = root / "ready-room.off"
+        self._retry_at = 0
+        self._backoff = 60
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Lock before recovery can remove another worker's pictures. Never unlink
         # this file, since a new inode would let a second worker take another lock.
@@ -571,7 +581,9 @@ class Workshops:
             self._recover()
             self._requested = bool(self._rooms)
             self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)
-            self._cleaner.start()
+            with self._lock:
+                self._cleaner.start()
+                self._start_spare()
         except BaseException:
             os.close(self._owner)
             raise
@@ -602,6 +614,74 @@ class Workshops:
             room.expired = room.retired = True
             room.keep_ledger = saved["keep_ledger"]
             self._rooms[wid] = room
+
+    def _new_room(self, wid, sender, remaining):
+        path = Path(mkdtemp(dir=self.config.evidence_root)) / "ledger.db"
+        try:
+            Ledger(path).close()
+            env = self.factory(wid, path)
+            return _Workshop(wid, sender, self.config, path, env, remaining, self.helper_count)
+        except BaseException:
+            shutil.rmtree(path.parent)
+            raise
+
+    def _delay_spare(self, exc):
+        _LOG.warning("Ready room failed (%s).", _failure(exc))
+        self._retry_at = self.clock() + self._backoff
+        self._backoff = min(1800, self._backoff * 2)
+
+    def _warm_spare(self, room):
+        try:
+            helpers = room.env.boot()
+            if sorted(helpers) != room.expected:
+                raise PartialBoot(helpers)
+        except BaseException as exc:
+            with self._lock:
+                self._delay_spare(exc)
+                room.boot_result.set_exception(exc)
+                # A visitor who arrived during boot can still take back their picture.
+                if room.state == "spare":
+                    room.expired = True
+                self._wake()
+        else:
+            with self._lock:
+                self._backoff = 60
+                self._retry_at = 0
+                room.boot_result.set_result(helpers)
+                self._wake()
+
+    def _start_spare(self):
+        # Only recovery and the cleanup thread call this, under the registry lock.
+        if (
+            not self.config.ready_room
+            or self._closed
+            or self._rooms
+            or self._creating
+            or self.clock() < self._retry_at
+            or self._switch.exists()
+        ):
+            return
+        room = None
+        try:
+            deadline = self.clock() + self.config.ready_room_seconds
+            # The empty ID cannot be a visitor session. Recovery accepts it as a string.
+            room = self._new_room("", None, lambda: deadline - self.clock())
+            room.state = "spare"
+            self._rooms[""] = room
+            room.save_teardown()
+            # The recorder can pause us while we write the marker.
+            if self._switch.exists():
+                room.expired = True
+                self._wake()
+                return
+            room.boot_result = Future()
+            Thread(target=self._warm_spare, args=(room,), daemon=True).start()
+        except Exception as exc:
+            self._delay_spare(exc)
+            if room is not None:
+                room.boot_result = None
+                room.expired = True
+                self._wake()
 
     def _wake(self):
         self._requested = True
@@ -643,7 +723,8 @@ class Workshops:
     def _expire(self):
         with self._lock:
             for room in self._rooms.values():
-                if room.expired or room.remaining() <= 0:
+                paused = room.state == "spare" and self._switch.exists()
+                if room.expired or room.remaining() <= 0 or paused:
                     room.expired = True
                     self._wake()
 
@@ -660,6 +741,8 @@ class Workshops:
                 time.sleep(_RETRY_DELAY)
 
     def _evict(self, room):
+        if room.boot_result is not None and not room.boot_result.done():
+            return
         with room.changed:
             starting = room.state == "granting" and room.worker.ident is None
             if starting or room.state == "taking_back":
@@ -704,8 +787,14 @@ class Workshops:
                     # close() can return before a slow teardown finishes.
                     os.close(self._owner)
                     return
-                retry = any(room.expired for room in self._rooms.values())
+                self._start_spare()
+                # Check the operator switch even when there is no visitor traffic.
+                watch = self.config.ready_room and (not self._rooms or "" in self._rooms)
+                retry = watch or any(room.expired for room in self._rooms.values())
                 self._lock.wait_for(lambda: self._requested, _RETRY_DELAY if retry else None)
+                spare = self._rooms.get("")
+                if spare and (self._switch.exists() or spare.remaining() <= 0):
+                    spare.expired = True
                 self._requested = False
                 rooms = [room for room in self._rooms.values() if room.expired]
             for room in rooms:
@@ -744,6 +833,8 @@ class Workshops:
             if room.expired:
                 waits.append((10, "cleanup"))
                 continue
+            if room.state == "spare":
+                continue
             session = room.remaining()
             idle = room.idle_until - self.clock()
             if room.active or room.state in _WORKING or session <= idle:
@@ -751,55 +842,80 @@ class Workshops:
             elif idle > 0:  # An overdue one is only still here because another slot is closing.
                 waits.append((idle, "idle"))
         # With no estimate left, a workshop ran out of idle time after the last check.
-        default = (0, "idle") if self._rooms else (10, "cleanup")
+        default = (0, "idle") if self._rooms.keys() - {""} else (10, "cleanup")
         seconds, reason = min(waits, default=default)
         return SlotBusy(reason, max(1, math.ceil(seconds)))
 
+    def _admit(self, room):
+        room.touch = partial(self._touch, room)
+        room.touch()
+        room.log = _RoomLog(partial(self.activity, room.wid))
+        self._rooms[room.wid] = room
+        self._deadline(room)
+        if self._closed:
+            raise self._busy()
+
+    def _adopt(self, room, wid, sender, remaining):
+        if room.expired:
+            raise self._busy()
+        try:
+            result = room.boot_result
+            if result.done() and (result.exception() or not room.env.healthy()):
+                raise WrongState
+            if room.remaining() <= 0 or self._switch.exists():
+                raise WrongState
+            room.env.adopt(wid)
+            room.wid = wid
+            room.save_teardown()
+        except Exception:
+            room.wid = ""
+            room.expired = True
+            self._wake()
+            raise self._busy() from None
+        del self._rooms[""]
+        room.sender = sender
+        room.remaining = remaining
+        room.state = "new"
+        self._admit(room)
+
     def create(self, workshop_id, sender_name, *, remaining=None):
-        self._expire()
+        if remaining is None:
+            deadline = self.clock() + 1800
+
+            def remaining():
+                return deadline - self.clock()
+
         with self._lock:
-            full = len(self._rooms) + len(self._creating) >= self.config.workshops_max
-            if full:
+            self._expire()
+            if (
+                self._closed
+                or not workshop_id
+                or workshop_id in self._rooms
+                or workshop_id in self._creating
+            ):
+                raise self._busy()
+            spare = self._rooms.get("")
+            if spare is not None and spare.state == "spare":
+                return self._adopt(spare, workshop_id, sender_name, remaining)
+            if len(self._rooms) + len(self._creating) >= self.config.workshops_max:
                 self._release_idle()
-            if self._closed or workshop_id in self._rooms or workshop_id in self._creating or full:
                 raise self._busy()
             self._creating.add(workshop_id)
-        path = None
         try:
-            root = self.config.evidence_root
-            path = Path(mkdtemp(dir=root)) / "ledger.db"
-            Ledger(path).close()
-            if remaining is None:
-                deadline = self.clock() + 1800
-
-                def remaining():
-                    return deadline - self.clock()
-
-            env = self.factory(workshop_id, path)
-            room = _Workshop(
-                workshop_id, sender_name, self.config, path, env, remaining, self.helper_count
-            )
+            room = self._new_room(workshop_id, sender_name, remaining)
         except BaseException:
             with self._lock:
                 self._creating.remove(workshop_id)
                 self._wake()
-            if path is not None:
-                shutil.rmtree(path.parent)
             raise
         with self._lock:
             self._creating.remove(workshop_id)
-            room.touch = partial(self._touch, room)
-            room.touch()
-            room.log = _RoomLog(partial(self.activity, workshop_id))
-            self._rooms[workshop_id] = room
-            self._deadline(room)
-            if self._closed:
-                raise self._busy()
+            self._admit(room)
 
     def _room(self, wid):
         self._expire()
         with self._lock:
-            if wid not in self._rooms or self._rooms[wid].expired:
+            if not wid or wid not in self._rooms or self._rooms[wid].expired:
                 raise WrongState
             return self._rooms[wid]
 
@@ -901,16 +1017,19 @@ class Workshops:
         with self.activity(workshop_id) as room, room.changed:
             return dict(room.result, sender_name=room.sender, state=room.state)
 
+    def _open_count(self):
+        return sum(not r.expired and r.state != "spare" for r in self._rooms.values())
+
     def status(self):
         self._expire()
         with self._lock:
-            return {"workshops_open": sum(not r.expired for r in self._rooms.values())}
+            return {"workshops_open": self._open_count()}
 
     def numbers(self):
         self._expire()
         with self._lock:
             return {
-                "workshops_open": sum(not r.expired for r in self._rooms.values()),
+                "workshops_open": self._open_count(),
                 "cards_made": self._made + sum(r.made for r in self._rooms.values()),
                 "takebacks_completed": self._completed
                 + sum(r.completed for r in self._rooms.values()),

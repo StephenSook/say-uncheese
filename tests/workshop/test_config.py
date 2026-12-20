@@ -91,3 +91,30 @@ def test_invalid_idle_seconds(settings, monkeypatch, value):
     monkeypatch.setenv("SAY_UNCHEESE_IDLE_SECONDS", value)
     with pytest.raises(ValueError, match="SAY_UNCHEESE_IDLE_SECONDS"):
         Config.from_env()
+
+
+def test_ready_settings(settings, monkeypatch):
+    monkeypatch.delenv("SAY_UNCHEESE_READY_ROOM", raising=False)
+    monkeypatch.delenv("SAY_UNCHEESE_READY_ROOM_SECONDS", raising=False)
+    config = Config.from_env()
+    assert config.ready_room is False and config.ready_room_seconds == 21600
+    for switch, age in (("0", 600), ("1", 86400)):
+        monkeypatch.setenv("SAY_UNCHEESE_READY_ROOM", switch)
+        monkeypatch.setenv("SAY_UNCHEESE_READY_ROOM_SECONDS", str(age))
+        config = Config.from_env()
+        assert config.ready_room is (switch == "1")
+        assert config.ready_room_seconds == age
+
+
+@pytest.mark.parametrize(
+    "name,values",
+    [
+        ("READY_ROOM", ["", "yes", "true", "2", "01", " 0"]),
+        ("READY_ROOM_SECONDS", ["", "-1", "599", "86401", "600.0", "6_00", " 600"]),
+    ],
+)
+def test_bad_ready_settings(settings, monkeypatch, name, values):
+    for value in values:
+        monkeypatch.setenv("SAY_UNCHEESE_" + name, value)
+        with pytest.raises(ValueError, match="SAY_UNCHEESE_" + name):
+            Config.from_env()
