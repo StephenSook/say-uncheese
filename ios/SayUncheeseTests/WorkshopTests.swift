@@ -7,9 +7,11 @@ private final class Script: @unchecked Sendable {
     private var replies = [(Int, Data)]()
     private var requests = [String]()
     private var uploads = [String: Data]()
+    private var event: Data?
 
-    func client(_ responses: [(Int, Data)]) -> APIClient {
+    func client(_ responses: [(Int, Data)], event: Data? = nil) -> APIClient {
         lock.withLock {
+            self.event = event
             replies = responses
             requests = []
             uploads = [:]
@@ -27,6 +29,10 @@ private final class Script: @unchecked Sendable {
         try lock.withLock {
             let url = try XCTUnwrap(request.url)
             requests.append(url.lastPathComponent)
+            if url.lastPathComponent == "events", let event {
+                self.event = nil
+                return (200, event)
+            }
             if url.lastPathComponent == "picture" {
                 let stream = try XCTUnwrap(request.httpBodyStream)
                 stream.open()
@@ -66,6 +72,65 @@ private final class WorkshopStub: URLProtocol, @unchecked Sendable {
 final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
+
+    func testNoHelpersOpensAnEmptyReceipt() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let check = WorkshopCheckIn(room, foreground: true, receiptVisible: false)
+        let waiting = script.client([(200, Data(#"{"state":"failed"}"#.utf8)), (403, Data())])
+        var failed = false
+        var expired = false
+        await check.run(api: waiting, sleep: { _ in
+            if self.script.calls.count >= 2 { throw CancellationError() }
+        }, expire: { expired = true }, startFailed: { failed = $0 })
+        XCTAssertTrue(failed)
+        XCTAssertTrue(expired)
+        XCTAssertEqual(script.calls, ["receipt", "receipt"])
+        let result = #"""
+        {"state":"failed","takeback":"no_helpers","N":0,"K":0,"F":0,"pending":0,"unverified":0,"cards":[]}
+        """#
+        let commit = try JSONSerialization.data(withJSONObject: [
+            "seq": 1, "time": Date().ISO8601Format(), "name": "takeback.committed", "data": ["revision": 2]
+        ])
+        let ready = try testEvent(2, "receipt.ready", ["status": "no_helpers"])
+        let api = script.client([(200, Data(result.utf8))], event: commit + Data([10]) + ready)
+        var wall = WallState()
+        let receipt = try await EventStream(api: api, workshop: room).load(.follow, after: 0) { wall.apply($0) }
+        XCTAssertEqual(wall.receiptStatus, "no_helpers")
+        XCTAssertTrue(wall.tiles.isEmpty)
+        let summary = ReceiptSummary(receipt)
+        XCTAssertTrue(summary.cards.isEmpty)
+        XCTAssertEqual(summary.guide, Words.receipt.guide)
+        XCTAssertEqual(summary.headline, Words.common.takenBack)
+        XCTAssertEqual(script.calls, ["events", "receipt"])
+    }
+
+    func testSettleWaitsForTheRoomAndStopsOnExpiry() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let running = (200, Data(#"{"state":"taking_back"}"#.utf8))
+        for state in ["ready", "failed"] {
+            let last = try JSONEncoder().encode(["state": state])
+            let api = script.client([running, (500, Data()), (200, last)])
+            var waits = [Duration]()
+            let result = try await EventStream(api: api, workshop: room).settle { interval in
+                waits.append(interval)
+                if waits.count > 2 { throw CancellationError() }
+            }
+            XCTAssertEqual(result.state, state)
+            XCTAssertEqual(waits, [.seconds(2), .seconds(2)])
+            XCTAssertEqual(script.calls, ["receipt", "receipt", "receipt"])
+        }
+        for code in [401, 403] {
+            let api = script.client([(code, Data())])
+            do {
+                _ = try await EventStream(api: api, workshop: room).settle { _ in
+                    XCTFail()
+                    throw CancellationError()
+                }
+                XCTFail()
+            } catch EventStream.Failure.expired {}
+            XCTAssertEqual(script.calls, ["receipt"])
+        }
+    }
 
     func testCheckInOnlyWhileForegroundWithAnOpenWorkshopAndNoReceipt() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
@@ -109,8 +174,8 @@ final class WorkshopTests: XCTestCase {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let api = try script.client([
             busy, (200, Data(#"{"state":"granting"}"#.utf8)), (200, fixture("takeback.json")),
-            (200, testEvent(3, "receipt.ready", ["status": "complete"])), (200, fixture("receipt-done.json"))
-        ])
+            (200, fixture("receipt-done.json"))
+        ], event: testEvent(3, "receipt.ready", ["status": "complete"]))
         do {
             _ = try await api.takeback(room)
             XCTFail()
@@ -127,7 +192,9 @@ final class WorkshopTests: XCTestCase {
         hold.advance(elapsed: Tokens.Duration.holdConfirm, haptic: {}, confirm: { action = .hold })
         let stream = EventStream(api: api, workshop: room)
         let result = try await stream.load(XCTUnwrap(action), after: wall.lastSeq) { wall.apply($0) }
-        XCTAssertEqual(script.calls, ["takeback", "receipt", "takeback", "events", "receipt"])
+        XCTAssertEqual(script.calls.prefix(2), ["takeback", "receipt"])
+        XCTAssertEqual(script.calls.dropFirst(2).dropLast().sorted(), ["events", "takeback"])
+        XCTAssertEqual(script.calls.last, "receipt")
         XCTAssertEqual(wall.receiptStatus, "complete")
         XCTAssertEqual(result.state, "done")
     }

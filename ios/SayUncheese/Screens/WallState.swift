@@ -1,13 +1,31 @@
 import Foundation
 
+enum PlainItem {
+    case envelope, tag
+
+    init?(_ template: String?) {
+        switch template {
+        case "envelope-v1": self = .envelope
+        case "tag-v1": self = .tag
+        default: return nil
+        }
+    }
+
+    var label: String { self == .envelope ? Words.wall.envelope : Words.wall.tag }
+}
+
 struct WallState: Equatable {
     struct Tile: Identifiable, Equatable {
-        enum State { case queued, fetching, made, sent, rebuilt, notRebuilt }
+        enum State { case queued, fetching, made, notMade, sent, rebuilt, notRebuilt }
         let queue: WorkshopEvent.Queue
+        let number: Int
+        var plain: PlainItem? { PlainItem(queue.template) }
+        var label: String { plain?.label ?? Words.wall.card + " " + String(number) }
         var id: String { queue.card }
         var version: String
         var failedVersion: String?
         var state = State.queued
+        var originalMade = false
         var reason: String?
         var sticker = StickerState.none
     }
@@ -17,8 +35,22 @@ struct WallState: Equatable {
     private(set) var requests = [AccessRequest]()
     private(set) var tiles = [Tile]()
     private(set) var facts = [String: [HelperFact]]()
+    private(set) var stopped = [String: String]()
     private(set) var revision: Int?
     private(set) var receiptStatus: String?
+
+    var failure: EventStream.Failure?
+    var sending = false
+    // A failed reply and the commit can arrive in either order.
+    var checking: Bool { failure == .takeback && revision != nil }
+    var busy: Bool { sending || checking }
+
+    mutating func beginRequest() -> Bool {
+        guard !busy else { return false }
+        sending = true
+        failure = nil
+        return true
+    }
 
     mutating func apply(_ event: WorkshopEvent) {
         guard event.seq == lastSeq + 1 else { return }
@@ -29,22 +61,28 @@ struct WallState: Equatable {
             helpers = ready.helpers
         case .queued(let item):
             guard Receipt.validID(item.card), !hasCard(item.card) else { return }
-            tiles.append(Tile(queue: item, version: item.card))
+            tiles.append(Tile(queue: item, number: tiles.count + 1, version: item.card))
         case .requested(let request):
             guard revision == nil, !requests.contains(where: { $0.id == request.id }) else { return }
             requests.append(request)
         case .granted(let grant):
             requests.removeAll { $0.id == grant.request && $0.helper == grant.helper }
-        case .fetching(let item), .made(let item):
+        case .fetching(let item), .made(let item), .failed(let item):
             guard let i = tiles.firstIndex(where: { $0.id == item.card && $0.queue.helper == item.helper }),
-                  [.queued, .fetching].contains(tiles[i].state) else { return }
-            if case .made = event.data {
+                  tiles[i].queue.picture, [.queued, .fetching].contains(tiles[i].state) else { return }
+            if case .failed = event.data {
+                stopped[item.helper] = item.card
+                tiles[i].state = .notMade
+                requests.removeAll { $0.helper == item.helper }
+            } else if case .made = event.data {
+                stopped[item.helper] = nil
+                tiles[i].originalMade = true
                 tiles[i].state = .made
-                if revision == nil && tiles[i].queue.picture { tiles[i].sticker = .placed }
+                if revision == nil { tiles[i].sticker = .placed }
             } else { tiles[i].state = .fetching }
         case .released(let release):
             guard let i = tiles.firstIndex(where: { $0.version == release.card || $0.id == release.card }),
-                  tiles[i].state != .sent
+                  tiles[i].queue.picture, tiles[i].state != .sent
             else { return }
             tiles[i].version = release.card
             tiles[i].reason = nil
@@ -54,8 +92,9 @@ struct WallState: Equatable {
         case .committed(let commit):
             guard revision != commit.revision else { return }
             revision = commit.revision
-            for i in tiles.indices where tiles[i].sticker == .placed {
-                tiles[i].sticker = .peeled
+            for i in tiles.indices where tiles[i].queue.picture {
+                if tiles[i].sticker == .placed { tiles[i].sticker = .peeled }
+                if [.queued, .fetching].contains(tiles[i].state) { tiles[i].state = .notMade }
             }
             facts.removeAll()
             requests.removeAll()
@@ -66,6 +105,7 @@ struct WallState: Equatable {
                 facts.removeAll()
                 receiptStatus = nil
             }
+            if fact == .policy { facts[source.helper] = nil }
             guard facts[source.helper]?.last != fact else { return }
             if let index = facts[source.helper]?.firstIndex(where: { $0.group == fact.group }) {
                 facts[source.helper]?[index] = fact
@@ -85,6 +125,7 @@ struct WallState: Equatable {
             tiles[i].state = .notRebuilt
         case .receipt(let result):
             receiptStatus = result.status
+            failure = nil
         case .unknown:
             break
         }

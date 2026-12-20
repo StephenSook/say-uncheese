@@ -6,32 +6,77 @@ struct EventStream: Sendable {
 
     enum Action { case follow, hold, card, receipt, recover }
 
-    enum Failure: Error { case receipt, takeback, broken }
+    enum Failure: Error {
+        case receipt, takeback, broken, expired, stuck
+
+        static func classify(_ error: Error, fallback: Self) -> Self {
+            let code = (error as? APIError)?.status
+            return code == 401 || code == 403 ? .expired : fallback
+        }
+    }
+
+    private func read() async throws -> Receipt {
+        do { return try await api.receipt(workshop) }
+        catch { throw Failure.classify(error, fallback: .receipt) }
+    }
 
     @MainActor
-    func load(_ action: Action, after: Int, receive: (WorkshopEvent) -> Void) async throws -> Receipt {
-        func read() async throws -> Receipt {
-            do { return try await api.receipt(workshop) }
-            catch { throw Failure.receipt }
+    func settle(sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async throws -> Receipt {
+        while !Task.isCancelled {
+            do {
+                let room = try await read()
+                if ["ready", "failed", "done"].contains(room.state) { return room }
+            } catch Failure.receipt {
+                // The connection may still be down. Keep the session until it expires.
+            }
+            try await sleep(.seconds(2))
         }
+        throw CancellationError()
+    }
+
+    @MainActor
+    func load(_ action: Action, after: Int,
+              receive: @escaping @MainActor @Sendable (WorkshopEvent) -> Void) async throws -> Receipt {
         if action != .follow {
             let current = try await read()
+            if current.state == "taking_back" { throw Failure.takeback }
             // A hold can follow a busy reply before the helpers started.
             let makingCards = action == .hold && current.state == "granting"
             guard action != .recover, makingCards || current.state == "ready" || current.state == "failed" else {
                 return current
             }
-            try Task.checkCancellation()
-            do { _ = try await api.takeback(workshop) }
-            catch { throw Failure.takeback }
         }
-        do { try await follow(after: after, receive: receive) }
-        catch { throw Failure.broken }
+        try Task.checkCancellation()
+        var ready = false
+        let apply: @MainActor @Sendable (WorkshopEvent) -> Void = { event in
+            if case .receipt = event.data { ready = true }
+            receive(event)
+        }
+        // Events arrive while the POST is running. Keep both tasks in the same visit.
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                do { try await follow(after: after, receive: apply) }
+                catch { throw Failure.classify(error, fallback: .broken) }
+            }
+            if action != .follow {
+                group.addTask {
+                    try Task.checkCancellation()
+                    do { _ = try await api.takeback(workshop) }
+                    catch { throw Failure.classify(error, fallback: .takeback) }
+                }
+            }
+            do {
+                for try await _ in group {}
+            } catch Failure.takeback where ready {
+                // The receipt arrived before the connection dropped.
+                group.cancelAll()
+            }
+        }
         return try await read()
     }
 
     @MainActor
-    func follow(after: Int, receive: (WorkshopEvent) -> Void) async throws {
+    func follow(after: Int, receive: @MainActor (WorkshopEvent) -> Void) async throws {
         var last = after
         var checkingBacklog = false
         var failures = 0
@@ -51,7 +96,7 @@ struct EventStream: Sendable {
                     failures = 0
                     checkingBacklog = false
                     if case .receipt(let result) = event.data {
-                        if ["complete", "already_taken_back"].contains(result.status) { return }
+                        if ["complete", "already_taken_back", "no_helpers"].contains(result.status) { return }
                         // An earlier receipt may have a retry already in the log.
                         checkingBacklog = true
                         break

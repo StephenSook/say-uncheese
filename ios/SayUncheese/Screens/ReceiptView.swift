@@ -45,6 +45,7 @@ struct ReceiptView: View {
             }
             ForEach(summary.cards, id: \.label) { card in
                 HStack {
+                    if let plain = card.plain { PlainArt(item: plain).frame(width: 36, height: 36) }
                     Text(card.label)
                     Spacer()
                     if let kind = card.kind { VerdictStamp(kind) }

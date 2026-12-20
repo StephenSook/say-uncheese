@@ -22,12 +22,20 @@ extension WallState {
     var needsRetry: Bool { tiles.contains { $0.state == .notRebuilt } }
 
     func stamps(for tile: Tile) -> [Verdict] {
+        guard tile.queue.picture else { return [] }
+        if tile.state == .sent { return [.sent] }
         var kinds = [Verdict]()
         for fact in facts[tile.queue.helper] ?? [] {
+            if fact == .cut && tile.originalMade { continue }
+            if [.cut, .notCut, .noneOpen].contains(fact),
+               let target = stopped[tile.queue.helper], target != tile.id { continue }
             if let kind = fact.verdict, !kinds.contains(kind) { kinds.append(kind) }
         }
         switch tile.state {
-        case .sent: kinds.append(.sent)
+        case .notMade:
+            if !kinds.contains(.cut) && !kinds.contains(.notCut) {
+                return kinds.contains(.noneOpen) ? [.noneOpen, .notMade] : [.notMade]
+            }
         case .rebuilt: kinds.append(.rebuilt)
         case .notRebuilt: kinds.append(.notRebuilt)
         default: break
@@ -57,7 +65,7 @@ final class WallAnnouncements {
             for kind in wall.stamps(for: tile) {
                 let key = Key(card: kind == .rebuilt ? tile.version : tile.id, kind: kind)
                 guard !delivered.contains(key), !interrupted.contains(key) else { continue }
-                let message = Words.native.verdict(tile.version, kind.word)
+                let message = Words.native.verdict(tile.label, kind.word)
                 pending = (key, message)
                 send(message)
                 if pending != nil { return }
@@ -129,7 +137,11 @@ struct CardTile: View {
         VStack(alignment: .leading, spacing: 9) {
             RebuildSweep(start: start) { swapped in
                 ZStack(alignment: .topLeading) {
-                    landscape
+                    if let plain = tile.plain {
+                        PlainArt(item: plain).frame(height: 132).frame(maxWidth: .infinity)
+                    } else {
+                        landscape
+                    }
                     if let artwork, swapped {
                         Image(uiImage: artwork).resizable().scaledToFit()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -143,23 +155,20 @@ struct CardTile: View {
                                         Color.clear.contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityLabel(Words.native.openCard(tile.version))
+                                    .accessibilityLabel(Words.native.openCard(tile.number))
                                 }
                             }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(swapped ? tile.version : tile.id)
-                            .font(.custom("ProtestRiot-Regular", size: 32, relativeTo: .title))
-                        if let stage { Text(stage) }
+                    if tile.queue.picture {
+                        if let stage { Text(stage).padding(16).allowsHitTesting(false) }
+                        Sticker(state: tile.sticker).id(tile.sticker)
                     }
-                    .padding(16).allowsHitTesting(false)
-                    Sticker(state: tile.sticker).id(tile.sticker)
                 }
                 .frame(maxWidth: .infinity, minHeight: 144)
             }
             .clipShape(RoundedRectangle(cornerRadius: 7))
             .paper(pink ? Ink.pinkCandy : Ink.blueFrost, radius: 7)
-            Text(tile.queue.helper).font(.script).scaleEffect(0.85, anchor: .leading)
+            Text(tile.label).font(.script)
             StampRows {
                 ForEach(stamps, id: \.self) { VerdictStamp($0) }
             }

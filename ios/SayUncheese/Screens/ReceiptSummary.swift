@@ -13,6 +13,7 @@ struct ReceiptSummary {
     let headline: String
     struct Card {
         let label: String
+        let plain: PlainItem?
         let kind: Verdict?
     }
 
@@ -33,13 +34,23 @@ struct ReceiptSummary {
         let replacements = Set((receipt.rows ?? []).map(\.replacement))
         let originals = (receipt.cards ?? []).filter { !$0.card.isEmpty && !replacements.contains($0.card) }
         cards = originals.enumerated().map { index, item in
-            let kind: Verdict? = switch item.state {
+            let plain = PlainItem(item.template)
+            var state = item.state
+            if state == "failed", let row = receipt.rows?.first(where: { $0.original == item.card }),
+               let replacement = receipt.cards?.first(where: { $0.card == row.replacement }) {
+                state = replacement.state
+            }
+            let kind: Verdict? = switch state {
             case "released", "sent", "already_sent", "already sent": .sent
             case "rebuilt": .rebuilt
             case "not_rebuilt", "not_rebuilt_yet", "not rebuilt": .notRebuilt
+            case "failed": .notMade
+            case "unchanged": .unchanged
+            case "changed": .changed
+            case "unknown": plain == nil ? nil : .unchecked
             default: nil
             }
-            return Card(label: Words.wall.card + " " + String(index + 1), kind: kind)
+            return Card(label: plain?.label ?? Words.wall.card + " " + String(index + 1), plain: plain, kind: kind)
         }
         let n = receipt.N ?? -1, k = receipt.K ?? -1, f = receipt.F ?? -1
         let pending = receipt.pending ?? -1, unverified = receipt.unverified ?? -1

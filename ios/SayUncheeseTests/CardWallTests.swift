@@ -19,7 +19,7 @@ final class CardWallTests: XCTestCase {
         for item in try events().prefix(16) { wall.apply(item) }
         let live = WallAnnouncements()
         var messages = [String]()
-        let sent = "c1, " + Words.stamp.sent
+        let sent = "Card 1, " + Words.stamp.sent
         func show() { live.publish(wall) { messages.append($0) } }
         show()
         show()
@@ -53,10 +53,10 @@ final class CardWallTests: XCTestCase {
             messages += live.deliver(wall)
         }
         let cuts = messages.filter { $0.contains(Words.stamp.cut) }
-        XCTAssertEqual(cuts, ["c1, " + Words.stamp.cut, "c2, " + Words.stamp.cut, "c7, " + Words.stamp.cut])
+        XCTAssertTrue(cuts.isEmpty)
         XCTAssertEqual(messages.filter { $0.contains(Words.stamp.rebuilt) }.count, 5)
-        XCTAssertTrue(messages.contains("c9, " + Words.stamp.rebuilt))
-        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.cut, .denied, .refused, .rebuilt])
+        XCTAssertTrue(messages.contains("Card 2, " + Words.stamp.rebuilt))
+        XCTAssertEqual(wall.stamps(for: wall.tiles[1]), [.denied, .refused, .rebuilt])
         var returning = WallState()
         for item in try events() {
             returning.apply(item)
@@ -86,9 +86,9 @@ final class CardWallTests: XCTestCase {
         let firstVisit = workshop.announcements
         let secondVisit = workshop.announcements
         for item in try events().prefix(16) { wall.apply(item) }
-        XCTAssertEqual(firstVisit.deliver(wall), ["c1, " + Words.stamp.sent])
+        XCTAssertEqual(firstVisit.deliver(wall), ["Card 1, " + Words.stamp.sent])
         XCTAssertTrue(secondVisit.deliver(wall).isEmpty)
         let otherWorkshop = try JSONDecoder().decode(Workshop.self, from: fixture("create.json")).announcements
-        XCTAssertEqual(otherWorkshop.deliver(wall), ["c1, " + Words.stamp.sent])
+        XCTAssertEqual(otherWorkshop.deliver(wall), ["Card 1, " + Words.stamp.sent])
     }
 }

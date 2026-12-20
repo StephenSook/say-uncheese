@@ -6,7 +6,7 @@ from scripts.check_words_parity import APP
 def test_card_button_says_what_it_opens():
     source = (APP / "Screens/CardWall.swift").read_text()
     assert "open(OpenedCard(id: tile.version" in source
-    assert ".accessibilityLabel(Words.native.openCard(tile.version))" in source
+    assert ".accessibilityLabel(Words.native.openCard(tile.number))" in source
     assert r'"Open card \(card)"' in (APP / "Words.swift").read_text()
 
 
@@ -17,6 +17,23 @@ def test_pending_approvals_leave_the_hold_reachable():
     assert source.index("ApprovalPrompt(request:") < source.index("CardWall(wall:")
     assert "retry(.hold)" in source
     assert "api.takeback(workshop)" in source
+
+
+def test_empty_wall_reports_start_failure_without_hiding_the_hold():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    inset = wall.split(".safeAreaInset(edge: .bottom) {")[1].split(".coordinateSpace")[0]
+    assert "HoldButton(confirm: withdraw)" in inset
+    assert "tiles" not in inset and "startFailed" not in inset
+    assert "wall.tiles.isEmpty && receipt == nil" in wall
+    assert "Text(startFailed ? Words.receipt.incomplete : Words.loader.loading)" in wall
+
+
+def test_hold_and_retries_share_the_gate_and_watch_for_late_commits():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    assert ".task(id: wall.checking)" in wall
+    assert wall.count("guard wall.beginRequest()") == 2
+    assert "Text(Words.receipt.incomplete)" in wall
+    assert "Button(Words.common.retry) { retry(.receipt) }" in wall
 
 
 def test_each_pending_request_gets_a_paper_strip():

@@ -11,7 +11,7 @@ final class RetryTests: XCTestCase {
         let receipt = try JSONDecoder().decode(Receipt.self, from: fixture("receipt-done.json"))
         wall.reconcile(receipt)
         XCTAssertEqual(wall.tiles[1].version, "c9")
-        XCTAssertTrue(live.deliver(wall).contains("c9, " + Words.stamp.rebuilt))
+        XCTAssertTrue(live.deliver(wall).contains("Card 2, " + Words.stamp.rebuilt))
         wall.reconcile(receipt)
         XCTAssertTrue(live.deliver(wall).isEmpty)
     }

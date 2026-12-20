@@ -32,7 +32,8 @@ final class ScreenTests: XCTestCase {
         XCTAssertEqual(live, replay)
         XCTAssertEqual(live.stamps(for: live.tiles[0]), [.sent])
         XCTAssertEqual(live.stamps(for: live.tiles[1]), [])
-        XCTAssertEqual(live.stamps(for: live.tiles[2]), [.cut])
+        XCTAssertEqual(live.facts["helper-2"], [.policy, .cut])
+        XCTAssertEqual(live.stamps(for: live.tiles[2]), [])
         XCTAssertEqual(live.receiptStatus, "complete")
     }
 
