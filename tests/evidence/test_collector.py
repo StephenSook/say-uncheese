@@ -345,6 +345,42 @@ def test_require_real_commands(attempt, bad):
     assert not first["joined"] and not retry["joined"]
 
 
+HOME = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
+
+
+@pytest.mark.parametrize("tool", ["read", "ls"])
+@pytest.mark.parametrize("error", [False, True])
+def test_a_finished_read_does_not_hide_later_calls(attempt, tool, error):
+    """OpenClaw gives the answer of a read no status and no exit code."""
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    before = collect(attempt)
+    call, result = rows(path)[2:4]
+    (block,), message = call["event"]["message"]["content"], result["event"]["message"]
+    block.update(id="read-1", name=tool, arguments={"path": HOME + "make-card/SKILL.md"})
+    message.update(toolCallId="read-1", toolName=tool, isError=error)
+    message["details"] = {"kind": "text", "content": "x"}
+    result["created_at"] = call["created_at"] = data[2]["created_at"] - 1
+    write_rows(path, [*data[:2], call, result, *data[2:]])
+    records = collect(attempt)
+    links = [[r["joined"] for r in layer(rs, "openshell_network")] for rs in (before, records)]
+    assert links == [[True, True], [True, True]]
+    read = next(r for r in layer(records, "agent") if r["tool_call_id"] == "read-1")
+    assert read["end_ms"] == result["created_at"] and not read["joined"]
+    assert gaps(records, path.name) == gaps(before, path.name)
+
+
+def test_an_unanswered_read_still_hides_later_calls(attempt):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    call = rows(path)[2]
+    (block,) = call["event"]["message"]["content"]
+    block.update(id="read-1", name="read", arguments={"path": "SKILL.md"})
+    write_rows(path, [*data[:2], call, *data[2:]])
+    for event in layer(collect(attempt), "openshell_network"):
+        assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
+
+
 def test_provenance_does_not_need_agent_output(attempt):
     replace(attempt / "transcript.jsonl", "chunk=", "omitted=")
     proposed, approved, rejected, loaded = layer(collect(attempt), "openshell_policy")
