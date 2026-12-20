@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, Mock
 import grpc
 import pytest
 
-from services.broker import settle
+from services.broker import openclaw_profile, settle
 from services.broker.gateway import Gateway, GatewayError
 from services.broker.grants import Approved, Approver, Shown
 from services.broker.helpers import Decision
@@ -1465,6 +1465,7 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
     monkeypatch.setattr(subprocess, "run", turn)
+    monkeypatch.setattr(openclaw_profile, "_run_turn", turn)
     try:
         assert worker.boot() == [HELPER]
         assert upstream.call_count == len(paths)
