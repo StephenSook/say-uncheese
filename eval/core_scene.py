@@ -331,6 +331,8 @@ class Scene:
             and fetch["host"] == grant["host"] == self.host
             and fetch["path"] == self.job["picture_path"] == "/p/" + self.job["asset_id"]
             and deny.get("path", fetch["path"]) == fetch["path"]
+            and deny["port"] == 443
+            and deny.get("method") in (None, "GET")
             and deny["layer"] in ("openshell_network", "openshell_http")
             and not deny.get("stale")
             and "current_generation" not in deny

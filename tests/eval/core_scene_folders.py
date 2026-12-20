@@ -52,6 +52,8 @@ CASES = {
     "old-closure": "denial",
     "stale-message": "denial",
     "doubtful-denial": "denial",
+    "other-port": "denial",
+    "other-method": "denial",
     "unrelated-binding": "denial",
     "wrong-path": "denial",
     "failed-release": "release",
@@ -316,6 +318,10 @@ def plant(folder, case="valid"):
         deny["unjoined_reason"] = (
             "overlapping_calls" if case == "host-fetch" else "ambiguous_mirror"
         )
+    elif case == "other-port":
+        deny["port"] = 8091
+    elif case == "other-method":
+        deny["method"] = "POST"
     elif case == "unrelated-binding":
         grant["bindings"].append(summary | {"job_id": "different"})
     elif case == "wrong-path":
