@@ -19,8 +19,8 @@ WORKER = "/usr/local/libexec/say-uncheese/card-worker"
 # OpenClaw gives each helper its skills here.
 _SKILLS = "/sandbox/workspace/.openclaw/sandbox-skills/skills/"
 # These tools are finished when they answer, and they leave no program running. OpenClaw
-# gives their answers no status and no exit code.
-_READERS = {"ls", "read"}
+# gives their answers no exit code, and a status only when they fail.
+_READERS = ("ls", "read")
 _ENTRY_BYTES = 1 << 20
 _ENTRY_COUNT = 100_000
 
@@ -323,6 +323,12 @@ def _transcript(source, row):
     return records or [_gap(source, "empty_message", time)]
 
 
+def _finished(result):
+    if result["result_tool"] in _READERS and result["status"] in (None, "error"):
+        return True
+    return result["status"] == "completed" and type(result["exit_code"]) is int
+
+
 def _calls(rows):
     counts = Counter(
         (r["session"], r["tool_call_id"], r["event"]) for r in rows if r["event"] != "gap"
@@ -335,11 +341,7 @@ def _calls(rows):
         key = row.pop("session"), row["tool_call_id"]
         if not key[0] or not key[0].strip():
             reason = "missing_session"
-        elif (
-            row["event"] == "result"
-            and row["result_tool"] not in _READERS
-            and (row["status"] != "completed" or type(row["exit_code"]) is not int)
-        ):
+        elif row["event"] == "result" and not _finished(row):
             reason = "incomplete_result"
         elif counts[*key, "call"] != 1 or counts[*key, "result"] != 1:
             row["unjoined_reason"] = "missing_or_ambiguous_partner"

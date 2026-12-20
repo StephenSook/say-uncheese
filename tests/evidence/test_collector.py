@@ -396,26 +396,51 @@ def test_a_helper_may_ask_for_access_by_the_full_path(attempt, tail):
     assert proposed["joined"] is approved["joined"] is (not tail)
 
 
-@pytest.mark.parametrize("tool", ["read", "ls"])
-@pytest.mark.parametrize("error", [False, True])
-def test_a_finished_read_does_not_hide_later_calls(attempt, tool, error):
-    """OpenClaw gives the answer of a read no status and no exit code."""
-    path = attempt / "transcript.jsonl"
-    data = rows(path)
-    before = collect(attempt)
-    call, result = rows(path)[2:4]
+def add_read(path, tool="read", **details):
+    """Put one call and its answer before the helper asks for access."""
+    data, (call, result) = rows(path), rows(path)[2:4]
     (block,), message = call["event"]["message"]["content"], result["event"]["message"]
     block.update(id="read-1", name=tool, arguments={"path": HOME + "make-card/SKILL.md"})
-    message.update(toolCallId="read-1", toolName=tool, isError=error)
-    message["details"] = {"kind": "text", "content": "x"}
+    message.update(toolCallId="read-1", toolName=tool, details=details)
     result["created_at"] = call["created_at"] = data[2]["created_at"] - 1
     write_rows(path, [*data[:2], call, result, *data[2:]])
+    return call, result
+
+
+@pytest.mark.parametrize("tool", ["read", "ls"])
+@pytest.mark.parametrize("details", [{"kind": "text"}, {"status": "error", "error": "x"}])
+def test_a_finished_read_does_not_hide_later_calls(attempt, tool, details):
+    """OpenClaw gives the answer of a read no exit code, and a status only for an error."""
+    path = attempt / "transcript.jsonl"
+    before = collect(attempt)
+    _, result = add_read(path, tool, **details)
     records = collect(attempt)
     links = [[r["joined"] for r in layer(rs, "openshell_network")] for rs in (before, records)]
     assert links == [[True, True], [True, True]]
     read = next(r for r in layer(records, "agent") if r["tool_call_id"] == "read-1")
     assert read["end_ms"] == result["created_at"] and not read["joined"]
     assert gaps(records, path.name) == gaps(before, path.name)
+
+
+@pytest.mark.parametrize(
+    ("tool", "details"),
+    [("read", {"status": "running"}), ("write", {}), ("exec", {}), ("process", {})],
+)
+def test_a_call_that_may_still_run_hides_later_calls(attempt, tool, details):
+    add_read(attempt / "transcript.jsonl", tool, **details)
+    records = collect(attempt)
+    assert "incomplete_result" in [r["gap"] for r in gaps(records, "transcript.jsonl")]
+    for event in layer(records, "openshell_network"):
+        assert not event["joined"] and event["unjoined_reason"] == "overlapping_calls"
+
+
+@pytest.mark.parametrize("name", [[], {}, 7, None])
+def test_a_tool_name_that_is_not_text_never_stops_the_reader(attempt, name):
+    path = attempt / "transcript.jsonl"
+    data = rows(path)
+    data[1]["event"]["message"]["toolName"] = name
+    write_rows(path, data)
+    assert "tool_mismatch" in [r["gap"] for r in gaps(collect(attempt), path.name)]
 
 
 def test_an_unanswered_read_still_hides_later_calls(attempt):
