@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from services.evidence.collector import CONFIG, HTTP, NETWORK, WORKER, policy_hashes
+from services.ledger.withdrawn_rules import dns_name
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,16 @@ def _next_load(records, helper_id, load):
     )
 
 
+def _names(value, host):
+    """Whether `value` is this host, or None when the two names cannot be compared."""
+    if not value:
+        return False
+    try:
+        return dns_name(value) == dns_name(host)
+    except ValueError:
+        return None
+
+
 def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after):
     """Include events that could follow the load. Proof needs stricter ordering.
 
@@ -201,15 +212,20 @@ def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after
         or before["closed_first"] not in ("none", after["closed_first"])
     ):
         return evidence | {"reason": "invalid origin counters"}, []
-    events = [
-        r
-        for r in records
-        if r["layer"] in (NETWORK, HTTP)
-        and r["origin"] == "sandbox"
-        and host.lower() in (r.get("host"), r.get("sandbox_host"))
-        and r.get("helper_id", helper_id) == helper_id
-        and _last(r) >= _first(load)
-    ]
+    events = []
+    for r in records:
+        if (
+            r["layer"] in (NETWORK, HTTP)
+            and r["origin"] == "sandbox"
+            and r.get("helper_id", helper_id) == helper_id
+            and _last(r) >= _first(load)
+        ):
+            named = [_names(r.get(key), host) for key in ("host", "sandbox_host")]
+            if None in named:
+                # It may be the picture's host, so it proves nothing and rules nothing out.
+                return evidence | {"reason": "a host name cannot be compared", "event": r}, []
+            if any(named):
+                events.append(r)
     return evidence, events
 
 
@@ -264,9 +280,17 @@ def _unread(row):
     )
 
 
-def _log_gap(records):
-    """The first unread sandbox line. No verdict is confirmed beside one."""
-    gap = next((row for row in records if _unread(row)), None)
+def _log_gap(records, host):
+    """The first unread sandbox line. No verdict is confirmed beside one.
+
+    A line that could belong to two connections was read. It cannot hide the picture if the
+    line and both connections name one other host. The card worker opens its intake
+    connection twice within milliseconds, so this happens in ordinary runs.
+    """
+    gap = next(
+        (r for r in records if _unread(r) and _names(r.get("only_host", host), host) is not False),
+        None,
+    )
     return gap and {"gap": gap, "reason": "sandbox log gap"}
 
 
@@ -294,7 +318,7 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     if open_before:
         closures = [r for r in closures if _first(r) > _last(load) and _last(r) < end]
     deny = closures[0] if closures else None
-    gap = _log_gap(records)
+    gap = _log_gap(records, host)
     if len(closures) == 1:
         evidence["deny"] = deny
     elif closures:
@@ -380,7 +404,7 @@ def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before,
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})
     if "deny" in evidence:
-        if gap := _log_gap(records):
+        if gap := _log_gap(records, host):
             return Fact("could_not_check", evidence | gap)
         return Fact("denied", evidence)
     return Fact("could_not_check", evidence | {"reason": "no matching fetch after load"})
