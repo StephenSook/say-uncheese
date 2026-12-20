@@ -106,6 +106,7 @@ export function mount(root: HTMLElement) {
   let photo: string | undefined;
   let attempt = 0;
   let takingBack = 0;
+  let resumeRetry: (() => void) | undefined;
   let stuck = false;
   const urls = new Set<string>();
   const main = document.createElement("div");
@@ -167,6 +168,7 @@ export function mount(root: HTMLElement) {
     if (signal.aborted) return;
     page.abort();
     api.onProgress?.();
+    resumeRetry?.();
     prompts.show([]);
     stream?.abort();
     intro?.destroy();
@@ -277,6 +279,18 @@ export function mount(root: HTMLElement) {
     takingBack = id;
     alert.textContent = "";
     try {
+      // Read the failed rebuild's receipt on the old stream. Some attempts end without one.
+      if (!state.ready && state.tiles.some(tile => tile.stamps.includes(words.stamp.not_rebuilt))) {
+        await new Promise<void>(resolve => {
+          const timer = window.setTimeout(resolve, 3000);
+          resumeRetry = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+        });
+        resumeRetry = undefined;
+        if (signal.aborted || wall !== source || takingBack !== id) return;
+      }
       const latest = await api.receipt();
       if (signal.aborted || wall !== source || takingBack !== id) return;
       if (latest.state !== "ready" && latest.state !== "failed") {
@@ -399,7 +413,8 @@ export function mount(root: HTMLElement) {
           void settle();
         }
         if (state.ready) {
-          takingBack = 0;
+          if (resumeRetry) resumeRetry();
+          else takingBack = 0;
           stuck = false;
           alert.textContent = "";
         }

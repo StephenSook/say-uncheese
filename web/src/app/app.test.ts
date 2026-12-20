@@ -876,8 +876,7 @@ async function holdToTakeBack() {
   await vi.advanceTimersByTimeAsync(durations.holdConfirm);
 }
 
-/** One finished try with a card that was not rebuilt. */
-async function unfinished() {
+async function unfinished(withReceipt = true) {
   const tools = await stream();
   const receipt = vi.spyOn(tools.Api.prototype, "receipt").mockResolvedValue({
     state: "failed", takeback: "incomplete", N: 1, K: 0, F: 1, pending: 0, unverified: 0,
@@ -886,9 +885,26 @@ async function unfinished() {
   await tools.send("card.queued", queue("c1"));
   await tools.send("takeback.committed", { revision: 2 });
   await tools.send("card.not_rebuilt", { card: "c2", replaces: "c1", reason: "failed" });
-  await tools.send("receipt.ready", { status: "incomplete" });
+  if (withReceipt) await tools.send("receipt.ready", { status: "incomplete" });
   return { ...tools, receipt };
 }
+
+test.each(["late", "missing"])("retry a failed rebuild with a %s receipt event", async mode => {
+  const { Api, send } = await unfinished(false);
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  button("Try again").click();
+  await tick();
+  expect(post).not.toHaveBeenCalled();
+  if (mode === "late") await send("receipt.ready", { status: "incomplete" });
+  else await vi.advanceTimersByTimeAsync(4000);
+  expect(post).toHaveBeenCalledOnce();
+  expect(button("Open receipt")).toBeUndefined();
+  await send("card.rebuilt", { card: "c3", replaces: "c1" });
+  await send("receipt.ready", { status: "complete" });
+  expect(stamp("Not rebuilt yet")).toHaveLength(0);
+  expect(stamp("Rebuilt")).toHaveLength(1);
+  expect(button("Open receipt")).toBeTruthy();
+});
 
 test("a retry that is still checking cannot displace an opened receipt", async () => {
   const { receipt, Api } = await unfinished();
