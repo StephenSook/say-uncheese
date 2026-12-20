@@ -336,6 +336,26 @@ def test_takeback_holds_an_open_download_for_a_bounded_time(tmp_path, admin, clo
     assert [len(c) for c in request(app, f"/p/{SECOND}", helper="elf")] == [10] * 6
 
 
+@pytest.mark.parametrize("left", [1, 2, 3])
+@pytest.mark.parametrize("delay", [0.0, 0.5])
+def test_the_last_byte_waits_for_the_end_of_the_hold(tmp_path, admin, clock, left, delay):
+    app = PictureApp(tmp_path, chunk_size=10, delay=delay, hold_seconds=3)
+    app.put(ASSET, bytes(10 + left))
+    got = []
+
+    def write(chunk):
+        got.append((clock[0], len(chunk)))
+        if len(got) == 1:
+            request(app, f"/admin/{ASSET}/takeback", method="POST", auth=admin)
+
+    request(app, f"/p/{ASSET}", helper="elf", write=write)
+    # A nearly finished download must not complete before OpenShell can load the new policy.
+    assert got[-1][0] >= 103.0 and all(at < 103.0 for at, _ in got[:-1])
+    assert got[-1][0] <= 103.5
+    assert sum(size for _, size in got) == 10 + left
+    assert counters(app, admin)["helpers"]["elf"]["completed"] == 1
+
+
 @pytest.mark.parametrize("delay", [0.125, 0.5])
 def test_the_hold_replaces_the_usual_pause(tmp_path, admin, clock, delay):
     app = PictureApp(tmp_path, chunk_size=10, delay=delay, hold_seconds=2)

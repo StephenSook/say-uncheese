@@ -69,9 +69,9 @@ control that must keep going. Set `PICTURE_DELAY` and `PICTURE_CHUNK_SIZE` (or t
 Both origins shorten the pauses for large files to keep total pauses within 20 s per download.
 Set `PICTURE_MAX_TRANSFER_SECONDS` or `BACKGROUND_MAX_TRANSFER_SECONDS` to change the cap (0 removes it).
 After a take-back the picture origin holds each open download for 15 s, at one byte every half
-second. A sandbox asks for its policy only every 10 s, so without the hold a download could finish
-before OpenShell closes it. The origin never ends the download itself. Set `PICTURE_HOLD_SECONDS`
-to change the hold (0 removes it).
+second. The last byte waits for the end of the hold. A sandbox asks for its policy only every 10 s,
+so without the hold a download could finish before OpenShell closes it. The origin never ends the
+download itself. Set `PICTURE_HOLD_SECONDS` to change the hold (0 removes it).
 
 ### Deploy and roll back
 

@@ -114,14 +114,20 @@ class _Download:
         if not data:
             counts.completed += 1
 
+    def _held(self):
+        return time.monotonic() < self.origin.held.get(self.asset_id, 0)
+
     def _deliver(self, write):
         pause = self.pause if self.offset else 0.0
         if pause:
             time.sleep(pause)
         size = self.origin.chunk_size
-        if time.monotonic() < self.origin.held.get(self.asset_id, 0):
+        if self._held():
             time.sleep(max(0.0, HELD_PAUSE - pause))
             size = 1
+            # The last byte completes the picture, so it waits until the hold is over.
+            while self.offset + 1 >= len(self.data) and self._held():
+                time.sleep(HELD_PAUSE)
         chunk = self.data[self.offset : self.offset + size]
         write(chunk)
         with self.origin.lock:
