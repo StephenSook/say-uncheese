@@ -40,7 +40,12 @@ private final class Stub: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     static let requests = RequestLog()
     static let disconnect = Notification.Name("dropAfterTen")
-    override func stopLoading() { NotificationCenter.default.removeObserver(self) }
+    private var reply: DispatchWorkItem?
+    override func stopLoading() {
+        reply?.cancel()
+        reply = nil
+        NotificationCenter.default.removeObserver(self)
+    }
 
     @objc private func drop(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
@@ -70,7 +75,8 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                 let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200,
                                                             httpVersion: nil, headerFields: nil))
                 if url.host?.contains(".slow.") == true, url.lastPathComponent == "takeback" {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [self] in
+                    let pending = DispatchWorkItem { [weak self] in
+                        guard let self else { return }
                         Self.requests.mark("reply")
                         if state == "failed" {
                             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
@@ -80,6 +86,8 @@ private final class Stub: URLProtocol, @unchecked Sendable {
                         client?.urlProtocol(self, didLoad: body)
                         client?.urlProtocolDidFinishLoading(self)
                     }
+                    reply = pending
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.3, execute: pending)
                     return
                 }
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -294,7 +302,8 @@ final class APIClientTests: XCTestCase {
         let stream = EventStream(api: client("ready.slow"), workshop: workshop)
         _ = try await stream.load(.card, after: 39) { _ in Stub.requests.mark("event") }
         let calls = Stub.requests.take()
-        XCTAssertLessThan(try XCTUnwrap(calls.firstIndex(of: "event")), try XCTUnwrap(calls.firstIndex(of: "reply")))
+        XCTAssertTrue(calls.contains("event"))
+        XCTAssertFalse(calls.contains("reply"))
     }
 
     @MainActor

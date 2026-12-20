@@ -67,6 +67,19 @@ final class VisitTests: XCTestCase {
         XCTAssertTrue(wall.complete)
     }
 
+    func testCommitChecksWhileSendingAndReceiptFreesTheNextTry() throws {
+        var wall = WallState()
+        XCTAssertTrue(wall.beginRequest())
+        try send(&wall, "takeback.committed", ["revision": 2])
+        XCTAssertTrue(wall.checking)
+        XCTAssertTrue(wall.sending)
+        XCTAssertFalse(wall.beginRequest())
+        try send(&wall, "receipt.ready", ["status": "incomplete"])
+        XCTAssertFalse(wall.busy)
+        XCTAssertTrue(wall.beginRequest())
+        XCTAssertFalse(wall.beginRequest())
+    }
+
     func testOnlyOneRequestAndCheckAfterCommitInEitherOrder() throws {
         for late in [false, true] {
             var wall = WallState()
@@ -81,6 +94,7 @@ final class VisitTests: XCTestCase {
             }
             XCTAssertTrue(wall.checking)
             XCTAssertFalse(wall.beginRequest())
+            wall.checking = false
             wall.failure = .stuck
             var retry = wall
             XCTAssertTrue(retry.beginRequest())

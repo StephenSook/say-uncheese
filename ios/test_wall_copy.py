@@ -89,3 +89,11 @@ def test_failed_retry_reports_before_settle_and_keeps_listening():
     assert "onLostReply: {" in wall
     assert "if issue == .stuck && receipt != nil { return }" not in wall
     assert "receipt != nil && wall.failure != .takeback" in wall
+
+
+def test_older_requests_cannot_unlock_a_newer_retry():
+    wall = (APP / "Screens/WallView.swift").read_text()
+    hold = wall.split("private func withdraw()")[1].split("private struct ApprovalPrompt")[0]
+    assert "let owner = attempt" in hold
+    assert "guard owner == attempt" in hold
+    assert "if request != .follow && owner == attempt" in wall

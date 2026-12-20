@@ -125,31 +125,31 @@ struct WallView: View {
                 guard !Task.isCancelled, wall.checking else { return }
                 if room.state == "done" {
                     show(room)
-                } else if receipt == nil {
-                    wall.failure = .stuck
-                    return
                 } else {
-                    // No event displaced the previous receipt.
-                    wall.failure = nil
+                    wall.checking = false
+                    wall.sending = false
+                    wall.failure = .stuck
                 }
-                attempt += 1
+                // Keep following. The last facts can arrive after the receipt read.
             } catch {}
         }
         .task(id: attempt) {
+            let owner = attempt
             let request = action
             // Reappearing must never repeat a POST.
             action = .follow
             if request == .follow && receipt != nil && wall.failure != .takeback { return }
-            defer { if request != .follow && !Task.isCancelled { wall.sending = false } }
+            defer { if request != .follow && owner == attempt { wall.sending = false } }
             do {
                 let stream = EventStream(api: api, workshop: workshop)
                 let result = try await stream.load(request, after: wall.lastSeq, onLostReply: {
-                    if receipt != nil {
+                    if owner == attempt && receipt != nil && !wall.complete {
                         wall.failure = .takeback
                         wall.sending = false
                     }
                 }) {
-                    receipt = nil
+                    guard owner == attempt else { return }
+                    if !wall.complete { receipt = nil }
                     wall.apply($0)
                     announceVerdicts()
                     if case .rebuilt(let item) = $0.data,
@@ -162,15 +162,19 @@ struct WallView: View {
                     }
                 }
                 try Task.checkCancellation()
-                show(result)
+                if owner == attempt { show(result) }
             } catch let issue as EventStream.Failure {
-                guard !Task.isCancelled, issue != .expired else { return }
+                guard owner == attempt, !Task.isCancelled, issue != .expired, !wall.complete || receipt == nil else { return }
                 if issue == .takeback || issue == .stuck {
+                    wall.sending = false
                     wall.failure = receipt == nil ? issue : .takeback
                     attempt += 1
-                } else if !wall.checking && wall.failure != .stuck { wall.failure = issue }
+                } else if !wall.checking && wall.failure != .stuck {
+                    wall.sending = false
+                    wall.failure = issue
+                }
             } catch {
-                if !Task.isCancelled { wall.failure = .broken }
+                if owner == attempt && !Task.isCancelled { wall.failure = .broken }
             }
         }
     }
@@ -204,12 +208,13 @@ struct WallView: View {
             return
         }
         guard wall.beginRequest() else { return }
+        let owner = attempt
         Task {
-            defer { wall.sending = false }
             do {
                 _ = try await api.takeback(workshop)
             } catch {
-                guard receipt == nil, wall.receiptStatus == nil else { return }
+                guard owner == attempt, wall.sending else { return }
+                wall.sending = false
                 if EventStream.Failure.classify(error, fallback: .takeback) != .expired {
                     wall.failure = .takeback
                 }

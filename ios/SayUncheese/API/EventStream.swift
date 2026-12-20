@@ -55,20 +55,26 @@ struct EventStream: Sendable {
             receive(event)
         }
         // Events arrive while the POST is running. Keep both tasks in the same visit.
-        let lostReply = try await withThrowingTaskGroup(of: Void.self) { group in
+        let lostReply = try await withThrowingTaskGroup(of: Bool.self) { group in
             group.addTask {
                 do { try await follow(after: after, receive: apply) }
                 catch { throw Failure.classify(error, fallback: .broken) }
+                return true
             }
             if action != .follow {
                 group.addTask {
                     try Task.checkCancellation()
                     do { _ = try await api.takeback(workshop) }
                     catch { throw Failure.classify(error, fallback: .takeback) }
+                    return false
                 }
             }
             do {
-                for try await _ in group {}
+                for try await streamEnded in group where streamEnded {
+                    // The receipt event is enough, even if the POST never answers.
+                    group.cancelAll()
+                    break
+                }
                 return false
             } catch Failure.takeback {
                 group.cancelAll()
