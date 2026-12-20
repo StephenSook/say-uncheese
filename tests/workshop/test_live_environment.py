@@ -468,6 +468,25 @@ def test_a_retry_after_the_picture_is_deleted_remembers_its_size(stack, monkeypa
     env.teardown()
 
 
+def test_take_back_can_end_the_turn_of_the_helper_it_checks(stack, monkeypatch):
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    assert env._runner(HELPER, None, None).warm_turn is env.warm_turns[HELPER] != {}
+    stop = Mock()
+    monkeypatch.setattr(env.profiles[HELPER], "stop_turn", stop)
+    cut = LiveFacts.cut
+
+    def impatient(facts, helper):
+        facts.stop_turn(helper.helper_id)
+        return cut(facts, helper)
+
+    monkeypatch.setattr(LiveFacts, "cut", impatient)
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    stop.assert_called_once_with()
+    env.teardown()
+
+
 @pytest.mark.parametrize("step", ["denial", "rebuild"])
 def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
     env = stack.env

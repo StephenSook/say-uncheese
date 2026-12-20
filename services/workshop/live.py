@@ -573,6 +573,7 @@ class LiveEnvironment:
                 origin_runs=self.origin_runs,
                 cuts=self.cuts[origin_id],
                 failed=self.failed,
+                stop_turn=lambda helper: self.profiles[helper].stop_turn(),
                 core_scene_background=self.core_scene_background,
             )
             quarantine = settle.for_gateway(

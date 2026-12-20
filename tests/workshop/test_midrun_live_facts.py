@@ -1,7 +1,9 @@
 """Replay a withdrawal before the card turn has saved its evidence."""
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -71,6 +73,58 @@ def test_missing_turn_fails_at_deadline_without_another_gateway_read(live, pendi
     assert result.status == "not_cut"
     assert result.evidence == {"reason": "could not check", "error": "ValueError"}
     live.gateway.run.assert_not_called()
+
+
+def test_a_helper_that_goes_on_after_the_cut_is_stopped(live, pending):
+    # A live helper was approved 2 s before the take-back, so its rule never loaded. Its access
+    # tool waited 300 s for that rule, and the receipt gave up after 120 s (2026-12-20).
+    clock, _ = pending
+    live.facts.clock = lambda: clock.elapsed
+    live.facts.turn_grace_seconds = 3.0
+
+    def stop(helper):
+        assert helper == HELPER and clock.elapsed >= 3.0
+        clock.finish, clock.finish_at = True, clock.elapsed + 1.0
+
+    live.facts.stop_turn = Mock(side_effect=stop)
+    assert live.facts.cut(HELP).status == "cut"
+    live.facts.stop_turn.assert_called_once()
+    assert 4.0 <= clock.elapsed < 5.0
+
+
+def test_helpers_share_one_grace_period(live, pending):
+    # They all lost the picture at the same moment, so the next one gets no second wait.
+    clock, _ = pending
+    other = replace(HELP, helper_id="helper-2")
+    live.facts.attempts[other.helper_id] = live.facts.attempts[HELPER]
+    live.facts.clock = lambda: clock.elapsed
+    live.facts.turn_grace_seconds = 3.0
+    live.facts.turn_wait_seconds = 4.0
+    stopped = []
+    live.facts.stop_turn = lambda helper: stopped.append((helper, clock.elapsed))
+    settle = live.facts.settle_seconds
+    assert live.facts.cut(HELP).status == "not_cut"
+    second = clock.elapsed + settle
+    live.facts.cut(other)
+    assert stopped == [(HELPER, settle + 3.0), ("helper-2", second)]
+
+
+def test_a_stop_that_fails_still_waits_for_the_turn(live, pending):
+    clock, _ = pending
+    live.facts.clock = lambda: clock.elapsed
+    live.facts.turn_grace_seconds = 1.0
+    live.facts.stop_turn = Mock(side_effect=OSError)
+    clock.finish, clock.finish_at = True, 5.0
+    assert live.facts.cut(HELP).status == "cut"
+
+
+def test_a_turn_that_ends_in_time_is_never_stopped(live, pending):
+    clock, _ = pending
+    live.facts.clock = lambda: clock.elapsed
+    live.facts.stop_turn = Mock()
+    clock.finish, clock.finish_at = True, 8.0
+    assert live.facts.cut(HELP).status == "cut"
+    live.facts.stop_turn.assert_not_called()
 
 
 def test_late_baseline_is_refused_even_if_the_load_log_lags(live):

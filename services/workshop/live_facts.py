@@ -3,7 +3,7 @@
 import json
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -70,6 +70,10 @@ class LiveFacts:
     settle_seconds: float = 5
     # Bound on waiting for a cut helper to finish its turn and save its records.
     turn_wait_seconds: float = 120
+    # A helper that goes on after its picture was cut must not hold up the receipt.
+    stop_turn: Callable[[str], object] = lambda helper: None
+    turn_grace_seconds: float = 45
+    clock: Callable[[], float] = time.monotonic
     # Helpers with a proven cut of this picture, kept for a retry of the take-back.
     cuts: set[str] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
@@ -77,6 +81,7 @@ class LiveFacts:
     core_scene_background: bool = False
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
     _closed: dict[str, dict] = field(default_factory=dict, init=False)
+    _grace_ends: float | None = field(default=None, init=False)
 
     @property
     def gateway(self):
@@ -218,10 +223,18 @@ class LiveFacts:
             names = ("job.json", "summary.json", "log-settle.json")
             # A mid-run take-back cuts the helper inside its turn; its records appear only
             # once it has replied. Wait for them in short steps, never past turn_wait_seconds.
+            # All helpers lost the picture together, so they share one grace period.
+            if self._grace_ends is None:
+                self._grace_ends = self.clock() + self.turn_grace_seconds
             waited = 0.0
+            stopped = False
             while not all((attempt / name).is_file() for name in names):
                 if waited >= self.turn_wait_seconds:
                     raise ValueError("Missing picture job")
+                if not stopped and self.clock() >= self._grace_ends:
+                    stopped = True
+                    with suppress(Exception):
+                        self.stop_turn(helper.helper_id)
                 time.sleep(_TURN_POLL)
                 waited += _TURN_POLL
             records = self._records(helper)
