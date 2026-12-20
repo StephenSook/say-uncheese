@@ -226,6 +226,44 @@ class WorkshopClockTest {
         }
     }
 
+    @Test fun aLostRetryReplyLetsTheStreamDeliverItsBacklog() {
+        val initial = log.joinToString("\n").replace("complete", "incomplete")
+        val time = events().last().time
+        val cursor = events().last().seq
+        val late = """
+            {"seq":${cursor + 1},"name":"card.rebuilt","time":"$time","data":{"replaces":"c2","card":"c20"}}
+            {"seq":${cursor + 2},"name":"receipt.ready","time":"$time","data":{"status":"complete"}}
+        """.trimIndent()
+        var reads = 0
+        var failedPoll = false
+        visit({ request ->
+            when (request.url.pathSegments.last()) {
+                "events" -> when {
+                    reads == 0 -> 200 to initial
+                    reads <= 3 -> 200 to ""
+                    !failedPoll -> { failedPoll = true; 503 to "{}" }
+                    else -> 200 to late
+                }
+                "takeback" -> throw java.io.IOException()
+                else -> 200 to if (++reads == 3) """{"state":"taking_back"}"""
+                    else """{"state":"failed","takeback":"incomplete"}"""
+            }
+        }) { model ->
+            model.showReceipt()
+            runCurrent()
+            model.retry()
+            advanceTimeBy(4_000)
+            assertTrue(failedPoll)
+            assertNull(model.receipt)
+            assertFalse(model.canReadReceipt)
+            advanceTimeBy(4_000)
+            assertEquals("c20", model.wall?.tiles?.get("c2")?.version)
+            assertEquals("complete", model.wall?.receiptStatus)
+            assertTrue(model.canReadReceipt)
+            assertNull(model.error)
+        }
+    }
+
     @Test fun failedRetryWithNoNewEventsKeepsTheEarlierReceipt() {
         var checks = 0
         val previous = fixture("receipt-done.json").replace("complete", "incomplete")
@@ -243,6 +281,7 @@ class WorkshopClockTest {
             model.retry()
             runCurrent()
             assertEquals(3, checks)
+            advanceTimeBy(1_000)
             assertSame(earlier, model.receipt)
             assertTrue(model.canReadReceipt)
         }

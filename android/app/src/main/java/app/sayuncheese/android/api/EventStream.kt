@@ -1,6 +1,7 @@
 package app.sayuncheese.android.api
 
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.channelFlow
@@ -10,6 +11,8 @@ internal class BrokenEventStream : Exception()
 private const val maxReconnects = 3
 
 class EventStream(private val api: ApiClient) {
+    internal var progress: CompletableDeferred<Unit>? = null
+
     fun follow(workshop: Workshop, after: Long = 0) = channelFlow<Entry> {
         var last = after
         var pause = 500L
@@ -17,7 +20,11 @@ class EventStream(private val api: ApiClient) {
         var finished = false
         while (isActive && !finished) {
             try {
+                // An empty read only counts if it began after the room stopped.
+                val waiting = progress
+                var empty = true
                 api.events(workshop, last) { line ->
+                    empty = false
                     val entry = runCatching { decodeEvent(line) }.getOrNull() ?: throw IOException()
                     if (entry.seq <= last) return@events true
                     if (entry.seq != last + 1) throw IOException()
@@ -29,6 +36,7 @@ class EventStream(private val api: ApiClient) {
                     // A replay can contain several attempts in the same response.
                     true
                 }
+                if (empty) waiting?.complete(Unit)
             } catch (error: IOException) {
                 if (error is ApiError && error.status < 500) throw error
                 // Empty long polls are normal. Only failed reads use the reconnect budget.

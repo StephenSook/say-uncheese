@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.BuildConfig
 import app.sayuncheese.android.api.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,6 +16,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_URL)) : ViewModel() {
+    private val stream = EventStream(api)
     private var reader: Job? = null
     private var settling: Job? = null
     private var awaitingCommit = false
@@ -166,8 +168,9 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         val cursor = checkNotNull(wall).last
         reader = viewModelScope.launch {
             attempt {
-                EventStream(api).follow(workshop, cursor).collect { entry ->
+                stream.follow(workshop, cursor).collect { entry ->
                     wall = wall?.reduce(entry)
+                    stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) recoverLateCommit()
                     if (entry.event is Event.Queued && error == Words.receipt.incomplete && !stuck) error = null
                     if (entry.event is Event.ReceiptReady) {
@@ -178,6 +181,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     }
                 }
             }
+            stream.progress?.cancel()
         }
     }
 
@@ -231,14 +235,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                     null
                 }
                 if (room?.acceptsRetry() == true) {
-                    if (previous != null && wall?.last == cursor) {
-                        reader?.cancel()
-                        canReadReceipt = true
-                        receipt = previous
-                    } else {
-                        stuck = true
-                        error = Words.receipt.incomplete
+                    if ((previous != null || wall?.receiptStatus != null) && wall?.last == cursor) {
+                        if (reader?.isActive != true) return
+                        val progress = CompletableDeferred<Unit>()
+                        stream.progress = progress
+                        progress.await()
+                        if (wall?.last == cursor) {
+                            reader?.cancel()
+                            canReadReceipt = true
+                            receipt = previous
+                            return
+                        }
                     }
+                    stuck = true
+                    error = Words.receipt.incomplete
                     return
                 }
                 if (room?.state == "done" && room.takeback != null) {
@@ -249,6 +259,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                 delay(2_000)
             }
         } finally {
+            stream.progress = null
             settling = null
         }
     }
