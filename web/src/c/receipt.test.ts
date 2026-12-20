@@ -265,3 +265,19 @@ for (const selector of [".card-receipt", ".card-wall"]) {
     view.destroy();
   });
 }
+
+test("use the row result when a stopped card's replacement is missing", () => {
+  media(true);
+  const root = document.createElement("div");
+  const view = createReceipt(root, {
+    ...base, N: 5, K: 2, F: 1, pending: 1, unverified: 1,
+    rows: ["passed", "failed", "pending", "unverified", "passed"].map((status, i) =>
+      ({ old_version_id: i + 1, replacement_version_id: i + 6, status })),
+    cards: [...["c1", "c2", "c3", "c4", "c5"].map(card => ({ card, state: "failed" })),
+      { card: "c10", state: "not_rebuilt" }],
+  });
+  expect([...root.querySelectorAll("li")].map(el => el.textContent)).toEqual([
+    "Card 1Rebuilt", "Card 2Not rebuilt yet", "Card 3Pending", "Card 4Unverified", "Card 5Not rebuilt yet",
+  ]);
+  view.destroy();
+});
