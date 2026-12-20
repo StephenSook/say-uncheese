@@ -334,6 +334,7 @@ export function mount(root: HTMLElement) {
       const links = document.createElement("div");
       links.className = "actions";
       panel.append(links);
+      let failed = false;
       for (const [index, tile] of state.tiles.entries()) {
         if (!tile.released) continue;
         const slot = document.createComment("");
@@ -347,7 +348,14 @@ export function mount(root: HTMLElement) {
           link.rel = "noopener";
           link.textContent = words.receipt.card + " " + (index + 1);
           slot.replaceWith(link);
-        }).catch(() => slot.remove());
+        }).catch(error => {
+          slot.remove();
+          if (signal.aborted || !panel.contains(links)) return;
+          // One way back is enough, however many downloads fail.
+          if (!failed) panel.append(action(words.receipt.open, open));
+          failed = true;
+          fail(error);
+        });
       }
     } catch (error) {
       if (signal.aborted || state.screen !== "receipt") return;

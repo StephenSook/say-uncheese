@@ -827,6 +827,8 @@ test("show receipt links in card order while other downloads hang or fail", asyn
   const links = () => [...root.querySelectorAll("a")].map(a => [a.textContent, a.href]);
   await visit();
   expect(links()).toEqual([["Open card 4", "blob:last"]]);
+  expect([...root.querySelectorAll("[role=alert]")].at(-1)!.textContent).toBe("Try again");
+  expect([...root.querySelectorAll("button")].filter(b => b.textContent === "Open receipt")).toHaveLength(1);
   third(new Blob());
   await tick();
   expect(links()).toEqual([["Open card 3", "blob:third"], ["Open card 4", "blob:last"]]);
@@ -836,6 +838,22 @@ test("show receipt links in card order while other downloads hang or fail", asyn
   expect(create).toHaveBeenCalledTimes(2);
   expect(revoke).toHaveBeenCalledWith("blob:last");
   expect(revoke).toHaveBeenCalledWith("blob:third");
+});
+
+test("two failed card downloads leave one way to open the receipt again", async () => {
+  const tiles = ["c1", "c2"].map(id => ({ id, released: true, picture: true, stamps: [] }));
+  const { Api } = await stream({ ...cards, tiles, ready: true, screen: "receipt" });
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "done" });
+  const card = vi.spyOn(Api.prototype, "card").mockRejectedValue(new Error("unavailable"));
+  await visit();
+  const again = () => [...root.querySelectorAll("button")].filter(b => b.textContent === "Open receipt");
+  expect(again()).toHaveLength(1);
+  card.mockResolvedValue(new Blob());
+  again()[0]!.click();
+  await tick();
+  expect(root.querySelectorAll("a")).toHaveLength(2);
+  expect(again()).toHaveLength(0);
+  expect([...root.querySelectorAll("[role=alert]")].at(-1)!.textContent).toBe("");
 });
 
 test("restore the full ledger without opening a new stream", async () => {
