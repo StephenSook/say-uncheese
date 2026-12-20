@@ -13,7 +13,13 @@ from fnmatch import fnmatchcase
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-from urllib.request import HTTPErrorProcessor, ProxyHandler, Request, build_opener
+from urllib.request import (
+    HTTPErrorProcessor,
+    ProxyHandler,
+    Request,
+    build_opener,
+    proxy_bypass_environment,
+)
 
 NETWORK_ERRORS = (OSError, HTTPException, ValueError, OverflowError, RecursionError)
 POLICY = "http://policy.local"
@@ -223,9 +229,10 @@ class Policy:
             if value:
                 proxies[scheme] = value
         for name in ("NO_PROXY", "no_proxy"):
-            bypass = os.environ.get(name, "").lower()
-            if "policy.local" in bypass or "*" in bypass:
-                raise Refused(f"remove policy.local and * from {name}")
+            for entry in os.environ.get(name, "").split(","):
+                host = re.sub(r":[0-9]+$", "", entry.strip())
+                if proxy_bypass_environment("policy.local", {"no": host}):
+                    raise Refused(f"remove policy.local and * from {name}")
         self.open = build_opener(ProxyHandler(proxies), SingleResponse).open
 
     def call(self, path, data=None, timeout=30):

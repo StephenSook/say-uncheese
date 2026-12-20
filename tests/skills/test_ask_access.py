@@ -484,6 +484,12 @@ def test_lookup_error_does_not_post(run, server, reply):
         ("http_proxy", "http://other.example"),
         ("https_proxy", "http://other.example"),
         ("no_proxy", "*"),
+        ("NO_PROXY", "policy.local"),
+        ("no_proxy", "example.org, .local"),
+        ("NO_PROXY", "LOCAL"),
+        ("NO_PROXY", ".local:80"),
+        ("no_proxy", "local:8080"),
+        ("NO_PROXY", "example.org, *"),
         ("NO_PROXY", "example.org,Policy.Local:80"),
     ],
 )
@@ -492,13 +498,16 @@ def test_proxy_override_refused(run, server, monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     assert run() == "REFUSED_LOCAL"
     assert name in server.output and not server.calls
+    if value == "policy.local":
+        assert "remove policy.local and * from NO_PROXY" in server.output
 
 
-def test_uppercase_proxy_used(run, server, monkeypatch):
+@pytest.mark.parametrize("excluded", ["example.org", "notpolicy.local"])
+def test_uppercase_proxy_used(run, server, monkeypatch, excluded):
     server.proxy = "egress.example"
     monkeypatch.setenv("HTTP_PROXY", "http://egress.example")
     monkeypatch.setenv("http_proxy", "http://egress.example")
-    monkeypatch.setenv("NO_PROXY", "example.org")
+    monkeypatch.setenv("NO_PROXY", excluded)
     assert run(wait=0) == "REQUESTED"
     assert [call[4] for call in server.calls] == [server.proxy, server.proxy]
 
