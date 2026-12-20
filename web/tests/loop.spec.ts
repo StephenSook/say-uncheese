@@ -45,9 +45,15 @@ test("keep a failed card visible while updates stall and recover", async ({ page
     if (url.searchParams.get("after") === "0") {
       // Read the scripted API's queue without waiting for more approvals.
       url.searchParams.set("wait", "0");
-      const response = await route.fetch({ url: url.href });
+      // The page starts reading before its grant has queued anything. Read again until it has.
+      let response = await route.fetch({ url: url.href });
+      let backlog = await response.text();
+      for (let tries = 0; response.ok() && !backlog.trim() && tries < 50; tries++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        response = await route.fetch({ url: url.href });
+        backlog = await response.text();
+      }
       expect(response.ok()).toBe(true);
-      const backlog = await response.text();
       const last = JSON.parse(backlog.trim().split("\n").at(-1)!);
       const failure = {
         seq: last.seq + 1, name: "card.failed", time: new Date().toISOString(),
