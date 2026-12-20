@@ -45,7 +45,7 @@ class ParityComposeTest {
     @Test fun tapOffersConfirmButHoldingDoesNotOfferItTwice() {
         var count = 0
         compose.setContent { HoldButton { count++ } }
-        val hold = compose.onNodeWithContentDescription(Words.hold.label)
+        val hold = compose.onNodeWithContentDescription(Words.hold.guide)
         hold.performTouchInput { click() }
         compose.onNodeWithText(Words.hold.confirm).assertIsFocused()
         hold.performTouchInput { down(center); advanceEventTime(D.holdConfirm.toLong()); up() }
@@ -60,7 +60,7 @@ class ParityComposeTest {
                 Action(Words.wall.cards) {}
             }
         }
-        compose.onNodeWithContentDescription(Words.hold.label).performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription(Words.hold.guide).performSemanticsAction(SemanticsActions.OnClick)
         val other = compose.onNodeWithText(Words.wall.cards)
         other.performSemanticsAction(SemanticsActions.RequestFocus)
         compose.mainClock.advanceTimeBy(WebTiming.confirmWindow.toLong() + D.press)

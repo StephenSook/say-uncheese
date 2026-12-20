@@ -30,7 +30,6 @@ export const words = {
   },
   hold: {
     guide: "Hold to take it back",
-    label: "Hold to withdraw",
     confirm: "Confirm",
   },
   receipt: {

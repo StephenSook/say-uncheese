@@ -115,7 +115,7 @@ fun HoldButton(onConfirm: () -> Unit) {
             }
         }.focusable().semantics(mergeDescendants = true) {
             role = Role.Button
-            contentDescription = Words.hold.label
+            contentDescription = Words.hold.guide
             onClick { ask() }
         }.pointerInput(hold) {
             awaitEachGesture {
@@ -147,7 +147,7 @@ fun HoldButton(onConfirm: () -> Unit) {
             drawRoundRect(P.redHolly, Offset(0f, 4.dp.toPx()), size, radius)
             if (focused) drawRoundRect(P.goldTinsel, cornerRadius = radius, style = Stroke(6.dp.toPx()))
         }.background(P.inkChimney, RoundedCornerShape(16.dp))) {
-            Text(Words.hold.label, Modifier.padding(25.dp, 17.dp), P.paperEggnog,
+            Text(Words.hold.guide, Modifier.padding(25.dp, 17.dp), P.paperEggnog,
                 fontSize = 22.sp, fontFamily = Fonts.display)
             Canvas(Modifier.matchParentSize().padding(4.dp)) {
                 val outline = Path().apply {

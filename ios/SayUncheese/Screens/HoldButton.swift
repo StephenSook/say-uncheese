@@ -54,7 +54,7 @@ struct HoldButton: View {
                 return .handled
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Words.hold.label)
+            .accessibilityLabel(Words.hold.guide)
             .accessibilityAddTraits(.isButton)
             .accessibilityFocused($voice, equals: .hold)
             .accessibilityAction { offer() }
@@ -134,7 +134,7 @@ struct HoldFace: View {
     let progress: Double
 
     var body: some View {
-        Text(Words.hold.label)
+        Text(Words.hold.guide)
             .font(.custom("ProtestRiot-Regular", size: 22, relativeTo: .headline))
             .foregroundStyle(Ink.paperEggnog)
             .padding(.horizontal, 24).padding(.vertical, 15)

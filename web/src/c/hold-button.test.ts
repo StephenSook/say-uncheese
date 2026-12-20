@@ -31,7 +31,7 @@ test.each(["up", "leave", "cancel"])("pointer%s before the deadline resets progr
 
 test("show progress and confirm once per full hold, ignoring other pointers", () => {
   const s = setup();
-  expect(s.button.textContent).toBe("Hold to withdraw");
+  expect(s.button.textContent).toBe("Hold to take it back");
   s.pointer("down");
   s.pointer("up", 2);
   vi.advanceTimersByTime(599);

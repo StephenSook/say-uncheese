@@ -10,7 +10,7 @@ const tapLimit = 150;
 const confirmWindow = 5000;
 
 export function createHoldButton(button: HTMLButtonElement, {
-  holdMs = durations.holdConfirm, label = words.hold.label, onConfirm,
+  holdMs = durations.holdConfirm, label = words.hold.guide, onConfirm,
 }: Options) {
   const events = new AbortController();
   const { signal } = events;

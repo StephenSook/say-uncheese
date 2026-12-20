@@ -98,7 +98,7 @@ class SnapshotTest {
         }
         assertEquals(verdicts.keys - Words.stamp.sent + Words.receipt.S, covered)
         show("hold") { WallScreen(WallState()) { HoldButton {} } }
-        compose.onNodeWithContentDescription(Words.hold.label).performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription(Words.hold.guide).performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText(Words.hold.confirm).assertIsDisplayed()
         capture("hold-confirm")
         show("receipt-pass") { ReceiptScreen(done, false, null, {}, {}) }

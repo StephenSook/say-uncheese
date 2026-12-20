@@ -108,10 +108,10 @@ class ShellTest {
             compose.runOnIdle { model.start(byteArrayOf()) }
             compose.setContent { Shell(model) }
             compose.onNodeWithText("Try later").assertIsDisplayed()
-            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
             compose.onNodeWithText(Words.loader.loading).assertDoesNotExist()
             compose.onNodeWithText(Words.common.retry).performClick()
-            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertIsDisplayed()
             assertEquals(1, uploads)
             assertEquals(2, grants)
         } finally {
@@ -136,7 +136,7 @@ class ShellTest {
             compose.runOnIdle { model.start(byteArrayOf()) }
             compose.setContent { Shell(model) }
             assertNotNull(grant)
-            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertIsDisplayed()
         } finally {
             model.viewModelScope.cancel()
             grant?.run()
@@ -167,7 +167,7 @@ class ShellTest {
         try {
             compose.runOnIdle { model.start(byteArrayOf()) }
             compose.setContent { Shell(model) }
-            val hold = compose.onNodeWithContentDescription(Words.hold.label)
+            val hold = compose.onNodeWithContentDescription(Words.hold.guide)
             hold.assertIsDisplayed()
             compose.onNodeWithText(Words.loader.loading).assertIsDisplayed()
             shadowOf(Looper.getMainLooper()).idleFor(45, TimeUnit.SECONDS)
@@ -208,7 +208,7 @@ class ShellTest {
             compose.setContent { Shell(model) }
             compose.runOnIdle { model.withdraw() }
             compose.onNodeWithText("Not finished").assertExists()
-            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
             compose.onNodeWithText("Try again").performClick()
             compose.runOnIdle { assertEquals(2, posts) }
             shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
@@ -242,7 +242,7 @@ class ShellTest {
             compose.setContent { Shell(model) }
             compose.onNodeWithText(Words.wall.queued).assertExists()
             assertFalse(model.canReadReceipt)
-            compose.onNodeWithContentDescription(Words.hold.label).assertIsDisplayed().performTouchInput {
+            compose.onNodeWithContentDescription(Words.hold.guide).assertIsDisplayed().performTouchInput {
                 down(center)
                 advanceEventTime(Duration.holdConfirm.toLong())
                 up()
@@ -314,7 +314,7 @@ class ShellTest {
             compose.onNodeWithText(Words.common.expired).assertIsDisplayed()
             compose.onNodeWithText(Words.common.retry).assertDoesNotExist()
             compose.onNodeWithText(Words.app.receipt).assertDoesNotExist()
-            compose.onNodeWithContentDescription(Words.hold.label).assertDoesNotExist()
+            compose.onNodeWithContentDescription(Words.hold.guide).assertDoesNotExist()
             compose.onNodeWithText(Words.common.restart).performClick()
             compose.onNodeWithText(Words.app.title).assertExists()
             compose.onNodeWithText(Words.common.expired).assertDoesNotExist()

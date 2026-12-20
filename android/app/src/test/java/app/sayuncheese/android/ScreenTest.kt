@@ -102,7 +102,7 @@ class ScreenComposeTest {
     @Test fun holdStaysAtTheBottomWhileTheLastItemScrollsAboveIt() {
         val state = wall(events().take(9))
         compose.setContent { WallScreen(state) { HoldButton {} } }
-        val hold = compose.onNodeWithContentDescription(Words.hold.label)
+        val hold = compose.onNodeWithContentDescription(Words.hold.guide)
         val start = hold.assertIsDisplayed().getUnclippedBoundsInRoot()
         val last = compose.onNodeWithText("Tag").onParent()
         last.performScrollTo().assertIsDisplayed()

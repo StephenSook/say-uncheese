@@ -32,7 +32,6 @@ enum Words {
 
     enum hold {
         static let guide = "Hold to take it back"
-        static let label = "Hold to withdraw"
         static let confirm = "Confirm"
     }
 

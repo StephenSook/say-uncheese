@@ -130,7 +130,7 @@ class HoldComposeTest {
     @Test fun talkBackCanCancelAndConfirm() {
         var count = 0
         compose.setContent { HoldButton { count++ } }
-        val hold = compose.onNodeWithContentDescription("Hold to withdraw")
+        val hold = compose.onNodeWithContentDescription("Hold to take it back")
         // TalkBack activates the button through its accessibility click action, not a touch.
         hold.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         compose.onNodeWithText("Confirm").assertIsFocused()

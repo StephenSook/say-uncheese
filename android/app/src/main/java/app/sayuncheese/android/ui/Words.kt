@@ -44,7 +44,6 @@ object Words {
     }
     object hold {
         const val guide = "Hold to take it back"
-        const val label = "Hold to withdraw"
         const val confirm = "Confirm"
     }
     object approve {

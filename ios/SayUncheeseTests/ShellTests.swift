@@ -16,7 +16,7 @@ final class ShellTests: XCTestCase {
             Words.wall.none_unsent, Words.stamp.cut, Words.stamp.denied, Words.stamp.refused,
             Words.stamp.not_cut, Words.stamp.not_denied, Words.stamp.allowed, Words.stamp.unchecked,
             Words.stamp.none_open, Words.stamp.sent, Words.stamp.rebuilt, Words.stamp.not_rebuilt,
-            Words.hold.label, Words.hold.confirm, Words.receipt.incomplete, Words.receipt.superseded,
+            Words.hold.guide, Words.hold.confirm, Words.receipt.incomplete, Words.receipt.superseded,
             Words.receipt.unknown, Words.receipt.N, Words.receipt.K, Words.receipt.F,
             Words.receipt.pending, Words.receipt.unverified, Words.receipt.plus, Words.receipt.equals,
             Words.receipt.S, Words.receipt.U, Words.receipt.U_changed, Words.receipt.U_unknown,
