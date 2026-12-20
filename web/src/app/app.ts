@@ -204,6 +204,13 @@ export function mount(root: HTMLElement) {
     wall.hold.disabled = true;
     alert.textContent = "";
     try {
+      const room = await api.receipt();
+      if (signal.aborted || takingBack !== id || state.ready || state.screen === "takeback") return;
+      if (room.state !== "granting" && room.state !== "ready" && room.state !== "failed") {
+        wall.hold.disabled = false;
+        alert.textContent = words.common.retry;
+        return;
+      }
       await api.takeBack();
       if (takingBack !== id) return;
       if (state.screen === "upload") state = advance(state, "grant");

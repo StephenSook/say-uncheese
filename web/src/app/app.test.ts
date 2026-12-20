@@ -396,6 +396,7 @@ test("take back the first queued card while the room is still granting", async (
 
 test("focus the cards heading when the keyboard hold completes", async () => {
   const { send, Api } = await stream();
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
   vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   await visit();
   await send("card.queued", queue("c1"));
@@ -440,6 +441,7 @@ test("leave out a reason that only repeats the stamp", async () => {
 test("peel on commit and sweep only the rebuilt tile, never a sent or non-photo card", async () => {
   reduce = false;
   const { send, Api } = await stream();
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "ready" });
   const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   await visit();
   for (const card of ["c1", "c2", "c3"]) await send("card.queued", queue(card, card !== "c3"));
@@ -885,7 +887,8 @@ test("offer another try when a take-back stops after the withdrawal", async () =
   let drop!: () => void;
   const post = vi.spyOn(Api.prototype, "takeBack").mockImplementationOnce(() =>
     new Promise((_, reject) => { drop = () => reject(new ApiError(503, "busy", "Server detail")); }));
-  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "taking_back" });
+  const receipt = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "ready" })
+    .mockResolvedValue({ state: "taking_back" });
   await visit();
   await send("card.queued", queue("c1"));
   await send("card.made", { card: "c1", helper: "helper-1" });
@@ -1001,18 +1004,34 @@ test.each(["wall", "receipt"])("let the %s retry after receipt.ready while the h
   expect(post).toHaveBeenCalledTimes(3);
 });
 
+test.each(["taking_back", "done"])("skip a second hold after a lost reply when the room is %s", async state => {
+  const { Api } = await stream();
+  const room = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "ready" })
+    .mockResolvedValue({ state });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
+  await visit();
+  window.dispatchEvent(new Event("offline"));
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  button("Hold to take it back").dispatchEvent(new KeyboardEvent("keyup", { key: "Enter" }));
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  expect(room).toHaveBeenCalledTimes(2);
+});
+
 test("check a late commit after the hold request failed", async () => {
   const { Api, send } = await stream();
   vi.spyOn(Api.prototype, "takeBack").mockRejectedValue(new Error("lost reply"));
-  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "taking_back" })
+  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValueOnce({ state: "granting" })
+    .mockResolvedValueOnce({ state: "taking_back" })
     .mockResolvedValue({ state: "failed" });
   await visit();
   await send("card.queued", queue("c1"));
   await holdToTakeBack();
   expect(button("Hold to take it back").disabled).toBe(false);
-  expect(check).not.toHaveBeenCalled();
-  await send("takeback.committed");
   expect(check).toHaveBeenCalledOnce();
+  await send("takeback.committed");
+  expect(check).toHaveBeenCalledTimes(2);
   expect(root.querySelector("[role=alert]")?.textContent).toBe("");
   expect(button("Try again")).toBeUndefined();
   await vi.advanceTimersByTimeAsync(2000);
