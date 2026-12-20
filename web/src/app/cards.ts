@@ -105,7 +105,9 @@ export function cards(panel: HTMLElement, actions: Actions) {
         }
       }
       const rebuilt = tiles.filter(tile => tile.state === "rebuilt").length;
-      count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
+      if (state.screen !== "cards" || count.textContent !== words.receipt.incomplete) {
+        count.textContent = rebuilt ? words.stamp.rebuilt + " " + rebuilt : "";
+      }
       if (state.ready || state.screen === "takeback") {
         if (row.contains(hold)) handle.destroy();
         const next = state.ready ? open : stuck ? again : undefined;

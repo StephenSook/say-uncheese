@@ -419,7 +419,7 @@ export function mount(root: HTMLElement) {
 
   async function checkRoom() {
     const room = await api.receipt().catch(() => undefined);
-    if (signal.aborted || state.ready || state.tiles.length) return;
+    if (signal.aborted || state.ready) return;
     if (state.screen === "upload" && wall &&
         (room?.state === "granting" || room?.state === "ready" || room?.state === "failed")) {
       state = advance(state, "grant");

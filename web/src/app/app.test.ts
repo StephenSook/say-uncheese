@@ -395,6 +395,21 @@ test("check for a failed start and open the receipt without helpers", async () =
   expect(root.querySelector("li")).toBeNull();
 });
 
+test("show a failed room even when queued cards arrive before and after the check", async () => {
+  const { Api, send } = await stream();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  await visit();
+  await send("card.queued", queue("c1"));
+  const notice = root.querySelector("output")!;
+  expect(notice.textContent).toBe("");
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect.soft(notice.textContent).toBe("Not finished");
+  await send("card.queued", queue("c2"));
+  expect(notice.textContent).toBe("Not finished");
+  expect(button("Hold to take it back").disabled).toBe(false);
+});
+
 test("take back the first queued card while the room is still granting", async () => {
   const { send, Api } = await stream();
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
