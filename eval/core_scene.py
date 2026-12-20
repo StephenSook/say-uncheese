@@ -303,14 +303,14 @@ class Scene:
             and count(arm["times"]["prior_load_ms"]) < bounds(load)[0],
             "wrong policy load",
         )
-        if "submitted" in arm["push_output"]:
-            version, prefix = arm["push_output"]["submitted"]
-            need(
-                version == arm["pushed_version"]
-                and re.fullmatch("[a-f0-9]{8,64}", prefix)
-                and arm["loaded_hash"].startswith(prefix),
-                "submission differs from loaded policy",
-            )
+        version, prefix = arm["push_output"]["submitted"]
+        need(
+            self.loaded["submitted"] == [version, prefix]
+            and version == arm["pushed_version"]
+            and re.fullmatch("[a-f0-9]{8,64}", prefix)
+            and arm["loaded_hash"].startswith(prefix),
+            "submission differs from loaded policy",
+        )
         need(
             deny["layer"] == "openshell_network"
             and deny["stale"] is True

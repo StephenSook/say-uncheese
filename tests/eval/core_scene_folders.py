@@ -12,7 +12,7 @@ PAIR = base.ROOT / "evidence/os04/20261218T195350Z/pair.json"
 FIXTURES = base.ROOT / "tests/evidence/fixtures"
 CASES = {
     "valid": None,
-    "earlier-pair": None,
+    "earlier-pair": "cut",
     "precise": None,
     "replacement": None,
     "host-fetch": None,
@@ -45,6 +45,8 @@ CASES = {
     "no-closure": "cut",
     "wrong-generation": "cut",
     "closure-only-in-line": "cut",
+    "no-submission": "cut",
+    "other-submission": "cut",
     "wrong-submission": "cut",
     "short-background": "cut",
     "same-host": "cut",
@@ -221,6 +223,8 @@ def plant(folder, case="valid"):
 
     commit = event("takeback.committed", start - 2, bindings={helper: sandbox})
     loaded = event("policy.loaded", start + 1, helper=helper)
+    if sent := push["push_output"].get("submitted"):  # The earlier pair did not save it.
+        loaded["submitted"] = list(sent)
     download = event("download.cut", saved, helper=helper, evidence=cut)
     denied = event("fetch.denied", saved + 4, helper=helper, evidence=fetch)
     refused = event("regrant.refused", saved + 5, helper=helper, evidence=grant)
@@ -317,7 +321,11 @@ def plant(folder, case="valid"):
     elif case == "wrong-generation":
         cut["deny"]["current_generation"] = cut["deny"]["captured_generation"]
     elif case == "wrong-submission":
-        push["push_output"]["submitted"][1] = "bad"
+        push["push_output"]["submitted"][1] = loaded["submitted"][1] = "bad"
+    elif case == "no-submission":
+        del push["push_output"]["submitted"], loaded["submitted"]
+    elif case == "other-submission":
+        loaded["submitted"][1] = "0" * 12
     elif case == "short-background":
         push["background_fetch"]["bytes"] -= 1
     elif case == "same-host":
