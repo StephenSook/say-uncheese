@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.key.*
@@ -99,17 +101,21 @@ internal val LocalDiveFocus = compositionLocalOf<FocusRequester?> { null }
 internal val LocalDiving = compositionLocalOf { false }
 
 @Composable
-internal fun OpenCard(image: ImageBitmap, id: String) {
+internal fun OpenCard(image: ImageBitmap, label: String, openLabel: String) {
     var bounds by remember { mutableStateOf(Rect.Zero) }
-    var open by remember(id) { mutableStateOf(false) }
-    Image(image, id, Modifier.fillMaxWidth().heightIn(max = 240.dp)
+    var open by remember(image) { mutableStateOf(false) }
+    val ratio = image.width.toFloat() / image.height
+    val fit = if (ratio > 1f) Modifier.fillMaxWidth(.9f) else Modifier.fillMaxHeight(.9f)
+    val shape = RoundedCornerShape(5.dp)
+    Image(image, openLabel, fit.aspectRatio(ratio).clip(shape).border(3.dp, P.inkChimney, shape)
         .onGloballyPositioned { bounds = it.boundsInWindow() }.clickable { open = true })
     if (open) Dialog({ open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         WindowDive(bounds, cover = { Image(image, null, Modifier.fillMaxSize()) }) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Heading(id)
-                Image(image, id, Modifier.fillMaxWidth().weight(1f))
+                PillBar(rememberScrollState())
+                Heading(label)
+                Image(image, label, Modifier.fillMaxWidth().weight(1f))
                 Action(Words.wall.cards) { open = false }
             }
         }

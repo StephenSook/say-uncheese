@@ -12,6 +12,18 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.*
 
+@Composable
+internal fun TemplateDrawing(template: String) {
+    val name = template.removeSuffix("-v1")
+    val plain = template == "envelope-v1" || template == "tag-v1"
+    if (plain) {
+        Illustration(CardArt.art.getValue(name), Modifier.fillMaxSize(.72f))
+    } else {
+        val layers = CardArt.cards[name] ?: CardArt.cards.getValue("globe")
+        Illustration(layers, Modifier.fillMaxHeight(.9f).aspectRatio(CardArt.WIDTH / CardArt.HEIGHT), card = true)
+    }
+}
+
 internal val wordmark = CardArt.art.getValue("wordmark")
 
 @Composable

@@ -9,10 +9,11 @@ internal data class PreviewKey(val id: String, val verdict: String)
 internal fun Tile.previewKey() = when (word) {
     Words.stamp.sent -> PreviewKey(version, word)
     Words.stamp.rebuilt -> if (validReplacement(draft.card, version)) PreviewKey(version, word) else null
-    else -> null
+    else -> if (!draft.picture && plainItem(draft.template) != null && version == draft.card)
+        PreviewKey(version, word) else null
 }
 
-private const val retryPauseMs = 250L
+private const val retryPauseMs = 2_000L
 
 internal suspend fun <T : Any> loadPreview(load: suspend () -> T): T? {
     repeat(3) { attempt ->

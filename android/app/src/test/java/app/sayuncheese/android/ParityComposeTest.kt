@@ -73,17 +73,31 @@ class ParityComposeTest {
         val base = events().take(29).fold(WallState(), WallState::reduce)
         var state by mutableStateOf(base.reduce(Entry(30, "", "", Event.Rebuilt("c9", "c2"))))
         compose.mainClock.autoAdvance = false
-        compose.setContent { CompositionLocalProvider(LocalReducedMotion provides still) { WallScreen(state) } }
-        compose.onNodeWithText("c2").assertExists()
+        val requests = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides still) {
+                WallScreen(state, load = { requests.add(it); kotlinx.coroutines.awaitCancellation() })
+            }
+        }
+        compose.onNodeWithText("Card 2").assertExists()
+        compose.onNodeWithText("c2").assertDoesNotExist()
         compose.onNodeWithText("c9").assertDoesNotExist()
-        compose.runOnIdle { still = true }
+        compose.runOnIdle {
+            assertEquals(setOf("c1", "c7", "c8"), requests.toSet())
+            still = true
+        }
         compose.mainClock.advanceTimeByFrame()
-        compose.onNodeWithText("c9").assertExists()
-        compose.runOnIdle { state = state.reduce(Entry(31, "", "", Event.Released("c2", "test"))) }
-        assertEquals("c2", state.tiles.getValue("c2").version)
-        assertEquals(Words.stamp.sent, state.tiles.getValue("c2").word)
+        compose.runOnIdle {
+            assertEquals("c9", requests.last())
+            state = state.reduce(Entry(31, "", "", Event.Released("c2", "test")))
+        }
         compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("c2").assertExists()
+        compose.runOnIdle {
+            assertEquals("c2", state.tiles.getValue("c2").version)
+            assertEquals(Words.stamp.sent, state.tiles.getValue("c2").word)
+            assertEquals(listOf("c9", "c2"), requests.takeLast(2))
+        }
+        compose.onNodeWithText("c2").assertDoesNotExist()
         compose.onNodeWithText("c9").assertDoesNotExist()
     }
 

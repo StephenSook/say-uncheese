@@ -78,7 +78,7 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
         }
         else -> WallScreen(wall, model.busy, model.error, model::decide, model::card, model::retryWall,
             streamBroken = model.streamBroken, prepareAnnouncements = model.verdicts::prepare,
-            onPublished = model.verdicts::published) {
+            onPublished = model.verdicts::published, drawing = model.drawing) {
             if (!model.busy) {
                 when {
                     model.stuck -> Action(Words.common.retry, onClick = model::retryWall)

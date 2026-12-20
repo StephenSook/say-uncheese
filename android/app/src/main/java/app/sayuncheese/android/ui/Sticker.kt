@@ -8,6 +8,8 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import app.sayuncheese.android.design.Tokens.Duration as D
 import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.design.Tokens.ReducedDuration
@@ -39,7 +41,7 @@ internal fun stickerFrame(state: StickerState, ms: Int, still: Boolean): Sticker
 }
 
 @Composable
-internal fun Sticker(state: StickerState, modifier: Modifier = Modifier) {
+internal fun Sticker(state: StickerState, modifier: Modifier = Modifier, drawing: ImageBitmap? = null) {
     if (state == StickerState.None) return
     val still = reducedMotion()
     val duration = when (state) {
@@ -50,16 +52,16 @@ internal fun Sticker(state: StickerState, modifier: Modifier = Modifier) {
     val time = elapsedMillis(state, duration, still && state == StickerState.Placed)
     val frame = stickerFrame(state, time.intValue, still)
     if (frame.label) {
-        Box(modifier.graphicsLayer { rotationZ = 7f }.background(P.paperEggnog)
+        Box(modifier.graphicsLayer { rotationZ = -4f }.background(P.paperEggnog)
             .border(3.dp, P.inkChimney).padding(8.dp, 4.dp)) { Label(Words.common.takenBack) }
         return
     }
     if (frame.alpha <= 0f) return
-    Canvas(modifier.fillMaxWidth(.35f).wrapContentWidth(androidx.compose.ui.Alignment.End).widthIn(max = 112.dp).aspectRatio(.8f).graphicsLayer {
+    Canvas(modifier.fillMaxWidth(.38f).aspectRatio(.8f).graphicsLayer {
         alpha = frame.alpha
         cameraDistance = 384.dp.toPx()
         rotationX = 32 * frame.lift
-        rotationZ = 7 - 17 * frame.lift + 25 * frame.flight
+        rotationZ = -4 - 6 * frame.lift + 36 * frame.flight
         scaleX = 1 + .12f * frame.lift
         scaleY = scaleX
         translationX = size.width * .6f * frame.flight
@@ -82,9 +84,14 @@ internal fun Sticker(state: StickerState, modifier: Modifier = Modifier) {
             drawPath(edge, P.inkChimney, style = rim)
             val origin = Offset(.07f * w, .07f * h)
             val photo = Size(.86f * w, .73f * h)
-            drawRect(P.blueFrost, origin, photo)
-            drawCircle(P.pinkCandy, .2f * w, Offset(.5f * w, .36f * h))
-            drawRect(P.inkChimney, origin, photo, style = Stroke(2.dp.toPx()))
+            if (drawing == null) {
+                drawRect(P.blueFrost, origin, photo)
+                drawCircle(P.pinkCandy, .2f * w, Offset(.5f * w, .36f * h))
+            } else {
+                drawImage(drawing, dstOffset = IntOffset(origin.x.toInt(), origin.y.toInt()),
+                    dstSize = IntSize(photo.width.toInt(), photo.height.toInt()))
+            }
+            drawRect(P.inkChimney, origin, photo, style = rim)
         }
         if (frame.fold < 1f) {
             val y = h * frame.fold

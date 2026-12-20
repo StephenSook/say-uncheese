@@ -29,6 +29,9 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private var session: Workshop? = null
     internal var checkInTarget by mutableStateOf<Workshop?>(null)
         private set
+    // The wall uses the submitted drawing locally. It never fetches an unreleased card.
+    internal var drawing: ByteArray? = null
+        private set
     internal var verdicts = VerdictAnnouncements()
         private set
     var wall by mutableStateOf<WallState?>(null)
@@ -54,6 +57,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         viewModelScope.coroutineContext.cancelChildren()
         checkInTarget = null
         session = null
+        drawing = null
         wall = null
         receipt = null
         lastReceipt = null
@@ -133,6 +137,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         checkInTarget = workshop
         try {
             api.picture(workshop, png)
+            drawing = png
             session = workshop
         } finally {
             if (session !== workshop) checkInTarget = null

@@ -23,6 +23,13 @@ class PreviewTest {
         assertNotEquals(rebuilt.previewKey(), rebuilt.copy(version = "c9").previewKey())
     }
 
+    @Test fun onlyPlainItemsCanLoadWithoutAReleaseOrRebuild() {
+        val wall = events().takeWhile { it.event !is Event.Committed }.fold(WallState(), WallState::reduce)
+        assertEquals(listOf("c1", "c7", "c8"), wall.tiles.values.mapNotNull { it.previewKey()?.id })
+        assertNull(Tile(Event.Queued("c2", "helper-1", "envelope-v1", true)).previewKey())
+        assertNull(Tile(Event.Queued("c3", "helper-1", "unknown", false)).previewKey())
+    }
+
     private val done = json.decodeFromString<Receipt>(fixture("receipt-done.json"))
     private val before = events().takeWhile { it.event !is Event.Rebuilt }.fold(WallState(), WallState::reduce)
     private fun row(old: String, new: String) = Json.parseToJsonElement(
@@ -80,7 +87,7 @@ class PreviewTest {
         }
         assertNull(result)
         assertEquals(3, attempts.size)
-        assertTrue(attempts.zipWithNext().all { (first, next) -> next > first })
+        assertEquals(listOf(0L, 2000L, 4000L), attempts)
     }
 
     @Test fun successfulRetryStopsAndCancellationPropagates() = runTest {

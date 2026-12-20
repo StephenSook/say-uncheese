@@ -3,6 +3,8 @@ package app.sayuncheese.android
 import android.graphics.Bitmap
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toPixelMap
+import app.sayuncheese.android.design.Tokens.Palette as P
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -46,6 +48,95 @@ class SnapshotTest {
         }
     }
 
+    @Test fun keepsTheDrawingWhenTheSentPictureFails() {
+        val wall = events().takeWhile { it.event !is Event.Committed }.fold(WallState(), WallState::reduce)
+        val sent = wall.copy(tiles = wall.tiles.filterKeys { it == "c1" })
+        val requests = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                WallScreen(sent, load = { requests.add(it); error("unavailable") })
+            }
+        }
+        compose.mainClock.advanceTimeBy(4500)
+        compose.runOnIdle { assertEquals(listOf("c1", "c1", "c1"), requests) }
+        compose.onNodeWithContentDescription("Open card 1").assertDoesNotExist()
+        val pixels = compose.onNodeWithText("Card 1").onParent().captureToImage().toPixelMap()
+        // The globe has a dark green sky. The hill and the sticker do not.
+        assertTrue((0 until pixels.height step 4).any { y ->
+            (0 until pixels.width step 4).any { x -> pixels[x, y] == P.nightSpruce }
+        })
+    }
+
+    @Test fun stickerLeavesAnUnsentCardEvenIfItsRebuildFails() {
+        val made = events().takeWhile { it.event !is Event.Committed }.fold(WallState(), WallState::reduce)
+        val drawing = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        drawing.eraseColor(android.graphics.Color.MAGENTA)
+        val png = java.io.ByteArrayOutputStream().also { drawing.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            .toByteArray()
+        var wall by mutableStateOf(made.copy(tiles = made.tiles.filterKeys { it == "c2" }))
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) { WallScreen(wall, drawing = png) }
+        }
+        fun hasSticker(): Boolean {
+            val pixels = compose.onNodeWithText("Card 1").onParent().captureToImage().toPixelMap()
+            return pixels[pixels.width / 2, pixels.width / 2] == androidx.compose.ui.graphics.Color.Magenta
+        }
+        assertTrue(hasSticker())
+        compose.runOnIdle {
+            wall = wall.reduce(Entry(wall.last + 1, "", "", Event.Committed(2)))
+                .reduce(Entry(wall.last + 2, "", "", Event.NotRebuilt("c9", "c2", "failed")))
+        }
+        compose.onNodeWithText(Words.stamp.not_rebuilt).assertExists()
+        assertFalse(hasSticker())
+    }
+
+    @Test fun wallWithRenderedCards() {
+        // The local renderer made the PNGs with the snowman fixture on the sent card.
+        val pictures = mapOf("c1" to "globe", "c7" to "envelope", "c8" to "tag",
+            "c9" to "foil", "c10" to "foil", "c11" to "post", "c12" to "post")
+        val requests = mutableListOf<String>()
+        val log = events()
+        var wall by mutableStateOf(log.takeWhile { it.event !is Event.Committed }
+            .fold(WallState(), WallState::reduce))
+        compose.setContent {
+            CompositionLocalProvider(LocalReducedMotion provides true) {
+                WallScreen(wall, load = { id ->
+                    requests.add(id)
+                    checkNotNull(javaClass.getResource("/fixtures/cards/${pictures.getValue(id)}.png")).readBytes()
+                }) {
+                    if (wall.committed) Action(Words.receipt.open, P.blueFrost) {} else HoldButton {}
+                }
+            }
+        }
+        fun ready(label: String) {
+            compose.waitUntil(5000) {
+                compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes().size == 1
+            }
+        }
+        ready("Open card 1")
+        ready(Words.wall.envelope)
+        ready(Words.wall.tag)
+        assertEquals(listOf("c1", "c7", "c8"), requests.sorted())
+        compose.onNodeWithContentDescription("c1").assertDoesNotExist()
+        capture("wall-before")
+        compose.runOnIdle {
+            wall = log.map {
+                if (it.event == Event.Rebuilt("c13", "c6"))
+                    it.copy(event = Event.NotRebuilt("c13", "c6", "failed")) else it
+            }.fold(WallState(), WallState::reduce)
+        }
+        for (index in 2..5) ready("Open card $index")
+        assertEquals(pictures.keys.sorted(), requests.sorted())
+        capture("wall-after")
+        compose.onNodeWithText("Card 2").onParent().performScrollTo().assertIsDisplayed()
+        capture("wall-rebuilt")
+        compose.onNodeWithText(Words.wall.envelope).onParent().performScrollTo().assertIsDisplayed()
+        capture("wall-envelope")
+        compose.onNodeWithContentDescription("Open card 2").performScrollTo().performClick()
+        compose.onNode(isDialog()).assertExists()
+        compose.onNodeWithText("c9").assertDoesNotExist()
+    }
+
     @Test fun screens() {
         val done = Json.decodeFromString<Receipt>(fixture("receipt-done.json"))
         var view by mutableStateOf<@Composable () -> Unit>({})
@@ -56,6 +147,8 @@ class SnapshotTest {
         }
         show("intro") { PostmarkPanel(50, false, {}, {}) }
         show("draw") { DrawScreen {} }
+        compose.onNodeWithText(Words.app.doodle).performClick()
+        capture("draw-ready")
         val before = events().take(29).map {
             if (it.event == Event.Made("c2", "helper-1")) it.copy(event = Event.Failed("c2", "helper-1"))
             else it
@@ -102,6 +195,18 @@ class SnapshotTest {
         compose.onNodeWithText(Words.hold.confirm).assertIsDisplayed()
         capture("hold-confirm")
         show("receipt-pass") { ReceiptScreen(done, false, null, {}, {}) }
+        val mixed = done.copy(K = JsonPrimitive(4), F = JsonPrimitive(1), failed = JsonPrimitive(1),
+            U = JsonPrimitive(2), cards = done.cards.map {
+                when (it.card) {
+                    "c6", "c13" -> it.copy(state = "not_rebuilt")
+                    "c7" -> Card(it.card, "unchanged", "envelope-v1")
+                    "c8" -> Card(it.card, "unchanged", "tag-v1")
+                    else -> it
+                }
+            })
+        show("receipt") { ReceiptScreen(mixed, false, null, {}, {}, withIdle) }
+        compose.onNodeWithText(Words.stamp.not_rebuilt).performScrollTo().assertIsDisplayed()
+        capture("receipt-rows")
         show("receipt-warning") { ReceiptScreen(done.copy(N = JsonPrimitive(-1)), false, null, {}, {}) }
         compose.onNodeWithText(Words.common.guide).assertIsDisplayed()
         compose.onNodeWithText(Words.app.share).assertDoesNotExist()
