@@ -161,6 +161,32 @@ def test_measured_pointer_required_for_json(tmp_path, source):
         assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("Gated: `requesty/`, `web/requesty/`.", 0),
+        ("Gated: `requesty/`. Models come from Requesty.", 1),
+        ("Run `requesty` first.", 1),
+        ("See `requesty/client.py`.", 1),
+        ("It is in requesty/ now.", 1),
+    ],
+)
+def test_only_a_folder_name_in_code_is_no_claim(tmp_path, text, code):
+    root = tree(tmp_path / "repo")
+    post = tmp_path / "post.md"
+    post.write_text(text, encoding="utf-8")
+    assert run(root, "--surface", str(post)).returncode == code
+
+
+def test_lowercase_product_on_an_extra_surface(tmp_path):
+    root = tree(tmp_path / "repo")
+    post = tmp_path / "post.md"
+    post.write_text("Models come from requesty.", encoding="utf-8")
+    result = run(root, "--surface", str(post))
+    assert result.returncode == 1
+    assert "names 'Requesty' but no WIRED claim" in result.stderr
+
+
 def test_an_extra_surface_outside_the_repo_is_checked(tmp_path):
     root = tree(tmp_path / "repo")
     post = tmp_path / "post.md"
