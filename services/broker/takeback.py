@@ -10,7 +10,8 @@ so no other caller can write between its steps.
    The inputs are then fixed for the run: each helper's replacement policy is copied into
    the record folder, and that copy is what is pushed and fingerprinted. A retry must name
    every helper (id and sandbox) any earlier attempt of this withdrawal named.
-2. Cut. Each helper gets its replacement policy (`openshell policy set --wait`), and the
+2. Cut. All helpers get their replacement policies at the same time (`openshell policy set
+   --wait`), because a sandbox asks for a new policy only every few seconds. Then each
    effective policy is read back. The readback must pass the gateway admission checks the
    guard makes, come from the sandbox's own policy, show the pushed version or newer, and
    grant none of the asset's withdrawn rules (every rule the ledger holds for this
@@ -55,6 +56,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -743,8 +745,7 @@ class TakeBack:
         self.events, self.positions, self.bad = self._saved(result.revision)
         return result, fresh
 
-    def _cut(self, helper: _Bound, rules: list[dict]) -> bool:
-        version = self.policies.push(helper.sandbox, helper.policy)
+    def _cut(self, helper: _Bound, rules: list[dict], version: int) -> bool:
         self._event("policy.loaded", helper=helper.helper_id, version=version)
         got = self.policies.effective(helper.sandbox)
         if got.problem:
@@ -863,7 +864,10 @@ class TakeBack:
         for b in binds:
             if binding_print(b.binding) != b.print:
                 raise PolicyChanged(f"{b.helper_id}: saved policy changed before the push")
-        clean = [self._cut(b, rules) for b in binds]
+        # A helper that waits for another one could finish its download in that time.
+        with ThreadPoolExecutor(max_workers=max(1, len(binds))) as pool:
+            pushes = [pool.submit(self.policies.push, b.sandbox, b.policy) for b in binds]
+            clean = [self._cut(b, rules, p.result()) for b, p in zip(binds, pushes, strict=True)]
         observations = {b.helper_id: self._gather(b) for b in binds}
         self.settled_versions.clear()
         # Only helpers with a clean readback are held; an unclean one already stops the run.

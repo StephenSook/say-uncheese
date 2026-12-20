@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -944,6 +945,43 @@ def test_a_torn_start_row_never_hides_the_next_attempt_from_a_later_retry(tmp_pa
         fresh.run(ASSET, ORIGIN, RULE, hs[:1])
     again = fresh.run(ASSET, ORIGIN, RULE, hs)
     assert again.changed and again.status == "incomplete"
+
+
+def test_every_helper_gets_its_policy_at_the_same_time(tmp_path, ledger):
+    # A sandbox asks for a new policy only now and then. Helpers that wait in turn
+    # let the last one download for that whole time.
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push, together = policies.push, threading.Barrier(3)
+
+    def push(sandbox, path):
+        together.wait(timeout=5)  # breaks unless all three pushes run at once
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    assert [e["helper"] for e in report.events if e["event"] == "policy.loaded"] == [
+        h.helper_id for h in hs
+    ]
+
+
+def test_one_failed_push_does_not_spare_the_other_helpers(tmp_path, ledger):
+    hs = helpers(tmp_path, 3)
+    policies = FakePolicies([h.sandbox for h in hs])
+    real_push = policies.push
+
+    def push(sandbox, path):
+        if sandbox == hs[0].sandbox:
+            raise RuntimeError("gateway went away")
+        return real_push(sandbox, path)
+
+    policies.push = push
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    with pytest.raises(RuntimeError):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert {sandbox for sandbox, _ in policies.pushes} == {h.sandbox for h in hs[1:]}
 
 
 # --- Codex review round 3 on PR 21 -------------------------------------------------
