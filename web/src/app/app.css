@@ -14,7 +14,7 @@ main:has(.workshop) { max-width: 70rem; }
   align-items: center;
   gap: .55rem;
   font: 1.6rem/1 "Protest Riot", sans-serif;
-  padding: .3rem 1rem;
+  padding: .5rem 1.2rem;
 }
 .workshop .pill-bar::before, .workshop .pill-bar::after {
   content: "";
@@ -132,7 +132,7 @@ main:has(.workshop) { max-width: 70rem; }
   width: fit-content;
   margin-inline: auto;
   padding: .5rem;
-  background: var(--c-paper-eggnog);
+  background: var(--c-paper-eggnog) var(--paper-grain);
   border-radius: 1.2rem;
 }
 /* A focused button in a card must not end up under it. */
