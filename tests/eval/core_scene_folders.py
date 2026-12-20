@@ -61,6 +61,8 @@ CASES = {
     "closure-before-load": None,
     "old-closure": "denial",
     "stale-message": "denial",
+    "no-message": "denial",
+    "second-wordless-denial": "order",
     "doubtful-denial": "denial",
     "other-port": "denial",
     "other-method": "denial",
@@ -341,6 +343,9 @@ def plant(folder, case="valid"):
         grant["guard"]["joined"] = False
     elif case == "other-operation":
         grant["gateway"]["request_id"] = "another"
+    elif case == "second-wordless-denial":
+        row = {k: v for k, v in deny.items() if k != "message"}
+        records.append(row | dict(helper_id=helper, time_ms=start + 2, source="x:1"))
     elif case in ("second-closure", "closure-at-load", "closure-before-load"):
         # `start` is the last moment of the load.
         stamp = start + {"second-closure": 2, "closure-at-load": 0, "closure-before-load": -2}[case]
@@ -349,6 +354,8 @@ def plant(folder, case="valid"):
         )
     elif case == "old-closure":
         fetch["deny"] = cut["deny"] | {"time_ms": saved + 1, "sandbox_time_ms": saved + 1}
+    elif case == "no-message":
+        del deny["message"]
     elif case == "stale-message":
         deny["message"] = cut["deny"]["message"]
     elif case in ("host-fetch", "doubtful-denial"):

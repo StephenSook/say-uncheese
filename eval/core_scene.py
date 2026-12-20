@@ -71,6 +71,11 @@ def bounds(row):
     return min(stamp, mirror), max(stamp, mirror)
 
 
+def wordless(row):
+    """A denial whose record has no message. It could be a closure or a fresh refusal."""
+    return row["event"] == "deny" and not base.text(row.get("message"))
+
+
 def closure(row):
     return any(
         isinstance(message, str) and "policy generation is stale" in message
@@ -263,7 +268,7 @@ class Scene:
                 )
             if (
                 row.get("origin") == "sandbox"
-                and closure(row)
+                and (closure(row) or row["layer"] == "openshell_network" and wordless(row))
                 and self.host.lower() in (row.get("host"), row.get("sandbox_host"))
                 and row != stale
             ):
@@ -312,7 +317,7 @@ class Scene:
             and count(deny["current_generation"]) > count(deny["captured_generation"])
             and not deny.get("process")
             and deny.get("pid") is None
-            and closure(deny),
+            and closure({"message": deny["message"]}),
             "missing stale tunnel closure",
         )
         after = cut["after"]
@@ -352,7 +357,8 @@ class Scene:
             and not deny.get("stale")
             and "current_generation" not in deny
             and "captured_generation" not in deny
-            and not closure(deny),
+            and not closure(deny)
+            and not wordless(deny),
             "missing fresh denial for this picture",
         )
         need(

@@ -215,6 +215,7 @@ class Product:
             deny=dict(
                 layer="openshell_network",
                 event="deny",
+                message=f"Transparent TCP denied before relay: endpoint {HOST}:443 is not allowed",
                 port=443,
                 origin="sandbox",
                 host=HOST,
@@ -537,6 +538,26 @@ def test_native_load_with_different_log_offsets_is_one_event(case, monkeypatch):
     monkeypatch.setattr(case.scene, "collect", moved)
     assert case.run("push") == case.run("withhold") == case.run("finish") == 0
     assert not any(core_scene.verify(case.out).values())
+
+
+@pytest.mark.parametrize("change", [{}, {"message": None, "stale": None}])
+def test_a_second_denial_reaches_the_offline_check(case, monkeypatch, capsys, change):
+    """The product read one closure. A later, fuller read can hold one more."""
+    collect = case.scene.collect
+
+    def fuller(attempt):
+        records = collect(attempt)
+        if attempt == case.attempt:
+            same = case.cut["deny"] | {"sandbox_source": "sandbox-logs.txt:101"}
+            stamp = same["time_ms"] + 3
+            other = same | dict(time_ms=stamp, sandbox_time_ms=stamp, uid="second") | change
+            records += [same, {k: v for k, v in other.items() if v is not None}]
+        return records
+
+    monkeypatch.setattr(case.scene, "collect", fuller)
+    assert case.run("push") == case.run("withhold") == 0
+    assert case.run("finish") == 1
+    assert "failed finish Refused: verify order" in capsys.readouterr().err
 
 
 def test_repeated_control_never_launches_again(case, monkeypatch):
