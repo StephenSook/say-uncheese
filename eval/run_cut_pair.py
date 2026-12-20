@@ -215,12 +215,15 @@ def push_policy(gateway, sandbox: str, policy: Path) -> tuple[int | None, dict]:
     command's exit code, stdout and stderr, so an unconfirmed push is evidence, not a crash.
     """
     out = gateway.run(
-        "policy", "set", sandbox, "--policy", str(policy), "--yes", "--wait", timeout=120.0
+        "policy", "set", sandbox, "--policy", str(policy), "--yes", "--wait",
+        timeout=120.0, check=False,
     )  # fmt: skip
     submitted = parse_submitted(out.stdout, out.stderr)
     seen = {"returncode": out.returncode, "stdout": (out.stdout or "")[-4000:]}
     seen["stderr"] = (out.stderr or "")[-4000:]
     seen["submitted"] = list(submitted) if submitted else None
+    if out.returncode != 0:
+        return None, seen
     # OpenShell 0.1.12 prints the confirmation on stderr; a whole line of one stream counts.
     for stream in (out.stdout, out.stderr):
         for line in (stream or "").splitlines():
