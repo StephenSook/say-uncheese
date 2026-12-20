@@ -56,7 +56,7 @@ test("follow reported stages and match replacement and helper facts in sequence 
   const result = wallState(complete);
   expect(result.tiles).toMatchObject([
     { id: "c1", current: "c3", helper, picture: true, template: "globe", state: "rebuilt",
-      stamps: ["denied", "refused", "rebuilt"] },
+      stamps: ["rebuilt"] },
     { id: "c2", current: "c2", state: "sent", stamps: ["sent"] },
   ]);
   expect(result.noneUnsent).toEqual([other]);
@@ -80,8 +80,30 @@ test("show negative and unchecked results only for their helper", () => {
   expect(facts(["download.not_cut", "fetch.not_denied", "regrant.allowed"]))
     .toEqual([["not_cut", "not_denied", "allowed"], []]);
   for (const name of ["fetch.could_not_check", "regrant.could_not_check"]) {
-    expect(facts(["download.none_open", name])).toEqual([["none_open", "unchecked"], []]);
+    expect(facts(["download.none_open", name])).toEqual([["unchecked"], []]);
   }
+});
+
+test("show only the latest routine check in event order until the card has a result", () => {
+  const log = [first, made, back, event("download.none_open", { helper }, 7),
+    event("fetch.denied", { helper }, 8), event("regrant.refused", { helper }, 9),
+    event("fetch.denied", { helper }, 10)];
+  const stamps = (end: number) => wallState(log.slice(0, end).reverse()).tiles[0]?.stamps;
+  expect(stamps(4)).toEqual([]);
+  expect(stamps(5)).toEqual(["denied"]);
+  expect(stamps(6)).toEqual(["refused"]);
+  expect(stamps(7)).toEqual(["denied"]);
+  expect(wallState([...log, rebuilt]).tiles[0]?.stamps).toEqual(["rebuilt"]);
+  expect(wallState([...log, sent]).tiles[0]?.stamps).toEqual(["sent"]);
+});
+
+test("keep warnings beside either rebuild result", () => {
+  const log = [first, made, back, event("download.not_cut", { helper }, 7),
+    event("fetch.not_denied", { helper }, 8), event("regrant.allowed", { helper }, 9),
+    event("card.not_rebuilt", { card: "c1" }, 10)];
+  expect(wallState(log).tiles[0]?.stamps).toEqual(["not_cut", "not_denied", "allowed", "not_rebuilt"]);
+  expect(wallState([...log, event("fetch.could_not_check", { helper }, 11), rebuilt]).tiles[0]?.stamps)
+    .toEqual(["not_cut", "allowed", "unchecked", "rebuilt"]);
 });
 
 test("announce each helper stamp once across tiles and replays, including reduced swaps", () => {
@@ -207,7 +229,9 @@ test("put a stopped download on the card that its helper never finished", () => 
   const log = [first, queue("c2", 2), queue("c3", 3, other), event("card.made", { card: "c1", helper }, 4),
     event("card.failed", { card: "c2", helper }, 5), back, event("download.cut", { helper }, 7),
     event("regrant.refused", { helper }, 8), event("download.none_open", { helper: other }, 9)];
-  expect(wallState(log).tiles.map(t => t.stamps)).toEqual([["refused"], ["cut", "refused"], ["none_open"]]);
+  expect(wallState(log).tiles.map(t => t.stamps)).toEqual([["refused"], ["cut", "refused"], []]);
+  expect(wallState([...log, event("card.rebuilt", { replaces: "c2", card: "c4" }, 10)])
+    .tiles.map(t => t.stamps)).toEqual([["refused"], ["cut", "rebuilt"], []]);
   const before = [first, queue("c2", 2), event("card.failed", { card: "c1", helper }, 3),
     event("card.made", { card: "c2", helper }, 4), back, event("download.cut", { helper }, 7)];
   // An earlier failure says nothing about a download that is open now.

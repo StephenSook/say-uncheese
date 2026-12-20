@@ -856,7 +856,8 @@ test("show the steps of a retry while its request still runs", async () => {
   // The old receipt is out of date now.
   expect(button("Open receipt")).toBeUndefined();
   await send("regrant.refused", { helper: "helper-1" });
-  expect(stamp("Refused")).toHaveLength(1);
+  expect(stamp("Refused")).toHaveLength(0);
+  expect(stamp("Not rebuilt yet")).toHaveLength(1);
   await send("card.rebuilt", { card: "c3", replaces: "c1" });
   await send("receipt.ready", { status: "complete" });
   expect(button("Open receipt")).toBeTruthy();
@@ -1100,6 +1101,27 @@ test("limit an unattributed stop to the unfinished cards of that helper", async 
   await send("download.cut", { helper: "helper-1" });
   expect(root.querySelector("[data-card=c2]")?.textContent).toContain("Stopped by OpenShell");
   expect(stamp("Stopped by OpenShell")).toHaveLength(1);
+  await send("card.rebuilt", { replaces: "c2", card: "c5" });
+  expect(root.querySelector("[data-card=c5]")?.textContent).toContain("Stopped by OpenShell");
+  expect(stamp("Stopped by OpenShell")).toHaveLength(1);
+});
+
+test("keep warnings on waiting cards and on replacements without a template", async () => {
+  const { send } = await stream();
+  await visit();
+  const helper = "helper-1";
+  await send("card.queued", queue("c1"));
+  await send("card.queued", { card: "c2", helper, picture: true });
+  await send("card.made", { card: "c2", helper });
+  await send("takeback.committed");
+  await send("fetch.could_not_check", { helper });
+  expect(root.querySelector("[data-card=c1]")?.textContent).toContain("Not checked");
+  await send("regrant.refused", { helper });
+  await send("card.not_rebuilt", { card: "c3", replaces: "c2" });
+  const card = root.querySelector("[data-card=c2]")!;
+  expect(card.textContent).toContain("Not checked");
+  expect(card.textContent).toContain("Not rebuilt yet");
+  expect(card.textContent).not.toContain("Refused");
 });
 
 test.each(["complete", "already_taken_back"])("keep the failure stamp without retry after %s", async status => {
@@ -1124,7 +1146,8 @@ test("keep late retry events after a lost reply and a stopped room", async () =>
   expect(button("Open receipt")).toBeTruthy();
   await send("regrant.refused", { helper: "helper-1" });
   expect(button("Open receipt")).toBeUndefined();
-  expect(stamp("Refused")).toHaveLength(1);
+  expect(stamp("Refused")).toHaveLength(0);
+  expect(stamp("Not rebuilt yet")).toHaveLength(1);
   await send("card.rebuilt", { replaces: "c1", card: "c3" });
   await send("receipt.ready", { status: "complete" });
   expect(stamp("Rebuilt")).toHaveLength(1);
