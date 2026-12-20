@@ -74,7 +74,7 @@ for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(site + (width === 390 ? "/judge" : "/judge/?plain=1"));
-      await expect(page.getByRole("heading", { name: "Three minutes" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "The proof" })).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 

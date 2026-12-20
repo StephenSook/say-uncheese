@@ -14,7 +14,7 @@ type Run = {
   id: string; build: string; day: string;
   push: Transfer; withhold: Transfer;
   elapsedMs: number; captured: number; current: number; message: string;
-  status: number; event: string; denial: string;
+  event: string; denial: string;
   receipt: Record<"N" | "K" | "F" | "pending" | "unverified" | "S" | "U" | "U_changed" | "U_unknown" | "D", number>;
 };
 
@@ -94,14 +94,15 @@ function results(page: HTMLElement, saved: Run) {
   meta.append(link(saved.day + " · " + saved.id, raw + "run.json"),
     link(copy.build + " " + saved.build.slice(0, 8), repo + "/commit/" + saved.build));
 
-  const details = element("p", saved.elapsedMs + " " + copy.elapsed + " · " +
+  const details = element("p", (saved.elapsedMs / 1000).toFixed(1) + " " + copy.elapsed + " · " +
     copy.policy + " " + saved.captured + " → " + saved.current);
   const links = element("div");
   links.className = "actions";
   links.append(record(copy.stopped), link(copy.pair, raw + "controls.json"));
-  const stopped = section(copy.stopped, chart(saved), details, element("pre", saved.message), links);
-  const status = copy.http + " " + saved.status + " · " + copy.shell + " " + saved.event;
-  const blocked = section(copy.blocked, element("p", copy.request), element("strong", status),
+  const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control), chart(saved), details, element("pre", saved.message), links);
+  // OpenShell closed the connection itself, so there is no web status to show.
+  const answer = copy.shell + " " + saved.event;
+  const blocked = section(copy.blocked, element("p", copy.request), element("strong", answer),
     element("pre", saved.denial), record(copy.blocked));
 
   page.append(element("p", copy.guide), meta, stopped, blocked);

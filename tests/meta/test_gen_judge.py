@@ -47,7 +47,6 @@ def test_missing_gate_and_stale_copy(tmp_path):
     ("case", "status", "error"),
     [
         ("wrong-generation", "PASS", "cut"),
-        ("valid", "PASS", "http_status"),
         ("valid", "FAIL", "status"),
     ],
 )
@@ -63,7 +62,6 @@ def test_invalid_input_keeps_old_page(tmp_path, case, status, error):
 
 
 def sample(tmp_path, build=None):
-    # The stock fixture records a network denial without an HTTP response.
     seed = tmp_path / "seed"
     plant(seed)
     run, rows, data = base.read_folder(seed)
@@ -71,8 +69,6 @@ def sample(tmp_path, build=None):
     if build:
         run["build"] = controls[-1]["build"] = build
     events = {r["event"]: r for r in rows}
-    fetch = events["fetch.denied"]["evidence"]
-    fetch["http_status"] = 403
     folder = gate(tmp_path)
     receipt = base.loads(data["receipt.json"])
     write_run(
@@ -115,7 +111,6 @@ def test_saved_facts(tmp_path):
     assert saved["message"] == deny["message"]
     assert saved["captured"] == deny["captured_generation"]
     assert saved["current"] == deny["current_generation"]
-    assert saved["status"] == fetch["http_status"]
     assert saved["event"] == fetch["deny"]["event"]
     assert saved["denial"] == fetch["deny"]["message"]
     counts = "N K F failed pending unverified S U U_changed U_unknown D".split()

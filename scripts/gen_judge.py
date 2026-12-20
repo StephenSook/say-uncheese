@@ -38,9 +38,6 @@ def saved_run(path):
     scene.facts()
     closed = scene.download["evidence"]["deny"]
     fetch = scene.fetch["evidence"]
-    status = fetch["http_status"]
-    if type(status) is not int or not 100 <= status <= 599:
-        raise ValueError("invalid fetch.denied http_status")
     receipt = base.loads(scene.data["receipt.json"])
 
     def arm(key):
@@ -59,7 +56,6 @@ def saved_run(path):
         message=closed["message"],
         captured=closed["captured_generation"],
         current=closed["current_generation"],
-        status=status,
         event=fetch["deny"]["event"],
         denial=fetch["deny"]["message"],
         receipt={key: receipt[key] for key in COUNTS},

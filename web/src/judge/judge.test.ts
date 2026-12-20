@@ -6,9 +6,9 @@ const saved = {
   id: "sample", build: "a".repeat(40), day: "2026-12-01",
   push: { sent: 250, size: 1000, finished: false },
   withhold: { sent: 1000, size: 1000, finished: true },
-  takebackMs: 100, closedMs: 139, elapsedMs: 39,
+  takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
   captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
-  status: 403, event: "deny", denial: "Refused <b>again</b>",
+  event: "deny", denial: "Refused <b>again</b>",
   receipt: { N: 3, K: 2, F: 1, failed: 1, pending: 0, unverified: 0, S: 1, U: 2, U_changed: 0, U_unknown: 0, D: 0 },
 };
 
@@ -55,10 +55,9 @@ test("show literal log text, the app's retry and the prior send", () => {
     expect(page.querySelector("pre")?.textContent).toBe(saved.message);
     expect(page.querySelector("pre img, pre b")).toBeNull();
     expect(page.textContent).toContain(saved.denial);
-    expect(page.textContent).toContain("39 ms");
+    expect(page.textContent).toContain("8.4 seconds after take-back");
     expect(page.textContent).toContain("The app asked again from inside the sandbox.");
-    expect(page.textContent).toContain("HTTP 403");
-    expect(page.textContent).toContain("deny");
+    expect(page.textContent).toContain("OpenShell deny");
     const sent = [...page.querySelectorAll("dt")].find(label => label.textContent === "Already sent (demo)");
     expect(sent?.nextElementSibling?.textContent).toBe("1");
     expect(page.querySelector("code")?.textContent).toBe([
@@ -85,7 +84,7 @@ test.each(["/judge", "/judge/?plain=1"])("%s never starts a visit", async path =
   try {
     await import("../main");
     await vi.dynamicImportSettled();
-    expect(document.querySelector("h1")?.textContent).toBe("Three minutes");
+    expect(document.querySelector("h1")?.textContent).toBe("The proof");
     expect(document.querySelector("canvas")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   } finally {

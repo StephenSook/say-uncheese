@@ -45,7 +45,8 @@ def check_words(source):
             value = take(r'"([^"\\\r\n]*)"\s*,')[1]
             if BANNED.search(value):
                 raise ValueError(f"{screen}.{name}: banned text")
-            if name in ("guide", "busy") or (screen == "judge" and name in ("request", "cards")):
+            sentence = screen == "judge" and name in ("request", "cards", "cut", "control")
+            if name in ("guide", "busy") or sentence:
                 if not 1 <= len(value) <= 90:
                     raise ValueError(f"{screen}.{name}: guide must have 1 to 90 characters")
             # A card here is never really mailed, so "(demo)" may follow any label.

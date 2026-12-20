@@ -54,7 +54,8 @@
   --fill: var(--c-pink-candy);
 }
 .transfers label + label meter { --fill: var(--c-green-pine); }
-.transfers meter::-webkit-meter-bar { background: none; border: none; }
+.transfers meter::-webkit-meter-inner-element { display: block; height: 100%; }
+.transfers meter::-webkit-meter-bar { height: 100%; background: none; border: none; }
 .transfers meter::-webkit-meter-optimum-value { background: var(--fill); }
 .transfers meter::-moz-meter-bar { background: var(--fill); }
 @media (max-width: 36rem) {
