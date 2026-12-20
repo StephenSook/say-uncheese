@@ -87,6 +87,21 @@ def test_a_clean_tree_passes_both_ways(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ('package app.requesty.ui\n\nconst val TITLE = "Cards"\n', 0),
+        ('package app.requesty.ui\n\nconst val TITLE = "Requesty cards"\n', 1),
+        ('const val TITLE = "Cards"\npackage app.requesty.ui\n', 1),
+    ],
+)
+def test_only_the_package_line_of_a_kotlin_file_is_skipped(tmp_path, text, code):
+    words = tmp_path / "Words.kt"
+    words.write_text(text, encoding="utf-8")
+    result = run(tree(tmp_path / "repo"), "--surface", str(words))
+    assert result.returncode == code, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
     ("name", "overrides", "args", "needle"),
     [
         ("orphan file", {"src/run.py": None}, (), "orphan, file src/run.py"),
