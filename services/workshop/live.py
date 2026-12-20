@@ -28,7 +28,13 @@ import yaml
 
 from services.broker import settle
 from services.broker.control_policy import PolicyError, control_policy
-from services.broker.gateway import Gateway, GatewayError, child_env, default_prefix
+from services.broker.gateway import (
+    Gateway,
+    GatewayError,
+    child_env,
+    default_prefix,
+    remove_sandbox_containers,
+)
 from services.broker.grants import Approver
 from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
 from services.broker.openclaw_profile import (
@@ -743,6 +749,11 @@ class LiveEnvironment:
                 errors.append(f"{step} ({type(exc).__name__})")
 
         gw = self.gateway
+        orphans = gw.state is None or gw.proc is None or gw.proc.poll() is not None
+        if orphans:
+            # A gateway that ended cannot list or delete its sandboxes. Docker still can.
+            self.profiles.clear()
+            gw.sandboxes.clear()
         if gw.state is not None:
             for helper, profile in list(self.profiles.items()):
                 if profile.dir is None:
@@ -782,6 +793,10 @@ class LiveEnvironment:
                     settings = report["settings_deleted"]
         with attempt("gateway lock"):
             self._check_gateway_lock()
+            # The lock file shows that this room had a gateway. None holds it any more, and
+            # this host runs one room at a time.
+            if orphans and self.path.with_name("gateway.lock").exists():
+                removed.extend(remove_sandbox_containers())
         if not errors and self.intake.root.exists():
             with attempt("intake removal"):
                 shutil.rmtree(self.intake.root)

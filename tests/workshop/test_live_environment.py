@@ -224,6 +224,8 @@ def stack(tmp_path, monkeypatch):
         side_effect=lambda host, port, app, *_: proxy if isinstance(app, ModelProxy) else server
     )
     monkeypatch.setattr("services.workshop.live.make_server", case.listen)
+    case.sweep = Mock(return_value=[])
+    monkeypatch.setattr("services.workshop.live.remove_sandbox_containers", case.sweep)
     monkeypatch.setattr(Gateway, "start", start)
     monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
     monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
@@ -1193,8 +1195,41 @@ def test_recovered_room_waits_for_previous_gateway(stack):
         recovered = LiveEnvironment("room", stack.path, stack.settings)
         with pytest.raises(GatewayError):
             recovered.teardown()
+    stack.sweep.assert_not_called()
     recovered.teardown()
+    # The worker that made these containers is gone, and so is its gateway.
+    stack.sweep.assert_called_once_with()
     assert not directory.exists()
+
+
+def test_a_room_without_a_gateway_never_asks_docker(stack):
+    LiveEnvironment("room", stack.path, stack.settings).teardown()
+    stack.sweep.assert_not_called()
+
+
+def test_teardown_after_the_gateway_died_frees_the_room(stack, monkeypatch):
+    env = stack.env
+    env.boot()
+    env.intake.root.mkdir(exist_ok=True)
+    stack.path.with_name("gateway.lock").touch()
+    run = Mock(side_effect=AssertionError("the gateway is gone"))
+    monkeypatch.setattr(env.gateway, "run", run)
+    env.gateway.proc.returncode = 1
+    env.gateway.proc.poll.return_value = 1
+    stack.sweep.side_effect = [GatewayError("1 sandbox containers remain."), ["box-1", "box-2"]]
+    with pytest.raises(GatewayError, match="gateway lock"):
+        env.teardown()
+    assert env.intake.root.exists()
+    assert env.teardown()["sandboxes_deleted"] == ["box-1", "box-2"]
+    run.assert_not_called()
+    assert env.gateway.state is None and not env.intake.root.exists()
+
+
+def test_teardown_with_a_living_gateway_leaves_docker_alone(stack):
+    stack.env.boot()
+    stack.path.with_name("gateway.lock").touch()
+    assert stack.env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    stack.sweep.assert_not_called()
 
 
 def test_changed_session_cannot_run_a_prepared_card(stack):
