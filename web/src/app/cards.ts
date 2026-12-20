@@ -77,8 +77,12 @@ export function cards(panel: HTMLElement, actions: Actions) {
 
   return {
     hold,
+    failedStart() {
+      if (count.textContent !== words.receipt.incomplete) count.textContent = words.receipt.incomplete;
+    },
     show(state: State, events: WorkshopEvent[], event?: WorkshopEvent, stuck = false) {
-      if (!state.ready && !state.tiles.length) {
+      if (state.screen !== "takeback" && !state.ready && !state.tiles.length) {
+        if (!row.contains(hold)) row.replaceChildren(hold);
         if (!count.textContent) count.textContent = words.draw.making;
         return;
       }

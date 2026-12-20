@@ -293,20 +293,63 @@ test("save the current origin when the workshop advances", async () => {
   expect(JSON.parse(sessionStorage.getItem("workshop")!).origin).toBe(location.origin);
 });
 
-test("announce the wait after grant and offer the hold only once a card arrives", async () => {
+test("offer the hold from grant while waiting for the first card", async () => {
   const { send, Api } = await stream(advance(initial, "upload"));
   vi.spyOn(Api.prototype, "grant").mockResolvedValue({});
   await visit();
   button("Make cards").click();
   await tick();
   expect(root.querySelector('[data-screen=cards]')).toBeTruthy();
-  expect.soft(root.querySelector(".hold-button")).toBeNull();
+  expect.soft(button("Hold to take it back")?.disabled).toBe(false);
   expect.soft(root.querySelector('output[aria-live=polite]')?.textContent).toBe("Making cards...");
   await send("grant.loaded", { request: "draft-helper-1", helper: "helper-1" });
-  expect(root.querySelector(".hold-button")).toBeNull();
+  expect(button("Hold to take it back").disabled).toBe(false);
   await send("card.queued", queue("c1"));
   expect(root.textContent).not.toContain("Making cards...");
   expect(button("Hold to take it back")).toBeTruthy();
+});
+
+test.each(["pending", "rejected"])("allow take-back while the grant reply is %s", async reply => {
+  const { Api, grant } = await drawingSession();
+  if (reply === "pending") grant.mockImplementation(() => new Promise(() => {}));
+  else grant.mockRejectedValue(new Error("worker failed"));
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  button("Make cards").click();
+  await tick();
+  expect(grant).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")?.disabled).toBe(false);
+  if (reply === "rejected") {
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(root.querySelector("output")?.textContent).toBe("Not finished");
+    expect(button("Make cards")).toBeUndefined();
+  }
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")).toBeUndefined();
+});
+
+test("check for a failed start and open the receipt without helpers", async () => {
+  const { send, Api } = await stream();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const check = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "failed" });
+  const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
+  await visit();
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(check).toHaveBeenCalledOnce();
+  expect(root.querySelector("output")?.textContent).toBe("Not finished");
+  expect(root.textContent).not.toContain("Making cards...");
+  await holdToTakeBack();
+  expect(post).toHaveBeenCalledOnce();
+  expect(button("Hold to take it back")).toBeUndefined();
+  await send("receipt.ready", { status: "no_helpers" });
+  check.mockResolvedValue({ state: "failed", takeback: "no_helpers", cards: [],
+    N: 0, K: 0, F: 0, pending: 0, unverified: 0 });
+  button("Open receipt").click();
+  await tick();
+  expect(root.querySelector(".card-receipt")?.textContent).toContain("No helper started");
+  expect(root.querySelector("li")).toBeNull();
 });
 
 test("take back the first queued card while the room is still granting", async () => {
@@ -314,7 +357,7 @@ test("take back the first queued card while the room is still granting", async (
   vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
   const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   await visit();
-  expect(root.querySelector(".hold-button")).toBeNull();
+  expect(button("Hold to take it back").disabled).toBe(false);
   await send("card.queued", queue("c1"));
   const hold = button("Hold to take it back");
   expect(hold.disabled).toBe(false);

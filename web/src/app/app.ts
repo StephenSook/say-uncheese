@@ -173,13 +173,14 @@ export function mount(root: HTMLElement) {
     alert.textContent = "";
     try {
       await api.takeBack();
+      if (state.screen === "upload") state = advance(state, "grant");
       if (signal.aborted || state.screen !== "cards" || state.ready) return;
       state = advance(state, "takeback");
       showCards();
     } catch (error) {
       if (signal.aborted || state.ready) return;
       if (state.screen === "takeback") return settle(error);
-      if (state.screen !== "cards") return;
+      if (state.screen !== "cards" && state.screen !== "upload") return;
       wall.hold.disabled = false;
       fail(error);
     }
@@ -276,6 +277,7 @@ export function mount(root: HTMLElement) {
   }
 
   function showCards(event?: WorkshopEvent) {
+    if (state.screen !== "upload") makeAgain.remove();
     if (!wall) {
       draw?.destroy();
       draw = undefined;
@@ -335,25 +337,22 @@ export function mount(root: HTMLElement) {
     panel.replaceChildren(loading, waiting);
   }
 
-  function retryGrant() {
-    main.dataset.screen = "upload";
-    title.textContent = words.wall.cards;
-    panel.replaceChildren(action(words.draw.make, grant));
-    connect();
-  }
+  const makeAgain = action(words.draw.make, grant);
 
   async function grant() {
     if (signal.aborted) return;
-    uploading();
+    makeAgain.remove();
+    alert.textContent = "";
+    showCards();
+    connect();
     try {
       await api.grant();
       if (signal.aborted || state.screen !== "upload") return;
       state = advance(state, "grant");
       showCards();
-      connect();
     } catch (error) {
       if (signal.aborted || state.screen !== "upload") return;
-      retryGrant();
+      panel.append(makeAgain);
       fail(error);
     }
   }
@@ -391,14 +390,25 @@ export function mount(root: HTMLElement) {
       main.dataset.screen = "draw";
       draw = drawing(title, panel, make);
       intro = welcome(main, title);
-    } else if (state.screen === "upload") retryGrant();
-    else if (state.screen === "receipt") void open();
+    } else if (state.screen === "receipt") void open();
     else {
       showCards();
+      if (state.screen === "upload") panel.append(makeAgain);
       connect();
       if (state.screen === "takeback") void settle();
     }
-    api.startCheckIns(() => state.screen);
+    const checkIn = window.setInterval(async () => {
+      if (document.visibilityState !== "visible" || !api.workshop || state.screen === "receipt") return;
+      const room = await api.receipt().catch(() => undefined);
+      if (signal.aborted || room?.state !== "failed" || state.ready || state.tiles.length) return;
+      if (state.screen === "upload" && wall) {
+        state = advance(state, "grant");
+        alert.textContent = "";
+        showCards();
+      }
+      if (state.screen === "cards") wall?.failedStart();
+    }, 45_000);
+    signal.addEventListener("abort", () => window.clearInterval(checkIn), { once: true });
     window.addEventListener("offline", () => stream?.abort(), { signal });
     window.addEventListener("online", connect, { signal });
     return close;
