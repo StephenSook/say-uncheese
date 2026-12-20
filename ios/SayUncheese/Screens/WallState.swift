@@ -38,6 +38,9 @@ struct WallState: Equatable {
     private(set) var stopped = [String: String]()
     private(set) var revision: Int?
     private(set) var receiptStatus: String?
+    var complete: Bool {
+        receiptStatus == "complete" || receiptStatus == "already_taken_back" || receiptStatus == "done"
+    }
 
     var failure: EventStream.Failure?
     var sending = false
@@ -135,6 +138,7 @@ struct WallState: Equatable {
 
     // A retry can return the new receipt before the stream resumes.
     mutating func reconcile(_ receipt: Receipt) {
+        if receipt.state == "done" && !complete { receiptStatus = receipt.state }
         var states = [String: String]()
         for card in receipt.cards ?? [] {
             guard Receipt.validID(card.card), states[card.card] == nil else { return }

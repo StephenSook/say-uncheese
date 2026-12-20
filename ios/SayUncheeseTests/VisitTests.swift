@@ -2,6 +2,25 @@ import XCTest
 @testable import SayUncheese
 
 final class VisitTests: XCTestCase {
+    func testCompletedVisitKeepsTheFailureWithoutOfferingAnotherTry() throws {
+        var wall = WallState()
+        for event in try events().prefix(2) { wall.apply(event) }
+        try send(&wall, "takeback.committed", ["revision": 2])
+        try send(&wall, "card.not_rebuilt", ["card": "c9", "replaces": "c1", "reason": "render_failed"])
+        try send(&wall, "receipt.ready", ["status": "incomplete"])
+        XCTAssertTrue(wall.needsRetry)
+        for status in ["complete", "already_taken_back"] {
+            var finished = wall
+            try send(&finished, "receipt.ready", ["status": status])
+            XCTAssertFalse(finished.needsRetry)
+            XCTAssertEqual(finished.stamps(for: finished.tiles[0]), [.notRebuilt])
+            XCTAssertEqual(finished.tiles[0].reason, "Render failed")
+        }
+        wall.reconcile(try JSONDecoder().decode(Receipt.self, from: Data(#"{"state":"done"}"#.utf8)))
+        XCTAssertFalse(wall.needsRetry)
+        XCTAssertEqual(wall.stamps(for: wall.tiles[0]), [.notRebuilt])
+    }
+
     func testNewResultReplacesThePreviewOnTheOriginalTile() throws {
         var wall = WallState()
         for event in try events().prefix(3) { wall.apply(event) }
