@@ -26,6 +26,8 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_evidence as base  # noqa: E402
 
+WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+
 
 class Problem(ValueError):
     """Only fixed diagnostic strings go to the terminal."""
@@ -333,6 +335,7 @@ class Scene:
             and deny.get("path", fetch["path"]) == fetch["path"]
             and deny["port"] == 443
             and deny.get("method") in (None, "GET")
+            and deny.get("process") in (None, "", WORKER)
             and deny["layer"] in ("openshell_network", "openshell_http")
             and not deny.get("stale")
             and "current_generation" not in deny

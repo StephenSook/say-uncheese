@@ -68,23 +68,26 @@ export function receive(state: State, { seq, data, name }: WorkshopEvent): State
     next.pending = state.pending?.filter(p => p.request !== request);
     return next;
   }
-  if (name === "policy.loaded" && state.committed) {
-    // A new policy makes this helper's earlier facts old. The facts that still hold follow it.
+  const firstFact = state.status !== undefined && (name === "policy.loaded" || name === "card.none_unsent" ||
+    name.startsWith("download.") || name.startsWith("fetch.") || name.startsWith("regrant."));
+  if (firstFact || (name === "policy.loaded" && state.committed)) {
+    // A new attempt clears all helpers. A later policy clears just its own helper.
+    next.ready = false;
+    next.status = undefined;
     const facts: string[] = Object.values(actions);
-    next.tiles = state.tiles.map(tile => tile.helper !== helper ? tile
+    next.tiles = state.tiles.map(tile => !firstFact && tile.helper !== helper ? tile
       : { ...tile, stamps: tile.stamps.filter(s => !facts.includes(s)) });
-    return next;
   }
   if (Object.hasOwn(actions, name)) {
     const stamp = actions[name as keyof typeof actions];
     if (!state.committed || typeof helper !== "string") return next;
-    const mine = state.tiles.filter(t => t.helper === helper && !t.released);
+    const mine = next.tiles.filter(t => t.helper === helper && !t.released);
     // A helper works on one card at a time. If its last card failed, the download belongs to that card.
     const last = mine.filter(t => t.stamps.includes("Not made") || t.stamps.includes("Has your photo")).at(-1);
     const stopped = name.startsWith("download.") && last?.stamps.includes("Not made") ? last : undefined;
     // A finished card had its whole picture, so a stopped download is never its own.
     const whole = (tile: Tile) => name === "download.cut" && tile.stamps.includes("Has your photo");
-    next.tiles = state.tiles.map(tile =>
+    next.tiles = next.tiles.map(tile =>
       (stopped ? tile === stopped : mine.includes(tile) && tile.picture && !whole(tile))
         ? add(tile, stamp) : tile);
     return next;

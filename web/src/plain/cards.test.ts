@@ -80,7 +80,7 @@ test("replace the right card in place without replaying the helper's stamps", ()
 });
 
 test.each([
-  ["no_helpers", "No helper started"],
+  ["no_helpers", "Already taken back"],
   ["superseded", "Replaced"],
   ["incomplete", "Take-back incomplete"],
   ["complete", "Take-back complete"],
