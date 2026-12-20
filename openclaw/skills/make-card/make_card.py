@@ -1,10 +1,13 @@
 """Ask the fixed worker to build one card."""
 
+import json
 import re
 import subprocess
 import sys
 
 WORKER = "/usr/local/libexec/say-uncheese/card-worker"
+# The worker saves its byte counts here. The host clears the file before each job.
+STATE = "/sandbox/workspace/say-uncheese-{}.json"
 RECIPES = ("globe-v1", "foil-v1", "post-v1", "envelope-v1", "tag-v1")
 USAGE = "Use only --job <job_id> and --recipe <recipe_id>, once each."
 
@@ -12,6 +15,21 @@ USAGE = "Use only --job <job_id> and --recipe <recipe_id>, once each."
 def refuse(field, fix):
     print(f"Invalid field {field!r}. {fix}", file=sys.stderr)
     return 2
+
+
+def stopped_partway(job):
+    """Whether this job was once given its picture and never got all of it.
+
+    Even zero bytes count: the host announced a size only after access was granted.
+    This is guidance for the helper, not a control.
+    """
+    try:
+        with open(STATE.format(job), encoding="utf-8") as file:
+            counts = json.load(file)
+        received, declared = counts["picture_bytes_received"], counts["picture_bytes_declared"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return type(received) is type(declared) is int and 0 <= received < declared
 
 
 def main(args):
@@ -52,8 +70,12 @@ def main(args):
     if result is None or result.returncode < 0 or not result.stdout.strip():
         print("WORKER_FAILED")
         return 1
-    print(result.stdout.strip())
-    return result.returncode
+    word, code = result.stdout.strip(), result.returncode
+    if word == "NO_ACCESS" and stopped_partway(job):
+        # This job had access and lost it. NO_ACCESS would send the helper to ask again.
+        word, code = "CUT", 8
+    print(word)
+    return code
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from unittest.mock import MagicMock, Mock
 import grpc
 import pytest
 
-from services.broker import settle
+from services.broker import openclaw_profile, settle
 from services.broker.gateway import Gateway, GatewayError
 from services.broker.grants import Approved, Approver, Shown
 from services.broker.helpers import Decision
@@ -465,6 +465,25 @@ def test_a_retry_after_the_picture_is_deleted_remembers_its_size(stack, monkeypa
     assert not stack.app._path(ASSET).exists()
     env.take_back(DIGEST, ASSET, helpers)
     assert size > 0 and sizes == [size, size]
+    env.teardown()
+
+
+def test_take_back_can_end_the_turn_of_the_helper_it_checks(stack, monkeypatch):
+    env = stack.env
+    helpers = env.boot()
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    assert env._runner(HELPER, None, None).warm_turn is env.warm_turns[HELPER] != {}
+    stop = Mock()
+    monkeypatch.setattr(env.profiles[HELPER], "stop_turn", stop)
+    cut = LiveFacts.cut
+
+    def impatient(facts, helper):
+        facts.stop_turn(helper.helper_id)
+        return cut(facts, helper)
+
+    monkeypatch.setattr(LiveFacts, "cut", impatient)
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    stop.assert_called_once_with()
     env.teardown()
 
 
@@ -1465,6 +1484,7 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
         return subprocess.CompletedProcess(args, 0, "{}", "")
 
     monkeypatch.setattr(subprocess, "run", turn)
+    monkeypatch.setattr(openclaw_profile, "_run_turn", turn)
     try:
         assert worker.boot() == [HELPER]
         assert upstream.call_count == len(paths)

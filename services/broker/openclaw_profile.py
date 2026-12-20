@@ -25,13 +25,16 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import sqlite3
 import stat
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 
 from services.broker.gateway import Gateway, child_env
 
@@ -169,6 +172,75 @@ class ProfileError(RuntimeError):
                 case {"ok": False, "error": {"type": "cli_error", "message": str(reason)}}:
                     detail = reason[-400:]
         return cls(f"{message}: {detail}" if detail else message)
+
+
+class TurnStopped(ProfileError):
+    """The host ended a turn that went on after its picture was taken back."""
+
+
+# How long a stopped turn may take to end by itself, and then to close its output.
+STOP_GRACE = 5.0
+
+
+def _run_turn(args, *, stop, timeout, **kwargs) -> subprocess.CompletedProcess:
+    """Like subprocess.run, but end the turn's process group once `stop` is set.
+
+    Only this thread signals and reaps the process. A turn that finished first stands.
+    """
+    if stop.is_set():
+        raise TurnStopped("the host stopped this turn after the take-back")
+    deadline = time.monotonic() + timeout
+    pipe = subprocess.PIPE
+    process = subprocess.Popen(args, stdout=pipe, stderr=pipe, start_new_session=True, **kwargs)
+    grace = 0.0
+    try:
+        while True:
+            try:
+                left = max(0.0, deadline - time.monotonic())
+                streams = process.communicate(timeout=min(0.25, left))
+                break
+            except subprocess.TimeoutExpired:
+                # Partial output is unscrubbed, so neither error carries it.
+                if stop.is_set():
+                    grace = STOP_GRACE
+                    raise TurnStopped("the host stopped this turn after the take-back") from None
+                if not left:
+                    raise subprocess.TimeoutExpired(args, timeout) from None
+    except BaseException:
+        _end_group(process, grace)
+        raise
+    stdout, stderr = (data.decode(errors="replace") for data in streams)
+    return subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+
+
+def _end_group(process, grace) -> None:
+    """End the group while its leader is unreaped, so its id cannot belong to anyone else."""
+    if process.returncode is None:
+        if grace:
+            _signal_group(process, signal.SIGTERM)
+            end = time.monotonic() + grace
+            while time.monotonic() < end and not _exited(process):
+                time.sleep(0.05)
+        _signal_group(process, signal.SIGKILL)
+        # A child that left the group can hold the output open. Never wait for it.
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=STOP_GRACE)
+    process.stdout.close()
+    process.stderr.close()
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=1)
+
+
+def _signal_group(process, number) -> None:
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, number)
+
+
+def _exited(process) -> bool:
+    """Look without reaping. macOS has no waitid() here, so it waits the whole grace."""
+    if not hasattr(os, "waitid"):
+        return False
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 @dataclass(frozen=True)
@@ -372,6 +444,7 @@ class HelperProfile:
     openclaw: Path = OPENCLAW
     proxy_port: int | None = None
     dir: Path | None = field(default=None, init=False)
+    _stop: Event = field(default_factory=Event, init=False, repr=False)
 
     def env(self) -> dict[str, str]:
         route_key(self.model)
@@ -444,17 +517,24 @@ class HelperProfile:
             raise ProfileError("build the profile first")
         deadline = time.monotonic() + 60
         delay = 1
+        if args[0] == "agent":
+            self._stop.clear()  # A stop covers every retry below, never a later turn.
         while True:
             key = route_key(self.model)
+            command = [str(self.openclaw), "--profile", self.name, *args]
+            env = self.gateway.env()
             try:
-                out = subprocess.run(
-                    [str(self.openclaw), "--profile", self.name, *args],
-                    env=self.gateway.env(),
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                    check=False,
-                )
+                if args[0] == "agent":
+                    out = _run_turn(command, env=env, timeout=timeout, stop=self._stop)
+                else:
+                    out = subprocess.run(
+                        command,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        check=False,
+                    )
             except subprocess.TimeoutExpired as exc:
                 # Partial output is unscrubbed; drop it so no caller can save it.
                 exc.output = exc.stderr = None
@@ -479,6 +559,10 @@ class HelperProfile:
             if time.monotonic() >= deadline:
                 raise ProfileError(reason)
             delay = min(2 * delay, 8)
+
+    def stop_turn(self) -> None:
+        """Ask the helper's running turn to end. Its sandbox, session and records stay."""
+        self._stop.set()
 
     def agent_turn(self, session_key: str, message: str, timeout_s: int = 600):
         msg = self.dir / "message.txt"
