@@ -395,3 +395,24 @@ def test_failed_swap_restores_unmanaged_folder(tmp_path, monkeypatch, operation)
     assert caught.value is error
     assert not link.is_symlink() and (link / "original").is_file()
     assert set(tmp_path.iterdir()) == {target, link}
+
+
+@pytest.mark.parametrize(
+    ("stub", "passed"),
+    [
+        ("PATH=/missing", False),
+        ("ss() { return 1; }", False),
+        ("ss() { echo 'LISTEN 0 1 *:80'; }", False),
+        ("ss() { echo 'LISTEN 0 1 127.0.0.1:80'; echo 'LISTEN 0 1 *:443'; }", True),
+    ],
+)
+def test_worker_listener_check(stub, passed):
+    script = (DEPLOY / "check_worker.sh").read_text()
+    setup = script.split("in_group()")[0]
+    check = script.split('check "caddy active"', 1)[1].split("\n", 1)[1]
+    result = subprocess.run(
+        ["bash", "-c", setup + stub + "\n" + check], capture_output=True, text=True
+    )
+    assert result.returncode == int(not passed)
+    label = "PASS" if passed else "FAIL"
+    assert result.stdout.splitlines()[0] == f"{label} only 22 and 443 listening publicly"
