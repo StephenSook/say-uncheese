@@ -144,9 +144,10 @@ data class WallState(
 
     private fun replace(original: String, version: String, word: String, reason: String? = null): WallState {
         val tile = tiles[original] ?: return this
-        if (!committed || !tile.draft.picture || tile.word == stamp.sent || tile.word == stamp.rebuilt) return this
+        if (!committed || !tile.draft.picture || tile.word == stamp.sent) return this
+        if (word == stamp.rebuilt && tile.version == version) return this
         if (!available(tile, version)) return this
-        if (word == stamp.not_rebuilt) return update(tile.copy(word = word,
+        if (word == stamp.not_rebuilt) return update(tile.copy(version = original, word = word, rebuiltAt = 0,
             reason = reason?.replace('_', ' '), pendingVersion = version))
         return update(tile.copy(version = version, word = word, rebuiltAt = last + 1,
             reason = null, pendingVersion = null))

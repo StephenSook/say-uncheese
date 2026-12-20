@@ -8,6 +8,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetryWallTest {
+    @Test fun newestResultUsesTheOriginalSlotAndDoesNotRepeatTheSweep() {
+        fun WallState.send(event: Event) = reduce(Entry(last + 1, "", "", event))
+        val first = WallState().send(Event.Queued("c1", "helper-1", "foil", true))
+            .send(Event.Committed(2)).send(Event.Rebuilt("c3", "c1"))
+        val failed = first.send(Event.NotRebuilt("c4", "c1", "render_failed")).tiles.getValue("c1")
+        assertEquals(Words.stamp.not_rebuilt, failed.word)
+        assertEquals("c1", failed.version)
+        assertEquals("render failed", failed.reason)
+        val next = Event.Rebuilt("c5", "c1")
+        val rebuilt = first.send(next)
+        assertEquals("c5", rebuilt.tiles.getValue("c1").version)
+        assertEquals(rebuilt.tiles, rebuilt.send(next).tiles)
+    }
+
     @Test fun receiptRecoversTheReplacementIdAfterASkippedEvent() {
         val before = events().takeWhile { it.event !is Event.Rebuilt }.fold(WallState(), WallState::reduce)
         val receipt = Json.decodeFromString<Receipt>(fixture("receipt-done.json"))
