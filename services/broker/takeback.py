@@ -1014,6 +1014,7 @@ class GatewayPolicies:
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         self.submitted.pop(sandbox, None)
+        end = time.monotonic() + timeout
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
             timeout=min(timeout, 120.0),
@@ -1030,7 +1031,7 @@ class GatewayPolicies:
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
         if len(loads) == 1:
             version, active = loads.pop()
-            if active >= version or self._active(sandbox, version):
+            if active >= version or self._active(sandbox, version, end):
                 if len(submitted) == 1:
                     pair = submitted.pop()
                     if pair[0] == version:
@@ -1040,7 +1041,7 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def _active(self, sandbox: str, version: int) -> bool:
+    def _active(self, sandbox: str, version: int, end: float) -> bool:
         """Ask until the gateway names this version, or a newer one, as the active one.
 
         The gateway marks a version loaded, then moves the active version in a second
@@ -1056,16 +1057,15 @@ class GatewayPolicies:
             version=version,
             workspace_scope=dm.WorkspaceSelector(workspace=self.workspace),
         )
-        end = time.monotonic() + ACTIVE_WAIT
+        end = min(end, time.monotonic() + ACTIVE_WAIT)
         with self.gateway.channel() as channel:
             stub = rpc.OpenShellStub(channel)
-            while True:
-                got = stub.GetSandboxPolicyStatus(query, timeout=5.0)
+            while (left := end - time.monotonic()) > 0:
+                got = stub.GetSandboxPolicyStatus(query, timeout=left)
                 if got.revision.version == version and got.active_version >= version:
                     return True
-                if time.monotonic() >= end:
-                    return False
                 time.sleep(0.05)
+        return False
 
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback:
         from services.guard.gen import datamodel_pb2 as dm

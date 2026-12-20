@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -368,7 +369,7 @@ SET_OUTPUT = (
 
 class FakeGateway:
     def __init__(self, stdout, version=3, active=()):
-        self.stdout, self.calls, self.requests = stdout, [], []
+        self.stdout, self.calls, self.requests, self.waits = stdout, [], [], []
         self.version = version
         self.active = list(active)  # one active version per status read; the last one stays
 
@@ -390,6 +391,7 @@ class FakeGateway:
                 def call(request, timeout=None, **kw):
                     gateway.requests.append((path, request))
                     if path.endswith("/GetSandboxPolicyStatus"):
+                        gateway.waits.append(timeout)
                         active = gateway.active.pop(0) if gateway.active[1:] else gateway.active[0]
                         reply = osh.GetSandboxPolicyStatusResponse(active_version=active)
                         reply.revision.version = request.version
@@ -458,6 +460,15 @@ def test_push_fails_when_the_active_version_never_moves(tmp_path, monkeypatch):
         policies.push("sb-0", tmp_path / "p.yaml")
     assert len(gw.requests) > 1
     assert policies.submitted == {}
+
+
+def test_push_asks_again_only_inside_the_time_its_caller_gave(tmp_path):
+    gw = FakeGateway(EARLY, active=(2,))
+    started = time.monotonic()
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml", timeout=0.3)
+    assert time.monotonic() - started < tb.ACTIVE_WAIT / 2
+    assert gw.waits and all(0 < wait <= 0.3 for wait in gw.waits)
 
 
 def test_push_without_a_loaded_line_is_an_error(tmp_path):
