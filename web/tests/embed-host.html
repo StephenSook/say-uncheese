@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Workshop host</title>
+    <style>iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; }</style>
+  </head>
+  <body>
+    <iframe title="Workshop"></iframe>
+    <script>
+      const frame = document.querySelector("iframe");
+      if (new URLSearchParams(location.search).has("sandbox")) {
+        frame.setAttribute("sandbox", "allow-scripts allow-popups");
+      }
+      frame.src = "http://127.0.0.1:5179/?intro=0#draw";
+    </script>
+  </body>
+</html>
