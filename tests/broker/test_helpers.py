@@ -64,6 +64,26 @@ def test_card_job_refuses_bad_fields(field, value):
         job(**{field: value})
 
 
+@pytest.mark.parametrize(
+    ("template", "who"),
+    [
+        ("globe-v1", "a neighbour who just moved in"),
+        ("foil-v1", "an old friend who lives far away"),
+        ("post-v1", "the person who brings the mail every day"),
+    ],
+)
+def test_greeting_message_uses_only_the_design(template, who):
+    message = hp.greeting_message(template)
+    assert message == (
+        "Use the write-greeting skill. Write one original line for the front of a Christmas "
+        f"card to {who}. Check it with the skill's command. If it prints FIX, "
+        "correct the line and check again. Make at most three checks. When it prints "
+        "GREETING_OK, reply with GREETING: and the line. If no line passes, reply NO_GREETING."
+    )
+    with pytest.raises((KeyError, ValueError)):
+        hp.greeting_message("visitor text")
+
+
 def test_card_job_message_names_the_job_recipe_and_path_only():
     j = job()
     assert j.picture_path == "/p/drawing-1"
@@ -106,6 +126,41 @@ def test_turn_record_keeps_raw_output_and_parses_the_reply():
     assert rec["reply"] == "CARD_READY" and rec["returncode"] == 0 and "payloads" in rec["stdout"]
     raw = hp.turn_record(done("not json", rc=1, stderr="boom"))
     assert "reply" not in raw and raw["stderr"] == "boom" and raw["returncode"] == 1
+
+
+def test_a_reply_without_a_payload_list_is_an_empty_reply(tmp_path, ledger):
+    raw = '{"payloads":true}'
+    assert hp.turn_record(done(raw))["reply"] == ""
+    r = runner(tmp_path, ledger, FakeProfile(lambda: done(raw)), FakeIntake(tmp_path))
+    assert r.greet(job().session_key, hp.Attempt(tmp_path, "warm"), "globe-v1") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("GREETING: Welcome home", "Welcome home"),
+        ("It passed.\nGREETING:  Welcome home \n", "Welcome home"),
+        ("Welcome home", None),
+        ("Sorry, I cannot help with that.", None),
+        ("NO_GREETING", None),
+        ("GREETING: One line\nGREETING: Another line", None),
+        ("", None),
+    ],
+)
+def test_greet_reads_only_one_marked_line(tmp_path, ledger, text, line):
+    profile = FakeProfile(lambda: reply(text))
+    r = runner(tmp_path, ledger, profile, FakeIntake(tmp_path))
+    attempt = hp.Attempt(tmp_path, "warm")
+    assert r.greet(job().session_key, attempt, "globe-v1") == line
+    assert profile.turns[0][1] == hp.greeting_message("globe-v1")
+    assert json.loads((attempt.path / "turn-greeting.json").read_text())["reply"] == text
+
+
+def test_greet_ignores_the_line_of_a_failed_turn(tmp_path, ledger):
+    good = reply("GREETING: Welcome home")
+    profile = FakeProfile(lambda: done(good.stdout, rc=1))
+    r = runner(tmp_path, ledger, profile, FakeIntake(tmp_path))
+    assert r.greet(job().session_key, hp.Attempt(tmp_path, "warm"), "globe-v1") is None
 
 
 class FakeApprover:
@@ -227,7 +282,8 @@ class FakeIntake:
         self.registered = []
         self.card = None
 
-    def register(self, job_id, helper_id, picture_path, recipes, sandbox_id):
+    def register(self, job_id, helper_id, picture_path, recipes, sandbox_id, *, greeting=None):
+        assert greeting is None
         self.registered.append((job_id, helper_id, picture_path, list(recipes), sandbox_id))
 
     def store(self, png=b"card png", photo=PICTURE_SHA, digest=None):

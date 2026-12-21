@@ -19,6 +19,41 @@ function render(run: typeof saved | null = saved) {
   return { page, close };
 }
 
+test.each([
+  ["stopped", "The photo stopped"],
+  ["blocked", "It stays blocked"],
+  ["cards", "The cards came back"],
+])("the proof has one #%s section", (id, title) => {
+  const { page, close } = render();
+  try {
+    const matches = page.querySelectorAll("#" + id);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.matches("section")).toBe(true);
+    expect(matches[0]!.querySelector("h2")?.textContent).toBe(title);
+  } finally { close(); }
+});
+
+test("scroll the mounted section into view instantly and ignore unknown fragments", () => {
+  const scroll = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scroll;
+  const root = document.createElement("main");
+  document.body.append(root);
+  media(true, false);
+  try {
+    history.replaceState(null, "", "/judge#blocked");
+    const close = mount(root, saved);
+    close();
+    history.replaceState(null, "", "/judge#nothing");
+    mount(root, saved)();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ behavior: "instant" });
+    expect(scroll.mock.contexts[0]).toHaveProperty("id", "blocked");
+  } finally {
+    history.replaceState(null, "", "/");
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
 test("both transfers use the same zero and full size", () => {
   const { page, close } = render();
   try {

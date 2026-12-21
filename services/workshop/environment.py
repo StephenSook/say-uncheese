@@ -1,7 +1,7 @@
 """Gateway boundary for one workshop. The factory receives its ID and ledger path."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Protocol, Self
@@ -103,6 +103,11 @@ class PartialBoot(EnvironmentError):
 
 
 class Environment(Protocol):
+    @property
+    def greetings(self) -> Mapping[str, str]:
+        """Checked lines from the waiting room, by card design."""
+        ...
+
     def boot(self) -> list[str]:
         """Return all helper IDs. Keep each binding as it is created.
 

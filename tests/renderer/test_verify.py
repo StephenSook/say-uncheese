@@ -331,6 +331,28 @@ def test_reference_cache(clean, photo, monkeypatch, tmp_path):
     assert spy.call_count == 3
 
 
+def test_greeting_reference_cache(clean, photo):
+    recipe, _ = clean
+    first = {**recipe, "greeting": "Welcome to the neighbourhood!"}
+    second = {**recipe, "greeting": "Glad you are here!"}
+    a, b = cards.render(first), cards.render(second)
+    gate._reference_pixels.cache_clear()
+    assert check(a, first, photo).release_png == a
+    assert check(b, second, photo).release_png == b
+    assert check(a, first, photo).release_png == a
+    assert gate._reference_pixels.cache_info().hits == 1
+    assert check(a, second, photo).errors == ("pixels",)
+
+
+@pytest.mark.parametrize("line", ["Smile for us", "", "Best wishes\n", "Snow \u2603 today"])
+def test_refused_greeting(clean, photo, line):
+    recipe, png = clean
+    claim = cards.manifest(recipe, png)
+    claim["recipe"] = {**recipe, "greeting": line}
+    result = gate.verify(png, claim, [cards.digest(photo)])
+    assert result.check == "unapproved-recipe" and result.release_png is None
+
+
 def test_withdrawn_and_tampered(clean, photo):
     recipe, png = clean
     key = cards.digest(photo)
@@ -341,7 +363,7 @@ def test_withdrawn_and_tampered(clean, photo):
     assert "unapproved-recipe" in result.errors
     claim = {**cards.manifest(recipe, png), "other": {"old": key.upper()}}
     assert "withdrawn" in gate.verify(png, claim, [key]).errors
-    wrong = {**recipe, "greeting": "Unapproved text"}
+    wrong = {**recipe, "greeting": "Look at the photo"}
     changed = cards.render(wrong)
     result = gate.verify(changed, cards.manifest(wrong, changed), [key])
     assert set(result.errors) == {"pixels", "unapproved-recipe"}
