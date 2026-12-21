@@ -42,6 +42,18 @@ test("the helper's command and photo request precede the app's proof", () => {
   } finally { close(); }
 });
 
+test("the helper's command wraps only between words, and copies whole", () => {
+  const command = "cd skills/make-card && python3 make_card.py --job card-1 --recipe globe-v1";
+  const { page, close } = render({ ...saved, helper: { ...saved.helper, command } });
+  try {
+    const [step, request] = [...page.querySelectorAll(".judge > section")[0]!.querySelectorAll("pre")];
+    expect(step?.textContent).toBe(command);
+    expect([...step!.querySelectorAll(".word")].map(word => word.textContent)).toEqual(command.split(" "));
+    expect(request?.textContent).toBe(saved.helper.method + " " + saved.helper.path);
+    expect(request?.querySelectorAll(".word")).toHaveLength(2);
+  } finally { close(); }
+});
+
 test("each refusal names its own layer", () => {
   const { page, close } = render();
   try {

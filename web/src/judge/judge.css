@@ -42,6 +42,8 @@
   font: 1rem/1.55 ui-monospace, monospace;
   margin: 1rem 0 1.25rem;
 }
+/* A word moves to the next line whole; only a word wider than the box breaks inside. */
+.judge pre .word { display: inline-block; max-width: 100%; }
 .judge code { font: inherit; user-select: all; }
 .transfers { box-shadow: 4px 4px var(--c-ink-chimney); margin-bottom: 1.5rem; }
 .transfers :is(label, div) {
