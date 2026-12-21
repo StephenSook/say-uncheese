@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import subprocess
 import sys
 from io import BytesIO
@@ -19,9 +18,7 @@ CRATE = Path(__file__).resolve().parents[2] / "crates/card-core"
 
 
 def build_card():
-    # A fresh CI checkout must first populate its Cargo cache.
-    if os.getenv("CI") == "true":
-        subprocess.run(["cargo", "fetch", "--locked"], cwd=CRATE, check=True)
+    # Never fetch here: the Python job fetches every tracked crate before its tests.
     subprocess.run(
         ["cargo", "build", "--locked", "--offline", "--release", "--bin", "card"],
         cwd=CRATE,
