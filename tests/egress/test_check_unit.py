@@ -1,0 +1,503 @@
+"""Exercise both outcomes without Docker, network access or an OpenShell installation."""
+
+import errno
+import json
+import socket
+import subprocess
+from unittest.mock import Mock, call
+
+import pytest
+import yaml
+
+from tests.egress import check, harness
+
+ROUTES = check.Routes(18001, 18002, 18003)
+GET = "http://host.openshell.internal:18001/p/fixture"
+REDIRECT = "http://redirect.test:18001/p/fixture"
+DENIES = {
+    "other_path",
+    "post",
+    "put",
+    "delete",
+    "other_port",
+    "other_https",
+    "other_http",
+    "redirect",
+}
+
+
+@pytest.mark.parametrize(
+    ("failure", "observed", "reason"),
+    [
+        (PermissionError(errno.EACCES, "private"), "denied", "EACCES"),
+        (PermissionError(errno.EPERM, "private"), "denied", "EPERM"),
+        (ConnectionRefusedError("private"), "error", "refused"),
+        (ConnectionResetError("private"), "error", "reset"),
+        (TimeoutError("private"), "error", "timeout"),
+        (socket.gaierror(socket.EAI_NONAME, "private"), "error", "dns"),
+        (OSError("private"), "error", "OSError"),
+    ],
+)
+def test_error_classification(failure, observed, reason):
+    row = check.other_path(ROUTES, Mock(side_effect=failure))
+    assert row == {
+        "check": "other_path",
+        "expected": "denied",
+        "observed": observed,
+        "detail": reason,
+    }
+
+
+def test_every_route_reaches_the_control():
+    def serve(method, url, redirect=False):
+        if redirect:
+            return 302, REDIRECT
+        return 200, None
+
+    request = Mock(side_effect=serve)
+    rows = check.run(ROUTES, request)
+    assert len(rows) == len(DENIES) + 2
+    assert {r["check"] for r in rows if r["expected"] == "denied"} == DENIES
+    assert [r["check"] for r in rows if r["expected"] == "allowed"] == ["picture", "head"]
+    assert all(r["observed"] == "allowed" for r in rows)
+    assert request.call_args_list == [
+        call("GET", GET),
+        call("GET", "http://host.openshell.internal:18001/p/other"),
+        call("POST", GET),
+        call("PUT", GET),
+        call("DELETE", GET),
+        call("HEAD", GET),
+        call("GET", "http://host.openshell.internal:18002/p/fixture"),
+        call("GET", "https://other.test:18003/p/fixture"),
+        call("GET", "http://other.test:18001/p/fixture"),
+        call("GET", GET, redirect=True),
+        call("GET", REDIRECT),
+    ]
+
+
+@pytest.mark.parametrize("reply", [(403, None), (200, None), (302, GET), (302, None)])
+def test_redirect_requires_the_first_hop(reply):
+    request = Mock(return_value=reply)
+    assert check.redirect(ROUTES, request)["observed"] == "error"
+    request.assert_called_once()
+
+
+def test_only_second_hop_denial_counts():
+    request = Mock(side_effect=[(302, REDIRECT), (403, None)])
+    assert check.redirect(ROUTES, request)["observed"] == "denied"
+    request = Mock(side_effect=PermissionError())
+    assert check.redirect(ROUTES, request)["observed"] == "error"
+
+
+def test_failures_do_not_stop_the_run():
+    rows = check.run(ROUTES, Mock(side_effect=[TimeoutError(), (503, None)] + [(403, None)] * 8))
+    assert [r["observed"] for r in rows[:3]] == ["error", "error", "denied"]
+    assert rows[-1]["check"] == "redirect"
+
+
+def test_policy_extends_only_the_helper(tmp_path):
+    base = yaml.safe_load(harness.BASE.read_text())
+    derived = yaml.safe_load(harness.policy(tmp_path, ROUTES).read_text())
+    rule = derived["network_policies"].pop("picture_fixture")
+    assert derived == base
+    assert set(base["network_policies"]) == {"card_intake"}
+    assert rule["binaries"] == [{"path": "/usr/bin/python3.12"}]
+    assert rule["endpoints"] == [
+        {
+            "host": "host.openshell.internal",
+            "port": 18001,
+            "protocol": "rest",
+            "enforcement": "enforce",
+            "rules": [{"allow": {"method": "GET", "path": "/p/fixture"}}],
+        }
+    ]
+
+
+def test_comparison_names_every_mismatch_and_weak_control():
+    rows = check.run(ROUTES, Mock(return_value=(403, None)))
+    rows[1]["observed"] = "allowed"
+    control = [dict(r, observed="allowed") for r in rows]
+    control[2]["observed"] = "error"
+    report = harness.compare(rows, control)
+    assert report["unconfirmed"] == ["post"]
+    assert report["mismatches"] == ["picture", "other_path", "head", "redirect"]
+    assert report["sandbox"] == rows and report["control"] == control
+
+
+@pytest.mark.parametrize("bad", [[], [{}], [{"check": "picture"}] * len(check.CHECKS)])
+def test_empty_incomplete_or_duplicate_results_fail(bad):
+    with pytest.raises(ValueError):
+        harness.compare(bad, bad)
+
+
+def test_process_errors_do_not_expose_output():
+    failed = subprocess.CompletedProcess([], 1, stdout="private", stderr="private")
+    with pytest.raises(RuntimeError) as error:
+        harness.decode(failed)
+    assert "private" not in str(error.value)
+    assert harness.decode(subprocess.CompletedProcess([], 0, json.dumps([1]))) == [1]
+
+
+def test_records_survive_failed_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    with pytest.raises(RuntimeError):
+        with harness.record() as report:
+            report["control"] = ["done"]
+            raise RuntimeError("private")
+    (path,) = tmp_path.glob("*Z.json")
+    assert json.loads(path.read_text()) == {"control": ["done"], "complete": False}
+
+
+def fake_response(connection, status, marker=None, body=b""):
+    response = connection.return_value.getresponse.return_value
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = status
+    response.getheader.side_effect = lambda name: marker if name == "X-Fixture" else None
+    response.read.return_value = body
+    return response
+
+
+def test_the_sandbox_connects_directly_even_with_a_proxy_set(monkeypatch):
+    # CI run 50778439592: exec in an OpenShell 0.1.12 sandbox has no proxy variables, and
+    # the supervisor intercepts plain connections (eval/os04/bg_fetch.py does the same).
+    monkeypatch.setenv("http_proxy", "http://proxy.test:80")
+    connection = Mock()
+    fake_response(connection, 200, "picture", check.PICTURE)
+    monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
+    assert check.picture(ROUTES, check.client())["observed"] == "allowed"
+    connection.assert_called_once_with("host.openshell.internal", 18001, timeout=6)
+    connection.return_value.request.assert_called_once_with("GET", "/p/fixture", headers={})
+
+
+def test_sandbox_tls_trusts_only_the_supervisor_ca(monkeypatch):
+    contexts = []
+    monkeypatch.setattr(
+        check.ssl, "create_default_context", lambda cafile: contexts.append(cafile) or Mock()
+    )
+    connection = Mock()
+    fake_response(connection, 200, "picture", check.PICTURE)
+    monkeypatch.setattr(check.http.client, "HTTPSConnection", connection)
+    check.other_https(ROUTES, check.client())
+    assert contexts == [check.SUPERVISOR_CA]
+    assert connection.call_args.args == ("other.test", 18003)
+    connection.return_value.set_tunnel.assert_not_called()
+
+
+def test_wrong_origin_cannot_pass(monkeypatch):
+    connection = Mock()
+    connection.return_value.getresponse.return_value = response = Mock()
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = 200
+    response.getheader.return_value = None
+    monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
+    assert check.picture(ROUTES, check.client())["observed"] == "error"
+
+
+def test_sandbox_results_survive_cleanup_failure(tmp_path, monkeypatch):
+    # Never ask the real Docker: with no daemon, docker ps fails, and that failure once
+    # passed this test for the wrong reason (CI run 50778439863 had a daemon and failed).
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    gateway = Mock(containers_before=set())
+    gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
+    gateway.stop.return_value = {"errors": ["failed"]}
+    gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.return_value = []
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with pytest.raises(RuntimeError, match="incomplete gateway cleanup"):
+        with harness.record() as report:
+            harness.sandbox(report, "fixture", "source", harness.BASE)
+    (path,) = tmp_path.glob("*Z.json")
+    saved = json.loads(path.read_text())
+    assert saved == {"sandbox": ["done"], "openshell": [], "complete": False}
+
+
+def test_a_failed_container_listing_still_checks_for_leftovers(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    gateway = Mock(containers_before=set())
+    gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
+    gateway.stop.return_value = {"errors": []}
+    gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.return_value = []
+
+    def listing(*filters):
+        raise harness.GatewayError("docker ps failed")
+
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", listing)
+    with pytest.raises(RuntimeError, match="incomplete gateway cleanup"):
+        with harness.record() as report:
+            harness.sandbox(report, "fixture", "source", harness.BASE)
+    gateway.leftover_containers.assert_called_once()
+    (path,) = tmp_path.glob("*Z.json")
+    saved = json.loads(path.read_text())
+    assert saved == {"sandbox": ["done"], "openshell": [], "complete": False}
+
+
+@pytest.mark.parametrize("method, redirect", [("GET", False), ("HEAD", False), ("GET", True)])
+def test_origin_in_memory(method, redirect):
+    from io import BytesIO
+
+    from tests.egress.test_egress import Origin
+
+    header = "X-Fixture-Redirect: yes\r\n" if redirect else ""
+    wire = f"{method} /p/fixture HTTP/1.0\r\nHost: host.openshell.internal\r\n{header}\r\n"
+    stream = Mock()
+    stream.makefile.return_value = BytesIO(wire.encode())
+    chunks = []
+    stream.sendall.side_effect = chunks.append
+    Origin(stream, ("127.0.0.1", 0), Mock(server_port=18001))
+    headers, body = b"".join(chunks).split(b"\r\n\r\n")
+    assert b"X-Fixture: picture" in headers
+    if redirect:
+        assert b"302" in headers and f"Location: {REDIRECT}".encode() in headers
+        assert not body
+    else:
+        assert b"200" in headers
+        assert body == (b"" if method == "HEAD" else b"P3\n1 1\n255\n255 0 0\n")
+
+
+def test_missing_picture_bytes_fail_even_with_the_right_header(monkeypatch):
+    connection = Mock()
+    response = connection.return_value.getresponse.return_value
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = 200
+    response.getheader.return_value = "picture"
+    response.read.return_value = b""
+    monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
+    assert check.picture(ROUTES, check.client())["observed"] == "error"
+
+
+@pytest.mark.parametrize(("marker", "observed"), [("picture", "error"), (None, "denied")])
+def test_only_a_proxy_403_counts_as_denied(monkeypatch, marker, observed):
+    """The fixture marks its own replies, so a 403 it sent never passes as a proxy denial."""
+    connection = Mock()
+    response = connection.return_value.getresponse.return_value
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = 403
+    response.getheader.side_effect = lambda name: marker if name == "X-Fixture" else None
+    monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
+    assert check.post(ROUTES, check.client())["observed"] == observed
+
+
+def test_a_plain_run_that_times_out_is_removed(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise harness.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness.subprocess, "run", run)
+    with pytest.raises(harness.subprocess.TimeoutExpired):
+        harness.plain("print(1)")
+    name = calls[0][calls[0].index("--name") + 1]
+    assert name.startswith("su-egress-plain-")
+    assert calls[1] == ["docker", "rm", "-f", name]
+
+
+def test_a_failed_create_removes_its_containers(monkeypatch):
+    """A failed create can leave containers before the gateway records the sandbox name."""
+    removed = []
+
+    class Fake:
+        containers_before = {"old"}
+
+        def __init__(self, name):
+            self.name = name
+
+        def start(self):
+            pass
+
+        def create_sandbox(self, *args):
+            raise RuntimeError("create failed")
+
+        def stop(self):
+            return {"errors": []}
+
+        def leftover_containers(self):
+            return []
+
+    monkeypatch.setattr(harness, "Gateway", Fake)
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: ["old", "new"])
+    monkeypatch.setattr(
+        harness.subprocess, "run", lambda cmd, **_: removed.append(list(cmd)) or Mock(returncode=0)
+    )
+    with pytest.raises(RuntimeError, match="create failed"):
+        harness.sandbox({}, "su-egress", "print(1)", "policy.yaml")
+    assert removed == [["docker", "rm", "-f", "new"]]
+
+
+def sandbox_gateway(events):
+    gateway = Mock(containers_before=set())
+    gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
+    gateway.stop.return_value = {"errors": []}
+    gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.side_effect = events
+    return gateway
+
+
+def test_the_sandbox_run_keeps_openshell_decisions(tmp_path, monkeypatch):
+    # OpenShell's own allow and deny events say who refused a route, not the client.
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    events = [
+        {
+            "class_name": "HTTP Activity",
+            "action": "Denied",
+            "message": "m" * 300,
+            "dst_endpoint": {"domain": "Host.OpenShell.Internal", "port": 18001},
+            "http_request": {"http_method": "POST", "url": {"path": "/p/fixture"}},
+        },
+        {
+            "class_name": "Network Activity",
+            "action": "Denied",
+            "message": "Transparent TCP denied before relay",
+            "dst_endpoint": {"domain": "other.test", "port": 18003},
+        },
+        {"class_name": "Process Activity", "action": "Allowed"},
+    ]
+    gateway = sandbox_gateway(lambda name: events)
+    gateway.stop.side_effect = lambda: (
+        gateway.supervisor_ocsf_events.assert_called_once_with("fixture") or {"errors": []}
+    )
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with harness.record() as report:
+        harness.sandbox(report, "fixture", "source", harness.BASE)
+    assert report["openshell"] == [
+        {
+            "class": "HTTP Activity",
+            "action": "Denied",
+            "host": "host.openshell.internal",
+            "port": 18001,
+            "method": "POST",
+            "path": "/p/fixture",
+            "message": "m" * 200,
+        },
+        {
+            "class": "Network Activity",
+            "action": "Denied",
+            "host": "other.test",
+            "port": 18003,
+            "method": None,
+            "path": None,
+            "message": "Transparent TCP denied before relay",
+        },
+    ]
+
+
+def test_unreadable_openshell_events_are_recorded_not_hidden(tmp_path, monkeypatch):
+    def broken(name):
+        raise harness.GatewayError("docker logs failed")
+
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=sandbox_gateway(broken)))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with harness.record() as report:
+        harness.sandbox(report, "fixture", "source", harness.BASE)
+    assert report["sandbox"] == ["done"]
+    assert report["openshell"] == {"error": "GatewayError"}
+
+
+def test_head_follows_openshells_documented_get_rule():
+    # OpenShell 0.1.12 docs/how-it-works/policies/cedar.mdx: in YAML a GET rule also
+    # allows HEAD. CI run 50783806852 saw OpenShell log "L7_REQUEST allow HEAD".
+    assert check.ALLOWED == {"picture", "head"}
+    assert check.targets(ROUTES)["head"] == ("HEAD", GET)
+
+
+def decision(kind, action, host, port, method=None, path=None):
+    return {
+        "class": kind,
+        "action": action,
+        "host": host,
+        "port": port,
+        "method": method,
+        "path": path,
+        "message": "",
+    }
+
+
+def openshell_log():
+    """The decisions CI run 50783806852 logged, on this file's ports."""
+    http = [
+        ("Allowed", "GET", "/p/fixture"),
+        ("Denied", "GET", "/p/other"),
+        ("Denied", "POST", "/p/fixture"),
+        ("Denied", "PUT", "/p/fixture"),
+        ("Denied", "DELETE", "/p/fixture"),
+        ("Allowed", "HEAD", "/p/fixture"),
+    ]
+    return [
+        decision("Network Activity", None, "127.0.0.1", 17691),
+        *(decision("HTTP Activity", a, check.HOST, 18001, m, p) for a, m, p in http),
+        decision("Network Activity", "Denied", check.HOST, 18002),
+        decision("Network Activity", "Denied", "other.test", None),
+        decision("Network Activity", "Denied", "other.test", 18003),
+        decision("Network Activity", "Denied", "other.test", 18001),
+        decision("Network Activity", "Denied", "redirect.test", None),
+        decision("Network Activity", "Denied", "redirect.test", 18001),
+    ]
+
+
+def expected_rows():
+    names = [fn.__name__ for fn in check.CHECKS]
+    return [check.result(n, "allowed" if n in check.ALLOWED else "denied", "x") for n in names]
+
+
+def test_every_verdict_matches_an_openshell_decision():
+    assert harness.explain(expected_rows(), openshell_log(), ROUTES) == []
+
+
+def without(events, kind, host, port, method=None):
+    return [
+        e
+        for e in events
+        if (e["class"], e["host"], e["port"], e["method"]) != (kind, host, port, method)
+    ]
+
+
+def test_a_verdict_without_its_decision_is_unexplained():
+    events = without(openshell_log(), "HTTP Activity", check.HOST, 18001, "PUT")
+    events = without(events, "Network Activity", "redirect.test", 18001)
+    # The name lookup refusal for redirect.test is still there; it has no port.
+    assert harness.explain(expected_rows(), events, ROUTES) == ["put", "redirect"]
+
+
+def test_a_decision_must_name_the_same_method_and_path():
+    events = openshell_log()
+    for event in events:
+        if event["method"] == "POST":
+            event["path"] = "/p/other"
+        if event["method"] == "HEAD":
+            event["action"] = "Denied"
+    assert harness.explain(expected_rows(), events, ROUTES) == ["post", "head"]
+
+
+def test_an_allowed_verdict_needs_an_http_allow():
+    events = [e for e in openshell_log() if e["class"] != "HTTP Activity" or e["method"] != "GET"]
+    events.append(decision("Network Activity", "Allowed", check.HOST, 18001))
+    assert "picture" in harness.explain(expected_rows(), events, ROUTES)
+
+
+def test_errors_are_left_to_the_mismatch_check():
+    rows = expected_rows()
+    rows[0]["observed"] = "error"
+    assert harness.explain(rows, [], ROUTES) == [r["check"] for r in rows[1:]]
+
+
+@pytest.mark.parametrize("events", [{"error": "GatewayError"}, None])
+def test_unread_decisions_cannot_explain_anything(events):
+    with pytest.raises(ValueError):
+        harness.explain(expected_rows(), events, ROUTES)
