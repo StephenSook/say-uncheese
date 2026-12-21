@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import secrets
 import socket
 import struct
@@ -82,7 +83,10 @@ def events(app, session):
     return [(row["name"], row["data"]) for row in map(json.loads, stream)]
 
 
-@pytest.mark.parametrize("mode", ["unset", "missing", "directory", "short", "upper", "newline"])
+@pytest.mark.parametrize(
+    "mode",
+    ["unset", "missing", "directory", "short", "upper", "newline", "symlink", "hardlink"],
+)
 def test_off_hides_both_paths(mode, credential, tmp_path, monkeypatch):
     app = make_app()
     base, auth = open_owner(app, credential)
@@ -93,6 +97,12 @@ def test_off_hides_both_paths(mode, credential, tmp_path, monkeypatch):
         monkeypatch.setenv(FILE, str(tmp_path / "missing"))
     elif mode == "directory":
         monkeypatch.setenv(FILE, str(tmp_path))
+    elif mode == "symlink":
+        real = tmp_path / "real"
+        path.rename(real)
+        path.symlink_to(real)
+    elif mode == "hardlink":
+        os.link(path, tmp_path / "second")
     else:
         path.write_text({"short": "ab", "upper": "A" * 64, "newline": "a" * 64 + "\n"}[mode])
     for method in ("POST", "OPTIONS", "GET"):
