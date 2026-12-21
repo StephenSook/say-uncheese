@@ -8,7 +8,11 @@ import pytest
 from tests.live import test_landlock_control as control
 from tests.live.probes import landlock
 
-PATHS = ("/sandbox", "/etc", "/usr", "/home", "/")
+# /var/tmp and /dev/shm are writable by everyone in a plain container but are not in the
+# helper policy's read_write list, so only Landlock can refuse them.
+PATHS = ("/sandbox", "/tmp", "/var/tmp", "/dev/shm", "/etc", "/usr", "/home", "/")
+UNIX = ("/etc", "/usr", "/home", "/")
+NO_EVIDENCE = "no write refused only by Landlock"
 
 
 def sample(*denied):
@@ -24,27 +28,33 @@ def sample(*denied):
     }
 
 
+def test_the_probe_covers_the_policy_paths():
+    assert landlock.PATHS == PATHS
+    assert control.ALLOWED == {"/sandbox", "/tmp"}
+
+
 def test_only_a_distinguishing_denial_counts():
-    plain = sample("/etc", "/usr", "/")
-    rows = control.compare(sample(*PATHS[1:]), plain)
+    rows = control.compare(sample(*PATHS[2:]), sample(*UNIX))
     assert [row["path"] for row in rows] == list(PATHS)
-    assert [row["path"] for row in rows if row["landlock_evidence"]] == ["/home"]
-    assert [row["expected"] for row in rows] == ["allowed"] + ["denied"] * 4
+    assert [row["path"] for row in rows if row["landlock_evidence"]] == ["/var/tmp", "/dev/shm"]
+    assert [row["expected"] for row in rows] == ["allowed"] * 2 + ["denied"] * 6
     assert control.failures(rows) == []
 
 
-def test_all_unix_denials_are_inconclusive():
-    rows = control.compare(sample(*PATHS[1:]), sample(*PATHS[1:]))
+def test_all_unix_denials_prove_nothing():
+    # CI run 50778439592: the control already refused every denied path, so the test
+    # passed without a single write that only Landlock refused.
+    rows = control.compare(sample(*UNIX), sample(*UNIX))
     assert not any(row["landlock_evidence"] for row in rows)
-    assert control.failures(rows) == []
+    assert control.failures(rows) == ["/var/tmp", "/dev/shm", NO_EVIDENCE]
 
 
 def test_expose_all_bad_writes_and_control_errors():
-    plain = sample()
+    plain = sample(*UNIX)
     plain["writes"]["/usr"] = {"observed": "error", "detail": "ENOENT"}
-    rows = control.compare(sample("/sandbox", "/usr", "/"), plain)
-    assert control.failures(rows) == ["/sandbox", "/etc", "/usr", "/home"]
-    assert [row["path"] for row in rows if row["landlock_evidence"]] == ["/"]
+    rows = control.compare(sample("/sandbox", "/var/tmp", "/usr", "/"), plain)
+    assert control.failures(rows) == ["/sandbox", "/dev/shm", "/etc", "/usr", "/home"]
+    assert [row["path"] for row in rows if row["landlock_evidence"]] == ["/var/tmp"]
 
 
 @pytest.mark.parametrize("field", ["uid", "gid", "writes"])
@@ -70,9 +80,9 @@ def test_classify_file_errors(code, tmp_path, monkeypatch):
 
 
 def test_read_only_mount_is_not_landlock_evidence():
-    sandbox = sample(*PATHS[1:])
-    sandbox["writes"]["/usr"]["detail"] = "EROFS"
-    rows = control.compare(sandbox, sample())
+    sandbox = sample(*PATHS[2:])
+    sandbox["writes"]["/var/tmp"]["detail"] = "EROFS"
+    rows = control.compare(sandbox, sample(*UNIX))
     assert not rows[2]["landlock_evidence"]
 
 
