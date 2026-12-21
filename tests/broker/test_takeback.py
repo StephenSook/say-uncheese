@@ -371,10 +371,11 @@ SET_OUTPUT = (
 
 
 class FakeGateway:
-    def __init__(self, stdout, version=3, active=()):
+    def __init__(self, stdout, version=3, active=(), revision=None):
         self.stdout, self.calls, self.requests, self.waits = stdout, [], [], []
         self.version = version
         self.active = list(active)  # one active version per status read; the last one stays
+        self.revision = revision  # the revision a status read names; None names the one asked
 
     def run(self, *args, timeout=120.0, **kw):
         self.calls.append(args)
@@ -397,7 +398,9 @@ class FakeGateway:
                         gateway.waits.append(timeout)
                         active = gateway.active.pop(0) if gateway.active[1:] else gateway.active[0]
                         reply = osh.GetSandboxPolicyStatusResponse(active_version=active)
-                        reply.revision.version = request.version
+                        reply.revision.version = (
+                            request.version if gateway.revision is None else gateway.revision
+                        )
                         return reply
                     reply = sb.GetSandboxConfigResponse(
                         version=gateway.version,
@@ -516,14 +519,17 @@ def test_push_of_an_unchanged_policy_that_never_becomes_active_is_an_error(tmp_p
     assert policies.submitted == {} and policies.unchanged == set()
 
 
-def test_push_of_an_unchanged_policy_behind_a_newer_active_one_is_an_error(tmp_path):
+@pytest.mark.parametrize("revision", [None, 2])
+def test_push_of_an_unchanged_policy_behind_a_newer_active_one_is_an_error(tmp_path, revision):
     # OpenShell kept version 1, yet version 2 is active: the kept policy is not in force.
-    gw = FakeGateway("", active=(2,))
+    # The answer is final at once, even when the status read names another revision.
+    gw = FakeGateway("", active=(2,), revision=revision)
     gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
     policies = tb.GatewayPolicies(gw)
     with pytest.raises(subprocess.CalledProcessError):
         policies.push("sb-0", tmp_path / "p.yaml")
     assert policies.submitted == {} and policies.unchanged == set()
+    assert len(gw.waits) == 1
 
 
 @pytest.mark.parametrize(

@@ -1096,6 +1096,8 @@ class GatewayPolicies:
             stub = rpc.OpenShellStub(channel)
             while (left := end - time.monotonic()) > 0:
                 got = stub.GetSandboxPolicyStatus(query, timeout=left)
+                if exact and got.active_version > version:
+                    return False
                 if got.revision.version == version and got.active_version >= version:
                     if not exact or got.active_version == version:
                         return True
