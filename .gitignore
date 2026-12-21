@@ -63,9 +63,6 @@ local.properties
 evidence/attempts/
 evidence/stills/
 evidence/openshell-live/
-.codex-steps/
-.codex-commits.json
-.codex-report.md
 *.sock
 *.sqlite3
 *.db
@@ -83,9 +80,6 @@ logs/
 *.swp
 
 # Tool caches
-.codex-steps/
-.codex-commits.json
-.codex-report.md
 .playwright-mcp/
 .claude/settings.local.json
 
