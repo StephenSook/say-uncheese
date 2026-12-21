@@ -205,7 +205,12 @@ DNS over HTTPS, IPv6, a ping socket, a packet socket, and the cloud metadata
 address. Each probe needs the real peer's own answer (an SSH banner, a DNS
 reply, an HTTP status line, a TLS handshake), because OpenShell intercepts plain
 connections and a bare connect can reach the interceptor. The host resolves
-the SSH address, so neither arm needs a name lookup. Plain Docker on the host
+the SSH address, so neither arm needs a name lookup. A DNS row is allowed only
+when the reply holds an address outside 198.18.0.0/15. OpenShell's policy DNS
+hands out addresses from that range as stand-ins (its log calls them
+`synthetic`), so a reply that holds only those reads `placeholder answer`. A
+reply that refuses the name or says it does not exist also counts as denied.
+Plain Docker on the host
 network runs the same probes as the control. A socket denial can occur before
 the proxy logs a request, so these rows have no `unexplained` check. Every
 sandbox allow or error is a mismatch. A missing IPv6 route and a raw socket
