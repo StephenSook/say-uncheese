@@ -57,6 +57,22 @@ def test_examples_match_product_facts(tmp_path):
     assert facts.rebuild({int(k): v for k, v in card["states"].items()}).status == "rebuilt"
 
 
+def test_started_returns_the_helper_call_and_its_picture_request(tmp_path):
+    """The judge page shows exactly the two rows this check matched, in this order."""
+    folder = tmp_path / "run"
+    plant(folder)
+    scene = core_scene.Scene(folder)
+    scene.facts()
+    call, asked = scene.started()
+    assert call is core_scene.one(scene.rows, "call", layer="agent", event="call")
+    assert call["helper_id"] == scene.helper
+    assert asked["layer"] == "openshell_http"
+    assert asked["method"] == "GET"
+    assert asked["path"] == scene.job["picture_path"]
+    assert asked["tool_call_id"] == call["tool_call_id"]
+    assert asked["call_source"] == call["source"]
+
+
 def test_missing_directory(tmp_path):
     result = subprocess.run(
         [*CLI, "--verify", tmp_path / "missing"], capture_output=True, text=True
