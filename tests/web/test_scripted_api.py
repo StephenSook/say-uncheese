@@ -2,10 +2,13 @@
 
 import json
 import re
+from hashlib import sha256
+from io import BytesIO
 from itertools import islice
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from services.api.events import EVENT_NAMES
 from services.renderer_py.render import render_run
@@ -86,7 +89,16 @@ def completed():
     # The sent card holds the picture. Each rebuilt card is the same card without it.
     clean, sent = render_run(), render_run(PNG)
     real = dict(c1=sent["globe"], c7=clean["envelope"], c8=clean["tag"])
-    real |= dict(c9=clean["foil"], c10=clean["foil"], c11=clean["post"], c12=clean["post"])
+    vectors = json.loads(Path("crates/card-core/tests/vectors/cases.json").read_text())
+    bundled = {v["name"]: v for v in vectors if v["name"].startswith("bundle-")}
+    replacements = dict(c9="foil", c10="foil", c11="post", c12="post")
+    assert receipt["clean_recipes"].keys() == replacements.keys()
+    for card, name in replacements.items():
+        vector = bundled[f"bundle-{name}-v1"]
+        assert receipt["clean_recipes"][card] == vector["recipe"]
+        _, data = call(app, "GET", base + "/cards/" + card, auth=auth)
+        with Image.open(BytesIO(data)) as image:
+            assert sha256(image.tobytes()).hexdigest() == vector["sha256"]
     assert sent["globe"] != clean["globe"]
     for card, expected_png in real.items():
         _, data = call(app, "GET", base + "/cards/" + card, auth=auth)

@@ -1105,6 +1105,30 @@
       "Receipt": {
         "type": "object",
         "properties": {
+          "clean_recipes": {
+            "description": "Approved picture-free recipes keyed by released replacement card ID.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "template": { "type": "string" },
+                "greeting": { "type": "string" },
+                "fallback": { "type": "string" },
+                "layout": {
+                  "type": "object",
+                  "properties": {
+                    "offset": { "type": "integer" },
+                    "text_size": { "type": "integer" }
+                  },
+                  "required": ["offset", "text_size"],
+                  "additionalProperties": false
+                },
+                "assets": { "type": "object", "additionalProperties": false }
+              },
+              "required": ["template", "greeting", "fallback", "layout", "assets"],
+              "additionalProperties": false
+            }
+          },
           "sender_name": {
             "type": [
               "string",
