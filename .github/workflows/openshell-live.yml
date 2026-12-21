@@ -1,0 +1,58 @@
+name: openshell-live
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  openshell-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Install pinned OpenShell and check SHA-256
+        run: PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+      - name: Build the helper image
+        run: docker build --build-arg PICTURE_HOST=pictures.example.org -t say-uncheese-sandbox:live sandbox
+      - name: Run the withdrawal cases on local gateways
+        run: |
+          SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q --capture=tee-sys \
+            tests/live/test_guard_matrix.py \
+            tests/live/test_late_commit.py \
+            tests/live/test_stock_vs_guard.py \
+            tests/live/test_many_rebuilds.py \
+            tests/live/test_fresh_process_retry.py \
+            tests/live/test_killed_helper.py \
+            tests/live/test_guard_supervision.py
+      - name: Require a completed record for every case
+        run: |
+          .venv/bin/python -B - <<'PY'
+          import json
+          from pathlib import Path
+          files = list(Path("evidence/openshell-live").glob("*Z/test_*.json"))
+          assert len(files) == len({p.stem for p in files}) == 7, "missing or duplicate cases"
+          for path in files:
+              record = json.loads(path.read_text())
+              assert record["test"] == path.stem and record["outcome"] == "passed", path
+              assert record["events"], path
+          PY
+      - name: Keep the gateway evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openshell-live
+          path: evidence/openshell-live/
+          if-no-files-found: error

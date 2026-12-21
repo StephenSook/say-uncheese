@@ -184,3 +184,12 @@ and record the policy load while the picture job is still open. A missing
 observation fails the run. The scripted helper runs the withheld control
 on the same release. Check the copied folder with
 `python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
+
+## OpenShell live tests
+
+The `openshell-live` job boots private Docker gateways on the runner.
+Each case writes `evidence/openshell-live/<UTC stamp>/<test>.json`.
+The artifact keeps partial results on failure. Check the outcome before
+using a record. The stock and guarded results share one file.
+The files contain selected log fields and timings. They are separate
+from the runs checked by `verify_evidence.py`. Keep the output out of git.
