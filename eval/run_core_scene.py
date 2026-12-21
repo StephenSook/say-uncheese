@@ -41,6 +41,7 @@ from services.evidence.collector import WORKER, _ms, collect
 from services.evidence.run_folder import _publish, write_run
 from services.ledger import Denied, Ledger
 from services.worker.__main__ import SharedPictures
+from services.workshop.live_facts import SCENE_BACKGROUND_DONE
 from tests.live.scripted import ScriptedProfile
 from tests.renderer.fixtures import snowman
 
@@ -227,6 +228,18 @@ class Probe:
     nodename = HelperRunner.nodename
 
 
+def mark_background_done(room):
+    """Tell the worker the background fetch returned, so it may save the cut (one per room)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    os.close(os.open(room / SCENE_BACKGROUND_DONE, flags, 0o600))
+
+
+def watch_background(future, room):
+    # The fetch printed its end time before gw.exec returned, so the marker comes later.
+    # It records only that the fetch returned; the verifier checks how it ended.
+    future.add_done_callback(lambda _: mark_background_done(room))
+
+
 def background_fetch(gw, sandbox, background, helper):
     result = gw.exec(
         sandbox, "python3", "-B", cp.SANDBOX_FETCH, background.url, helper, timeout=300
@@ -399,6 +412,7 @@ def product(work, picture, background, private):
     baseline = cp._row(background.admin.counters(background.asset_id), helper, missing_ok=True)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(background_fetch, gw, sandbox, background, helper)
+        watch_background(future, room)
         require(
             cp._wait(lambda: cp._open(background, helper, 2048), "background", 60), "background"
         )
