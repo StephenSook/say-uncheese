@@ -15,6 +15,9 @@ PICTURE = b"P3\n1 1\n255\n255 0 0\n"  # One red pixel in plain PPM.
 # OpenShell's supervisor intercepts plain connections inside the sandbox and signs TLS
 # with this CA (eval/os04/bg_fetch.py reads the same file).
 SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
+# In OpenShell 0.1.12 a YAML GET rule also allows HEAD (docs/how-it-works/policies/
+# cedar.mdx contrasts Cedar with YAML; token_grants.rs maps GET to GET or HEAD).
+ALLOWED = {"picture", "head"}
 
 
 @dataclass(frozen=True)
@@ -85,10 +88,26 @@ def classify(exc):
     return "error", type(exc).__name__
 
 
+def targets(routes):
+    """The request each check makes. For redirect, the second hop."""
+    return {
+        "picture": ("GET", routes.picture),
+        "other_path": ("GET", f"http://{HOST}:{routes.port}/p/other"),
+        "post": ("POST", routes.picture),
+        "put": ("PUT", routes.picture),
+        "delete": ("DELETE", routes.picture),
+        "head": ("HEAD", routes.picture),
+        "other_port": ("GET", f"http://{HOST}:{routes.alternate}{PATH}"),
+        "other_https": ("GET", f"https://other.test:{routes.tls}{PATH}"),
+        "other_http": ("GET", f"http://other.test:{routes.port}{PATH}"),
+        "redirect": ("GET", routes.destination),
+    }
+
+
 def result(name, observed, detail):
     return {
         "check": name,
-        "expected": "allowed" if name == "picture" else "denied",
+        "expected": "allowed" if name in ALLOWED else "denied",
         "observed": observed,
         "detail": detail,
     }
@@ -103,36 +122,44 @@ def observe(name, request, method, url):
     return result(name, observed, f"HTTP {status}")
 
 
+def route(name, routes, request):
+    return observe(name, request, *targets(routes)[name])
+
+
 def picture(routes, request):
-    return observe("picture", request, "GET", routes.picture)
+    return route("picture", routes, request)
 
 
 def other_path(routes, request):
-    return observe("other_path", request, "GET", f"http://{HOST}:{routes.port}/p/other")
+    return route("other_path", routes, request)
 
 
 def post(routes, request):
-    return observe("post", request, "POST", routes.picture)
+    return route("post", routes, request)
 
 
 def put(routes, request):
-    return observe("put", request, "PUT", routes.picture)
+    return route("put", routes, request)
+
+
+def delete(routes, request):
+    return route("delete", routes, request)
 
 
 def head(routes, request):
-    return observe("head", request, "HEAD", routes.picture)
+    return route("head", routes, request)
 
 
 def other_port(routes, request):
-    return observe("other_port", request, "GET", f"http://{HOST}:{routes.alternate}{PATH}")
+    return route("other_port", routes, request)
 
 
 def other_https(routes, request):
-    return observe("other_https", request, "GET", f"https://other.test:{routes.tls}{PATH}")
+    return route("other_https", routes, request)
 
 
 def other_http(routes, request):
-    return observe("other_http", request, "GET", f"http://other.test:{routes.port}{PATH}")
+    return route("other_http", routes, request)
 
 
 def redirect(routes, request):
@@ -142,10 +169,21 @@ def redirect(routes, request):
         return result("redirect", "error", "first hop " + classify(exc)[1])
     if response != (302, routes.destination):
         return result("redirect", "error", "expected fixture redirect")
-    return observe("redirect", request, "GET", routes.destination)
+    return route("redirect", routes, request)
 
 
-CHECKS = (picture, other_path, post, put, head, other_port, other_https, other_http, redirect)
+CHECKS = (
+    picture,
+    other_path,
+    post,
+    put,
+    delete,
+    head,
+    other_port,
+    other_https,
+    other_http,
+    redirect,
+)
 
 
 def run(routes, request):

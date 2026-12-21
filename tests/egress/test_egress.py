@@ -35,7 +35,7 @@ class Origin(BaseHTTPRequestHandler):
         if not redirect and self.command != "HEAD":
             self.wfile.write(check.PICTURE)
 
-    do_GET = do_PUT = do_POST = do_HEAD = respond
+    do_GET = do_PUT = do_POST = do_DELETE = do_HEAD = respond
 
     def log_message(self, *args):
         pass
@@ -119,6 +119,7 @@ def comparison(tmp_path_factory):
             )
             harness.sandbox(report, "su-egress", source, harness.policy(folder, routes), args)
             report.update(harness.compare(report["sandbox"], report["control"]))
+            report["unexplained"] = harness.explain(report["sandbox"], report["openshell"], routes)
     return report
 
 
@@ -128,3 +129,8 @@ def test_helper_routes(comparison):
 
 def test_plain_image_reaches_each_route(comparison):
     assert not comparison["unconfirmed"], comparison["unconfirmed"]
+
+
+def test_openshell_logged_each_sandbox_verdict(comparison):
+    # A client error alone cannot say which layer refused a route; OpenShell's log can.
+    assert not comparison["unexplained"], comparison["unexplained"]

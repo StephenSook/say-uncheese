@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -178,7 +179,7 @@ def compare(sandbox, control):
         if not isinstance(rows, list) or len(rows) != len(check.CHECKS):
             raise ValueError("incomplete egress results")
         for row, fn in zip(rows, check.CHECKS, strict=True):
-            expected = "allowed" if fn is check.picture else "denied"
+            expected = "allowed" if fn.__name__ in check.ALLOWED else "denied"
             if (
                 not isinstance(row, dict)
                 or row.get("check") != fn.__name__
@@ -193,3 +194,40 @@ def compare(sandbox, control):
         "unconfirmed": [r["check"] for r in control if r["observed"] != "allowed"],
         "mismatches": [r["check"] for r in sandbox if r["expected"] != r["observed"]],
     }
+
+
+def explain(sandbox, events, routes):
+    """Checks whose sandbox verdict has no matching decision in OpenShell's own log.
+
+    An allowed route needs OpenShell's HTTP allow for the same method, host, port and
+    path. A denied route needs OpenShell's deny for the same host and port, and an HTTP
+    deny must also name the same method and path. A name lookup refusal has no port, so
+    it never counts. An error verdict is already a mismatch and is skipped here.
+    """
+    if not isinstance(events, list):
+        raise ValueError("OpenShell decisions were not read")
+    wanted = check.targets(routes)
+    unexplained = []
+    for row in sandbox:
+        method, url = wanted[row["check"]]
+        target = urlsplit(url)
+
+        def same(event, http, method=method, target=target):
+            where = (event["host"], event["port"]) == (target.hostname, target.port)
+            what = (event["method"], event["path"]) == (method, target.path)
+            return where and (what or not http)
+
+        if row["observed"] == "allowed":
+            found = any(
+                e["action"] == "Allowed" and e["class"] == "HTTP Activity" and same(e, True)
+                for e in events
+            )
+        elif row["observed"] == "denied":
+            found = any(
+                e["action"] == "Denied" and same(e, e["class"] == "HTTP Activity") for e in events
+            )
+        else:
+            continue
+        if not found:
+            unexplained.append(row["check"])
+    return unexplained
