@@ -376,6 +376,48 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def owner_ready(self) -> tuple[bool, str]:
+        routes = os.environ.get("SAY_UNCHEESE_OWNER_ROUTES", "ollama")
+        allowed = {r.strip() for r in routes.split(",") if r.strip()}
+        if self.settings.model_route.provider_id not in allowed:
+            return False, "This model route is not approved for photos."
+
+        # The general clean_record check permits other builds and upstream errors.
+        # Read this room's complete record under the same lock as the proxy writer.
+        def open_record(path, flags):
+            return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise ValueError
+            return fields
+
+        seen_chat = False
+        try:
+            with (
+                self.proxy.lock,
+                open(self.proxy.record, encoding="utf-8", opener=open_record) as lines,
+            ):
+                info = os.fstat(lines.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return False, "This workshop needs its own model record."
+                for line in lines:
+                    row = json.loads(line, object_pairs_hook=unique_fields)
+                    if (
+                        not isinstance(row, dict)
+                        or row.get("build_id") != self.settings.build_id
+                        or row.get("verdict") != "pass"
+                    ):
+                        return False, "The model record did not pass for this build."
+                    if row.get("method") == "POST" and row.get("path") == "/chat/completions":
+                        seen_chat = True
+        except (OSError, ValueError, RecursionError):
+            return False, "This workshop's model record is missing or unreadable."
+        if not seen_chat:
+            return False, "This workshop has no checked model chat yet."
+        return True, ""
+
     def adopt(self, workshop_id: str) -> None:
         self._unused = False
         self.workshop_id = workshop_id

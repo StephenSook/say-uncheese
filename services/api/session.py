@@ -5,7 +5,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,6 +29,32 @@ class Verdict:
 
 
 _INVALID = Verdict(401, "Invalid session", None)
+
+
+def owner_digest() -> bytes | None:
+    """Read on each owner request so removing the credential disables both paths."""
+    path = os.environ.get("SAY_UNCHEESE_OWNER_TOKEN_FILE")
+    if not path:
+        return None
+    try:
+        with open(
+            path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)
+        ) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return None
+            digest = source.read(65)
+    except OSError:
+        return None
+    return digest if re.fullmatch(rb"[a-f0-9]{64}", digest) else None
+
+
+def owner_authorized(authorization: str | None, digest: bytes) -> bool:
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return False
+    token = authorization[7:]
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        return False
+    return hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest().encode(), digest)
 
 
 def with_no_store(headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -106,10 +134,10 @@ class Sessions:
         raw = _payload(fields) + self._tag(fields)
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="), expires
 
-    def open_with_expiry(self) -> tuple[str, str, Callable[[], float]]:
+    def open_with_expiry(self, *, owner=False) -> tuple[str, str, Callable[[], float]]:
         """Share the signed deadline and clock with cleanup without sharing the token."""
         workshop_id = secrets.token_urlsafe(16)
-        token, expires = self._issue("visitor", workshop_id)
+        token, expires = self._issue("owner" if owner else "visitor", workshop_id)
         return workshop_id, token, lambda: expires - self._clock()
 
     def open_workshop(self) -> tuple[str, str]:

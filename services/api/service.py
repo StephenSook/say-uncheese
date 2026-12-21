@@ -1,7 +1,7 @@
 """The coordinator supplies the workshop operations and their public results."""
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from .events import EventLog
 
@@ -12,6 +12,14 @@ class WrongState(Exception):
 
 class Busy(Exception):
     """The requested result is temporarily unavailable."""
+
+
+class PhotoRefused(Exception):
+    """Only a public gate reason may cross this boundary."""
+
+
+class PhotoTooLarge(Exception):
+    """The new PNG exceeds the picture store's limit."""
 
 
 class UnknownCard(Exception):
@@ -50,3 +58,12 @@ class WorkshopService(Protocol):
     def events(self, workshop_id: str) -> EventLog: ...
     def status(self) -> dict: ...
     def numbers(self) -> dict: ...
+
+
+@runtime_checkable
+class OwnerWorkshops(WorkshopService, Protocol):
+    def is_owner(self, workshop_id: str) -> bool: ...
+
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False) -> None: ...
+
+    def put_picture(self, workshop_id, png, *, photo_size=None) -> str: ...

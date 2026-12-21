@@ -18,6 +18,49 @@ When all 64 request threads are busy, it returns 503 with `Retry-After`.
 One process keeps each event log in memory. Resume works during that workshop.
 A restart needs a persistent log and sequence numbers to support resume.
 
+## Owner photos
+
+Use the local in-process API. Caddy excludes both owner paths. The separate worker socket does
+not carry owner operations. That deployment returns 404 on both owner paths.
+
+1. As root, run `deploy/owner_token.sh` to create or rotate the credential.
+   It writes `owner-token` and `owner-token.sha256` in
+   `/etc/say-uncheese/credentials/`. Keep both files root-only.
+2. Give the in-process API only the digest through a systemd credential.
+   Use `LoadCredential=owner-token.sha256:/etc/say-uncheese/credentials/owner-token.sha256`
+   and `Environment=SAY_UNCHEESE_OWNER_TOKEN_FILE=%d/owner-token.sha256`.
+   Restart the service after rotation. The digest must contain exactly 64
+   lowercase hex digits without a newline. A missing or invalid file hides both paths.
+3. Use a ready room with a checked model chat before upload. The default
+   provider list contains only `ollama`. Record any hosted provider approval
+   at deployment before adding its ID to `SAY_UNCHEESE_OWNER_ROUTES`.
+   The native Ollama chat path `/api/chat` alone does not meet the
+   `/chat/completions` requirement. The API refuses that record.
+4. Run `deploy/run_owner.sh PATH` as root on the server to open a workshop
+   and upload a photo. It stops before grant and leaves the source file in place.
+
+For a client, send `POST /v1/owner/workshops` with the owner bearer token
+and the same optional JSON as `POST /v1/workshops`. A 201 response gives
+the workshop ID and a fresh workshop bearer token. Use that token for
+`POST /v1/workshops/{id}/photo` and all later workshop calls. A visitor
+workshop cannot use this path. Owner workshops use `/photo` instead of `/picture`.
+
+Send the file body as `image/jpeg` or `image/png`, up to 8 MiB and 4096
+pixels per side. The API applies EXIF orientation and encodes the RGB pixels
+in a new PNG. Invalid files, animations and PNGs that exceed the picture
+store limit after conversion (10 MiB by default) return 400.
+
+The running provider must be allowed. This workshop's proxy record must
+include a `POST /chat/completions`. Every row must match the running build
+and have verdict `pass`. A cold workshop with no such chat cannot accept a
+photo. A failed gate returns 409 with `error` set to `owner_gate` and a
+short reason in `fix`. Success returns 200 with `asset_id`. Continue with
+`/grant`, approval and take-back as for a drawing.
+
+Owner streams include extra events. `owner.started` has empty data.
+`owner.photo_refused` gives the gate's `reason`. `owner.photo_accepted`
+gives the rotated `width` and `height` in pixels.
+
 ## Workshop steps
 
 Upload the PNG once and post to `/grant`. The service starts the helpers.

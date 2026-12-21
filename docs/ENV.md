@@ -78,6 +78,8 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_OWNER_ROUTES` | Workshop operator (comma-separated provider IDs, empty allows none) | no | ollama |
+| `SAY_UNCHEESE_OWNER_TOKEN_FILE` | API operator (path to the SHA-256 digest file, empty disables owner mode) | no | empty |
 | `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origins, comma-separated, no spaces, no trailing slash) | no | empty |
 | `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |

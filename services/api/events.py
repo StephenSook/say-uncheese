@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from threading import Condition
 
+OWNER_EVENT_NAMES = frozenset({"owner.started", "owner.photo_accepted", "owner.photo_refused"})
 EVENT_NAMES = frozenset(
     {
         "workshop.ready",
@@ -41,7 +42,7 @@ class EventLog:
         self._changed = Condition()
 
     def append(self, name: str, data: dict) -> int:
-        if name not in EVENT_NAMES:
+        if name not in EVENT_NAMES and name not in OWNER_EVENT_NAMES:
             raise ValueError("Unknown event name.")
         if not isinstance(data, dict):
             raise ValueError("Use an object for event data.")

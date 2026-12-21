@@ -21,7 +21,14 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
-from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.service import (
+    Busy,
+    PhotoRefused,
+    PhotoTooLarge,
+    UnknownCard,
+    UnknownRequest,
+    WrongState,
+)
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.takeback import current_facts, current_progress
@@ -895,16 +902,19 @@ class Workshops:
         seconds, reason = min(waits, default=default)
         return SlotBusy(reason, max(1, math.ceil(seconds)))
 
-    def _admit(self, room):
+    def _admit(self, room, owner):
         room.touch = partial(self._touch, room)
         room.touch()
         room.log = _RoomLog(partial(self.activity, room.wid))
+        room.owner = owner
+        if owner:
+            room.log.append("owner.started", {})
         self._rooms[room.wid] = room
         self._deadline(room)
         if self._closed:
             raise self._busy()
 
-    def _adopt(self, room, wid, sender, remaining):
+    def _adopt(self, room, wid, sender, remaining, owner):
         # The caller claimed this room under the lock. The gateway check is slow, so it
         # runs without the lock. Nobody else can claim the room meanwhile.
         try:
@@ -934,9 +944,9 @@ class Workshops:
             room.sender = sender
             room.remaining = remaining
             room.state = "new"
-            self._admit(room)
+            self._admit(room, owner)
 
-    def create(self, workshop_id, sender_name, *, remaining=None):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False):
         if remaining is None:
             deadline = self.clock() + 1800
 
@@ -966,7 +976,7 @@ class Workshops:
             else:
                 self._creating.add(workshop_id)
         if spare is not None:
-            return self._adopt(spare, workshop_id, sender_name, remaining)
+            return self._adopt(spare, workshop_id, sender_name, remaining, owner)
         try:
             room = self._new_room(workshop_id, sender_name, remaining)
         except BaseException:
@@ -976,7 +986,13 @@ class Workshops:
             raise
         with self._lock:
             self._creating.remove(workshop_id)
-            self._admit(room)
+            self._admit(room, owner)
+
+    def is_owner(self, workshop_id):
+        try:
+            return self._room(workshop_id).owner
+        except WrongState:
+            return False
 
     def _room(self, wid):
         self._expire()
@@ -1004,9 +1020,18 @@ class Workshops:
                     room.active -= 1
                     self._touch(room)
 
-    def put_picture(self, workshop_id, png):
+    def put_picture(self, workshop_id, png, *, photo_size=None):
         with self.activity(workshop_id) as room, room.changed:
             room.require("new")
+            if room.owner != (photo_size is not None):
+                raise WrongState
+            if room.owner:
+                ready, reason = room.env.owner_ready()
+                if not ready:
+                    room.log.append("owner.photo_refused", {"reason": reason})
+                    raise PhotoRefused(reason)
+                if len(png) > self.origin.max_bytes:
+                    raise PhotoTooLarge
             # CardJob and the approver both require an alphanumeric first character.
             asset = secrets.token_urlsafe(24)
             while not ASSET.fullmatch(asset):
@@ -1032,6 +1057,9 @@ class Workshops:
                 raise
             room.digest = digest
             room.state = "picture"
+            if room.owner:
+                width, height = photo_size
+                room.log.append("owner.photo_accepted", {"width": width, "height": height})
             return asset
 
     def grant(self, workshop_id):

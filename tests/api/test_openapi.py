@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from services.api.events import EVENT_NAMES, EventLog
-from services.api.routes import ROUTES
+from services.api.routes import API_ROUTES
 
 FILE = Path(__file__).resolve().parents[2] / "schema" / "openapi.json"
 SENDER_CASES = [
@@ -49,15 +49,15 @@ def test_exact_operations():
         for method in item
         if method not in {"parameters", "description", "summary", "servers"}
     }
-    expected = {(route.method, route.path) for route in ROUTES}
-    assert len(expected) == len(ROUTES) > 0
-    expected.update(("OPTIONS", route.path) for route in ROUTES)
+    expected = {(route.method, route.path) for route in API_ROUTES}
+    assert len(expected) == len(API_ROUTES) > 0
+    expected.update(("OPTIONS", route.path) for route in API_ROUTES)
     assert actual == expected
 
 
 def test_preflight_operations():
     paths = contract()["paths"]
-    for route in ROUTES:
+    for route in API_ROUTES:
         item = paths[route.path]
         primary = item[route.method.lower()]
         options = item["options"]
@@ -67,32 +67,41 @@ def test_preflight_operations():
         assert options.get("parameters", []) == [
             p for p in primary.get("parameters", []) if p["in"] == "path"
         ]
-        assert options["responses"] == {
+        expected = {
             "204": {"$ref": "#/components/responses/Preflight"},
             "403": {"$ref": "#/components/responses/Error403"},
         }
+        if route.need in ("owner", "owner_token"):
+            expected["404"] = {"$ref": "#/components/responses/Error404"}
+        assert options["responses"] == expected
 
 
 def test_operation_contracts():
     spec = contract()
     assert spec["components"]["securitySchemes"]["bearer"] == {"type": "http", "scheme": "bearer"}
-    for route in ROUTES:
+    for route in API_ROUTES:
         operation = spec["paths"][route.path][route.method.lower()]
-        assert operation["security"] == ([{"bearer": []}] if route.need else [])
+        scheme = "ownerToken" if route.need == "owner_token" else "bearer"
+        assert operation["security"] == ([{scheme: []}] if route.need else [])
         params = operation.get("parameters", [])
         assert {p["name"] for p in params if p["in"] == "path" and p["required"]} == set(
             re.findall(r"{(\w+)}", route.path)
         )
         responses = operation["responses"]
-        if route.need:
+        if route.need in ("owner", "owner_token"):
+            assert "404" in responses
+        elif route.need:
             assert {"401", "403"} <= responses.keys()
-        if route.method == "POST":
+        if route.path.endswith("/photo"):
+            assert set(operation["requestBody"]["content"]) == {"image/jpeg", "image/png"}
+            assert {"400", "409"} <= responses.keys()
+        elif route.method == "POST":
             media = "image/png" if route.path.endswith("/picture") else "application/json"
             assert media in operation["requestBody"]["content"]
             assert {"400", "411", "413", "415"} <= responses.keys()
         else:
             assert "requestBody" not in operation
-        success = responses["201" if route.path == "/v1/workshops" else "200"]
+        success = responses["201" if route.path.endswith("/workshops") else "200"]
         media = "application/json"
         if "{card}" in route.path:
             media = "image/png"
@@ -103,7 +112,10 @@ def test_operation_contracts():
             schema = success["content"][media]["schema"]
             assert schema["type"] == "string"
             assert "one Event JSON object per line" in schema["description"]
-            assert schema["x-item-schema"] == {"$ref": "#/components/schemas/Event"}
+            assert schema["x-item-schema"]["oneOf"] == [
+                {"$ref": "#/components/schemas/Event"},
+                {"$ref": "#/components/schemas/OwnerEvent"},
+            ]
             assert "items" not in schema
         assert set(success["content"]) == {media}
         for code, response in responses.items():
@@ -146,7 +158,7 @@ def test_sender_schema(name, valid):
 
 def test_path_schema():
     paths = contract()["paths"]
-    for route in ROUTES:
+    for route in API_ROUTES:
         for param in paths[route.path][route.method.lower()].get("parameters", []):
             if param["in"] == "path":
                 low = 16 if param["name"] == "id" else 1
