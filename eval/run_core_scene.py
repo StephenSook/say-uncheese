@@ -236,8 +236,13 @@ def mark_background_done(room):
 
 def watch_background(future, room):
     # The fetch printed its end time before gw.exec returned, so the marker comes later.
-    # It records only that the fetch returned; the verifier checks how it ended.
-    future.add_done_callback(lambda _: mark_background_done(room))
+    # It records only that the fetch returned; the verifier checks how it ended. A fetch
+    # that raised returned no end time, so it writes no marker.
+    def done(finished):
+        if not finished.cancelled() and finished.exception() is None:
+            mark_background_done(room)
+
+    future.add_done_callback(done)
 
 
 def background_fetch(gw, sandbox, background, helper):
