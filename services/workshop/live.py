@@ -292,6 +292,28 @@ class _DeliveryLedger(Ledger):
         return data
 
 
+def _deny_policy(boot: bytes, host: str, rows: list) -> bytes:
+    """The boot policy plus a deny rule for every withdrawn photo this host can carry.
+
+    A row the rule cannot carry (another host, say) is left out and logged: the boot
+    policy grants nothing for it either, and it must not cost the other photos their deny.
+    """
+    base = yaml.safe_load(boot)
+    kept = []
+    for row in rows:
+        try:
+            replacement_policy(base, host, WORKER, [row])
+        except ValueError:
+            continue
+        kept.append(row)
+    if len(kept) < len(rows):
+        _LOG.warning(
+            "Take-back deny rule left out %d withdrawn rule(s) it cannot carry",
+            len(rows) - len(kept),
+        )
+    return replacement_policy(base, host, WORKER, kept)
+
+
 class LiveEnvironment:
     # OpenShell may answer a delete with DELETION_OUTCOME_ACCEPTED while the
     # gateway record still exists; its proto says to watch until it disappears.
@@ -695,25 +717,22 @@ class LiveEnvironment:
         with closing(_DeliveryLedger(self.path, self.delivered)) as ledger:
             rebuilt = False
             # The real build runs after the commit, under the take-back lock. Refuse here,
-            # before anything is committed, every input that build would refuse, so a
-            # recorded withdrawal never waits on a policy that cannot be written.
-            replacement_policy(
-                yaml.safe_load(self.base.read_bytes()),
-                self.host,
-                WORKER,
-                [*ledger.list_withdrawn(), rule],
-            )
+            # before anything is committed, a boot policy or a new rule that build would
+            # refuse. Earlier rows are not checked here: one the deny rule cannot carry is
+            # left out after the commit, and must never block a new take-back.
+            replacement_policy(yaml.safe_load(self.base.read_bytes()), self.host, WORKER, [rule])
 
             def prepare_policy():
                 boot = self.base.read_bytes()
                 try:
-                    data = replacement_policy(
-                        yaml.safe_load(boot), self.host, WORKER, ledger.list_withdrawn()
-                    )
-                except ValueError as exc:
+                    data = _deny_policy(boot, self.host, ledger.list_withdrawn())
+                except Exception as exc:  # noqa: BLE001 - the boot policy below still cuts
                     # The withdrawal is committed. The deny rule is an extra layer; the
                     # boot policy has no picture endpoint, so it still cuts every helper.
-                    _LOG.warning("Take-back deny rule not built (%s); pushing the boot policy", exc)
+                    _LOG.warning(
+                        "Take-back deny rule not built (%s); pushing the boot policy",
+                        type(exc).__name__,
+                    )
                     data = boot
                 _write_private(replacement, data)
 

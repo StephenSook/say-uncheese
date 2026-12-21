@@ -105,8 +105,9 @@ def test_withdrawal_keeps_earlier_denies_and_omits_restored_photos(stack):
         env.teardown()
 
 
+@pytest.mark.parametrize("error", [ValueError, RuntimeError, yaml.YAMLError])
 def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
-    stack, monkeypatch, caplog
+    stack, monkeypatch, caplog, error
 ):
     # The ledger can change between the dry run and the build under the lock. The deny
     # rule is an extra layer: if it cannot be built then, the boot policy (no picture
@@ -120,7 +121,7 @@ def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
     def flaky(*args):
         calls.append(args)
         if len(calls) > 1:
-            raise ValueError("rule.host must match the picture host")
+            raise error("rule.host must match the picture host")
         return real(*args)
 
     monkeypatch.setattr(live, "replacement_policy", flaky)
@@ -132,7 +133,7 @@ def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
             replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
         ).card_bytes
         env.take_back(replay.DIGEST, replay.ASSET, helpers)
-        assert len(calls) == 2
+        assert len(calls) >= 2
         (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
         pushed = Path(push[push.index("--policy") + 1])
         assert pushed.stat().st_mode & 0o777 == 0o600
@@ -144,12 +145,37 @@ def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
         env.teardown()
 
 
-def test_a_deny_policy_that_cannot_be_built_refuses_before_the_commit(stack):
-    # Building the deny policy after the commit could leave a recorded withdrawal while
-    # the helpers keep their grant. Any input it would refuse must stop the take-back first.
+def test_a_base_policy_that_cannot_carry_the_rule_refuses_before_the_commit(stack):
+    # The dry run builds the new photo's rule before anything is committed, so a policy
+    # the post-commit build would refuse stops the take-back with the ledger untouched.
     env = stack.env
     helpers = env.boot()
     try:
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        base = yaml.safe_load(env.base.read_bytes())
+        base["network_policies"]["picture"] = {"name": "picture"}
+        env.base.write_text(yaml.safe_dump(base))
+        with closing(Ledger(env.path)) as ledger:
+            before = ledger.list_withdrawn()
+        with pytest.raises(ValueError, match="without a picture rule"):
+            env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        with closing(Ledger(env.path)) as ledger:
+            assert ledger.list_withdrawn() == before
+        assert not [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+    finally:
+        env.teardown()
+
+
+def test_an_old_rule_the_deny_cannot_carry_never_blocks_a_take_back(stack, caplog):
+    # A withdrawn rule for another host (for example from before a host move) has no
+    # place in this host's deny rule. It must not stop a new take-back: the policy still
+    # denies every photo it can carry, and the left-out row is logged.
+    env = stack.env
+    helpers = env.boot()
+    try:
+        boot = env.base.read_bytes()
         assert env.make_card(
             replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
         ).card_bytes
@@ -157,12 +183,15 @@ def test_a_deny_policy_that_cannot_be_built_refuses_before_the_commit(stack):
             ledger.grant("1" * 64)
             rule = dict(host="other.example", port=443, method="GET", path="/p/" + "1" * 22)
             ledger.take_back("1" * 64, rule=rule)
-            before = ledger.list_withdrawn()
-        with pytest.raises(ValueError, match="picture host"):
-            env.take_back(replay.DIGEST, replay.ASSET, helpers)
-        with closing(Ledger(env.path)) as ledger:
-            assert ledger.list_withdrawn() == before
-        assert not [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        pushed = yaml.safe_load(Path(push[push.index("--policy") + 1]).read_bytes())
+        picture = pushed["network_policies"].pop("picture")
+        assert [r["path"] for r in picture["endpoints"][0]["deny_rules"]] == [
+            "/p/" + replay.ASSET + suffix for suffix in ("", "/")
+        ]
+        assert pushed == yaml.safe_load(boot)
+        assert "left out 1 withdrawn rule" in caplog.text
     finally:
         env.teardown()
 
