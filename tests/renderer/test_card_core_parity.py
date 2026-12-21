@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -108,3 +109,8 @@ def test_cli(card, tmp_path):
     diff.putpixel((0, 0), (0, 0, 0))
     left, _, right, _ = diff.getbbox()
     assert 31 <= left < right <= 719
+
+
+def test_vectors_current(card):
+    script = CRATE.parents[1] / "scripts/card_vectors.py"
+    subprocess.run([sys.executable, "-B", script, "--check"], check=True)

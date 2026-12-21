@@ -1,0 +1,1131 @@
+[
+  {
+    "name": "bundle-globe-v1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "74e7677bed832da1de4323b76e1deb1bba042ceb7d35ed7cf361d11115b74edb",
+    "valid": true
+  },
+  {
+    "name": "globe-v1-snowman",
+    "recipe": {
+      "assets": {
+        "photo": "a468790dab5ed26ae0f954f787fed717fe5ac99b56339c2e17dcaae78efc90f9"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "globe-v1-stripes",
+    "recipe": {
+      "assets": {
+        "photo": "2593b16dc17ec0209e1ef4e6443b87cc834522605b4bbd8d57b4ff0053006e69"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "bundle-foil-v1",
+    "recipe": {
+      "assets": {},
+      "fallback": "fir",
+      "greeting": "Warm wishes for Christmas",
+      "layout": {
+        "offset": -10,
+        "text_size": 64
+      },
+      "template": "foil-v1"
+    },
+    "sha256": "3fd783bc11f078b9ad7a65981fe329d665d18222fcf47d157ec120714fc908dc",
+    "valid": true
+  },
+  {
+    "name": "foil-v1-snowman",
+    "recipe": {
+      "assets": {
+        "photo": "a468790dab5ed26ae0f954f787fed717fe5ac99b56339c2e17dcaae78efc90f9"
+      },
+      "fallback": "fir",
+      "greeting": "Warm wishes for Christmas",
+      "layout": {
+        "offset": -10,
+        "text_size": 64
+      },
+      "template": "foil-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "foil-v1-stripes",
+    "recipe": {
+      "assets": {
+        "photo": "2593b16dc17ec0209e1ef4e6443b87cc834522605b4bbd8d57b4ff0053006e69"
+      },
+      "fallback": "fir",
+      "greeting": "Warm wishes for Christmas",
+      "layout": {
+        "offset": -10,
+        "text_size": 64
+      },
+      "template": "foil-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "bundle-post-v1",
+    "recipe": {
+      "assets": {},
+      "fallback": "alpine",
+      "greeting": "From our home to yours",
+      "layout": {
+        "offset": 10,
+        "text_size": 65
+      },
+      "template": "post-v1"
+    },
+    "sha256": "12e9126a890f20aad7a6ad951e7568ea494851571a393cb8d43bcf466984782b",
+    "valid": true
+  },
+  {
+    "name": "post-v1-snowman",
+    "recipe": {
+      "assets": {
+        "photo": "a468790dab5ed26ae0f954f787fed717fe5ac99b56339c2e17dcaae78efc90f9"
+      },
+      "fallback": "alpine",
+      "greeting": "From our home to yours",
+      "layout": {
+        "offset": 10,
+        "text_size": 65
+      },
+      "template": "post-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "post-v1-stripes",
+    "recipe": {
+      "assets": {
+        "photo": "2593b16dc17ec0209e1ef4e6443b87cc834522605b4bbd8d57b4ff0053006e69"
+      },
+      "fallback": "alpine",
+      "greeting": "From our home to yours",
+      "layout": {
+        "offset": 10,
+        "text_size": 65
+      },
+      "template": "post-v1"
+    },
+    "valid": true
+  },
+  {
+    "name": "bundle-envelope-v1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Christmas post",
+      "layout": {
+        "offset": 0,
+        "text_size": 60
+      },
+      "template": "envelope-v1"
+    },
+    "sha256": "2252f8402467b26fa77f6aa5b35355491e758b2d3f3ce0cc64a389231ccc9ef1",
+    "valid": true
+  },
+  {
+    "name": "envelope-v1-snowman",
+    "recipe": {
+      "assets": {
+        "photo": "a468790dab5ed26ae0f954f787fed717fe5ac99b56339c2e17dcaae78efc90f9"
+      },
+      "fallback": "village",
+      "greeting": "Christmas post",
+      "layout": {
+        "offset": 0,
+        "text_size": 60
+      },
+      "template": "envelope-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "envelope-v1-stripes",
+    "recipe": {
+      "assets": {
+        "photo": "2593b16dc17ec0209e1ef4e6443b87cc834522605b4bbd8d57b4ff0053006e69"
+      },
+      "fallback": "village",
+      "greeting": "Christmas post",
+      "layout": {
+        "offset": 0,
+        "text_size": 60
+      },
+      "template": "envelope-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "bundle-tag-v1",
+    "recipe": {
+      "assets": {},
+      "fallback": "fir",
+      "greeting": "With love",
+      "layout": {
+        "offset": 0,
+        "text_size": 62
+      },
+      "template": "tag-v1"
+    },
+    "sha256": "6ca03d2e1ba49fe6e5b778309b34d8c7c4571ccdedf3c354442d423979081596",
+    "valid": true
+  },
+  {
+    "name": "tag-v1-snowman",
+    "recipe": {
+      "assets": {
+        "photo": "a468790dab5ed26ae0f954f787fed717fe5ac99b56339c2e17dcaae78efc90f9"
+      },
+      "fallback": "fir",
+      "greeting": "With love",
+      "layout": {
+        "offset": 0,
+        "text_size": 62
+      },
+      "template": "tag-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "tag-v1-stripes",
+    "recipe": {
+      "assets": {
+        "photo": "2593b16dc17ec0209e1ef4e6443b87cc834522605b4bbd8d57b4ff0053006e69"
+      },
+      "fallback": "fir",
+      "greeting": "With love",
+      "layout": {
+        "offset": 0,
+        "text_size": 62
+      },
+      "template": "tag-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "long-tag",
+    "recipe": {
+      "assets": {},
+      "fallback": "fir",
+      "greeting": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+      "layout": {
+        "offset": 0,
+        "text_size": 80
+      },
+      "template": "tag-v1"
+    },
+    "sha256": "dab0e8895c92ecfe85dd950858d21dd18e7a5b5bb3c32ab04a2cb865a62532f3",
+    "valid": true
+  },
+  {
+    "name": "extra-field",
+    "recipe": {
+      "assets": {},
+      "derived_color": "red",
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "missing-field",
+    "recipe": {
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "empty",
+    "recipe": {},
+    "valid": false
+  },
+  {
+    "name": "list",
+    "recipe": [],
+    "valid": false
+  },
+  {
+    "name": "positional",
+    "recipe": [
+      "globe-v1",
+      "Merry Christmas, with love",
+      {
+        "offset": 0,
+        "text_size": 68
+      },
+      "village",
+      {}
+    ],
+    "valid": false
+  },
+  {
+    "name": "template-0",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "../x"
+    },
+    "valid": false
+  },
+  {
+    "name": "template-1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1/../.."
+    },
+    "valid": false
+  },
+  {
+    "name": "template-2",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "/x"
+    },
+    "valid": false
+  },
+  {
+    "name": "template-3",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe"
+    },
+    "valid": false
+  },
+  {
+    "name": "template-4",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": null
+    },
+    "valid": false
+  },
+  {
+    "name": "unknown-fallback",
+    "recipe": {
+      "assets": {},
+      "fallback": "other",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-0",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "A new greeting",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "9c74a84d4cac53784eee86acbad80d06660002b448f8ffa865903e8dd93e032b",
+    "valid": true
+  },
+  {
+    "name": "greeting-1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Unapproved text",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "03efb2779381868e701a0c566c9d4b6e8be2b980a974231f446cd0d26d8ccae1",
+    "valid": true
+  },
+  {
+    "name": "greeting-2",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "8c7d3f863050e02f65ef57eb3326883a2bcf3d92e2cf4d3bea438def626f9a92",
+    "valid": true
+  },
+  {
+    "name": "greeting-3",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": " ~",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "a8c23761fc4a062d7ce27fdeaadabc57f397c9f41eff8e39660486fcaae59b46",
+    "valid": true
+  },
+  {
+    "name": "greeting-4",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "A",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "e933873dee1617d2dfa4bd4c3340c3dad963bcb90217f7e11aa52fb05a6f72b1",
+    "valid": true
+  },
+  {
+    "name": "greeting-5",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-6",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "  ",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-7",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "a\n",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-8",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "\t",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-9",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "\u001f",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-10",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "\u007f",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-11",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "\u00e9",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-12",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-13",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": null,
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "greeting-14",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": 3,
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "layout-0",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": null,
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "layout-1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {},
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "layout-2",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": [
+        0,
+        60
+      ],
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "layout-3",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "layout-4",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "other": 1,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-0",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": -40,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "95bf61604ac2519a270b8f4cbe5ad6d14d1f1d5d3fe67250a01d91a2dc8d5101",
+    "valid": true
+  },
+  {
+    "name": "offset-1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 40,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "763124567c672243f474fd6d7e3057dc92a5a7846f8f00d5753b1da75295898e",
+    "valid": true
+  },
+  {
+    "name": "offset-2",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": -41,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-3",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 41,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-4",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": true,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-5",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": -40.0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-6",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": "-40",
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "offset-7",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": null,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-0",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 40
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "e8bce831633af350cdd40b80cdc81f1b711e9782ba59834d4b8be93f98fe466f",
+    "valid": true
+  },
+  {
+    "name": "text_size-1",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 80
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "a4b69bdef834dfa7d5e872f6e14fe1cab9a7ebcbd45c00cfdbbe86cb0e99c7b3",
+    "valid": true
+  },
+  {
+    "name": "text_size-2",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 39
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-3",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 81
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-4",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": true
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-5",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 40.0
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-6",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": "40"
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "text_size-7",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": null
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "assets-0",
+    "recipe": {
+      "assets": null,
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "assets-1",
+    "recipe": {
+      "assets": [],
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "assets-2",
+    "recipe": {
+      "assets": {
+        "other": 1
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "assets-3",
+    "recipe": {
+      "assets": {
+        "extra": 0,
+        "photo": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-0",
+    "recipe": {
+      "assets": {
+        "photo": null
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-1",
+    "recipe": {
+      "assets": {
+        "photo": 42
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-2",
+    "recipe": {
+      "assets": {
+        "photo": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-3",
+    "recipe": {
+      "assets": {
+        "photo": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-4",
+    "recipe": {
+      "assets": {
+        "photo": "000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-5",
+    "recipe": {
+      "assets": {
+        "photo": "00000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "photo-6",
+    "recipe": {
+      "assets": {
+        "photo": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate",
+    "raw": "{\"template\": \"globe-v1\", \"greeting\": \"a\", \"greeting\": \"Merry Christmas, with love\", \"layout\": {\"offset\": 0, \"text_size\": 68}, \"fallback\": \"village\", \"assets\": {}}",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate-layout",
+    "raw": "{\"template\": \"globe-v1\", \"greeting\": \"Merry Christmas, with love\", \"layout\": {\"offset\": 1, \"offset\": 0, \"text_size\": 68}, \"fallback\": \"village\", \"assets\": {}}",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "duplicate-assets",
+    "raw": "{\"template\": \"globe-v1\", \"greeting\": \"Merry Christmas, with love\", \"layout\": {\"offset\": 0, \"text_size\": 68}, \"fallback\": \"village\", \"assets\": {\"photo\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", \"photo\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+    "recipe": {
+      "assets": {
+        "photo": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "valid": false
+  },
+  {
+    "name": "negative-zero",
+    "raw": "{\"template\": \"globe-v1\", \"greeting\": \"Merry Christmas, with love\", \"layout\": {\"offset\": -0, \"text_size\": 68}, \"fallback\": \"village\", \"assets\": {}}",
+    "recipe": {
+      "assets": {},
+      "fallback": "village",
+      "greeting": "Merry Christmas, with love",
+      "layout": {
+        "offset": 0,
+        "text_size": 68
+      },
+      "template": "globe-v1"
+    },
+    "sha256": "74e7677bed832da1de4323b76e1deb1bba042ceb7d35ed7cf361d11115b74edb",
+    "valid": true
+  }
+]
