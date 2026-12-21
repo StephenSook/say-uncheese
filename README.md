@@ -135,6 +135,7 @@ A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A lo
 - **Other people's work.** [THIRD-PARTY.md](THIRD-PARTY.md) lists every package and service with its licence.
 - **Pictures.** The test picture in this repo is a drawing. Card recipients are made up.
 - **AI tools.** Claude Code and Codex helped to write this code.
+- **Earlier work.** None. This project started after the challenge opened on 2026-12-16. The first commit is from 2026-12-18.
 
 ## License
 
