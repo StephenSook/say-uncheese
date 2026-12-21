@@ -113,6 +113,7 @@ class LiveFacts:
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
     _closed: dict[str, dict] = field(default_factory=dict, init=False)
     _grace_ends: float | None = field(default=None, init=False)
+    _scene_wait_ends: float | None = field(default=None, init=False)
 
     @property
     def gateway(self):
@@ -256,10 +257,15 @@ class LiveFacts:
                     self.stop_turn(helper_id)
 
     def _wait_for_scene_background(self):
-        waited = 0.0
-        while waited < self.scene_background_wait_seconds and not self.scene_background_done():
-            time.sleep(_TURN_POLL)
-            waited += _TURN_POLL
+        # All helpers share one deadline, like the turn grace, so a missing marker costs the
+        # whole take-back at most scene_background_wait_seconds.
+        if self._scene_wait_ends is None:
+            self._scene_wait_ends = self.clock() + self.scene_background_wait_seconds
+        while not self.scene_background_done():
+            left = self._scene_wait_ends - self.clock()
+            if left <= 0:
+                return
+            time.sleep(min(_TURN_POLL, left))
 
     def cut(self, helper: HelperBinding) -> Observation:
         try:
