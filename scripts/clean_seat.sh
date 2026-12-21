@@ -6,6 +6,14 @@ default="https://github.com/StephenSook/say-uncheese"
 repo="${1:-$default}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+# The README asks for Python 3.12, so its python3 steps run on 3.12 here.
+if ! py="$(command -v python3.12)"; then
+  echo "FAIL clean seat needs python3.12, as the README says" >&2
+  exit 1
+fi
+mkdir "$work/bin"
+ln -s "$py" "$work/bin/python3"
+export PATH="$work/bin:$PATH"
 
 for mode in shallow full; do
   folder="$work/$mode"
