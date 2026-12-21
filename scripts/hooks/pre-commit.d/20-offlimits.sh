@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ! -f "${OFFLIMITS:-}" ]]; then
+if [[ -z "${OFFLIMITS:-}" ]]; then
   echo "offlimits: check did not run (no list)"
   exit 0
+fi
+if [[ ! -f "$OFFLIMITS" ]]; then
+  echo "offlimits: no list at $OFFLIMITS. Fix the path or unset OFFLIMITS." >&2
+  exit 1
 fi
 python3 -I - "$OFFLIMITS" <<'PY'
 import re
