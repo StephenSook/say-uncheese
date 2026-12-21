@@ -21,6 +21,17 @@ from services.guard.gen import openshell_pb2_grpc as rpc
 from services.guard.gen import sandbox_pb2 as sb
 
 
+def _latest_seen(records, helper):
+    """The newest time of a load, an allow or a denial already in the records, or None."""
+    seen = facts.latest_load_ms(records, helper)
+    if seen is None:
+        return None
+    for row in records:
+        if row.get("origin") == "sandbox" and row["event"] in ("allow", "deny"):
+            seen = max(seen, row["time_ms"], row.get("sandbox_time_ms", 0))
+    return seen
+
+
 def _loads(records, helper):
     return [
         row
@@ -192,13 +203,15 @@ class LiveFacts:
 
     def _load_hash(self, helper, records, prior):
         _, prefix = self.policies.submitted[helper.sandbox]
-        matches = [
-            tag
-            for row in _loads(records, helper.helper_id)
-            if min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"])) > prior
-            for tag in set(policy_hashes(row))
-            if tag.startswith(prefix)
-        ]
+        loads = _loads(records, helper.helper_id)
+        starts = [min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"])) for row in loads]
+        if helper.sandbox in self.policies.unchanged:
+            # No load followed the push. Name the newest one; the facts check it is in force.
+            newest = max(starts, default=None)
+            rows = [row for row, start in zip(loads, starts, strict=True) if start == newest]
+        else:
+            rows = [row for row, start in zip(loads, starts, strict=True) if start > prior]
+        matches = [tag for row in rows for tag in set(policy_hashes(row)) if tag.startswith(prefix)]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous load")
         return matches[0]
@@ -212,6 +225,7 @@ class LiveFacts:
             prior_load_ms=prior,
             before=before,
             after=self._row(helper, self._report()),
+            **({"unchanged": True} if helper.sandbox in self.policies.unchanged else {}),
         )
 
     def _stop_unfinished(self):
@@ -336,12 +350,20 @@ class LiveFacts:
 
     def denial(self, helper: HelperBinding) -> tuple[Observation, Observation]:
         try:
+            # A kept policy has no load that marks the take-back. Read what is visible now,
+            # so an answer already in the logs cannot stand for the fetch below.
+            kept = helper.sandbox in self.policies.unchanged
+            seen = _latest_seen(self._records(helper), helper.helper_id) if kept else None
+            if kept and seen is None:
+                raise ValueError("No records before the fetch")
             self._refetch(helper)
             time.sleep(self.settle_seconds)
             records = self._records(helper)
-            fetch = _observed(
-                facts.fetch(records, path="/p/" + self.origin_id, **self._picture(helper, records))
-            )
+            # The take-back boundary stays as it was: an allow or a load after it still counts.
+            picture = self._picture(helper, records)
+            if kept:
+                picture["answer_after_ms"] = max(picture["prior_load_ms"], seen)
+            fetch = _observed(facts.fetch(records, path="/p/" + self.origin_id, **picture))
         except Exception as error:
             fetch = _missing("could_not_check", error)
         try:
