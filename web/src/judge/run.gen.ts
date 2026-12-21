@@ -31,15 +31,21 @@ export const run = {
     {
       "hash": "41b3ac09213d",
       "inCut": false,
+      "when": "start",
+      "sameAsStart": false,
       "version": 1
     },
     {
       "hash": "e3c9994f3548",
-      "inCut": false
+      "inCut": false,
+      "when": "before",
+      "sameAsStart": false
     },
     {
       "hash": "41b3ac09213d",
-      "inCut": true
+      "inCut": true,
+      "when": "after",
+      "sameAsStart": true
     }
   ],
   "cutLayer": "openshell_network",

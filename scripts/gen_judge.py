@@ -18,16 +18,23 @@ OUTPUT = ROOT / "web/src/judge/run.gen.ts"
 COUNTS = "N K F failed pending unverified S U U_changed U_unknown D".split()
 
 
-def policy_loads(rows, cut_load):
+def policy_loads(rows, cut_load, takeback_ms):
+    """Each load in saved-time order, placed at start, before or after the take-back."""
+    found = [r for r in rows if r["layer"] == "openshell_policy" and r["event"] == "LOADED"]
+    found.sort(key=core_scene.time_ms)
     loads = []
-    for row in rows:
-        if row["layer"] != "openshell_policy" or row["event"] != "LOADED":
-            continue
+    for row in found:
         if not re.fullmatch("[0-9a-fA-F]{64}", row["policy_hash"]):
             raise ValueError("invalid policy hash")
         # The same hash can occur twice. Only the full record saved inside the cut
         # identifies its load. Other loads are scoped to the run.
         item = dict(hash=row["policy_hash"][:12], inCut=row == cut_load)
+        if not loads:
+            item |= dict(when="start", sameAsStart=False)
+        else:
+            after = core_scene.time_ms(row) >= core_scene.count(takeback_ms)
+            same = row["policy_hash"] == found[0]["policy_hash"]
+            item |= dict(when="after" if after else "before", sameAsStart=same)
         for key in ("version", "generation"):
             if key in row:
                 item[key] = core_scene.count(row[key])
@@ -92,7 +99,7 @@ def saved_run(path):
         message=closed["message"],
         captured=closed["captured_generation"],
         current=closed["current_generation"],
-        loads=policy_loads(scene.rows, scene.download["evidence"]["load"]),
+        loads=policy_loads(scene.rows, scene.download["evidence"]["load"], scene.commit["time_ms"]),
         cutLayer=closed["layer"],
         retryLayer=denied["layer"],
         event=denied["event"],
