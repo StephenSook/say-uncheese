@@ -55,7 +55,7 @@ from services.broker.openclaw_profile import (
     route_key,
 )
 from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
-from services.broker.rebuild import rebuild_after
+from services.broker.rebuild import rebuild_after, verified_replacement
 from services.broker.takeback import (
     GatewayPolicies,
     HelperBinding,
@@ -282,8 +282,11 @@ class LiveSettings:
 class _DeliveryLedger(Ledger):
     """Keep only bytes returned by a committed replacement send."""
 
-    def __init__(self, path, delivered):
-        super().__init__(path)
+    def __init__(self, path, delivered, asset):
+        def verify(recipe, staged):
+            return verified_replacement(recipe, staged, asset, use_core=True)
+
+        super().__init__(path, verify_release=verify)
         self.delivered = delivered
 
     def send(self, version_id, fence):
@@ -714,7 +717,7 @@ class LiveEnvironment:
         policies = GatewayPolicies(gw)
         by_sandbox = {binding.sandbox: binding for binding in bindings}
         rule = dict(host=self.host, port=443, method="GET", path="/p/" + origin_id)
-        with closing(_DeliveryLedger(self.path, self.delivered)) as ledger:
+        with closing(_DeliveryLedger(self.path, self.delivered, asset_id)) as ledger:
             rebuilt = False
             # The real build runs after the commit, under the take-back lock. Refuse here,
             # before anything is committed, a boot policy or a new rule that build would
@@ -741,7 +744,7 @@ class LiveEnvironment:
                 nonlocal rebuilt
                 if not rebuilt:
                     # TakeBack keeps the revision returned by this withdrawal.
-                    rebuild_after(ledger, asset_id, broker.revision)
+                    rebuild_after(ledger, asset_id, broker.revision, use_core=True)
                     for item in read_rebuilds(ledger, asset_id, broker.revision, self.delivered):
                         if item.card_bytes:
                             facts.replacements[item.replaces] = item.version
