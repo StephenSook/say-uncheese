@@ -40,6 +40,12 @@ test-results/
 
 # Rust
 target/
+crates/guard-oracle/target/
+
+# Local build handoff
+.codex-steps/
+.codex-report.md
+.codex-commits.json
 
 # Apple and Android
 DerivedData/

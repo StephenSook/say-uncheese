@@ -223,3 +223,13 @@ Run `python3 -I -B eval/run_takeback.py --check [folder]` on the parent folder
 to verify the case order and compare the ledger, receipt and file counts.
 Use `python3 -I -B eval/run_takeback.py --summary` to rebuild
 `evidence/takeback/summary.json`. The checker compares it when present.
+
+## Withdrawal policy comparison
+
+Fetch the locked crates in `crates/guard-oracle` with `cargo fetch --locked`.
+From the repo root, run `python -B -m pytest -q -s tests/guard_diff`.
+The test compares the guard's write verdict with OpenShell's GET decision
+after the proposed write. These fixtures assume a stable policy without
+implicit provider layers or a global override. Optional `reads` supply
+draft or provider data. The test lists unchecked cases and extra refusals.
+See `tests/guard_diff/live/README.md` for recorded gateway decisions.
