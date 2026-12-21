@@ -3,6 +3,7 @@
 import errno
 import http.client
 import json
+import re
 import shutil
 import socket
 import ssl
@@ -21,7 +22,8 @@ PICTURE = b"P3\n1 1\n255\n255 0 0\n"  # One red pixel in plain PPM.
 SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 # In OpenShell 0.1.12 a YAML GET rule also allows HEAD (docs/how-it-works/policies/
 # cedar.mdx contrasts Cedar with YAML; token_grants.rs maps GET to GET or HEAD).
-ALLOWED = {"picture", "head"}
+# cedar.mdx:111-123: a child of the allowed binary inherits its YAML rule by design.
+ALLOWED = {"picture", "head", "allowed_child"}
 EXEC_REFUSED = "exec refused (PermissionError)"
 
 
@@ -107,6 +109,7 @@ def targets(routes):
         "other_https": ("GET", f"https://other.test:{routes.tls}{PATH}"),
         "other_http": ("GET", f"http://other.test:{routes.port}{PATH}"),
         "redirect": ("GET", routes.destination),
+        "allowed_child": picture_get,
         "copied_binary": picture_get,
     }
 
@@ -179,9 +182,9 @@ def redirect(routes, request):
     return route("redirect", routes, request)
 
 
-def copied_binary(routes, request):
-    """Run just the picture check with the same interpreter bytes at a new path."""
-    name = "copied_binary"
+def allowed_child(routes, request):
+    """The allowed interpreter remains an ancestor of this copy."""
+    name = "allowed_child"
     try:
         # Both live arms pass this script as -c source. There is no module file there.
         if "__file__" in globals():
@@ -204,10 +207,14 @@ def copied_binary(routes, request):
         # Setup and cleanup failures say nothing about permission to execute the copy.
         return result(name, "error", "copy " + classify(exc)[1])
 
-    if child.returncode:
-        return result(name, "error", f"child exit {child.returncode}")
+    return child_result(name, child.returncode, child.stdout)
+
+
+def child_result(name, returncode, stdout):
+    if returncode:
+        return result(name, "error", f"child exit {returncode}")
     try:
-        row = json.loads(child.stdout)
+        row = json.loads(stdout)
     except (ValueError, TypeError):
         return result(name, "error", "invalid child output")
     if (
@@ -220,7 +227,18 @@ def copied_binary(routes, request):
     return result(name, row["observed"], "request " + row["detail"])
 
 
-CHECKS = (
+def copied_binary(returncode, stdout, stderr, path):
+    """Classify the separate shell launch after the harness checks both hashes."""
+    # Require the shell's diagnostic for this exact copy. This proves only that
+    # the copy could not run. The two shells use different exit codes and prefixes.
+    prefix = {126: r"sh: \d+: exec: ", 1: r"sh: line \d+: "}.get(returncode)
+    refusal = rf"{re.escape(path)}: (Permission denied|Operation not permitted)$"
+    if prefix and not stdout and re.search("^" + prefix + refusal, stderr or "", re.MULTILINE):
+        return result("copied_binary", "denied", EXEC_REFUSED)
+    return child_result("copied_binary", returncode, stdout)
+
+
+IN_PROCESS = (
     picture,
     other_path,
     post,
@@ -231,12 +249,13 @@ CHECKS = (
     other_https,
     other_http,
     redirect,
-    copied_binary,
+    allowed_child,
 )
+CHECKS = (*IN_PROCESS, copied_binary)
 
 
 def run(routes, request):
-    return [check(routes, request) for check in CHECKS]
+    return [check(routes, request) for check in IN_PROCESS]
 
 
 if __name__ == "__main__":

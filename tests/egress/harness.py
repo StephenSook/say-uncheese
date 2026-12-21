@@ -1,6 +1,7 @@
 """Host-side setup shared by the live policy checks."""
 
 import json
+import re
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -18,6 +19,28 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "policy/helper.base.yaml"
 EVIDENCE = ROOT / "evidence/egress"
 PYTHON = "/usr/bin/python3.12"
+
+# Start from sh in a separate exec so the allowed interpreter is never an ancestor.
+# The disposable container owns the temp directory after exec replaces the shell.
+COPY_SCRIPT = f"""set -eu
+export LC_ALL=C
+original={PYTHON}
+folder=$(mktemp -d /tmp/egress.XXXXXXXXXX)
+copy="$folder/python3.12"
+cp "$original" "$copy"
+chmod 700 "$copy"
+if command -v sha256sum >/dev/null; then
+    sha256sum "$original" "$copy"
+else
+    "$copy" -I -c '
+import hashlib, sys
+for path in sys.argv[1:]:
+    with open(path, "rb") as f:
+        print(hashlib.file_digest(f, "sha256").hexdigest(), path, sep="  ")
+' "$original" "$copy"
+fi
+exec "$copy" -I -c "$@"
+"""
 
 
 @cache
@@ -61,7 +84,43 @@ def decode(process):
     return json.loads(process.stdout)
 
 
-def plain(source, args=(), options=("--network", "none")):
+def copy_command(source, ports):
+    return ["/bin/sh", "-c", COPY_SCRIPT, "sh", source, *ports, "--copied-binary"]
+
+
+def copy_result(process):
+    # Only the two hash lines belong to setup. Pass the entire remaining output
+    # through the same picture validation used for the inherited child.
+    proof = re.match(
+        rf"([0-9a-f]{{64}})  {re.escape(PYTHON)}\n"
+        r"([0-9a-f]{64})  (/tmp/egress\.[a-zA-Z0-9]{10}/python3\.12)\n",
+        process.stdout,
+    )
+    if not proof:
+        return check.result("copied_binary", "error", "copy failed or missing hashes")
+    original, copied, path = proof.groups()
+    if original != copied:
+        row = check.result("copied_binary", "error", "copy hash mismatch")
+    else:
+        row = check.copied_binary(
+            process.returncode, process.stdout[proof.end() :], process.stderr, path
+        )
+    return dict(row, copy_path=path, original_sha256=original, copy_sha256=copied)
+
+
+def insert_copy(rows, launch, *, control=False):
+    try:
+        row = copy_result(launch())
+    except (OSError, subprocess.SubprocessError, GatewayError, UnicodeError) as exc:
+        # A failure to start the top-level command is not a refusal inside it.
+        row = check.result("copied_binary", "error", type(exc).__name__)
+    if control:
+        row["expected"] = "allowed"
+    rows.insert(check.CHECKS.index(check.copied_binary), row)
+
+
+def plain(source, args=(), options=("--network", "none"), *, copied=False):
+    cmd = copy_command(source, args) if copied else [PYTHON, "-I", "-c", source, *args]
     name = f"su-egress-plain-{uuid.uuid4().hex[:12]}"
     try:
         process = subprocess.run(
@@ -75,11 +134,7 @@ def plain(source, args=(), options=("--network", "none")):
                 "1000:1000",
                 *options,
                 image(),
-                PYTHON,
-                "-I",
-                "-c",
-                source,
-                *args,
+                *cmd,
             ],
             env=child_env(),
             capture_output=True,
@@ -96,7 +151,14 @@ def plain(source, args=(), options=("--network", "none")):
             timeout=60,
         )
         raise
-    return decode(process)
+    return process if copied else decode(process)
+
+
+def control(source, args, options):
+    rows = plain(source, args, options)
+    # Only the main script takes the fixture CA after the three ports.
+    insert_copy(rows, lambda: plain(source, args[:3], options, copied=True), control=True)
+    return rows
 
 
 def decisions(gateway, name):
@@ -133,6 +195,8 @@ def sandbox(report, name, source, policy_file, args=()):
     try:
         gateway.create_sandbox(name, tag, policy_file)
         report["sandbox"] = decode(gateway.exec(name, PYTHON, "-I", "-c", source, *args))
+        if args:  # Only the egress suite passes fixture ports. Landlock has no routes.
+            insert_copy(report["sandbox"], lambda: gateway.exec(name, *copy_command(source, args)))
     finally:
         try:
             report["openshell"] = decisions(gateway, name)
@@ -175,11 +239,13 @@ def record(suffix=""):
 
 
 def compare(sandbox, control):
-    for rows in sandbox, control:
+    for rows, is_control in ((sandbox, False), (control, True)):
         if not isinstance(rows, list) or len(rows) != len(check.CHECKS):
             raise ValueError("incomplete egress results")
         for row, fn in zip(rows, check.CHECKS, strict=True):
             expected = "allowed" if fn.__name__ in check.ALLOWED else "denied"
+            if is_control and fn is check.copied_binary:
+                expected = "allowed"
             if (
                 not isinstance(row, dict)
                 or row.get("check") != fn.__name__

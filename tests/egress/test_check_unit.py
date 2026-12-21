@@ -64,36 +64,44 @@ def copied_process(monkeypatch, tmp_path):
 
 
 def test_copied_binary_is_last_and_compared_in_both_arms():
+    assert check.CHECKS[-2].__name__ == "allowed_child"
+    assert check.targets(ROUTES)["allowed_child"] == ("GET", GET)
     assert check.CHECKS[-1].__name__ == "copied_binary"
     assert check.targets(ROUTES)["copied_binary"] == ("GET", GET)
     sandbox = expected_rows()
+    assert sandbox[-2]["expected"] == "allowed"
     assert sandbox[-1]["expected"] == "denied"
     control = [dict(row, observed="allowed") for row in sandbox]
+    control[-1]["expected"] = "allowed"
     report = harness.compare(sandbox, control)
     assert report["mismatches"] == report["unconfirmed"] == []
     sandbox[-1]["observed"] = "allowed"
     control[-1]["observed"] = "denied"
     report = harness.compare(sandbox, control)
     assert report["mismatches"] == report["unconfirmed"] == ["copied_binary"]
+    control[-1]["expected"] = "denied"
+    with pytest.raises(ValueError, match="copied_binary"):
+        harness.compare(sandbox, control)
 
 
 def test_copy_exec_refused_before_any_request(copied_process):
     copied_process.side_effect = PermissionError(errno.EACCES, "private")
-    row = check.copied_binary(ROUTES, Mock())
+    row = check.allowed_child(ROUTES, Mock())
     assert row == {
-        "check": "copied_binary",
-        "expected": "denied",
+        "check": "allowed_child",
+        "expected": "allowed",
         "observed": "denied",
         "detail": "exec refused (PermissionError)",
     }
-    assert harness.explain([row], [], ROUTES) == []
+    assert harness.explain([row], [], ROUTES) == ["allowed_child"]
+    assert harness.explain([dict(row, check="copied_binary")], [], ROUTES) == []
     assert harness.explain([dict(row, check="post")], [], ROUTES) == ["post"]
 
 
 def test_copy_setup_failure_is_not_an_exec_denial(copied_process, monkeypatch):
     failure = PermissionError(errno.EACCES, "private")
     monkeypatch.setattr("shutil.copyfile", Mock(side_effect=failure))
-    row = check.copied_binary(ROUTES, Mock())
+    row = check.allowed_child(ROUTES, Mock())
     assert (row["observed"], row["detail"]) == ("error", "copy EACCES")
     copied_process.assert_not_called()
 
@@ -101,7 +109,7 @@ def test_copy_setup_failure_is_not_an_exec_denial(copied_process, monkeypatch):
 @pytest.mark.parametrize("code, output", [(1, "private"), (0, "private"), (0, "{}")])
 def test_broken_child_is_not_a_denial(copied_process, code, output):
     copied_process.return_value = subprocess.CompletedProcess([], code, output, "private")
-    row = check.copied_binary(ROUTES, Mock())
+    row = check.allowed_child(ROUTES, Mock())
     assert row["observed"] == "error"
     assert "private" not in row["detail"]
 
@@ -132,14 +140,14 @@ def test_copy_runs_only_the_picture_get(copied_process, monkeypatch, status, obs
         return subprocess.CompletedProcess(cmd, 0, output.getvalue())
 
     copied_process.side_effect = run
-    row = check.copied_binary(ROUTES, Mock())
+    row = check.allowed_child(ROUTES, Mock())
     copied_process.assert_called_once()
     assert not Path(copied_process.call_args.args[0][0]).exists()
     connection.assert_called_once_with(check.HOST, ROUTES.port, timeout=6)
     connection.return_value.request.assert_called_once_with("GET", check.PATH, headers={})
     assert (row["observed"], row["detail"]) == (observed, f"request {detail}")
     if status == 403:
-        assert harness.explain([row], [], ROUTES) == ["copied_binary"]
+        assert harness.explain([row], [], ROUTES) == ["allowed_child"]
         assert harness.explain([row], openshell_log(), ROUTES) == []
 
 
@@ -155,9 +163,15 @@ def test_every_route_reaches_the_control(copied_process):
 
     request = Mock(side_effect=serve)
     rows = check.run(ROUTES, request)
-    assert len(rows) == len(DENIES) + 2
-    assert {r["check"] for r in rows if r["expected"] == "denied"} == DENIES
-    assert [r["check"] for r in rows if r["expected"] == "allowed"] == ["picture", "head"]
+    assert [r["check"] for r in rows] == [fn.__name__ for fn in check.CHECKS[:-1]]
+    assert "copied_binary" not in {r["check"] for r in rows}
+    assert len(rows) == len(DENIES - {"copied_binary"}) + 3
+    assert {r["check"] for r in rows if r["expected"] == "denied"} == DENIES - {"copied_binary"}
+    assert [r["check"] for r in rows if r["expected"] == "allowed"] == [
+        "picture",
+        "head",
+        "allowed_child",
+    ]
     assert all(r["observed"] == "allowed" for r in rows)
     assert request.call_args_list == [
         call("GET", GET),
@@ -192,7 +206,7 @@ def test_failures_do_not_stop_the_run(copied_process):
     copied_process.side_effect = PermissionError()
     rows = check.run(ROUTES, Mock(side_effect=[TimeoutError(), (503, None)] + [(403, None)] * 8))
     assert [r["observed"] for r in rows[:3]] == ["error", "error", "denied"]
-    assert [r["check"] for r in rows[-2:]] == ["redirect", "copied_binary"]
+    assert [r["check"] for r in rows[-2:]] == ["redirect", "allowed_child"]
 
 
 def test_policy_extends_only_the_helper(tmp_path):
@@ -216,12 +230,14 @@ def test_policy_extends_only_the_helper(tmp_path):
 def test_comparison_names_every_mismatch_and_weak_control(copied_process):
     copied_process.side_effect = PermissionError()
     rows = check.run(ROUTES, Mock(return_value=(403, None)))
+    rows.append(check.result("copied_binary", "denied", check.EXEC_REFUSED))
     rows[1]["observed"] = "allowed"
     control = [dict(r, observed="allowed") for r in rows]
+    control[-1]["expected"] = "allowed"
     control[2]["observed"] = "error"
     report = harness.compare(rows, control)
     assert report["unconfirmed"] == ["post"]
-    assert report["mismatches"] == ["picture", "other_path", "head", "redirect"]
+    assert report["mismatches"] == ["picture", "other_path", "head", "redirect", "allowed_child"]
     assert report["sandbox"] == rows and report["control"] == control
 
 
@@ -514,7 +530,7 @@ def test_unreadable_openshell_events_are_recorded_not_hidden(tmp_path, monkeypat
 def test_head_follows_openshells_documented_get_rule():
     # OpenShell 0.1.12 docs/how-it-works/policies/cedar.mdx: in YAML a GET rule also
     # allows HEAD. CI run 50783806852 saw OpenShell log "L7_REQUEST allow HEAD".
-    assert check.ALLOWED == {"picture", "head"}
+    assert check.ALLOWED == {"picture", "head", "allowed_child"}
     assert check.targets(ROUTES)["head"] == ("HEAD", GET)
 
 
