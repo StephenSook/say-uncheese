@@ -737,9 +737,17 @@ def _structured(source, obj):
         raise _Invalid("unknown_action")
     dst = obj.get("dst_endpoint", {})
     fields.update(host=(dst.get("domain") or "").lower(), port=dst.get("port"))
+    firewall = obj.get("firewall_rule")
+    # A missing or malformed label must not erase an allow.
+    if isinstance(firewall, dict) and isinstance(firewall.get("name"), str):
+        version = firewall.get("version")
+        if version is None or isinstance(version, str):
+            fields.update(policy_name=firewall["name"], policy_version=version)
     if kind == "Network Activity":
         layer = NETWORK
         message = obj.get("message")
+        if action == "allow":
+            fields["inspected"] = message == f"CONNECT_L7 allowed {fields['host']}:{fields['port']}"
         if isinstance(message, str) and "policy generation is stale" in message:
             fields["stale"] = True
             for name in ("captured_generation", "current_generation"):
@@ -759,6 +767,12 @@ def _structured(source, obj):
         request = obj["http_request"]
         fields.update(method=request["http_method"], path=request["url"]["path"])
     return _event(layer, action, source, time, origin, obj.get("message"), **fields)
+
+
+def _policy_name(target):
+    # Only the tag immediately following the endpoint counts, never reason text.
+    match = re.match(r"\S+ \[policy:([^\s\]]+) engine:[\w-]+\](?: |$)", target)
+    return match[1] if match else None
 
 
 def _sandbox(source, line):
@@ -816,6 +830,7 @@ def _sandbox(source, line):
                 text,
                 host=endpoint.hostname,
                 port=endpoint.port,
+                policy_name=_policy_name(target),
                 process=match[1] if match else "",
                 pid=int(match[2]) if match else None,
                 **generations,
@@ -840,6 +855,7 @@ def _sandbox(source, line):
             host=url.hostname,
             port=url.port or (443 if url.scheme == "https" else 80),
             path=url.path,
+            policy_name=_policy_name(target),
         )
     except ValueError as exc:
         raise _Invalid("invalid_http") from exc
@@ -945,6 +961,14 @@ def _merge_picture_event(event, row):
     if not event.get("message"):
         yield _problem(event, "mirror conflict: message", values=[None, row["message"]])
     event["sandbox_host"] = row["host"]
+    # Only the connection exception depends on this label. A confirmed HTTP
+    # allow still counts even when the two sources disagree on its policy.
+    if (
+        (event["layer"], event["event"]) in ((NETWORK, "allow"), (HTTP, "deny"))
+        and event.get("policy_name") == "picture"
+        and row.get("policy_name") != "picture"
+    ):
+        yield _problem(event, "mirror conflict: policy_name")
     for name in (
         "event",
         "host",

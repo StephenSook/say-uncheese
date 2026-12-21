@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from services.evidence import facts
 from services.evidence.collector import _events, collect
 from services.evidence.receipts import build_chain, verify
+from tests.evidence import test_facts as replay
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -23,6 +25,48 @@ def attempt(tmp_path):
 
 def layer(records, name):
     return [r for r in records if r["layer"] == name]
+
+
+def test_picture_policy_in_structured_and_mirrored_decisions(tmp_path):
+    net, http = json.loads(json.dumps(replay.NET_EVENTS[2:4]).replace(replay.POLICY, "picture"))
+    http.update(action="Denied", message=replay.BLOCK)
+    events = tmp_path / "ocsf-events.json"
+    events.write_text(json.dumps([replay.CONFIG_LOAD, net, http]))
+    for lines in ((), (replay.LOAD, replay.OPEN_PICTURE, replay.DENIED_GET)):
+        rows = replay.attempt(tmp_path, *lines)
+        assert facts.fetch(rows, **replay.FETCH).status == "denied"
+        for name in (facts.NETWORK, facts.HTTP):
+            (row,) = layer(rows, name)
+            assert row["policy_name"] == "picture"
+    conflict = replay.OPEN_PICTURE.replace("picture engine", "other engine")
+    rows = replay.attempt(tmp_path, replay.LOAD, conflict, replay.DENIED_GET)
+    assert facts.fetch(rows, **replay.FETCH).status == "could_not_check"
+    changed = http | {"firewall_rule": http["firewall_rule"] | {"version": "3"}}
+    events.write_text(json.dumps([replay.CONFIG_LOAD, net, changed]))
+    assert facts.fetch(replay.attempt(tmp_path), **replay.FETCH).status == "could_not_check"
+    http.update(action="Allowed", message=replay.NET_EVENTS[3]["message"])
+    events.write_text(json.dumps([replay.CONFIG_LOAD, net, http]))
+    rows = replay.attempt(
+        tmp_path, replay.LOAD, replay.OPEN_PICTURE, replay.ALLOW.replace(replay.POLICY, "picture")
+    )
+    assert facts.fetch(rows, **replay.FETCH).status == "not_denied"
+
+
+@pytest.mark.parametrize("case", ["missing", "plain", "http_allow"])
+def test_picture_policy_cannot_hide_an_allow(tmp_path, case):
+    net, http = json.loads(json.dumps(replay.NET_EVENTS[2:4]).replace(replay.POLICY, "picture"))
+    lines = []
+    if case == "http_allow":
+        # Both say allowed. Only their policy labels differ.
+        lines = [replay.LOAD, replay.OPEN_PICTURE, replay.ALLOW]
+    else:
+        http.update(action="Denied", message=replay.BLOCK)
+        if case == "missing":
+            net["firewall_rule"] = None
+        else:
+            net["message"] = net["message"].replace("CONNECT_L7", "CONNECT")
+    (tmp_path / "ocsf-events.json").write_text(json.dumps([replay.CONFIG_LOAD, net, http]))
+    assert facts.fetch(replay.attempt(tmp_path, *lines), **replay.FETCH).status == "not_denied"
 
 
 def test_optional_intake_requests(attempt):
