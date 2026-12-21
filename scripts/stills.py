@@ -71,6 +71,9 @@ def main():
         return
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     folder = (args.out or ROOT / "evidence/stills" / stamp).resolve()
+    inside = folder.is_relative_to(ROOT.resolve())
+    if inside and subprocess.run(["git", "-C", ROOT, "check-ignore", "-q", folder]).returncode:
+        raise ValueError("choose an output folder outside the repo or one git ignores")
     folder.mkdir(parents=True, exist_ok=True)
     if any(folder.iterdir()):
         raise ValueError("choose an empty output folder")
