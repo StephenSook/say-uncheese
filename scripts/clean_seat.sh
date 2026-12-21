@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # Run only against a trusted repo. Its README supplies the shell commands.
 set -euo pipefail
-if (( $# > 1 )); then echo "usage: clean_seat.sh [repo-url]" >&2; exit 2; fi
+if (( $# < 1 || $# > 2 )) || [[ ! "$1" =~ ^[0-9a-fA-F]{40}$ ]]; then
+  echo "usage: clean_seat.sh <40-hex commit SHA> [source]" >&2
+  exit 2
+fi
+sha="$(tr 'A-F' 'a-f' <<< "$1")"
 default="https://github.com/StephenSook/say-uncheese"
-repo="${1:-$default}"
+repo="${2:-$default}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # The README asks for Python 3.12, so its python3 steps run on 3.12 here.
@@ -18,19 +22,34 @@ export PATH="$work/bin:$PATH"
 for mode in shallow full; do
   folder="$work/$mode"
   mkdir "$folder"
-  args=(--no-local)
-  if [[ "$mode" == shallow ]]; then args+=(--depth 1); fi
+  seat="$folder/say-uncheese"
+  args=(--no-local --no-checkout)
+  fetch=(fetch --no-tags)
+  if [[ "$mode" == shallow ]]; then
+    args+=(--depth 1)
+    fetch+=(--depth 1)
+  fi
   echo "[$mode] git clone ${args[*]} into say-uncheese"
-  if ! git clone "${args[@]}" -- "$repo" "$folder/say-uncheese"; then
+  if ! git clone "${args[@]}" -- "$repo" "$seat"; then
     echo "FAIL clone" >&2
     exit 1
   fi
-  depth="$(git -C "$folder/say-uncheese" rev-parse --is-shallow-repository)"
-  if [[ "$mode:$depth" != shallow:true && "$mode:$depth" != full:false ]]; then
+  if [[ "$(git -C "$seat" rev-parse HEAD)" != "$sha" ]]; then
+    git -C "$seat" "${fetch[@]}" origin "$sha"
+  fi
+  git -C "$seat" checkout --detach "$sha"
+  actual="$(git -C "$seat" rev-parse HEAD)"
+  if [[ "$actual" != "$sha" ]]; then
+    echo "FAIL $mode clone expected $sha, got $actual" >&2
+    exit 1
+  fi
+  depth="$(git -C "$seat" rev-parse --is-shallow-repository)"
+  if [[ "$mode:$depth" != shallow:true && "$mode:$depth" != full:false ]] ||
+     [[ "$mode" == shallow && "$(git -C "$seat" rev-list --count HEAD)" != 1 ]]; then
     echo "FAIL unexpected history depth" >&2
     exit 1
   fi
-  echo "PASS clone ($mode)"
+  echo "PASS clone ($mode) $actual"
   (
     cd "$folder"
     python3 -I -B - "$default" <<'PY'

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Response } from "@playwright/test";
 import { stamp, takeBack } from "../workshop";
+import { approvalStatus, helperRequests } from "./approvals";
 
 test("capture the deployed build", async ({ page }) => {
   const origin = process.env.STILLS_ORIGIN!;
@@ -77,6 +78,15 @@ test("capture the deployed build", async ({ page }) => {
       await pending;
       await route.continue();
     });
+    // Observe the page's own event stream before the workshop can start.
+    let requests: string[] = [];
+    async function readHelpers(response: Response) {
+      if (!response.ok() || response.request().method() !== "GET" ||
+          !/^\/v1\/workshops\/[^/]+\/events$/.test(new URL(response.url()).pathname)) return;
+      const helpers = helperRequests(await response.text().catch(() => ""));
+      if (helpers.length) requests = helpers;
+    }
+    page.on("response", readHelpers);
     try {
       await page.getByRole("button", { name: "Make cards" }).click();
       await expect(page.getByText("Making cards...", { exact: true })).toBeVisible();
@@ -85,11 +95,13 @@ test("capture the deployed build", async ({ page }) => {
       resume();
     }
     const allow = page.getByRole("button", { name: "Allow", exact: true });
-    await expect(allow.first()).toBeVisible({ timeout: 120_000 });
+    const prompts = page.getByRole("group").filter({ has: allow });
+    await expect.poll(async () => {
+      const visible = await prompts.evaluateAll(groups => groups.map(g => g.getAttribute("aria-label")));
+      return approvalStatus(requests, visible);
+    }, { timeout: 120_000, message: "Waiting for every workshop helper to ask for approval" }).toBe("ready");
+    page.off("response", readHelpers);
     await capture("approvals");
-    const requests = await page.getByRole("group").evaluateAll(groups =>
-      groups.map(group => group.getAttribute("aria-label")!));
-    expect(requests.length).toBeGreaterThan(0);
     for (const name of requests) {
       const group = page.getByRole("group", { name, exact: true });
       const reply = page.waitForResponse(r => r.url().endsWith("/approve") && r.request().method() === "POST");

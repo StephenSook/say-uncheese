@@ -80,6 +80,7 @@ jobs:
         run: |
           python -B -I scripts/public_checklist.py --selftest
           python -B -I scripts/public_checklist.py
+          python -B -I scripts/art_manifest.py --check
 
   meta:
     name: meta tests (guards prove red, then green)
@@ -238,7 +239,6 @@ jobs:
         run: bash scripts/core_gate.sh
 
   clean-seat:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -246,11 +246,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: bash scripts/clean_seat.sh
+      - run: bash scripts/clean_seat.sh "$(git rev-parse HEAD)" .
 
   pr-body:
     name: pr body (no "Generated with" lines)

@@ -5,8 +5,18 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = Path("scripts/art_manifest.py").resolve()
+
+
+def test_checkout_manifest_gate():
+    command = "python -B -I scripts/art_manifest.py --check"
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    steps = jobs["public-checklist"]["steps"]
+    assert [line for step in steps for line in step.get("run", "").splitlines()].count(command) == 1
+    local = subprocess.check_output(["make", "-n", "ci-local"], text=True)
+    assert local.splitlines().count(command) == 1
 
 
 def check(root, *paths, error=None):
