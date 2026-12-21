@@ -146,6 +146,10 @@ def test_a_card_that_retries_after_the_take_back_shows_each_denied_pair(tmp_path
         (*pairs[:3], at(DENIED_GET.replace(PATH, "/p/other"), LOAD_MS + 21)),
     ):
         assert fetch(*lines).status == "could_not_check", lines
+    third = (at(OPEN_PICTURE.replace("(311)", "(313)"), LOAD_MS + 30), at(DENIED_GET, LOAD_MS + 31))
+    assert fetch(*pairs, *third).evidence["pairs"] == 3
+    # A connection in the same millisecond as the previous denial cannot be ordered.
+    assert fetch(*pairs[:2], at(second, LOAD_MS + 11), pairs[3]).status == "could_not_check"
     allowed = at(ALLOW.replace(POLICY, "picture"), LOAD_MS + 21)
     assert fetch(*pairs[:3], allowed).status == "not_denied"
     # A refused tunnel before the pairs is one more denial and hides nothing. After
