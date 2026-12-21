@@ -11,11 +11,14 @@ async function scan(page: Page, screen: string) {
       "[role=button]", "[role=link]", "[role=checkbox]", "[role=switch]", "[role=tab]",
     ].join(",")).filter({ visible: true });
     const small = await controls.evaluateAll(nodes => nodes.flatMap(node => {
+      // Inert content cannot take focus or clicks, so it is not a target.
       if (node.closest("[inert]")) return [];
       const { width, height } = node.getBoundingClientRect();
       return width >= 44 && height >= 44 ? [] : [{ target: node.outerHTML.slice(0, 150), width, height }];
     }));
     expect.soft(small, screen + " targets below 44 CSS pixels").toEqual([]);
+    // WCAG 2.1 A and AA, the level we hold the product to. axe best-practice and
+    // experimental rules are advice, not conformance, so they are left out.
     const { violations } = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     expect.soft(violations.map(({ id, nodes }) => ({
