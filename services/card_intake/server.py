@@ -130,6 +130,10 @@ class IntakeApp:
                 raise ValueError("Use a new job_id.")
             self.jobs[job_id] = job
 
+    def holds(self, job_id: str) -> bool:
+        with self._jobs_lock:
+            return job_id in self.jobs
+
     def cards(self, job_id: str) -> list[dict]:
         if not _JOB.fullmatch(job_id):
             raise ValueError("Invalid job_id.")
