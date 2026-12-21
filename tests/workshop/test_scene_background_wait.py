@@ -44,7 +44,7 @@ def test_a_scene_cut_waits_until_the_background_is_done(live, clock):
 
 
 def test_a_scene_cut_stops_waiting_at_the_bound(live, clock):
-    # A missing marker never blocks the take-back. The verifier then fails the run on order.
+    # A missing marker never blocks the take-back. The verifier still checks the real times.
     live.facts.core_scene_background = True
     live.facts.scene_background_done = lambda: False
     live.facts.scene_background_wait_seconds = 2.0
