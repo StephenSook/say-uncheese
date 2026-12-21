@@ -68,6 +68,8 @@ name = "card-core"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
+ "crc32fast",
+ "flate2",
  "image",
  "libm",
  "png",

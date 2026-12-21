@@ -1,6 +1,9 @@
 //! A clean card is entirely determined by a validated recipe.
 mod art;
 mod draw;
+pub mod png;
+pub mod verify;
+pub use verify::{Verdict, verify};
 pub mod recipe;
 mod resize;
 mod rng;
