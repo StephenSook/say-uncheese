@@ -17,9 +17,7 @@ HERE = Path(__file__).parent
 def oracle_binary():
     if path := os.environ.get("GUARD_ORACLE_BIN"):
         return Path(path).resolve()
-    # The general Python job has a fresh runner without the dedicated job's cache.
-    if os.environ.get("GITHUB_RUN_ID") and os.environ.get("CI"):
-        subprocess.run(["cargo", "fetch", "--locked"], cwd=CRATE, check=True)
+    # Never fetch here: the Python job fetches every tracked crate before its tests.
     subprocess.run(["cargo", "build", "--offline", "--release", "--locked"], cwd=CRATE, check=True)
     return CRATE / "target/release/guard-oracle"
 
