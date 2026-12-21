@@ -20,18 +20,20 @@ A restart needs a persistent log and sequence numbers to support resume.
 
 ## Owner photos
 
-Use the local in-process API. Caddy excludes both owner paths. The separate worker socket does
-not carry owner operations. That deployment returns 404 on both owner paths.
+Call the API on the server's loopback address. Caddy excludes both owner paths.
+Owner mode works in process and with the separate worker. The API checks the
+credentials. Its private socket carries the owner flag and the converted PNG.
 
 1. As root, run `deploy/owner_token.sh` to create or rotate the credential.
    It writes `owner-token` and `owner-token.sha256` in
    `/etc/say-uncheese/credentials/`. Keep both files root-only.
-2. Give the in-process API only the digest through a systemd credential.
+2. Give the API only the digest through a systemd credential. In a split
+   deployment, add these settings to the API unit's service section.
    Use `LoadCredential=owner-token.sha256:/etc/say-uncheese/credentials/owner-token.sha256`
    and `Environment=SAY_UNCHEESE_OWNER_TOKEN_FILE=%d/owner-token.sha256`.
    Restart the service after rotation. The digest must contain exactly 64
    lowercase hex digits without a newline. A missing or invalid file hides both paths.
-3. Use a ready room with a checked model chat before upload. The default
+3. Set the allowed providers on the worker. The default
    provider list contains only `ollama`. Record any hosted provider approval
    at deployment before adding its ID to `SAY_UNCHEESE_OWNER_ROUTES`.
    The native Ollama chat path `/api/chat` alone does not meet the
@@ -43,23 +45,38 @@ For a client, send `POST /v1/owner/workshops` with the owner bearer token
 and the same optional JSON as `POST /v1/workshops`. A 201 response gives
 the workshop ID and a fresh workshop bearer token. Use that token for
 `POST /v1/workshops/{id}/photo` and all later workshop calls. A visitor
-workshop cannot use this path. Owner workshops use `/photo` instead of `/picture`.
+workshop cannot use this path.
+
+On admission the workshop sends one text request through its own model proxy.
+It asks the configured model to call `ready` without arguments. The check needs
+HTTP 200 and exactly one tool call named `ready`. It has no retry or fallback model.
+If it fails, the owner can send a drawing to `/picture` in the same workshop.
+Open a new workshop to try the model check again.
 
 Send the file body as `image/jpeg` or `image/png`, up to 8 MiB and 4096
-pixels per side. The API applies EXIF orientation and encodes the RGB pixels
-in a new PNG. Invalid files, animations and PNGs that exceed the picture
-store limit after conversion (10 MiB by default) return 400.
+pixels per side. The API applies EXIF orientation and keeps only RGB pixels.
+It preserves the aspect ratio and uses Lanczos to reduce the longest side to
+at most 1262 pixels. Invalid files and animations return 400. The new PNG
+must fit both the 2 MiB frame and the picture store limit or it also returns 400.
 
 The running provider must be allowed. This workshop's proxy record must
 include a `POST /chat/completions`. Every row must match the running build
-and have verdict `pass`. A cold workshop with no such chat cannot accept a
-photo. A failed gate returns 409 with `error` set to `owner_gate` and a
+and have verdict `pass`. A failed gate returns 409 with `error` set to `owner_gate` and a
 short reason in `fix`. Success returns 200 with `asset_id`. Continue with
 `/grant`, approval and take-back as for a drawing.
 
 Owner streams include extra events. `owner.started` has empty data.
-`owner.photo_refused` gives the gate's `reason`. `owner.photo_accepted`
-gives the rotated `width` and `height` in pixels.
+`owner.model_check` reports only `passed`, `model` and `elapsed_ms`.
+`owner.photo_refused` gives a fixed `reason` code. A failed check uses
+`model_check` and the API says "The model check did not pass."
+`owner.photo_accepted` gives the stored `width` and `height` in pixels.
+
+To check the proxy alone, run `bash deploy/run_model_payload.sh VM` from
+a clean checkout of the installed release. It sends a live text chat and
+checks that the proxy blocks an image part, long base64 and hex strings,
+and a test picture digest before contacting the model. It opens no workshop.
+Find the request records and upstream counts in
+`evidence/model-payload/<stamp>/payload.json`.
 
 ## Workshop steps
 

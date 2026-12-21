@@ -56,13 +56,16 @@ def picture_admin_token():
     return tokens[0]
 
 
-def build_service():
+def load_credentials():
     if os.environ.get("SAY_UNCHEESE_ENVIRONMENT") != "live":
         raise ValueError("Set SAY_UNCHEESE_ENVIRONMENT=live to serve workshops.")
     if os.environ.get("SAY_UNCHEESE_MODEL_ROUTE") == "requesty":
         os.environ["REQUESTY_API_KEY"] = _credential("requesty-api-key")
     os.environ["PICTURE_ADMIN_TOKEN"] = picture_admin_token()
 
+
+def build_service():
+    load_credentials()
     from .runtime import live_workshops
 
     service = live_workshops()
