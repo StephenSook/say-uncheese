@@ -2024,3 +2024,47 @@ def test_a_take_back_tells_every_plugin_the_path_and_the_bare_id(caplog):
     told.withdraw.assert_called_once_with(7, ["/p/abc123", "abc123"])
     # One plugin that cannot be told never stops the others or the take-back.
     assert "h1, OSError" in caplog.text and "abc123" not in caplog.text
+
+
+@pytest.mark.parametrize("gateway", ["running", "ended"])
+def test_a_tool_record_that_cannot_be_copied_keeps_its_folder_for_the_next_cleanup(
+    stack, monkeypatch, gateway
+):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    gw.stop = Mock(wraps=gw.stop)
+    source = env.profiles[HELPER].dir / "tool-calls.jsonl"
+    source.write_text('{"first": 1}\n')
+    kept = env.root / "tool-calls" / f"{HELPER}.jsonl"
+    if gateway == "ended":
+        gw.proc.kill()
+        gw.proc.wait()
+    with monkeypatch.context() as patch:
+        patch.setattr(env, "_keep_tool_record", Mock(side_effect=OSError))
+        with pytest.raises(GatewayError, match=f"tool record {HELPER}"):
+            env.teardown()
+    # The sandbox is gone, but the gateway that would delete the folder is still there.
+    gw.stop.assert_not_called()
+    assert source.exists() and not kept.exists() and HELPER in env.unkept_records
+    env.teardown()
+    assert kept.read_text() == '{"first": 1}\n'
+    assert not env.unkept_records and not env.profiles and gw.state is None
+    gw.stop.assert_called_once()
+
+
+def test_a_failed_second_copy_never_spoils_the_first(stack, monkeypatch):
+    env = stack.env
+    env.boot()
+    profile = env.profiles[HELPER]
+    (profile.dir / "tool-calls.jsonl").write_text('{"first": 1}\n')
+    env._keep_tool_record(HELPER, profile)
+    kept = env.root / "tool-calls" / f"{HELPER}.jsonl"
+    (profile.dir / "tool-calls.jsonl").write_text('{"first": 1}\n{"second": 2}\n')
+    with monkeypatch.context() as patch:
+        patch.setattr(live_module.os, "fdopen", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            env._keep_tool_record(HELPER, profile)
+    assert kept.read_text() == '{"first": 1}\n'
+    assert sorted(path.name for path in kept.parent.iterdir()) == [kept.name]
+    env.teardown()

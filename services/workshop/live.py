@@ -322,6 +322,8 @@ class LiveEnvironment:
         self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
+        # Helpers whose tool record has not been copied yet. Their folders must outlive cleanup.
+        self.unkept_records: dict[str, HelperProfile] = {}
         self.origin_runs: dict[str, str | None] = {}
         self.picture_sizes: dict[str, int] = {}
         self.cuts: defaultdict[str, set[str]] = defaultdict(set)
@@ -823,9 +825,20 @@ class LiveEnvironment:
             return  # The helper never asked for a tool.
         folder = self.root / "tool-calls"
         folder.mkdir(mode=0o700, exist_ok=True)
-        fd = os.open(folder / f"{helper}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as kept:
-            kept.write(rows)
+        # Replace in one step, so a copy that fails halfway never spoils an earlier one.
+        part = folder / f".{helper}.jsonl.part"
+        try:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                kept = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with kept:
+                kept.write(rows)
+            os.replace(part, folder / f"{helper}.jsonl")
+        finally:
+            part.unlink(missing_ok=True)
 
     def teardown(self) -> dict:
         errors = self._stop_listeners()
@@ -841,11 +854,14 @@ class LiveEnvironment:
 
         gw = self.gateway
         # Copy each helper's tool record first: a gateway that ended makes cleanup forget
-        # the profiles, but their folders are still on this host.
-        for helper, profile in self.profiles.items():
+        # the profiles, but their folders are still on this host. A record that cannot be
+        # copied stays listed for the next cleanup, and its folder is kept until then.
+        for helper, profile in {**self.unkept_records, **self.profiles}.items():
             if profile.dir is not None:
+                self.unkept_records[helper] = profile
                 with attempt(f"tool record {helper}"):
                     self._keep_tool_record(helper, profile)
+                    del self.unkept_records[helper]
         orphans = gw.state is None or gw.proc is None or gw.proc.poll() is not None
         if orphans:
             # A gateway that ended cannot list or delete its sandboxes. Docker still can.
@@ -882,8 +898,9 @@ class LiveEnvironment:
                     del errors[start:]
                     gw.sandboxes.remove(name)
                     removed.append(name)
-            # stop() erases the gateway registration and TLS files needed for retries.
-            if not gw.sandboxes and not self.profiles:
+            # stop() erases the gateway registration and TLS files needed for retries, and
+            # the profile folders that hold any tool record not yet copied.
+            if not gw.sandboxes and not self.profiles and not self.unkept_records:
                 with attempt("gateway stop"):
                     report = gw.stop()
                     errors.extend(f"gateway stop ({error})" for error in report["errors"])
