@@ -128,7 +128,9 @@ jobs:
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
       - name: Fetch locked crate metadata
-        run: cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
+        run: |
+          cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
+          cargo fetch --locked --manifest-path crates/guard-oracle/Cargo.toml
       - name: Third-party credits match the installed packages and crates
         run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
