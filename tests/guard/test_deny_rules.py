@@ -4,10 +4,12 @@ from dataclasses import replace
 
 import pytest
 
+from services.guard import ledger_adapter as ledger
 from services.guard import matching
+from services.guard.gen import openshell_pb2 as api
 from services.guard.gen import sandbox_pb2 as sb
 
-from .test_guard import BLOCK, network
+from .test_guard import BLOCK, denied, evaluate, network
 
 
 def endpoint(method="GET", path=BLOCK.path, *, slash=True, **selectors):
@@ -180,7 +182,6 @@ def test_check_deny_paths_before_disjoint_host(part):
     [
         ("allow_encoded_slash", True),
         ("allow_uninspected_credentials", True),
-        ("advisor_proposed", True),
         ("graphql_max_body_bytes", 1),
     ],
 )
@@ -205,3 +206,47 @@ def test_unknown_field_keeps_the_grant(nested):
     else:
         ep = sb.NetworkEndpoint.FromString(ep.SerializeToString() + unknown)
     assert matching.matches(ep, BLOCK)
+
+
+MERGED_FLAGS = [
+    "allow_encoded_slash",
+    "websocket_credential_rewrite",
+    "request_body_credential_rewrite",
+    "allow_uninspected_credentials",
+]
+
+
+@pytest.mark.parametrize("flag", MERGED_FLAGS)
+def test_unmodelled_setting_on_the_withdrawn_host_is_a_grant(flag):
+    # OpenShell's add_rule merges an endpoint into the existing one for the
+    # same host and port and ORs these settings in (merge.rs:1667-1673), so a
+    # harmless-looking allow can switch them on for an endpoint the guard
+    # accepted only because its deny covered the picture.
+    ep = network(path="/albums/8/**").endpoints[0]
+    assert not matching.matches(ep, BLOCK)
+    setattr(ep, flag, True)
+    assert matching.matches(ep, BLOCK)
+    ep.port = 8443
+    assert not matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize("flag", MERGED_FLAGS)
+def test_merge_cannot_add_a_setting_to_the_withdrawn_endpoint(client, state, flag):
+    withdrawn = ledger.change(state, "withdraw", "owner choice", rule=BLOCK)["id"]
+    op = api.UpdateConfigRequest(sandbox="helper")
+    rule = network(path="/albums/8/**")
+    op.merge_operations.add().add_rule.rule.CopyFrom(rule)
+    assert evaluate(client, op).allowed
+    setattr(op.merge_operations[0].add_rule.rule.endpoints[0], flag, True)
+    denied(evaluate(client, op), withdrawn)
+
+
+def test_advisor_marker_is_modelled():
+    # advisor_proposed merges with AND (merge.rs:1674-1678): a merge can only
+    # clear it, and it only removes exact-host SSRF trust. Advisor drafts set it.
+    ep = network(path="/albums/8/**").endpoints[0]
+    ep.advisor_proposed = True
+    assert not matching.matches(ep, BLOCK)
+    ep = endpoint()
+    ep.advisor_proposed = True
+    assert not matching.matches(ep, BLOCK)

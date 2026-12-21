@@ -143,6 +143,9 @@ _DENY_PROOF_FIELDS = frozenset(
         "deny_rules",
         "path",
         "allowed_ips",
+        # Merges with AND (merge.rs:1674-1678) and only removes exact-host
+        # SSRF trust. Every advisor draft sets it (services/broker/grants.py:26).
+        "advisor_proposed",
     }
 )
 
@@ -207,6 +210,13 @@ def matches(endpoint, rule, binaries=(), *, host=None):
         return False
     if rule.port not in endpoint_ports(endpoint):
         return False
+    # OpenShell's add_rule merges an endpoint into the existing one for the
+    # same host and port and ORs settings such as allow_encoded_slash in
+    # (merge.rs:1667-1673). The guard cannot see the stored endpoint, so a
+    # setting it does not model, on the withdrawn host and port, is a grant
+    # whatever this endpoint's own allow paths say.
+    if not _only_modelled_fields(endpoint):
+        return True
     if (
         endpoint.protocol != "rest"
         or endpoint.tls != sandbox.NETWORK_TLS_MODE_UNSPECIFIED
