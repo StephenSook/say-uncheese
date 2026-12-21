@@ -18,7 +18,7 @@ DENIES = {
     "other_path",
     "post",
     "put",
-    "head",
+    "delete",
     "other_port",
     "other_https",
     "other_http",
@@ -56,15 +56,16 @@ def test_every_route_reaches_the_control():
 
     request = Mock(side_effect=serve)
     rows = check.run(ROUTES, request)
-    assert len(rows) == len(DENIES) + 1
+    assert len(rows) == len(DENIES) + 2
     assert {r["check"] for r in rows if r["expected"] == "denied"} == DENIES
-    assert [r["check"] for r in rows if r["expected"] == "allowed"] == ["picture"]
+    assert [r["check"] for r in rows if r["expected"] == "allowed"] == ["picture", "head"]
     assert all(r["observed"] == "allowed" for r in rows)
     assert request.call_args_list == [
         call("GET", GET),
         call("GET", "http://host.openshell.internal:18001/p/other"),
         call("POST", GET),
         call("PUT", GET),
+        call("DELETE", GET),
         call("HEAD", GET),
         call("GET", "http://host.openshell.internal:18002/p/fixture"),
         call("GET", "https://other.test:18003/p/fixture"),
@@ -89,7 +90,7 @@ def test_only_second_hop_denial_counts():
 
 
 def test_failures_do_not_stop_the_run():
-    rows = check.run(ROUTES, Mock(side_effect=[TimeoutError(), (503, None)] + [(403, None)] * 7))
+    rows = check.run(ROUTES, Mock(side_effect=[TimeoutError(), (503, None)] + [(403, None)] * 8))
     assert [r["observed"] for r in rows[:3]] == ["error", "error", "denied"]
     assert rows[-1]["check"] == "redirect"
 
@@ -119,11 +120,11 @@ def test_comparison_names_every_mismatch_and_weak_control():
     control[2]["observed"] = "error"
     report = harness.compare(rows, control)
     assert report["unconfirmed"] == ["post"]
-    assert report["mismatches"] == ["picture", "other_path", "redirect"]
+    assert report["mismatches"] == ["picture", "other_path", "head", "redirect"]
     assert report["sandbox"] == rows and report["control"] == control
 
 
-@pytest.mark.parametrize("bad", [[], [{}], [{"check": "picture"}] * 9])
+@pytest.mark.parametrize("bad", [[], [{}], [{"check": "picture"}] * len(check.CHECKS)])
 def test_empty_incomplete_or_duplicate_results_fail(bad):
     with pytest.raises(ValueError):
         harness.compare(bad, bad)
@@ -407,3 +408,96 @@ def test_unreadable_openshell_events_are_recorded_not_hidden(tmp_path, monkeypat
         harness.sandbox(report, "fixture", "source", harness.BASE)
     assert report["sandbox"] == ["done"]
     assert report["openshell"] == {"error": "GatewayError"}
+
+
+def test_head_follows_openshells_documented_get_rule():
+    # OpenShell 0.1.12 docs/how-it-works/policies/cedar.mdx: in YAML a GET rule also
+    # allows HEAD. CI run 50783806852 saw OpenShell log "L7_REQUEST allow HEAD".
+    assert check.ALLOWED == {"picture", "head"}
+    assert check.targets(ROUTES)["head"] == ("HEAD", GET)
+
+
+def decision(kind, action, host, port, method=None, path=None):
+    return {
+        "class": kind,
+        "action": action,
+        "host": host,
+        "port": port,
+        "method": method,
+        "path": path,
+        "message": "",
+    }
+
+
+def openshell_log():
+    """The decisions CI run 50783806852 logged, on this file's ports."""
+    http = [
+        ("Allowed", "GET", "/p/fixture"),
+        ("Denied", "GET", "/p/other"),
+        ("Denied", "POST", "/p/fixture"),
+        ("Denied", "PUT", "/p/fixture"),
+        ("Denied", "DELETE", "/p/fixture"),
+        ("Allowed", "HEAD", "/p/fixture"),
+    ]
+    return [
+        decision("Network Activity", None, "127.0.0.1", 17691),
+        *(decision("HTTP Activity", a, check.HOST, 18001, m, p) for a, m, p in http),
+        decision("Network Activity", "Denied", check.HOST, 18002),
+        decision("Network Activity", "Denied", "other.test", None),
+        decision("Network Activity", "Denied", "other.test", 18003),
+        decision("Network Activity", "Denied", "other.test", 18001),
+        decision("Network Activity", "Denied", "redirect.test", None),
+        decision("Network Activity", "Denied", "redirect.test", 18001),
+    ]
+
+
+def expected_rows():
+    names = [fn.__name__ for fn in check.CHECKS]
+    return [check.result(n, "allowed" if n in check.ALLOWED else "denied", "x") for n in names]
+
+
+def test_every_verdict_matches_an_openshell_decision():
+    assert harness.explain(expected_rows(), openshell_log(), ROUTES) == []
+
+
+def without(events, kind, host, port, method=None):
+    return [
+        e
+        for e in events
+        if (e["class"], e["host"], e["port"], e["method"]) != (kind, host, port, method)
+    ]
+
+
+def test_a_verdict_without_its_decision_is_unexplained():
+    events = without(openshell_log(), "HTTP Activity", check.HOST, 18001, "PUT")
+    events = without(events, "Network Activity", "redirect.test", 18001)
+    # The name lookup refusal for redirect.test is still there; it has no port.
+    assert harness.explain(expected_rows(), events, ROUTES) == ["put", "redirect"]
+
+
+def test_a_decision_must_name_the_same_method_and_path():
+    events = openshell_log()
+    for event in events:
+        if event["method"] == "POST":
+            event["path"] = "/p/other"
+        if event["method"] == "HEAD":
+            event["action"] = "Denied"
+    assert harness.explain(expected_rows(), events, ROUTES) == ["post", "head"]
+
+
+def test_an_allowed_verdict_needs_an_http_allow():
+    events = [e for e in openshell_log() if e["class"] != "HTTP Activity" or e["method"] != "GET"]
+    events.append(decision("Network Activity", "Allowed", check.HOST, 18001))
+    assert "picture" in harness.explain(expected_rows(), events, ROUTES)
+
+
+def test_errors_are_left_to_the_mismatch_check():
+    rows = expected_rows()
+    rows[0]["observed"] = "error"
+    assert harness.explain(rows, [], ROUTES) == [r["check"] for r in rows[1:]]
+
+
+@pytest.mark.parametrize("events", [{"error": "GatewayError"}, None])
+def test_unread_decisions_cannot_explain_anything(events):
+    with pytest.raises(ValueError):
+        harness.explain(expected_rows(), events, ROUTES)
