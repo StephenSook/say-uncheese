@@ -208,6 +208,7 @@ jobs:
         run: npm run check:api
       - run: npm run typecheck
       - run: npm run test
+      - run: npm exec -- vitest run --root ../openclaw/plugin --globals --no-cache --pool=threads
       - run: npm run build
       - name: Browser
         run: npx playwright install --with-deps chromium

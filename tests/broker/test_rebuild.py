@@ -1,5 +1,6 @@
 """Exercise the real ledger, including interrupted and competing workers."""
 
+import json
 from contextlib import closing
 from io import BytesIO
 from unittest.mock import Mock
@@ -63,6 +64,40 @@ def test_old_positive_is_unverified_and_never_retried(tmp_path):
         assert result.reasons == {row["old_version_id"]: "unverified"}
         assert list(ledger.db.iterdump()) == before
         assert ledger.accounting(A, rev) == report
+
+
+def test_rebuild_keeps_the_pinned_greeting(ledger):
+    photo = snowman()
+    asset = cards.digest(photo)
+    template = "post-v1"
+    clean = {**cards.approved_recipe(template), "greeting": "Thanks for every letter!"}
+    ledger.pin_recipe(template, asset, json.dumps(clean))
+    original = queue_card(ledger, template, asset, ledger.grant(asset))
+    png = cards.render(cards.grant(clean, asset), {asset: photo})
+    ledger.render(original, lambda _: png)
+    ledger.collect(original)
+    assert ledger.version_digest(original) == cards.digest(png)
+    batch = ledger.take_back(asset)
+    [new] = batch.replacements
+    report = rebuild_after(ledger, asset, batch.revision)
+    assert report.K == 1 and not report.reasons
+    assert ledger.manifest(new) == ()
+    assert ledger.version_digest(new) == cards.digest(cards.render(clean))
+    assert ledger.releases()[-1][0] == new
+
+
+def test_refused_greeting_cannot_be_queued_or_rebuilt(ledger):
+    template = "globe-v1"
+    bad = {**cards.approved_recipe(template), "greeting": "Smile for us!"}
+    ledger.pin_recipe(template, A, json.dumps(bad))
+    rev = ledger.grant(A)
+    with pytest.raises(Denied, match="Approved recipe changed"):
+        queue_card(ledger, template, A, rev)
+    old = ledger.queue(template, [A], rev)
+    batch = ledger.take_back(A)
+    report = rebuild_after(ledger, A, batch.revision)
+    assert report.reasons == {old: "Approved recipe changed"}
+    assert ledger.releases() == []
 
 
 def test_rebuild_sends_only_version_and_fence(ledger):
@@ -181,7 +216,7 @@ def test_prepare_before_grant_and_never_change_the_recipe(ledger, tmp_path, monk
     with pytest.raises(Denied):
         prepare_card(ledger, "late", B, "foil-v1")
     path = tmp_path / "globe.json"
-    path.write_text((cards.RECIPES / path.name).read_text().replace("Merry", "Happy"))
+    path.write_text((cards.RECIPES / path.name).read_text().replace("village", "fir"))
     monkeypatch.setattr(cards, "RECIPES", tmp_path)
     renderer = Mock()
     result = rebuild_after(ledger, A, rev, renderer)
