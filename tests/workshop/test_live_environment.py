@@ -23,7 +23,7 @@ import pytest
 from services.broker import openclaw_profile, settle
 from services.broker.gateway import Gateway, GatewayError
 from services.broker.grants import Approved, Approver, Shown
-from services.broker.helpers import Decision
+from services.broker.helpers import Decision, RunError
 from services.broker.openclaw_profile import (
     HelperProfile,
     ProfileError,
@@ -406,6 +406,43 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
         # no_download: the origin served nothing, so nothing was open. The photo is gone and
         # the card was rebuilt. "Not stopped" would accuse a download that never happened.
         assert "download.none_open" in events and out.status == "complete"
+    env.teardown()
+
+
+def test_a_take_back_that_stopped_a_card_before_its_plan_still_proves_the_fetch(stack, tmp_path):
+    # Daily live visit, 2026-12-21: the visitor took the picture back right after the
+    # grant. Each card stopped before the intake held its plan, and the worker sends no
+    # request without one. So the host's fetch found no denial and the receipt said
+    # "incomplete", although the policy in force denied the picture.
+    env = stack.env
+    helpers = env.boot()
+    (tmp_path / "logs").write_text(INITIAL + "\n")
+    job = queue(stack, "foil-v1")
+    env.intake.register = Mock(side_effect=RunError("The workshop job or its sandbox changed."))
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    del env.intake.register
+    assert outcome.error == "card_failed"
+    assert f"card-{job.version}" not in env.intake.jobs
+    real_exec = env.gateway.exec
+    plans = []
+
+    def worker(box, *cmd, **kwargs):
+        if cmd[:1] != (WORKER,):
+            return real_exec(box, *cmd, **kwargs)
+        # Like the real worker: ask the intake for the plan, and stop without one.
+        try:
+            path = f"/intake/{cmd[1]}/plan"
+            plans.append(request(env.intake, "GET", path, 200, HTTP_X_SANDBOX_ID=NODE))
+        except AssertionError:
+            return subprocess.CompletedProcess([], 5, "NO_PLAN", "")
+        return real_exec(box, *cmd, **kwargs)
+
+    env.gateway.exec = worker
+    out = env.take_back(DIGEST, ASSET, helpers)
+    events = [row["event"] for row in out.events]
+    assert plans and all(p["picture_path"] == JOB["picture_path"] for p in plans)
+    assert "fetch.denied" in events and "fetch.could_not_check" not in events
+    assert out.status == "complete"
     env.teardown()
 
 
