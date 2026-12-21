@@ -4,6 +4,7 @@
   overflow-wrap: anywhere;
 }
 .judge h1 { margin-bottom: 1rem; }
+.judge section[id] { scroll-margin-top: 6rem; }
 .judge > p { margin: 0 0 1.5rem; font-size: 1.2rem; }
 .judge :is(a, button) { max-width: 100%; scroll-margin-block: 6rem; }
 .judge section:not(.card-receipt), .judge footer {
