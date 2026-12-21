@@ -26,9 +26,10 @@ visit's ledger and logs afterwards. It never changes them, a helper or a policy.
 | `one-out` | the app has released the first card to the mock recipient, which is the one card that goes out |
 | `all-made` | each of the six cards is made or has failed |
 
-Twelve runs, four of each case, in the fixed order of `eval/takeback_cases.json`.
+Thirty runs, ten of each case, in the fixed order of `eval/takeback_cases.json`. Before the
+first run, this changed from twelve runs to the thirty of the project plan.
 
-The twelve runs hold 72 cards with the picture. This is the plan, not a result.
+The thirty runs hold 180 cards with the picture. This is the plan, not a result.
 
 ## What is counted
 
@@ -57,7 +58,7 @@ released. They do not show that a person received a card.
   read. If not, it is an attempt without counts, and the result says how many there are.
 - A visit that never reached its case is a `fail` with the reason `case-not-reached`.
 - No attempt is run again or replaced.
-- The experiment stops after twelve attempts, or before that if the site serves another
+- The experiment stops after thirty attempts, or before that if the site serves another
   release, a service is down or the model credit runs out. The result then gives the reason.
 - Limits: 10 minutes for the approvals, 8 minutes for the take-back and 2 minutes for the
   receipt.

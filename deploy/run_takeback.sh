@@ -8,13 +8,13 @@ if [[ $# -lt 1 || $# -gt 3 || ! ${1:-} =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]]; then
 fi
 vm=$1
 first=${2:-1}
-last=${3:-12}
+last=${3:-30}
 recover=false
 if [[ $first == recover && $# == 2 ]]; then
   recover=true
   first=1
 fi
-[[ $first =~ ^([1-9]|1[0-2])$ && $last =~ ^([1-9]|1[0-2])$ ]] || exit 2
+[[ $first =~ ^([1-9]|[12][0-9]|30)$ && $last =~ ^([1-9]|[12][0-9]|30)$ ]] || exit 2
 (( first <= last )) || exit 2
 iap=(--project "${PROJECT:-say-uncheese-2026}" --zone "${ZONE:-us-east1-b}" --tunnel-through-iap)
 cd "$(dirname "$0")/.."

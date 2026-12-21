@@ -37,7 +37,7 @@ def cases():
     hashes = "".join(f"{sha256((ROOT / p).read_bytes()).hexdigest()}  {p}\n" for p in PLAN)
     require(hashes.encode() == (ROOT / "eval/PREREG.sha256").read_bytes())
     order = base.loads((ROOT / PLAN[1]).read_bytes())
-    require(Counter(order) == {"downloading": 4, "one-out": 4, "all-made": 4})
+    require(Counter(order) == {"downloading": 10, "one-out": 10, "all-made": 10})
     return order
 
 
