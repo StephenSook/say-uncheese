@@ -171,6 +171,28 @@ def test_full_workshop(service, env, tmp_path):
             assert service.card(wid, card) == PLAIN[data["template"]]
 
 
+def test_a_plain_item_is_announced_only_once_it_can_be_served(service):
+    # The page downloads a plain item the moment it hears of it, so it must already be there.
+    service.create("one", None)
+    room = service._room("one")
+    servable = {}
+    append = room.log.append
+
+    def watch(name, data):
+        if name == "card.queued" and not data["picture"]:
+            servable[data["card"]] = data["card"] in room.released
+        return append(name, data)
+
+    room.log.append = watch
+    service.put_picture("one", PNG)
+    service.grant("one")
+    for request in drafts(service.events("one")):
+        service.approve("one", request)
+    service.wait_for_jobs("one", 3)
+    assert len(servable) == len(PLAIN)
+    assert all(servable.values()), servable
+
+
 def test_state_guards(service):
     service.create("one", None)
     with pytest.raises(Busy):
