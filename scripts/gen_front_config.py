@@ -32,8 +32,8 @@ def headers(config, mirror=False):
         parents.extend(config["embed_parents"])
     csp = (
         f"default-src 'self'; connect-src 'self' {api}; img-src 'self' data: blob: {api}; "
-        "script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; "
-        "form-action 'self'; frame-ancestors " + " ".join(parents)
+        "script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors " + " ".join(parents)
     )
     return {
         "/*": {

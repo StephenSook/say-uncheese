@@ -11,7 +11,7 @@ status = 200
 [[headers]]
 for = "/*"
 [headers.values]
-Content-Security-Policy = "default-src 'self'; connect-src 'self' https://api.34-139-149-224.sslip.io; img-src 'self' data: blob: https://api.34-139-149-224.sslip.io; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://dev.to"
+Content-Security-Policy = "default-src 'self'; connect-src 'self' https://api.34-139-149-224.sslip.io; img-src 'self' data: blob: https://api.34-139-149-224.sslip.io; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self' https://dev.to"
 X-Content-Type-Options = "nosniff"
 Referrer-Policy = "no-referrer"
 Permissions-Policy = "camera=(), microphone=(), geolocation=()"
