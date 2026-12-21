@@ -10,7 +10,7 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from PIL import Image, ImageCms, PngImagePlugin
@@ -126,7 +126,11 @@ def test_owner_access_and_privacy(credential, caplog, capsys):
     log = events(app, session)
     receipt = call(app, "GET", base + "/receipt", auth=auth)[1]
     assert receipt["sender_name"] == "x"
-    assert log == [("owner.started", {}), ("owner.photo_accepted", {"width": 1, "height": 1})]
+    assert log == [
+        ("owner.started", {}),
+        ("owner.model_check", {"passed": True, "model": "scripted", "elapsed_ms": 0}),
+        ("owner.photo_accepted", {"width": 1, "height": 1}),
+    ]
     output = repr((session, result, log, receipt, unknown, caplog.text, capsys.readouterr()))
     if credential in output or auth[7:] in repr((result, log, receipt, caplog.text)):
         pytest.fail("A credential appeared in public output.")
@@ -196,6 +200,29 @@ def test_png_metadata(credential):
     check_pixels(app, session, image)
 
 
+def test_large_jpeg_fits_worker_frame(credential):
+    from services.worker.protocol import frame
+
+    jpeg = BytesIO()
+    Image.effect_noise((3000, 1500), 90).convert("RGB").save(jpeg, "JPEG")
+    assert jpeg.tell() <= images.MAX_PHOTO_BYTES
+    original = BytesIO()
+    with Image.open(jpeg) as source:
+        source.save(original, "PNG")
+    assert original.tell() > images.MAX_BYTES
+    data, size = images.photo_png(jpeg.getvalue(), "image/jpeg")
+    assert size == (1262, 631)
+    assert len(data) <= images.MAX_BYTES
+    assert frame(data)[4:] == images.validate_png(data)
+    app = make_app()
+    session = open_owner(app, credential)
+    with patch.object(images, "MAX_BYTES", len(data) - 1):
+        error = upload(app, session, jpeg.getvalue(), "image/jpeg", status=400)
+        assert error["fix"] == "The new PNG is too large. Reduce the photo size."
+    upload(app, session, jpeg.getvalue(), "image/jpeg")
+    assert events(app, session)[-1][1] == {"width": 1262, "height": 631}
+
+
 def test_bad_photos_and_shared_decode_slots(credential):
     app = make_app()
     session = open_owner(app, credential)
@@ -256,7 +283,7 @@ def test_running_route_and_owner_loop(api, credential, monkeypatch, caplog):
             monkeypatch.setenv(ROUTES, routes)
         refused = upload(app, session, status=409)
         assert "route" in refused["fix"]
-        assert events(app, session)[-1] == ("owner.photo_refused", {"reason": refused["fix"]})
+        assert events(app, session)[-1] == ("owner.photo_refused", {"reason": "route"})
         assert not room.origin_id
     monkeypatch.setenv(ROUTES, "ollama, requesty")
     result = upload(app, session, jpeg(), "image/jpeg")
@@ -296,7 +323,11 @@ def test_warm_room_becomes_owner_only_at_admission(tmp_path, credential):
         room.env.owner_ready.return_value = (True, "")
         app = ApiApp(rooms, Sessions(secrets.token_bytes(32)), ORIGIN)
         session = open_owner(app, credential)
-        assert events(app, session) == [("owner.started", {})]
+        assert events(app, session) == [
+            ("owner.started", {}),
+            ("owner.model_check", {"passed": True, "model": "scripted", "elapsed_ms": 0}),
+        ]
+        room.env.owner_model_check.assert_called_once()
         upload(app, session)
         room.env.owner_ready.assert_called_once()
 
@@ -366,13 +397,94 @@ def test_clean_record(api):
     upload(app, session)
 
 
-def test_remote_cannot_create_an_unguarded_room(credential):
-    from services.api.remote import RemoteWorkshops
+@pytest.mark.parametrize(
+    ("status", "names", "passed"),
+    [
+        (200, ["ready"], True),
+        (503, ["ready"], False),
+        (200, [], False),
+        (200, ["other"], False),
+        (200, ["ready", "ready"], False),
+    ],
+)
+def test_remote_owner_check(tmp_path, credential, monkeypatch, status, names, passed):
+    from services.api import remote
+    from services.worker.server import WorkerServer
+    from tests.worker.test_rpc import connect
 
-    app = ApiApp(RemoteWorkshops("unused"), Sessions(secrets.token_bytes(32)), ORIGIN)
-    with patch("services.api.remote._connect") as connect:
-        call(app, "POST", OWNER, 404, auth="Bearer " + credential)
-        connect.assert_not_called()
+    upstream = Mock()
+    response = upstream.return_value.getresponse.return_value
+    response.status = status
+    response.reason = "answer"
+    response.getheaders.return_value = []
+    calls = [{"type": "function", "function": {"name": name, "arguments": "{}"}} for name in names]
+    message = {"tool_calls": calls, "content": "private reply"}
+    response.read1.side_effect = [json.dumps({"choices": [{"message": message}]}).encode(), b""]
+    config = Config(tmp_path / "origin", "picture.example.org", tmp_path / "rooms")
+    env = RecordingEnvironment(HELPERS, PNG, PLAIN, [])
+
+    def factory(wid, path):
+        env.factory(wid, path)
+        env.settings = SimpleNamespace(
+            model_route=SimpleNamespace(provider_id="ollama", model="primary"), build_id="current"
+        )
+        env.proxy = ModelProxy(
+            "https://model.invalid/v1",
+            primary_model="primary",
+            fallbacks=("second",),
+            record=path.parent / "record",
+            build_id="current",
+            connection_factory=upstream,
+            picture_digests=lambda: LiveEnvironment._picture_digests(env),
+        )
+        env._unused = False
+        env._picture_digests = LiveEnvironment._picture_digests.__get__(env)
+        env.owner_model_check = lambda: LiveEnvironment.owner_model_check(env)
+        env.owner_ready = lambda: LiveEnvironment.owner_ready(env)
+        return env
+
+    with (
+        closing(Workshops(config, factory)) as rooms,
+        WorkerServer("rpc", rooms, 42, peer_uid=lambda _: 42, bind_and_activate=False) as server,
+    ):
+        app = ApiApp(remote.RemoteWorkshops("rpc"), Sessions(secrets.token_bytes(32)), ORIGIN)
+        with patch.object(remote, "_connect") as unused:
+            call(app, "POST", OWNER, 404, auth="Bearer invalid")
+            unused.assert_not_called()
+        monkeypatch.setattr(remote, "_connect", lambda _: connect(server))
+        session = open_owner(app, credential)
+        upstream.assert_called_once()
+        request = upstream.return_value.request.call_args
+        assert request.args == ("POST", "/v1/chat/completions")
+        chat = json.loads(request.kwargs["body"])
+        assert chat["model"] == "primary"
+        assert all(isinstance(m["content"], str) for m in chat["messages"])
+        (tool,) = chat["tools"]
+        assert tool["function"]["name"] == "ready"
+        assert tool["function"]["parameters"]["properties"] == {}
+        row = json.loads(env.proxy.record.read_text())
+        assert row.items() >= PASS.items()
+        assert row["tries"] == [{"model": "primary", "status": status}]
+        started, check = events(app, session)
+        assert started == ("owner.started", {})
+        name, data = check
+        assert name == "owner.model_check"
+        assert type(data["elapsed_ms"]) is int and data["elapsed_ms"] >= 0
+        assert data == {"model": "primary", "passed": passed, "elapsed_ms": data["elapsed_ms"]}
+        if passed:
+            assert upload(app, session)["asset_id"]
+        else:
+            for _ in range(2):
+                result = upload(app, session, status=409)
+                assert result["fix"] == "The model check did not pass."
+                assert events(app, session)[-1] == (
+                    "owner.photo_refused",
+                    {"reason": "model_check"},
+                )
+            base, auth = session
+            call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
+        upstream.assert_called_once()
+        assert "private reply" not in repr(events(app, session))
 
 
 def test_owner_contract():
@@ -382,6 +494,7 @@ def test_owner_contract():
     assert spec["paths"][OWNER]["post"]["security"] == [{"ownerToken": []}]
     assert set(spec["components"]["schemas"]["OwnerEvent"]["properties"]["name"]["enum"]) == {
         "owner.started",
+        "owner.model_check",
         "owner.photo_accepted",
         "owner.photo_refused",
     }

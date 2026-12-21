@@ -89,6 +89,7 @@
       "post": {
         "operationId": "picture",
         "summary": "Store the original drawing",
+        "description": "An owner may send a drawing here if the model check failed.",
         "security": [
           {
             "bearer": []
@@ -1155,7 +1156,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. The new PNG must fit the picture store.",
+          "description": "One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. It scales the longest side down to at most 1262 pixels. The new PNG must fit 2097152 bytes and the picture store.",
           "content": {
             "image/png": {
               "schema": {
@@ -1212,7 +1213,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A disallowed provider or a missing or unclean model record returns 409 with the reason in fix."
+        "description": "Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A failed model check, disallowed provider or missing or unclean model record returns 409 with the reason in fix."
       },
       "options": {
         "operationId": "photoPreflight",
@@ -1515,6 +1516,7 @@
             "type": "string",
             "enum": [
               "owner.started",
+              "owner.model_check",
               "owner.photo_accepted",
               "owner.photo_refused"
             ]
@@ -1526,7 +1528,18 @@
           },
           "data": {
             "type": "object",
-            "description": "Empty at start. An accepted photo has width and height in pixels. A gate refusal has a reason."
+            "description": "Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code.",
+            "properties": {
+              "passed": { "type": "boolean" },
+              "model": { "type": "string" },
+              "elapsed_ms": { "type": "integer", "minimum": 0 },
+              "width": { "type": "integer", "minimum": 1 },
+              "height": { "type": "integer", "minimum": 1 },
+              "reason": {
+                "type": "string",
+                "enum": ["route", "record_shared", "record_failed", "record_missing", "no_chat", "model_check"]
+              }
+            }
           }
         },
         "required": [

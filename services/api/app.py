@@ -280,8 +280,6 @@ class ApiApp:
                 )
                 if route.need == "owner" and verdict.status != 200:
                     break
-                if route.handler == "_picture" and verdict.kind == "owner":
-                    break
                 if verdict.status != 200:
                     challenge = (("WWW-Authenticate", "Bearer"),) if verdict.status == 401 else ()
                     return _error(
@@ -302,6 +300,12 @@ class ApiApp:
                             "This workshop ended. Start over.",
                             (("WWW-Authenticate", "Bearer"),),
                         )
+                if route.handler == "_picture" and verdict.kind == "owner":
+                    # Only a failed model check admits a drawing in an owner room.
+                    try:
+                        return self._picture(env, match["id"])
+                    except WrongState:
+                        break
             return getattr(self, route.handler)(env, *match.groups())
         return _error(404, "path", "Use a listed API path.")
 
@@ -349,12 +353,12 @@ class ApiApp:
             env["api.oversize"] = True
             raise _BadRequest("photo", "Send a photo of at most 8 MiB.") from None
         try:
-            png, size = photo_png(body, media)
-        except ValueError:
-            raise _BadRequest(
-                "photo", "Send one complete JPEG or PNG up to 4096 pixels per side."
-            ) from None
-        try:
+            try:
+                png, size = photo_png(body, media)
+            except ValueError:
+                raise _BadRequest(
+                    "photo", "Send one complete JPEG or PNG up to 4096 pixels per side."
+                ) from None
             asset = self.service.put_picture(workshop_id, png, photo_size=size)
         except PhotoRefused as exc:
             return _error(409, "owner_gate", str(exc))

@@ -46,6 +46,7 @@ def _draw(template, picture=None):
 class _Workshop:
     sender: str | None
     owner: bool = False
+    model_passed: bool = False
     log: EventLog = field(default_factory=EventLog)
     lock: Lock = field(default_factory=Lock)
     pending: dict[str, str] = field(default_factory=dict)
@@ -84,27 +85,35 @@ class ScriptedWorkshops:
         work = _Workshop(sender_name, owner)
         if owner:
             work.log.append("owner.started", {})
+            check = self.owner_model_check()
+            work.model_passed = check["passed"]
+            work.log.append("owner.model_check", check)
         self.workshops[workshop_id] = work
 
     def is_owner(self, workshop_id):
         return workshop_id in self.workshops and self.workshops[workshop_id].owner
 
+    def owner_model_check(self):
+        return {"passed": True, "model": "scripted", "elapsed_ms": 0}
+
     def owner_ready(self, workshop_id):
-        return self.is_owner(workshop_id), "The scripted workshop is not ready."
+        return self.workshops[workshop_id].model_passed, "model_check"
 
     def put_picture(self, workshop_id, png, *, photo_size=None):
         work = self.workshops[workshop_id]
         with work.lock:
-            if work.owner != (photo_size is not None):
+            if photo_size is None and work.owner and work.model_passed:
                 raise WrongState
-            if work.owner:
+            if photo_size is not None:
+                if not work.owner:
+                    raise WrongState
                 ready, reason = self.owner_ready(workshop_id)
                 if not ready:
                     work.log.append("owner.photo_refused", {"reason": reason})
                     raise PhotoRefused(reason)
             work.move("new", after="picture")
             work.picture = png
-            if work.owner:
+            if photo_size is not None:
                 width, height = photo_size
                 work.log.append("owner.photo_accepted", {"width": width, "height": height})
         return "drawing"

@@ -908,6 +908,7 @@ class Workshops:
         room.log = _RoomLog(partial(self.activity, room.wid))
         room.owner = owner
         if owner:
+            room.model_passed = None
             room.log.append("owner.started", {})
         self._rooms[room.wid] = room
         self._deadline(room)
@@ -976,17 +977,25 @@ class Workshops:
             else:
                 self._creating.add(workshop_id)
         if spare is not None:
-            return self._adopt(spare, workshop_id, sender_name, remaining, owner)
-        try:
-            room = self._new_room(workshop_id, sender_name, remaining)
-        except BaseException:
+            self._adopt(spare, workshop_id, sender_name, remaining, owner)
+        else:
+            try:
+                room = self._new_room(workshop_id, sender_name, remaining)
+            except BaseException:
+                with self._lock:
+                    self._creating.remove(workshop_id)
+                    self._wake()
+                raise
             with self._lock:
                 self._creating.remove(workshop_id)
-                self._wake()
-            raise
-        with self._lock:
-            self._creating.remove(workshop_id)
-            self._admit(room, owner)
+                self._admit(room, owner)
+        if owner:
+            # Hold this room, never the registry lock, during the upstream request.
+            with self.activity(workshop_id) as room:
+                check = room.env.owner_model_check()
+                with room.changed:
+                    room.log.append("owner.model_check", check)
+                    room.model_passed = check["passed"]
 
     def is_owner(self, workshop_id):
         try:
@@ -1023,13 +1032,18 @@ class Workshops:
     def put_picture(self, workshop_id, png, *, photo_size=None):
         with self.activity(workshop_id) as room, room.changed:
             room.require("new")
-            if room.owner != (photo_size is not None):
+            if photo_size is None and room.owner and room.model_passed is not False:
                 raise WrongState
-            if room.owner:
-                ready, reason = room.env.owner_ready()
+            if photo_size is not None:
+                if not room.owner:
+                    raise WrongState
+                ready, reason = (
+                    room.env.owner_ready() if room.model_passed is True else (False, "model_check")
+                )
                 if not ready:
-                    room.log.append("owner.photo_refused", {"reason": reason})
-                    raise PhotoRefused(reason)
+                    refused = PhotoRefused(reason)
+                    room.log.append("owner.photo_refused", {"reason": refused.reason})
+                    raise refused
                 if len(png) > self.origin.max_bytes:
                     raise PhotoTooLarge
             # CardJob and the approver both require an alphanumeric first character.
@@ -1057,7 +1071,7 @@ class Workshops:
                 raise
             room.digest = digest
             room.state = "picture"
-            if room.owner:
+            if photo_size is not None:
                 width, height = photo_size
                 room.log.append("owner.photo_accepted", {"width": width, "height": height})
             return asset

@@ -2013,6 +2013,20 @@ def test_ready_proxy_exception_ends_at_adoption(stack, picture):
     env.proxy.connect.assert_not_called()
 
 
+def test_owner_chat_uses_ollama_compatibility_path(stack):
+    path = stack.path.with_name("owner.db")
+    Ledger(path).close()
+    env = LiveEnvironment("owner", path, stack.settings)
+    env.proxy.connect = Mock()
+    conn = env.proxy.connect.return_value
+    conn.getresponse.side_effect = OSError("private")
+    assert env.owner_model_check()["passed"] is False
+    assert conn.request.call_args.args == ("POST", "/v1/chat/completions")
+    assert json.loads(env.proxy.record.read_text())["verdict"] == "upstream_error"
+    with pytest.raises(ValueError, match="Missing or invalid"):
+        env._picture_digests()
+
+
 def test_ready_proxy_requires_feature_and_no_visitor(stack):
     path = stack.path.with_name("empty.db")
     Ledger(path).close()

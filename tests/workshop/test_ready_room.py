@@ -53,6 +53,7 @@ class Factory:
         env.boot.side_effect = boot
         env.teardown.side_effect = teardown
         env.healthy.return_value = True
+        env.owner_model_check.return_value = {"passed": True, "model": "scripted", "elapsed_ms": 0}
         return env
 
 

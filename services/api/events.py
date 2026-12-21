@@ -6,7 +6,9 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from threading import Condition
 
-OWNER_EVENT_NAMES = frozenset({"owner.started", "owner.photo_accepted", "owner.photo_refused"})
+OWNER_EVENT_NAMES = frozenset(
+    {"owner.started", "owner.model_check", "owner.photo_accepted", "owner.photo_refused"}
+)
 EVENT_NAMES = frozenset(
     {
         "workshop.ready",

@@ -7,11 +7,13 @@ from threading import BoundedSemaphore
 
 from PIL import Image, ImageOps
 
-from .service import Busy
+from .service import Busy, PhotoTooLarge
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 MAX_PHOTO_SIDE = 4096
+# The post-v1 window spans x=119 to x=1381 in renderer_py/artwork.py.
+PHOTO_OUTPUT_SIDE = 1262
 MAX_PIXELS = 2048 * 2048
 _BLOCK = 64 * 1024
 _DECODE_SLOTS = BoundedSemaphore(2)
@@ -155,10 +157,14 @@ def photo_png(data: bytes, media: str) -> tuple[bytes, tuple[int, int]]:
             with image.convert("RGB") as pixels:
                 # convert copies info, including ICC, transparency and EXIF.
                 pixels.info.clear()
+                pixels.thumbnail((PHOTO_OUTPUT_SIDE, PHOTO_OUTPUT_SIDE), Image.Resampling.LANCZOS)
                 out = BytesIO()
                 pixels.save(out, "PNG")
-                return out.getvalue(), pixels.size
+                size = pixels.size
     except Exception:
         raise ValueError("photo") from None
     finally:
         _DECODE_SLOTS.release()
+    if out.tell() > MAX_BYTES:
+        raise PhotoTooLarge
+    return out.getvalue(), size

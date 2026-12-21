@@ -39,7 +39,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C24 | PLANNED | Android app | `android/` | | |
 | C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
 | C26 | WIRED | "Check this card" redraws a rebuilt card in the browser and passes only the exact clean file | `crates/card-core/src/browser.rs`, `web/src/check/wasm.ts` | `crates/card-core/src/browser.rs::i32::from(png == delivered)` | `tests/renderer/test_card_file.py` |
-| C27 | PLANNED | The owner can use a photo after the workshop checks its model route and request record | `services/api/images.py`, `services/workshop/live.py` | | |
+| C27 | WIRED | The owner can use a photo after the workshop checks its model call, route and request record | `services/api/images.py`, `services/workshop/live.py`, `services/workshop/service.py`, `services/worker/server.py` | `services/workshop/service.py::room.env.owner_model_check()`; `services/workshop/service.py::room.env.owner_ready()`; `services/worker/server.py::op == "put_photo"` | `tests/api/test_owner.py` |
 
 ## Terms
 

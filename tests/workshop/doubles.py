@@ -46,6 +46,13 @@ class RecordingEnvironment:
         self.calls.append(("create", workshop_id))
         return self
 
+    def owner_model_check(self):
+        self.calls.append(("owner_model_check",))
+        return {"passed": True, "model": "scripted", "elapsed_ms": 0}
+
+    def owner_ready(self):
+        return True, ""
+
     def boot(self):
         self.calls.append(("boot",))
         if self.boot_error:

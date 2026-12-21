@@ -13,7 +13,15 @@ import pytest
 
 from services.api.events import EventLog
 from services.api.images import MAX_BYTES
-from services.api.service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
+from services.api.service import (
+    Busy,
+    OwnerWorkshops,
+    PhotoRefused,
+    PhotoTooLarge,
+    UnknownCard,
+    UnknownRequest,
+    WrongState,
+)
 from services.renderer_py.verify import MAX_FILE
 
 
@@ -32,7 +40,7 @@ def rpc(monkeypatch):
     from services.api import remote
     from services.worker.server import WorkerServer
 
-    service = Mock(spec=WorkshopService)
+    service = Mock(spec=OwnerWorkshops)
     service.create.return_value = None
     service.status.return_value = {"open": 1}
     with WorkerServer("rpc", service, 42, peer_uid=lambda _: 42, bind_and_activate=False) as server:
@@ -99,6 +107,85 @@ def raw(server, request):
             sock.shutdown(socket.SHUT_WR)
         with sock.makefile("rb") as stream:
             return stream.read()
+
+
+def test_owner_round_trip(rpc):
+    remote, service, _ = rpc
+    assert isinstance(remote, OwnerWorkshops)
+    remote.create("room", None, owner=True)
+    service.create.assert_called_once_with("room", None, remaining=None, owner=True)
+    for owner in (True, False):
+        service.is_owner.return_value = owner
+        assert remote.is_owner("room") is owner
+        service.is_owner.assert_called_with("room")
+    service.put_picture.return_value = "asset"
+    assert remote.put_picture("room", b"png", photo_size=(12, 6)) == "asset"
+    service.put_picture.assert_called_once_with("room", b"png", photo_size=(12, 6))
+    service.put_picture.side_effect = PhotoTooLarge("private detail")
+    with pytest.raises(PhotoTooLarge) as caught:
+        remote.put_picture("room", b"png", photo_size=(12, 6))
+    assert "private" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "route",
+        "record_shared",
+        "record_failed",
+        "record_missing",
+        "no_chat",
+        "model_check",
+    ],
+)
+def test_photo_reason_only(rpc, reason):
+    from services.worker.protocol import encode, frame
+
+    remote, service, server = rpc
+    refused = PhotoRefused(reason)
+    service.put_picture.side_effect = refused
+    request = encode({"op": "put_photo", "args": {"workshop_id": "room", "width": 1, "height": 1}})
+    assert json.loads(raw(server, request + frame(b"x"))) == {
+        "error": {"type": "PhotoRefused", "reason": reason}
+    }
+    with pytest.raises(PhotoRefused) as caught:
+        remote.put_picture("room", b"x", photo_size=(1, 1))
+    assert caught.value.reason == reason
+    assert str(caught.value) == str(refused) != reason
+
+
+def test_unknown_photo_reason_stays_private(rpc):
+    from services.api.remote import decode_reply
+
+    with pytest.raises(ValueError):
+        PhotoRefused("private text")
+    with pytest.raises(ValueError):
+        decode_reply(b'{"error":{"type":"PhotoRefused","reason":"private text"}}')
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("create", dict(sender_name=None, expires_in=None, owner=True, extra=1)),
+        ("create", dict(sender_name=None, expires_in=None, owner=1)),
+        ("create", dict(sender_name=None, expires_in=None, owner=None)),
+        ("is_owner", dict(extra=True)),
+        ("is_owner", dict(workshop_id=1)),
+        ("put_picture", dict(width=2, height=1)),
+        ("put_photo", dict(width=1, height=1, extra=False)),
+        ("put_photo", dict(width=1)),
+        ("put_photo", dict(width=True, height=1)),
+        ("put_photo", dict(width=1, height="1")),
+        ("put_photo", dict(width=1, height=0)),
+    ],
+)
+def test_owner_argument_validation(rpc, op, args):
+    from services.worker.protocol import encode
+
+    _, service, server = rpc
+    request = encode({"op": op, "args": {"workshop_id": "room"} | args})
+    assert json.loads(raw(server, request))["error"]["type"] == "ValueError"
+    assert not service.mock_calls
 
 
 def test_internal_error(rpc, capsys):

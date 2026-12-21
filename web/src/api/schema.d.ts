@@ -34,7 +34,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Store the original drawing */
+        /**
+         * Store the original drawing
+         * @description An owner may send a drawing here if the model check failed.
+         */
         post: operations["picture"];
         delete?: never;
         /** Answer a CORS preflight */
@@ -237,7 +240,7 @@ export interface paths {
         put?: never;
         /**
          * Store an owner photo as a new RGB PNG
-         * @description Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A disallowed provider or a missing or unclean model record returns 409 with the reason in fix.
+         * @description Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A failed model check, disallowed provider or missing or unclean model record returns 409 with the reason in fix.
          */
         post: operations["photo"];
         delete?: never;
@@ -304,14 +307,22 @@ export interface components {
         OwnerEvent: {
             seq: number;
             /** @enum {string} */
-            name: "owner.started" | "owner.photo_accepted" | "owner.photo_refused";
+            name: "owner.started" | "owner.model_check" | "owner.photo_accepted" | "owner.photo_refused";
             /**
              * Format: date-time
              * @description UTC event time.
              */
             time: string;
-            /** @description Empty at start. An accepted photo has width and height in pixels. A gate refusal has a reason. */
-            data: Record<string, never>;
+            /** @description Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code. */
+            data: {
+                passed?: boolean;
+                model?: string;
+                elapsed_ms?: number;
+                width?: number;
+                height?: number;
+                /** @enum {string} */
+                reason?: "route" | "record_shared" | "record_failed" | "record_missing" | "no_chat" | "model_check";
+            };
         };
     };
     responses: {
@@ -1061,7 +1072,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. The new PNG must fit the picture store. */
+        /** @description One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. It scales the longest side down to at most 1262 pixels. The new PNG must fit 2097152 bytes and the picture store. */
         requestBody: {
             content: {
                 "image/png": string;

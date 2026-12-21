@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from threading import BoundedSemaphore
 
+from services.api.images import PHOTO_OUTPUT_SIDE
+from services.api.service import PhotoRefused
 from services.api.session import SlotBusy
 
 from .protocol import ERRORS, MAX_CARD_BYTES, MAX_LINE, encode, frame, read_frame, read_line
@@ -49,6 +51,8 @@ def _read_request(reader):
         "numbers",
         "activity",
         "create",
+        "is_owner",
+        "put_photo",
         "put_picture",
         "card",
         "approve",
@@ -78,7 +82,10 @@ def _dispatch(service, op, args, reader, send):
             send(encode({"ok": True}))
             reader.read(1)
         result = None
-    elif op == "create" and args.keys() == {"sender_name", "expires_in"}:
+    elif op == "create":
+        owner = args.pop("owner", False)
+        if type(owner) is not bool or args.keys() != {"sender_name", "expires_in"}:
+            raise ValueError
         sender = args["sender_name"]
         if sender is not None and not isinstance(sender, str):
             raise ValueError
@@ -90,7 +97,17 @@ def _dispatch(service, op, args, reader, send):
             def remaining():
                 return deadline - time.monotonic()
 
-        result = service.create(wid, sender, remaining=remaining)
+        if owner:
+            result = service.create(wid, sender, remaining=remaining, owner=True)
+        else:
+            result = service.create(wid, sender, remaining=remaining)
+    elif op == "is_owner" and not args:
+        result = service.is_owner(wid)
+    elif op == "put_photo" and args.keys() == {"width", "height"}:
+        size = args["width"], args["height"]
+        if any(type(side) is not int or not 0 < side <= PHOTO_OUTPUT_SIDE for side in size):
+            raise ValueError
+        result = service.put_picture(wid, read_frame(reader), photo_size=size)
     elif op == "put_picture" and not args:
         result = service.put_picture(wid, read_frame(reader))
     elif op == "card" and args.keys() == {"card_id"} and isinstance(args["card_id"], str):
@@ -138,6 +155,9 @@ class _Handler(socketserver.BaseRequestHandler):
             error = {"type": "Internal"}
             if kind is SlotBusy:
                 error = {"type": "Busy", "reason": exc.reason, "retry_after": exc.retry_after}
+            elif kind is PhotoRefused:
+                if type(exc.reason) is str and exc.reason in PhotoRefused.messages:
+                    error = {"type": "PhotoRefused", "reason": exc.reason}
             elif kind in ERRORS.values():
                 error = {"type": kind.__name__, "message": "Workshop request failed."}
             with suppress(OSError):

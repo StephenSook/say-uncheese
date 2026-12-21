@@ -19,6 +19,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -317,6 +318,73 @@ def _deny_policy(boot: bytes, host: str, rows: list) -> bytes:
     return replacement_policy(base, host, WORKER, kept)
 
 
+def model_proxy(settings, record, picture_digests):
+    route = settings.model_route
+    return ModelProxy(
+        route.provider["baseUrl"],
+        auth_env=route.auth_env or None,
+        primary_model=route.model,
+        ollama=route.provider_id == "ollama",
+        fallbacks=settings.fallbacks if route.provider_id == "requesty" else (),
+        record=record,
+        build_id=settings.build_id,
+        picture_digests=picture_digests,
+    )
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+def _check_ready(proxy, model, digests):
+    tool = {
+        "name": "ready",
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    }
+    body = json.dumps(
+        {
+            "model": model,
+            "messages": [{"role": "user", "content": "Call ready once with no arguments."}],
+            "tools": [{"type": "function", "function": tool}],
+            "stream": False,
+        }
+    ).encode()
+    # Use this room's WSGI app directly. A cold room starts its listener only at grant.
+    request = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/chat/completions",
+        "CONTENT_TYPE": "application/json",
+        "CONTENT_LENGTH": str(len(body)),
+        "wsgi.input": BytesIO(body),
+    }
+    status = None
+
+    def start(line, headers):
+        nonlocal status
+        status = line.split()[0]
+
+    reply = proxy(request, start, pre_upload_digests=digests)
+    data = bytearray()
+    try:
+        if status != "200":
+            return False
+        for chunk in reply:
+            data.extend(chunk)
+            if len(data) > 1_048_576:
+                return False
+    finally:
+        if hasattr(reply, "close"):
+            reply.close()
+    result = json.loads(data, object_pairs_hook=_unique_fields)
+    match result:
+        case {"choices": [{"message": {"tool_calls": [{"function": {"name": "ready"}}]}}]}:
+            return True
+    return False
+
+
 class LiveEnvironment:
     # OpenShell may answer a delete with DELETION_OUTCOME_ACCEPTED while the
     # gateway record still exists; its proto says to watch until it disappears.
@@ -341,14 +409,8 @@ class LiveEnvironment:
         self.intake = IntakeApp(self.root / "intake", socket_timeout=30)
         self.server = self.thread = None
         self.proxy_server = self.proxy_thread = None
-        self.proxy = ModelProxy(
-            settings.model_route.provider["baseUrl"],
-            auth_env=settings.model_route.auth_env or None,
-            primary_model=settings.model_route.model,
-            fallbacks=settings.fallbacks if settings.model_route.provider_id == "requesty" else (),
-            record=self.root / "model-requests.jsonl",
-            build_id=settings.build_id,
-            picture_digests=self._picture_digests,
+        self.proxy = model_proxy(
+            settings, self.root / "model-requests.jsonl", self._picture_digests
         )
         self.base = self.root / "helper.base.yaml"
         self.core_scene_background = False
@@ -376,22 +438,27 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def owner_model_check(self) -> dict:
+        model = self.settings.model_route.model
+        start = time.monotonic()
+        try:
+            passed = _check_ready(self.proxy, model, self._picture_digests(pre_upload=True))
+        except Exception:
+            # Never log upstream bodies, parser errors or request headers.
+            passed = False
+        elapsed = round((time.monotonic() - start) * 1000)
+        return {"passed": passed, "model": model, "elapsed_ms": elapsed}
+
     def owner_ready(self) -> tuple[bool, str]:
         routes = os.environ.get("SAY_UNCHEESE_OWNER_ROUTES", "ollama")
         allowed = {r.strip() for r in routes.split(",") if r.strip()}
         if self.settings.model_route.provider_id not in allowed:
-            return False, "This model route is not approved for photos."
+            return False, "route"
 
         # The general clean_record check permits other builds and upstream errors.
         # Read this room's complete record under the same lock as the proxy writer.
         def open_record(path, flags):
             return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-
-        def unique_fields(pairs):
-            fields = dict(pairs)
-            if len(fields) != len(pairs):
-                raise ValueError
-            return fields
 
         seen_chat = False
         try:
@@ -401,21 +468,21 @@ class LiveEnvironment:
             ):
                 info = os.fstat(lines.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    return False, "This workshop needs its own model record."
+                    return False, "record_shared"
                 for line in lines:
-                    row = json.loads(line, object_pairs_hook=unique_fields)
+                    row = json.loads(line, object_pairs_hook=_unique_fields)
                     if (
                         not isinstance(row, dict)
                         or row.get("build_id") != self.settings.build_id
                         or row.get("verdict") != "pass"
                     ):
-                        return False, "The model record did not pass for this build."
+                        return False, "record_failed"
                     if row.get("method") == "POST" and row.get("path") == "/chat/completions":
                         seen_chat = True
         except (OSError, ValueError, RecursionError):
-            return False, "This workshop's model record is missing or unreadable."
+            return False, "record_missing"
         if not seen_chat:
-            return False, "This workshop has no checked model chat yet."
+            return False, "no_chat"
         return True, ""
 
     def adopt(self, workshop_id: str) -> None:
@@ -437,12 +504,12 @@ class LiveEnvironment:
         except Exception:
             return False
 
-    def _picture_digests(self) -> set[str]:
-        # Only an unused room warms before grant. Check any picture it already has.
+    def _picture_digests(self, *, pre_upload=False) -> set[str]:
+        # The fixed owner check and unused room warm-up both precede grant.
         uri = self.path.resolve().as_uri() + "?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as db:
             digests = {row[0] for row in db.execute("SELECT asset FROM current_consent")}
-        if not digests and self._unused and not self._booted:
+        if not digests and (pre_upload or (self._unused and not self._booted)):
             return set()
         if not digests or any(not re.fullmatch("[0-9a-f]{64}", d) for d in digests):
             raise ValueError("Missing or invalid workshop picture digest.")
