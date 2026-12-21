@@ -12,7 +12,7 @@ targets:
     sources: [SayUncheese]
     configFiles:
       Debug: Config/Base.xcconfig
-      Release: Config/Base.xcconfig
+      Release: Config/Live.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sayuncheese.ios

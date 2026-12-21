@@ -4,10 +4,12 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-// The API base URL comes from -Puncheese.apiBaseUrl at build time. Without it the app points at a
-// reserved .invalid host, so a build never talks to a server nobody chose.
-val apiBaseUrl: String =
-    providers.gradleProperty("uncheese.apiBaseUrl").orNull ?: "https://say-uncheese.invalid"
+// -Puncheese.apiBaseUrl sets the API base URL of any build. Without it a debug build points at a
+// reserved .invalid host, so it never talks to a server nobody chose. A release build uses the
+// address of the live page.
+val chosenUrl: String? = providers.gradleProperty("uncheese.apiBaseUrl").orNull
+val liveUrl = Regex("""(?m)^api_origin = "(https://[^"]+)"$""")
+    .findAll(rootProject.file("../deploy/front.toml").readText()).single().groupValues[1]
 
 // The launcher needs the title before Kotlin runs. Read it from `object app` only: other
 // objects (the receipt) have their own `title`.
@@ -26,12 +28,13 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         manifestPlaceholders["appTitle"] = appTitle
-        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "API_BASE_URL", "\"${chosenUrl ?: "https://say-uncheese.invalid"}\"")
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            buildConfigField("String", "API_BASE_URL", "\"${chosenUrl ?: liveUrl}\"")
         }
     }
 

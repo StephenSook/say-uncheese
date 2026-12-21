@@ -154,7 +154,10 @@ struct WallView: View {
             defer { if request != .follow && owner == attempt { wall.sending = false } }
             do {
                 let stream = EventStream(api: api, workshop: workshop)
-                let result = try await stream.load(request, after: wall.lastSeq, onLostReply: {
+                let result = try await stream.load(request, after: wall.lastSeq,
+                                                   receiptSeen: wall.receiptStatus != nil, onResume: {
+                    if owner == attempt { wall.sending = false }
+                }, onLostReply: {
                     if owner == attempt && receipt != nil && !wall.complete {
                         wall.failure = .takeback
                         wall.sending = false

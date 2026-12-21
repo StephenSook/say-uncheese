@@ -26,6 +26,7 @@ The deployment scripts set their own installation prefix.
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
+| `GITHUB_OUTPUT` | Actions runner | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
 | `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
 | `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
@@ -100,6 +101,7 @@ The deployment scripts set their own installation prefix.
 | `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
 | `VM_HOST` | Deployment operator | no | empty |
 | `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |
+| `WRONG_URL` | Live probe job (an https URL that is not ours, to prove the probe fails) | no | empty |
 | `ZONE` | Deployment operator | no | us-east1-b |
 | `http_proxy` | Sandbox proxy | yes | empty |
 | `https_proxy` | Sandbox proxy | yes | empty |

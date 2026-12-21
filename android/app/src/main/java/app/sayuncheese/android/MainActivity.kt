@@ -81,8 +81,8 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
             onPublished = model.verdicts::published, drawing = model.drawing) {
             if (!model.busy) {
                 when {
+                    model.streamBroken -> Action(Words.common.retry, onClick = model::recoverStream)
                     model.stuck -> Action(Words.common.retry, onClick = model::retryWall)
-                    model.streamBroken -> Action(Words.common.retry, onClick = model::showReceipt)
                     model.canReadReceipt -> Action(Words.receipt.open, Tokens.Palette.blueFrost, model::showReceipt)
                     wall.committed -> Label(Words.loader.loading)
                     else -> HoldButton(model::withdraw)

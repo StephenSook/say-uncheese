@@ -231,13 +231,18 @@ class _Workshop:
         self.versions.append(version)
         if picture:
             self.picture_versions.setdefault(helper, set()).add(version)
+            self.announce(version, helper, template, picture)
         else:
+            # The page downloads a plain item as soon as it hears of it, so the caller
+            # announces it only after the release.
             self.plain[version] = template
+        return version
+
+    def announce(self, version, helper, template, picture):
         self.log.append(
             "card.queued",
             dict(card=f"c{version}", helper=helper, template=template, picture=picture),
         )
-        return version
 
     def release(self, ledger, version):
         card = f"c{version}"
@@ -261,17 +266,16 @@ class _Workshop:
                         )
             plain = [t for t in TEMPLATES if t not in CARDS]
             for helper, template in zip(self.helpers, plain, strict=False):
-                with self.changed:
-                    if not self.can_make_cards():
-                        return
-                    version = self.queue(ledger, helper, template, False)
+                # Draw first. A plain item needs no version to draw.
                 data = self.env.render_plain(template)
                 with self.changed:
                     if not self.can_make_cards():
                         return
+                    version = self.queue(ledger, helper, template, False)
                     ledger.render(version, lambda _, data=data: data)
                     ledger.collect(version)
                     self.release(ledger, version)
+                    self.announce(version, helper, template, False)
         return jobs
 
     def make(self, jobs):
