@@ -102,6 +102,7 @@ export const words = {
     copied: "Copied",
     select: "Select and copy",
     visit: "Try it",
+    fullPage: "Open full page",
     busy: "One visit runs at a time.",
   },
   common: {
