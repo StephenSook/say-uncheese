@@ -54,8 +54,11 @@ def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp
         ).card_bytes
         # The harness marks its background download done; the scene's cut waits for it.
         (env.root / SCENE_BACKGROUND_DONE).write_bytes(b"")
+        done = Mock(wraps=env._scene_background_done)
+        env._scene_background_done = done
         result = env.take_back(replay.DIGEST, replay.ASSET, helpers)
         assert result.status == "complete"
+        done.assert_called()
         (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
         assert Path(push[push.index("--policy") + 1]).read_bytes() == expected
         events = (env.root / "takeback/events.jsonl").read_text().splitlines()
