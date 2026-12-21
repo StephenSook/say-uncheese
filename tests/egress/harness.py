@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -188,7 +189,7 @@ def decisions(gateway, name):
     return rows
 
 
-def sandbox(report, name, source, policy_file, args=()):
+def sandbox(report, name, source, policy_file, args=(), *, raw=False):
     tag = image()
     gateway = Gateway(name=name)
     gateway.start()
@@ -202,6 +203,19 @@ def sandbox(report, name, source, policy_file, args=()):
             report["openshell"] = decisions(gateway, name)
         except Exception as exc:  # noqa: BLE001 - recorded, and never hides the run's own error
             report["openshell"] = {"error": type(exc).__name__}
+        if raw:
+            # The same two inputs the workshop's fact check reads (live_facts._sandbox_snapshot).
+            # The gateway receives sandbox log lines late: the workshop waits 5 s before it
+            # reads them (live_facts.settle_seconds). Wait, at most 30 s, for an HTTP line.
+            try:
+                for _ in range(30):
+                    logs = gateway.run("logs", "-n", "2000", name, timeout=30).stdout
+                    if any("[OCSF" in line and "HTTP:" in line for line in logs.splitlines()):
+                        break
+                    time.sleep(1)
+                report["raw"] = {"logs": logs, "events": gateway.supervisor_ocsf_events(name)}
+            except Exception as exc:  # noqa: BLE001 - recorded, and never hides the run's own error
+                report["raw"] = {"error": type(exc).__name__}
         cleanup = gateway.stop()
         # A failed create can leave containers before Gateway records the name.
         label = ("--filter", f"label=openshell.ai/sandbox-name={name}")

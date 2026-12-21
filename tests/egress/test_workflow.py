@@ -20,7 +20,7 @@ def test_policy_job():
     assert any("scripts/install_openshell.sh" in command for command in commands)
     assert (
         "SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q "
-        "tests/egress tests/live/test_landlock_control.py"
+        "tests/egress tests/live/test_landlock_control.py tests/live/test_deny_rule.py"
     ) in commands
     upload = job["steps"][-1]
     assert upload["uses"].startswith("actions/upload-artifact@")

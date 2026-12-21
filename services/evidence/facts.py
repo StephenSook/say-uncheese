@@ -463,9 +463,17 @@ def fetch(
     end = _next_load(records, helper_id, evidence["load"])
     start = prior_load_ms if evidence.get("unchanged") else _last(evidence["load"])
     unclear = None
+    connections = []
+    decisions = []
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
-        if row.get("path", path) != path or (row["event"] == "deny" and _closure(row)):
+        if row["event"] == "deny" and _closure(row):
+            continue
+        if row["layer"] == HTTP and row.get("port") == _PORT:
+            decisions.append(row)
+        if row.get("path", path) != path and not (
+            row["event"] == "allow" and row["path"] == path + "/"
+        ):
             continue
         if _first(row) <= start:
             # Nobody can say whether it came before or after the load (or the take-back).
@@ -476,6 +484,16 @@ def fetch(
         if row.get("unjoined_reason", "").startswith("mirror conflict:"):
             return Fact("could_not_check", evidence | {"reason": row["unjoined_reason"]})
         if row["event"] == "allow":
+            if (
+                row["layer"] == NETWORK
+                and row.get("policy_name") == "picture"
+                and row.get("port") == _PORT
+                and row.get("process") == WORKER
+                and row.get("inspected", True)
+                and not row.get("carries_request")
+            ):
+                connections.append(row)
+                continue
             return Fact(
                 "not_denied", evidence | {"allow": row, "reason": "OpenShell allowed access"}
             )
@@ -496,6 +514,25 @@ def fetch(
             evidence["deny"] = row
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})
+    if connections:
+        # The OCSF connection and request have no shared id. Require a single
+        # ordered pair for this helper and host, under the same policy load.
+        opened = connections[0]
+        deny = evidence.get("deny")
+        if not (
+            len(connections) == len(decisions) == 1
+            and decisions[0] is deny
+            and deny.get("policy_name") == "picture"
+            and deny.get("policy_version") == opened.get("policy_version")
+            and _last(opened) < _first(deny)
+            and (answer_after_ms is None or _first(opened) > answer_after_ms)
+            and opened.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
+        ):
+            return Fact(
+                "could_not_check",
+                evidence | {"connections": connections, "reason": "no unique denied picture GET"},
+            )
+        evidence["connection"] = opened
     if "deny" in evidence:
         if gap := _log_gap(records, host):
             return Fact("could_not_check", evidence | gap)

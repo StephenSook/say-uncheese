@@ -1,5 +1,6 @@
 """Replay saved lines. Changed times, counter rows and outcomes are test cases."""
 
+import copy
 import json
 from pathlib import Path
 
@@ -49,6 +50,80 @@ def at(line, ms):
 
 
 NET_EVENTS = json.loads((FIXTURES / "ocsf-events.json").read_text())
+# Reconstruct the deny from sandbox-policy.rego:541-547, l7/relay.rs:2860-2904
+# and format/shorthand.rs:201-214. Only the original allow is a saved capture.
+POLICY = NET_EVENTS[2]["firewall_rule"]["name"]
+OPEN_PICTURE = NET_ALLOW.replace(POLICY, "picture")
+BLOCK = f"L7_REQUEST deny GET {HOST}:443{PATH} reason=GET {PATH} blocked by deny rule"
+DENIED_GET = (
+    ALLOW.replace(POLICY, "picture")
+    .replace("[INFO] ALLOWED", "[MED] DENIED")
+    .replace("request_sequence:1]", f"request_sequence:1 reason:{BLOCK}]")
+)
+
+
+def test_picture_open_requires_the_http_decision(tmp_path):
+    def fetch(*lines, **options):
+        return facts.fetch(attempt(tmp_path, LOAD, *lines), **(FETCH | options))
+
+    denied = fetch(OPEN_PICTURE, DENIED_GET)
+    assert denied.status == "denied"
+    assert denied.evidence["deny"]["layer"] == facts.HTTP
+    assert denied.evidence["connection"]["policy_name"] == "picture"
+    assert fetch(DENY).status == "denied"
+    for lines in (
+        (OPEN_PICTURE, ALLOW),
+        (OPEN_PICTURE, DENIED_GET, ALLOW.replace(PATH, PATH + "/")),
+        (OPEN_PICTURE, DENIED_GET, at(ALLOW, LOAD_MS + 1)),
+        (NET_ALLOW, DENIED_GET),
+        (OPEN_PICTURE.replace("picture engine", "picture_other engine"), DENIED_GET),
+        (OPEN_PICTURE.replace(WORKER, "/bin/other"), DENIED_GET),
+    ):
+        assert fetch(*lines).status == "not_denied"
+    growth = fetch(OPEN_PICTURE, DENIED_GET, after=DONE | {"requests": DONE["requests"] + 1})
+    assert growth.status == "not_denied"
+    assert growth.evidence["reason"] == "origin requests increased"
+
+
+@pytest.mark.parametrize("field", ["method", "path"])
+def test_picture_open_needs_the_denials_own_method_and_path(tmp_path, field):
+    # On the connection path the denial is an HTTP row, so it names both. A row that
+    # lacks either cannot show that the worker's GET of this photo was refused.
+    records = attempt(tmp_path, LOAD, OPEN_PICTURE, DENIED_GET)
+    assert facts.fetch(copy.deepcopy(records), **FETCH).status == "denied"
+    (deny,) = [row for row in records if row.get("layer") == facts.HTTP]
+    del deny[field]
+    result = facts.fetch(records, **FETCH)
+    assert (result.status, result.evidence["reason"]) == (
+        "could_not_check",
+        "invalid evidence records",
+    )
+
+
+def test_picture_open_cannot_borrow_a_denial(tmp_path):
+    for lines in (
+        (),
+        (DENY,),
+        (DENIED_GET.replace(PATH, "/p/other"),),
+        (DENIED_GET.replace("GET", "POST"),),
+        (DENIED_GET.replace("picture engine", "other engine"),),
+        (DENIED_GET.replace(HOST, "other.test"),),
+        (at(DENIED_GET, LOAD_MS + 1),),
+        (at(OTHER_LOAD, LOAD_MS + 1), DENIED_GET),
+        (OPEN_PICTURE.replace("(311)", "(312)"), DENIED_GET),
+        (DENIED_GET, at(DENIED_GET, LOAD_MS + 2)),
+    ):
+        result = facts.fetch(attempt(tmp_path, LOAD, OPEN_PICTURE, *lines), **FETCH)
+        assert result.status == "could_not_check", lines
+
+
+def test_kept_picture_policy_requires_a_fresh_pair(tmp_path):
+    options = FETCH | dict(unchanged=True, prior_load_ms=LOAD_MS, answer_after_ms=LOAD_MS + 2)
+    for ms, expected in [(2, "could_not_check"), (3, "denied")]:
+        rows = attempt(tmp_path, LOAD, at(OPEN_PICTURE, LOAD_MS + ms), DENIED_GET)
+        assert facts.fetch(rows, **options).status == expected
+
+
 NET = {
     "class_name": "Network Activity",
     "action": "Denied",

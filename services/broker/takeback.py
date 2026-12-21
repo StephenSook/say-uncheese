@@ -929,12 +929,21 @@ class TakeBack:
 
     # -- the whole take-back -----------------------------------------------------------
     def run(
-        self, asset_id: str, origin_id: str, rule: dict, helpers: list[HelperBinding]
+        self,
+        asset_id: str,
+        origin_id: str,
+        rule: dict,
+        helpers: list[HelperBinding],
+        *,
+        prepare_policy: Callable[[], None] | None = None,
     ) -> Report:
         helpers = list(helpers)  # read once: a one-shot iterable or a later change has no say
         ids = self._check_helpers(helpers)
         with self._locked():
             result, fresh = self._commit(asset_id, origin_id, rule)
+            # Build from the committed ledger under the same lock as the snapshot.
+            if prepare_policy is not None:
+                prepare_policy()
             binds = self._snapshot(helpers)
             self._required(binds)
             rules = self._withdrawn()
