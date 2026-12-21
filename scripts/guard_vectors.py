@@ -238,6 +238,7 @@ def deny_cases():
         ("other-path", "GET", "/albums/8/photo", "Only deny a different picture"),
         ("prefix", "GET", "/albums/7", "A literal parent does not deny the picture"),
         ("single-star", "GET", "/albums/*", "A single star cannot cross a slash"),
+        ("exact-no-slash", "GET", BLOCK.path, "The guard also needs the /photo/ spelling denied"),
     ):
         rule = grant(PYTHON)
         ep = rule.endpoints[0]
@@ -249,6 +250,10 @@ def deny_cases():
         deny = ep.deny_rules.add(method=method, path=path)
         if label == "query":
             deny.query["size"].glob = "small"
+        if label not in ("recursive", "exact-no-slash"):
+            # The guard treats /photo and /photo/ as one path, so every case
+            # except these two also denies the trailing-slash spelling.
+            ep.deny_rules.add(method="GET", path=BLOCK.path + "/")
         yield case("deny-" + label, why, update(rule))
 
 

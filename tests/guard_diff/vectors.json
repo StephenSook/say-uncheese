@@ -6122,6 +6122,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6174,6 +6178,10 @@
                     {
                       "method": "*",
                       "path": "/albums/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6226,6 +6234,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6284,6 +6296,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/?/ph*"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6388,6 +6404,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/**/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6441,6 +6461,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6485,6 +6509,10 @@
                     {
                       "method": "HEAD",
                       "path": "/albums/7/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6542,6 +6570,10 @@
                           "glob": "small"
                         }
                       }
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6594,6 +6626,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/7/photo/**"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6646,6 +6682,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/8/photo"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6698,6 +6738,10 @@
                     {
                       "method": "GET",
                       "path": "/albums/7"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
@@ -6750,6 +6794,62 @@
                     {
                       "method": "GET",
                       "path": "/albums/*"
+                    },
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-exact-no-slash",
+    "why": "The guard also needs the /photo/ spelling denied",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo"
                     }
                   ],
                   "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
