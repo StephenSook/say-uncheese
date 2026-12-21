@@ -105,6 +105,45 @@ def test_withdrawal_keeps_earlier_denies_and_omits_restored_photos(stack):
         env.teardown()
 
 
+def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
+    stack, monkeypatch, caplog
+):
+    # The ledger can change between the dry run and the build under the lock. The deny
+    # rule is an extra layer: if it cannot be built then, the boot policy (no picture
+    # endpoint at all) still cuts the helpers, so a recorded withdrawal never leaves them
+    # their grant.
+    from services.workshop import live
+
+    real = live.replacement_policy
+    calls = []
+
+    def flaky(*args):
+        calls.append(args)
+        if len(calls) > 1:
+            raise ValueError("rule.host must match the picture host")
+        return real(*args)
+
+    monkeypatch.setattr(live, "replacement_policy", flaky)
+    env = stack.env
+    helpers = env.boot()
+    try:
+        boot = env.base.read_bytes()
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        assert len(calls) == 2
+        (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        pushed = Path(push[push.index("--policy") + 1])
+        assert pushed.stat().st_mode & 0o777 == 0o600
+        assert yaml.safe_load(pushed.read_bytes()) == yaml.safe_load(boot)
+        with closing(Ledger(env.path)) as ledger:
+            assert "/p/" + replay.ASSET in [r["path"] for r in ledger.list_withdrawn()]
+        assert "deny rule not built" in caplog.text
+    finally:
+        env.teardown()
+
+
 def test_a_deny_policy_that_cannot_be_built_refuses_before_the_commit(stack):
     # Building the deny policy after the commit could leave a recorded withdrawal while
     # the helpers keep their grant. Any input it would refuse must stop the take-back first.

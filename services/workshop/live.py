@@ -705,8 +705,16 @@ class LiveEnvironment:
             )
 
             def prepare_policy():
-                base = yaml.safe_load(self.base.read_bytes())
-                data = replacement_policy(base, self.host, WORKER, ledger.list_withdrawn())
+                boot = self.base.read_bytes()
+                try:
+                    data = replacement_policy(
+                        yaml.safe_load(boot), self.host, WORKER, ledger.list_withdrawn()
+                    )
+                except ValueError as exc:
+                    # The withdrawal is committed. The deny rule is an extra layer; the
+                    # boot policy has no picture endpoint, so it still cuts every helper.
+                    _LOG.warning("Take-back deny rule not built (%s); pushing the boot policy", exc)
+                    data = boot
                 _write_private(replacement, data)
 
             def states(helper):
