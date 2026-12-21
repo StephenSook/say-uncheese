@@ -84,7 +84,11 @@ def checked_host(endpoint):
         raise CannotInspect("supply a valid DNS name") from None
     if any(c in host for c in "[]{}\\%:/") or not host or host.endswith("."):
         raise CannotInspect("use a host without a port or scheme")
-    for path in (endpoint.path, *(item.allow.path for item in endpoint.rules)):
+    for path in (
+        endpoint.path,
+        *(item.allow.path for item in endpoint.rules),
+        *(item.path for item in endpoint.deny_rules),
+    ):
         if any(c in path for c in "[]{}\\%") or "//" in path or {".", ".."} & set(path.split("/")):
             raise CannotInspect("use literal paths or star globs without %, // or dot segments")
     return host
@@ -98,13 +102,22 @@ def covers(pattern, path):
     if "**" not in pattern:
         # A directory prefix stops at a path component boundary.
         return path.startswith(pattern + "/")
-    # Each ** can independently consume zero or more whole components.
+    return _segment_match(pattern, path)
+
+
+def _segment_match(pattern, path, *, deny=False):
+    # OpenShell 0.1.12, sandbox-policy.rego:819-832 and containment.rs:2193-2225.
+    # A middle ** can consume zero directories. A final /** still needs its
+    # preceding slash. Keep the looser allow check for possible overlaps.
     # Track reachable positions instead of enumerating glob combinations.
     parts = path.split("/")
     positions = {0}
     for segment in pattern.split("/"):
         if segment == "**":
-            positions = range(min(positions), len(parts) + 1)
+            first = min(positions)
+            if deny and first == len(parts):
+                return False
+            positions = range(first, len(parts) + 1)
         else:
             positions = {
                 i + 1 for i in positions if i < len(parts) and fnmatchcase(parts[i], segment)
@@ -112,6 +125,83 @@ def covers(pattern, path):
         if not positions:
             return False
     return len(parts) in positions
+
+
+# Endpoint fields whose effect on request matching this module models. Any
+# other field (allow_encoded_slash changes which spellings reach the upstream,
+# for one) means a deny cannot prove the picture is blocked.
+_DENY_PROOF_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "ports",
+        "protocol",
+        "tls",
+        "enforcement",
+        "access",
+        "rules",
+        "deny_rules",
+        "path",
+        "allowed_ips",
+        # Merges with AND (merge.rs:1674-1678) and only removes exact-host
+        # SSRF trust. Every advisor draft sets it (services/broker/grants.py:26).
+        "advisor_proposed",
+    }
+)
+
+
+def _only_modelled_fields(endpoint):
+    if any(field.name not in _DENY_PROOF_FIELDS for field, _ in endpoint.ListFields()):
+        return False
+    # Fields from a newer schema survive parsing as unknown fields, at any
+    # depth. A dict round trip drops them, so the bytes differ.
+    try:
+        clean = ParseDict(
+            MessageToDict(endpoint, preserving_proto_field_name=True), type(endpoint)()
+        )
+    except ParseError:
+        return False
+    return clean.SerializeToString(deterministic=True) == endpoint.SerializeToString(
+        deterministic=True
+    )
+
+
+def _denies_withdrawal(endpoint, rule):
+    # The ledger stores literal GET paths. OpenShell strips path parameters
+    # before matching, so don't infer coverage from their wire spelling.
+    if rule.method != "GET" or ";" in rule.path:
+        return False
+    if not _only_modelled_fields(endpoint):
+        return False
+    # Enforced REST requires exactly one base allow set, rules or a known preset.
+    if endpoint.access not in sandbox.NetworkAccessPreset.values():
+        return False
+    if bool(endpoint.access) == bool(endpoint.rules):
+        return False
+    # covers() treats /photo and /photo/ as one path on the allow side, so a
+    # deny proves the withdrawal only when it blocks both spellings.
+    base = rule.path.removesuffix("/")
+    spellings = {base, base + "/"} if base else {rule.path}
+    blocked = set()
+    for deny in endpoint.deny_rules:
+        # Both sides use method_matches (sandbox-policy.rego:341,567,805-817).
+        # GET covers HEAD too. Whitespace is significant.
+        if deny.method.upper() not in ("GET", "*"):
+            continue
+        # Only an unconditional matcher can exclude every query and selector.
+        if deny != sandbox.L7DenyRule(method=deny.method, path=deny.path):
+            continue
+        blocked.update(s for s in spellings if _segment_match(deny.path, s, deny=True))
+    return blocked == spellings
+
+
+class Merged(tuple):
+    """Binaries of an endpoint that OpenShell folds into the stored policy.
+
+    UpdateConfig merge operations change stored endpoints the guard cannot
+    read. Draft approvals carry OpenShell's own candidate_effective_policy,
+    and full replacements do not fold endpoints (merge.rs:2311-2316).
+    """
 
 
 def matches(endpoint, rule, binaries=(), *, host=None):
@@ -122,13 +212,28 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     # executable, so a grant to another binary on the withdrawn endpoint is
     # treated as overlapping. This costs availability only. `binaries` is kept
     # for callers and future use.
+    merged = isinstance(binaries, Merged)
     del binaries
     # A star may span more DNS labels than OpenShell allows. Overlap is safer
     # than missing a recursive wildcard.
     if not fnmatchcase(rule.host, host):
         return False
-    if rule.port not in endpoint_ports(endpoint):
+    # OpenShell's add_rule folds an endpoint into any stored one on the same
+    # host and path that shares a port, unions their ports and ORs settings
+    # such as allow_encoded_slash in (merge.rs:1597, 1667-1673, 2064-2075).
+    # The guard cannot see the stored endpoint, so a setting it does not model
+    # is a grant whatever this endpoint's own allow paths say: on every port
+    # of the withdrawn host for a merge, on the picture port otherwise.
+    unmodelled = not _only_modelled_fields(endpoint)
+    if merged and unmodelled:
+        return True
+    ports = endpoint_ports(endpoint)
+    if rule.port not in ports:
         return False
+    # A merged endpoint that spans the picture port and another port can carry
+    # a stored allow from the other port onto the picture port.
+    if unmodelled or (merged and len(ports) > 1):
+        return True
     if (
         endpoint.protocol != "rest"
         or endpoint.tls != sandbox.NETWORK_TLS_MODE_UNSPECIFIED
@@ -136,6 +241,8 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     ):
         return True
     if not covers(endpoint.path, rule.path):
+        return False
+    if endpoint.deny_rules and _denies_withdrawal(endpoint, rule):
         return False
     if endpoint.access == sandbox.NETWORK_ACCESS_PRESET_READ_ONLY:
         return rule.method.upper() in ("GET", "HEAD", "OPTIONS")
@@ -180,7 +287,8 @@ def update_endpoints(request):
     for merge in request.merge_operations:
         kind = merge.WhichOneof("operation")
         if kind == "add_rule":
-            yield from rule_endpoints(merge.add_rule.rule)
+            for endpoint, binaries in rule_endpoints(merge.add_rule.rule):
+                yield endpoint, Merged(binaries)
         elif kind == "add_allow_rules":
             add = merge.add_allow_rules
             if not add.rules:
@@ -193,7 +301,7 @@ def update_endpoints(request):
                 enforcement=sandbox.NETWORK_ENFORCEMENT_MODE_ENFORCE,
                 rules=add.rules,
             )
-            yield endpoint, ()
+            yield endpoint, Merged()
         elif kind not in ("remove_endpoint", "remove_rule", "remove_binary", "add_deny_rules"):
             raise CannotInspect("submit a supported merge operation")
 

@@ -31,6 +31,7 @@ jobs:
         run: |
           SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q --capture=tee-sys \
             tests/live/test_guard_matrix.py \
+            tests/live/test_deny_three_way.py \
             tests/live/test_late_commit.py \
             tests/live/test_stock_vs_guard.py \
             tests/live/test_many_rebuilds.py \
@@ -45,6 +46,7 @@ jobs:
           cases = {
               "test_guard_matrix", "test_late_commit", "test_stock_vs_guard", "test_many_rebuilds",
               "test_fresh_process_retry", "test_killed_helper", "test_guard_supervision",
+              "test_deny_three_way",
           }
           runs = [p for p in Path("evidence/openshell-live").iterdir() if p.is_dir()]
           assert len(runs) == 1, f"want one run folder, got {len(runs)}"

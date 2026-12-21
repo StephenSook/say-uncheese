@@ -43,7 +43,7 @@ fn probes(policy: &SandboxPolicy, withdrawn: &Withdrawal) -> Result<BTreeSet<Str
     Ok(paths)
 }
 
-fn allowed(engine: &OpaEngine, w: &Withdrawal, binary: &str) -> Result<bool> {
+fn allowed(engine: &OpaEngine, w: &Withdrawal, binary: &str, method: &str) -> Result<bool> {
     let input = NetworkInput {
         host: w.host.clone(),
         port: w.port,
@@ -83,7 +83,7 @@ fn allowed(engine: &OpaEngine, w: &Withdrawal, binary: &str) -> Result<bool> {
         cmdline_paths: vec![],
     };
     let request = L7RequestInfo {
-        action: "GET".into(),
+        action: method.into(),
         target: w.path.clone(),
         query_params: Default::default(),
         graphql: None,
@@ -106,7 +106,7 @@ fn evaluate(case: &Value) -> Result<(&'static str, String)> {
     let mut failure = None;
     let paths = probes(&policy, &w)?;
     for path in &paths {
-        match allowed(&engine, &w, path) {
+        match allowed(&engine, &w, path, "GET") {
             Ok(true) => granted.push(path.as_str()),
             Ok(false) => (),
             Err(error) => failure = Some(error),

@@ -35,6 +35,53 @@ fn allowed_connection_does_not_allow_another_path() {
     assert_eq!(answer["result"], "denies_withdrawn", "{answer}");
 }
 
+fn picture_endpoint(input: &mut Value) -> &mut Value {
+    &mut input["write"]["request"]["policy"]["networkPolicies"]["album"]["endpoints"][0]
+}
+
+#[test]
+fn deny_query_needs_a_request_parameter() {
+    let mut input = case();
+    picture_endpoint(&mut input)["denyRules"] = json!([{
+        "method":"GET", "path":"/albums/7/photo", "query":{"size":{"glob":"small"}}
+    }]);
+    let answer = check(&input);
+    assert_eq!(answer["result"], "allows_withdrawn", "{answer}");
+}
+
+#[test]
+fn empty_query_probe_cannot_rule_out_a_conditional_allow() {
+    let mut input = case();
+    picture_endpoint(&mut input)["rules"][0]["allow"]["query"] = json!({"size":{"glob":"small"}});
+    let answer = check(&input);
+    assert_eq!(answer["result"], "cannot_check", "{answer}");
+}
+
+#[test]
+fn get_allow_and_deny_both_apply_to_head() {
+    let mut input = case();
+    let withdrawal = wire::read(&input["withdrawn"]).unwrap();
+    for (denies, expected) in [
+        (json!([]), true),
+        (json!([{"method":"GET", "path":"/albums/7/photo"}]), false),
+        (
+            json!([{
+                "method":"GET", "path":"/albums/7/photo",
+                "query":{"size":{"any":["small","large"]}}
+            }]),
+            true,
+        ),
+    ] {
+        picture_endpoint(&mut input)["denyRules"] = denies;
+        let policy = policy::after_write(&input).unwrap();
+        let engine = OpaEngine::from_proto(&policy).unwrap();
+        for method in ["GET", "HEAD"] {
+            let result = allowed(&engine, &withdrawal, "/usr/bin/python3", method).unwrap();
+            assert_eq!(result, expected, "{method} {input}");
+        }
+    }
+}
+
 #[test]
 fn unknown_write_is_not_a_denial() {
     let mut input = case();
