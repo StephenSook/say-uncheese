@@ -117,7 +117,8 @@ function results(page: HTMLElement, saved: Run) {
   cards.querySelector("h2")!.textContent = copy.cards;
   cards.append(record(copy.cards, "receipt.json"));
   const list = element("ul");
-  list.append(...copy.limitItems.map(item => element("li", item)));
+  const limitLines = [copy.limitSent, copy.limitLoaded, copy.limitUnproven, copy.limitTested];
+  list.append(...limitLines.map(line => element("li", line)));
   const limits = section(copy.limits, list);
   limits.id = "limits";
   page.append(limits, commands(folder));

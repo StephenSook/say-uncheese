@@ -23,7 +23,7 @@ test.each([
   ["stopped", "The photo stopped"],
   ["blocked", "It stays blocked"],
   ["cards", "The cards came back"],
-  ["limits", "What it does not cover"],
+  ["limits", "Not covered"],
 ])("the proof has one #%s section", (id, title) => {
   const { page, close } = render();
   try {
