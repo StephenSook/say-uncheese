@@ -40,6 +40,13 @@ test-results/
 
 # Rust
 target/
+crates/card-core/target/
+crates/guard-oracle/target/
+
+# Local build handoff
+.codex-steps/
+.codex-report.md
+.codex-commits.json
 
 # Apple and Android
 DerivedData/
@@ -56,6 +63,10 @@ local.properties
 # Raw live-run attempts hold full sandbox logs; commit only curated evidence.
 evidence/attempts/
 evidence/egress/
+evidence/openshell-live/
+.codex-steps/
+.codex-commits.json
+.codex-report.md
 *.sock
 *.sqlite3
 *.db

@@ -21,6 +21,7 @@ string value equals `${NAME}`, so a value can never inject configuration.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shlex
@@ -42,6 +43,16 @@ REPO = Path(__file__).resolve().parents[2]
 TEMPLATE = REPO / "openclaw/profile/config.json5.tmpl"
 AGENTS_MD = REPO / "openclaw/profile/AGENTS.md"
 SKILLS = REPO / "openclaw/skills"
+PLUGIN = REPO / "openclaw/plugin"
+PLUGIN_FILES = (
+    "package.json",
+    "openclaw.plugin.json",
+    "index.js",
+    "hooks.js",
+    "files.js",
+    "command.js",
+)
+STATE_MAX = 1 << 20  # Same byte limit as the plugin's reader.
 OPENCLAW = Path(os.environ.get("OPENCLAW_BIN", Path.home() / ".local/opt/openclaw/bin/openclaw"))
 EXTENSIONS = Path(
     os.environ.get("SAY_UNCHEESE_OPENCLAW_EXTENSIONS", Path.home() / ".openclaw-r2/extensions")
@@ -289,6 +300,14 @@ def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") 
     )
 
 
+def _plugin_paths(directory: Path) -> dict[str, str]:
+    return {
+        "state_file": str(directory / "withdrawn.json"),
+        "record_file": str(directory / "tool-calls.jsonl"),
+        "session_file": str(directory / "session.json"),
+    }
+
+
 def render(values: dict[str, str]) -> dict:
     """Parse the template, then replace whole-string `${NAME}` values."""
     missing = [k for k in PLACEHOLDERS if k not in values]
@@ -297,6 +316,8 @@ def render(values: dict[str, str]) -> dict:
     extra = sorted(set(values) - set(PLACEHOLDERS))
     if extra:
         raise ProfileError(f"unknown template values: {', '.join(extra)}")
+    paths = _plugin_paths(Path(values["OPENSHELL_WRAPPER"]).parent)
+    values = values | {key.upper(): path for key, path in paths.items()}
 
     def fill(node):
         if isinstance(node, dict):
@@ -334,7 +355,11 @@ def check(cfg: dict) -> None:
     # sandbox tools with no search surface.
     if tools.get("toolSearch") is not False:
         raise ProfileError("toolSearch must be false")
-    shell = cfg["plugins"]["entries"]["openshell"]["config"]
+    plugins = cfg.get("plugins") or {}
+    entries = plugins.get("entries") or {}
+    if not entries.get("say-uncheese"):
+        raise ProfileError("missing say-uncheese plugin")
+    shell = entries["openshell"]["config"]
     if shell.get("autoProviders") is not False:
         raise ProfileError("autoProviders must be false")
     # OpenClaw bundles about 30 skills (browser, github, notion and more). An empty
@@ -342,10 +367,56 @@ def check(cfg: dict) -> None:
     if (cfg.get("skills") or {}).get("allowBundled") != []:
         raise ProfileError("bundled skills must be off: set skills.allowBundled to []")
     # Plugin skills load with their plugin, so plugins whose tools are denied stay off.
-    entries = cfg["plugins"]["entries"]
     for plugin in OFF_PLUGINS:
         if entries.get(plugin) != {"enabled": False}:
             raise ProfileError(f"plugin {plugin} must be off (its skills reach the prompt)")
+    directory = Path(shell["command"]).parent
+    plugin_dir = directory / "extensions/say-uncheese"
+    files = [plugin_dir / name for name in PLUGIN_FILES]
+    paths = _plugin_paths(directory)
+    entry = entries["say-uncheese"]
+    if (
+        not directory.is_absolute()
+        or plugins.get("enabled", True) is not True
+        or "say-uncheese" in plugins.get("deny", [])
+        or ("allow" in plugins and "say-uncheese" not in plugins["allow"])
+        or plugins.get("load")
+        or not isinstance(entry, dict)
+        or entry.get("enabled") is not True
+        or entry.get("config") != paths
+        or any(Path(path).is_symlink() for path in paths.values())
+        or plugin_dir.parent.is_symlink()
+        or plugin_dir.is_symlink()
+        or any(path.is_symlink() or not path.is_file() for path in files)
+    ):
+        raise ProfileError("say-uncheese must be installed and enabled with its profile paths")
+
+
+def _validate_state(state: dict) -> None:
+    if (
+        not isinstance(state, dict)
+        or set(state) != {"revision", "withdrawn"}
+        or type(state["revision"]) is not int
+        or not 0 <= state["revision"] < 2**53
+        or not isinstance(state["withdrawn"], list)
+        or not all(isinstance(path, str) and path for path in state["withdrawn"])
+    ):
+        raise ProfileError("invalid picture withdrawal state")
+
+
+def _write_state(path: Path, revision: int, paths: list[str]) -> None:
+    state = {"revision": revision, "withdrawn": paths}
+    _validate_state(state)
+    data = json.dumps(state).encode()
+    if len(data) > STATE_MAX:
+        raise ProfileError("picture withdrawal state too large")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(data)
+            tmp.close()
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
 
 
 def _lock_refusal(out) -> str | None:
@@ -501,9 +572,14 @@ class HelperProfile:
         if self.proxy_port is not None:
             provider["headers"] = {"X-Workshop-Helper": self.name}
         cfg["models"] = {"providers": {self.model.provider_id: provider}}
+        extensions = pdir / "extensions"
+        shutil.copytree(self.extensions, extensions, symlinks=True)
+        plugin = extensions / "say-uncheese"
+        plugin.mkdir()
+        for name in PLUGIN_FILES:
+            shutil.copyfile(PLUGIN / name, plugin / name)
         check(cfg)
-
-        shutil.copytree(self.extensions, pdir / "extensions", symlinks=True)
+        _write_state(pdir / "withdrawn.json", 0, [])
         (pdir / "openclaw.json").write_text(json.dumps(cfg, indent=2) + "\n")
         workspace = pdir / "workspace"
         workspace.mkdir()
@@ -514,6 +590,30 @@ class HelperProfile:
         )
         self.dir = pdir
         return pdir
+
+    def withdraw(self, revision: int, paths: list[str]) -> None:
+        """Replace the full list. Lock a separate file because the state changes inode."""
+        if self.dir is None:
+            raise ProfileError("build the profile first")
+        path = self.dir / "withdrawn.json"
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(self.dir / "withdrawn.lock", flags | os.O_CREAT | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                with os.fdopen(os.open(path, os.O_RDONLY | flags), "rb") as saved:
+                    if not stat.S_ISREG(os.fstat(saved.fileno()).st_mode):
+                        raise ProfileError("invalid picture withdrawal file")
+                    data = saved.read(STATE_MAX + 1)
+                if len(data) > STATE_MAX:
+                    raise ProfileError("picture withdrawal state too large")
+                state = json.loads(data.decode())
+            except (OSError, ValueError, RecursionError):
+                raise ProfileError("cannot read the picture withdrawal state") from None
+            _validate_state(state)
+            if type(revision) is not int or revision < state["revision"]:
+                raise ProfileError("invalid or older withdrawal revision")
+            _write_state(path, revision, paths)
 
     def run(self, *args: str, timeout: float = 900.0) -> subprocess.CompletedProcess:
         if self.dir is None:

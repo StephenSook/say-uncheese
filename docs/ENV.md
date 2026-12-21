@@ -17,6 +17,7 @@ The deployment scripts set their own installation prefix.
 | `BASE_REF` | Core gate job (pull request base branch) | no | empty |
 | `BEFORE` | Core gate job (the tip before a push; checks the whole pushed range) | no | empty |
 | `BODY` | Pull request job | no | empty |
+| `CARD_PARITY_RESULTS` | Actions parity job (target results and vector lists) | no | empty |
 | `CARGO_HOME` | Developer | no | $HOME/.cargo |
 | `CI` | Actions runner (true on CI) | no | empty |
 | `CI_VERDICT_FIXTURE` | Verdict tests | no | empty |
@@ -32,6 +33,7 @@ The deployment scripts set their own installation prefix.
 | `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |
 | `GITLEAKS` | Secrets scan (path of the gitleaks binary) | no | gitleaks |
+| `GUARD_ORACLE_BIN` | Guard tests (path to a prebuilt oracle) | no | empty |
 | `HOME` | Login shell | no | $HOME |
 | `HTTPS_PROXY` | Sandbox proxy | yes | empty |
 | `HTTP_PROXY` | Sandbox proxy | yes | empty |

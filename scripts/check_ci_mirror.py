@@ -12,7 +12,8 @@ EXCEPTIONS = {
     "pin=\"$(grep '^zizmor==' requirements-dev.txt)\"": INSTALL,
     'python -m pip install --disable-pip-version-check "$pin"': INSTALL,
     "python -m pip install --disable-pip-version-check -r requirements-dev.txt": INSTALL,
-    "cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml": INSTALL,
+    "for manifest in $(git ls-files '*Cargo.toml'); "
+    'do cargo fetch --locked --manifest-path "$manifest"; done': INSTALL,
     "rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy": INSTALL,
     "rustup override set 1.100.1": INSTALL,
     'bash scripts/install_gitleaks.sh "$RUNNER_TEMP"': INSTALL,

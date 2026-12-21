@@ -18,6 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .greetings import check, is_approved
 from .render import (
     SIZE,
     SIZES,
@@ -199,23 +200,28 @@ def check_manifest(record, withdrawn, png_sha256):
     claimed = record["png_sha256"]
     if not isinstance(claimed, str) or claimed.lower() != png_sha256:
         errors.append("digest")
+    recipe = record["recipe"]
     try:
-        validate(record["recipe"])
+        validate(recipe)
     except ValueError:
+        if type(recipe) is dict and "greeting" in recipe and check(recipe["greeting"]):
+            return errors + ["unapproved-recipe"], None
         return errors + ["manifest-recipe"], None
     try:
-        approved = bundled_recipe(record["recipe"]["template"])
+        approved = bundled_recipe(recipe["template"])
+        allowed = is_approved(recipe)
     except Exception:
         return errors + ["reference-unavailable"], None
-    if record["recipe"] != approved.recipe:
+    if not allowed:
         errors.append("unapproved-recipe")
-    return errors, approved
+    line = recipe["greeting"] if allowed else approved.recipe["greeting"]
+    return errors, (approved, line)
 
 
 @lru_cache(maxsize=8)
-def _reference_pixels(approved: BundledRecipe) -> tuple[bytes, bytes]:
+def _reference_pixels(approved: BundledRecipe, greeting: str) -> tuple[bytes, bytes]:
     """Cache the decoded RGB and the host PNG from the same clean render."""
-    png = render(approved.recipe)
+    png = render({**approved.recipe, "greeting": greeting})
     with Image.open(BytesIO(png), formats=("PNG",)) as expected:
         if expected.mode != "RGB" or expected.size != SIZES[approved.template]:
             raise ValueError("invalid reference image")
@@ -240,9 +246,10 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     ):
         return Verdict(png_sha256, ("invalid-withdrawal-list",), {})
     withdrawn = {h.lower() for h in withdrawn}
-    errors, approved = check_manifest(manifest, withdrawn, png_sha256)
-    if approved is None:
+    errors, selection = check_manifest(manifest, withdrawn, png_sha256)
+    if selection is None:
         return Verdict(png_sha256, tuple(errors), {})
+    approved, greeting = selection
 
     issues, stripped = inspect_png(card_bytes, SIZES[approved.template])
     errors.extend(issues)
@@ -256,7 +263,7 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     except Exception:
         return Verdict(png_sha256, (*errors, "decode"), {})
     try:
-        reference, host_png = _reference_pixels(approved)
+        reference, host_png = _reference_pixels(approved, greeting)
     except Exception:
         return Verdict(png_sha256, (*errors, "reference-unavailable"), {})
     if rgb != reference:

@@ -45,7 +45,16 @@ def check_words(source):
             value = take(r'"([^"\\\r\n]*)"\s*,')[1]
             if BANNED.search(value):
                 raise ValueError(f"{screen}.{name}: banned text")
-            sentence = screen == "judge" and name in ("request", "cards", "cut", "control")
+            sentence = screen == "judge" and name in (
+                "request",
+                "cards",
+                "cut",
+                "control",
+                "limitSent",
+                "limitLoaded",
+                "limitUnproven",
+                "limitTested",
+            )
             if name in ("guide", "busy") or sentence:
                 if not 1 <= len(value) <= 90:
                     raise ValueError(f"{screen}.{name}: guide must have 1 to 90 characters")

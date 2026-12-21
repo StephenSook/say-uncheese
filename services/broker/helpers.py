@@ -48,6 +48,22 @@ NODENAME = re.compile(r"[0-9a-f]{12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
 WARM_MESSAGE = "Use exec to run `uname -n`. Reply with only its output."
+RECIPIENTS = {
+    "globe-v1": "a neighbour who just moved in",
+    "foil-v1": "an old friend who lives far away",
+    "post-v1": "the person who brings the mail every day",
+}
+
+GREETING_SECONDS = 60  # A short limit: an unused room has 300 seconds to start.
+
+
+def greeting_message(template: str) -> str:
+    return (
+        "Use the write-greeting skill. Write one original line for the front of a Christmas "
+        f"card to {RECIPIENTS[template]}. Check it with the skill's command. If it prints FIX, "
+        "correct the line and check again. Make at most three checks. When it prints "
+        "GREETING_OK, reply with GREETING: and the line. If no line passes, reply NO_GREETING."
+    )
 
 
 class RunError(RuntimeError):
@@ -133,7 +149,9 @@ def turn_record(out) -> dict:
     except (TypeError, ValueError):
         parsed = None
     if isinstance(parsed, dict):
-        payloads = parsed.get("payloads") or []
+        payloads = parsed.get("payloads")
+        if not isinstance(payloads, list):
+            payloads = []
         record["reply"] = "\n".join(
             p["text"] for p in payloads if isinstance(p, dict) and isinstance(p.get("text"), str)
         )
@@ -372,12 +390,13 @@ class HelperRunner:
     # A stopped turn cannot name its session. It is the one this helper started with.
     warm_turn: dict = field(default_factory=dict)
 
-    def _turn(self, attempt: Attempt, session: str, message: str):
+    def _turn(self, attempt: Attempt, session: str, message: str, timeout: int | None = None):
+        timeout = timeout or self.turn_timeout
         if self.model_proxy is None:
-            return self.profile.agent_turn(session, message, self.turn_timeout)
+            return self.profile.agent_turn(session, message, timeout)
         record = attempt.path / "model-requests.jsonl"
         with self.model_proxy.record_attempt(self.profile.name, record):
-            return self.profile.agent_turn(session, message, self.turn_timeout)
+            return self.profile.agent_turn(session, message, timeout)
 
     def sandbox_of(self, session_key: str) -> str:
         names = self.profile.sandboxes().get(session_key, [])
@@ -404,6 +423,14 @@ class HelperRunner:
         if sandbox not in self.gateway.sandboxes:
             self.gateway.sandboxes.append(sandbox)
         return sandbox, self.nodename(sandbox), turn
+
+    def greet(self, session_key: str, attempt: Attempt, template: str) -> str | None:
+        """Ask for one greeting. Return the helper's line unchecked, or None."""
+        out = self._turn(attempt, session_key, greeting_message(template), GREETING_SECONDS)
+        turn = turn_record(out)
+        attempt.save("turn-greeting.json", turn)
+        found = re.findall(r"(?m)^GREETING:(.*)$", turn.get("reply") or "")
+        return found[0].strip() if out.returncode == 0 and len(found) == 1 else None
 
     def save_transcript(self, attempt: Attempt, *turns: dict) -> None:
         """Keep the agent's own tool calls; a read failure is recorded, never raised."""
@@ -506,7 +533,20 @@ class HelperRunner:
                 )
             ):
                 raise RunError("The workshop job or its sandbox changed.")
-            self.intake.register(job.job_id, job.helper_id, job.picture_path, [job.recipe_id], node)
+            # Both helpers for this design must use the line saved before consent.
+            greeting = None
+            if prepared is not None:
+                saved = self.ledger.pinned_recipe(job.recipe_id, job.asset_sha256)
+                if saved is not None:
+                    greeting = json.loads(saved)["greeting"]
+            self.intake.register(
+                job.job_id,
+                job.helper_id,
+                job.picture_path,
+                [job.recipe_id],
+                node,
+                greeting=greeting,
+            )
             # Never attribute a previous attempt's file to a turn that read no body.
             cleared = self._worker_state(sandbox, job, clear=True) is not None
             watcher = ApprovalWatcher(

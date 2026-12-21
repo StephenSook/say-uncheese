@@ -431,6 +431,30 @@ def test_refuse_closed_or_empty(case, before, monkeypatch):
     assert json.loads((case.out / "attempts.jsonl").read_bytes())["outcome"] != "pass"
 
 
+# The two ways an open picture can miss the window: it finished, or it was opened twice.
+@pytest.mark.parametrize("before", ["full", OPEN | dict(requests=2)])
+def test_a_closed_picture_window_saves_its_counters(case, before, monkeypatch):
+    """The failure of 2026-12-21 06:24Z saved no counters, so its cause could not be read."""
+    case.before = OPEN | dict(bytes_sent=len(case.png)) if before == "full" else before
+    monkeypatch.setattr(cp, "_wait", lambda predicate, *args, **kwargs: predicate())
+    assert case.run("push") != 0
+    row = json.loads((case.out / "attempts.jsonl").read_bytes())
+    detail = row["detail"]
+    keys = {"requests", "open", "bytes_sent", "size", "min_bytes", "after_open_ms"}
+    assert set(detail) == keys
+    assert all(type(value) is int for value in detail.values())
+    assert detail["bytes_sent"] == case.before["bytes_sent"]
+    assert detail["size"] == len(case.png)
+    assert detail["open"] == cp.open_downloads(case.before)
+
+
+def test_a_refusal_without_counters_saves_no_detail(case, monkeypatch):
+    case.state = "failed"
+    monkeypatch.setattr(case, "events", lambda: b"")
+    assert case.run("push") != 0
+    assert "detail" not in json.loads((case.out / "attempts.jsonl").read_bytes())
+
+
 def test_a_failed_workshop_stops_the_wait_and_says_so(case, monkeypatch, capsys):
     case.state = "failed"
     monkeypatch.setattr(case, "events", lambda: b"")

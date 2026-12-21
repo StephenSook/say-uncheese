@@ -31,7 +31,7 @@ class Factory:
         self.error = None
 
     def __call__(self, wid, path):
-        env = Mock(path=path, wid=wid)
+        env = Mock(path=path, wid=wid, greetings={})
         self.envs.append(env)
         env.started = Event()
         env.cleaning = Event()
