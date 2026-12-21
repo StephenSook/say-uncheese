@@ -18,8 +18,7 @@ from .fixtures import ITEMS, RECIPES
 CRATE = Path(__file__).resolve().parents[2] / "crates/card-core"
 
 
-@pytest.fixture(scope="module")
-def card():
+def build_card():
     # A fresh CI checkout must first populate its Cargo cache.
     if os.getenv("CI") == "true":
         subprocess.run(["cargo", "fetch", "--locked"], cwd=CRATE, check=True)
@@ -29,6 +28,11 @@ def card():
         check=True,
     )
     return CRATE / "target/release/card"
+
+
+@pytest.fixture(scope="module")
+def card():
+    return build_card()
 
 
 def run(card, *args, code=0):
