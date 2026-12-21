@@ -125,10 +125,11 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Fetch every locked crate before the tests, so no test needs the network
+        run: |
+          for manifest in $(git ls-files '*Cargo.toml'); do cargo fetch --locked --manifest-path "$manifest"; done
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
-      - name: Fetch locked crate metadata
-        run: cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
       - name: Third-party credits match the installed packages and crates
         run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
