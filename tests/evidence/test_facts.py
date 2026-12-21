@@ -117,6 +117,39 @@ def test_picture_open_cannot_borrow_a_denial(tmp_path):
         assert result.status == "could_not_check", lines
 
 
+def test_a_card_that_retries_after_the_take_back_shows_each_denied_pair(tmp_path):
+    # A card still running at the take-back can retry its fetch, and the host then
+    # fetches once more. Each connection is followed by its own denial before the next.
+    second = OPEN_PICTURE.replace("(311)", "(312)")
+    pairs = [
+        at(OPEN_PICTURE, LOAD_MS + 10),
+        at(DENIED_GET, LOAD_MS + 11),
+        at(second, LOAD_MS + 20),
+        at(DENIED_GET, LOAD_MS + 21),
+    ]
+
+    def fetch(*lines):
+        return facts.fetch(attempt(tmp_path, LOAD, *lines), **FETCH)
+
+    result = fetch(*pairs)
+    assert result.status == "denied"
+    assert result.evidence["connection"]["pid"] == 312
+    assert result.evidence["pairs"] == 2
+    for lines in (
+        # Both connections open before either denial, so the pairs cannot be told apart.
+        (pairs[0], at(second, LOAD_MS + 11), at(DENIED_GET, LOAD_MS + 12), pairs[3]),
+        # A denial with no connection of its own.
+        (pairs[0], pairs[1], pairs[3]),
+        # A connection with no denial of its own.
+        (pairs[0], pairs[1], pairs[2]),
+        # A denial of another photo between them.
+        (*pairs[:3], at(DENIED_GET.replace(PATH, "/p/other"), LOAD_MS + 21)),
+    ):
+        assert fetch(*lines).status == "could_not_check", lines
+    allowed = at(ALLOW.replace(POLICY, "picture"), LOAD_MS + 21)
+    assert fetch(*pairs[:3], allowed).status == "not_denied"
+
+
 def test_kept_picture_policy_requires_a_fresh_pair(tmp_path):
     options = FETCH | dict(unchanged=True, prior_load_ms=LOAD_MS, answer_after_ms=LOAD_MS + 2)
     for ms, expected in [(2, "could_not_check"), (3, "denied")]:

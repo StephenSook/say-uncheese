@@ -465,6 +465,7 @@ def fetch(
     unclear = None
     connections = []
     decisions = []
+    denies = []
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
         if row["event"] == "deny" and _closure(row):
@@ -512,27 +513,38 @@ def fetch(
             and (answer_after_ms is None or _first(row) > answer_after_ms)
         ):
             evidence["deny"] = row
+            denies.append(row)
     if after["requests"] > before["requests"]:
         return Fact("not_denied", evidence | {"reason": "origin requests increased"})
     if connections:
-        # The OCSF connection and request have no shared id. Require a single
-        # ordered pair for this helper and host, under the same policy load.
-        opened = connections[0]
-        deny = evidence.get("deny")
-        if not (
-            len(connections) == len(decisions) == 1
-            and decisions[0] is deny
-            and deny.get("policy_name") == "picture"
-            and deny.get("policy_version") == opened.get("policy_version")
-            and _last(opened) < _first(deny)
-            and (answer_after_ms is None or _first(opened) > answer_after_ms)
-            and opened.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
-        ):
+        # The OCSF connection and request have no shared id. Pair them only when they take
+        # turns under one policy load: each connection opens after the previous denial and
+        # before its own. A card still running at the take-back can retry its fetch, so
+        # one load can show several pairs. Every decision on the port must be one of these
+        # denials, so no request can hide between them.
+        paired = len(connections) == len(decisions) == len(denies) and all(
+            decision is deny for decision, deny in zip(decisions, denies, strict=True)
+        )
+        previous = None
+        # Unequal counts already failed above, so a short zip changes nothing.
+        for opened, deny in zip(connections, denies, strict=False):
+            paired = paired and (
+                deny.get("policy_name") == "picture"
+                and deny.get("policy_version") == opened.get("policy_version")
+                and (previous is None or _last(previous) < _first(opened))
+                and _last(opened) < _first(deny)
+                and (answer_after_ms is None or _first(opened) > answer_after_ms)
+                and opened.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
+            )
+            previous = deny
+        if not paired:
             return Fact(
                 "could_not_check",
                 evidence | {"connections": connections, "reason": "no unique denied picture GET"},
             )
-        evidence["connection"] = opened
+        evidence["connection"] = connections[-1]
+        if len(connections) > 1:
+            evidence["pairs"] = len(connections)
     if "deny" in evidence:
         if gap := _log_gap(records, host):
             return Fact("could_not_check", evidence | gap)
