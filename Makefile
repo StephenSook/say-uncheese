@@ -40,6 +40,7 @@ ci-local:
 	cd web && npm run check:api
 	cd web && npm run typecheck
 	cd web && npm run test
+	cd web && npm exec -- vitest run --root ../openclaw/plugin --globals --no-cache --pool=threads
 	cd web && npm run build
 	cd web && npm run e2e
 	bash scripts/core_gate.sh

@@ -103,16 +103,25 @@ function results(page: HTMLElement, saved: Run) {
   links.className = "actions";
   links.append(record(copy.stopped), link(copy.pair, raw + "controls.json"));
   const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control), chart(saved), details, element("pre", saved.message), links);
+  stopped.id = "stopped";
   // OpenShell closed the connection itself, so there is no web status to show.
   const answer = copy.shell + " " + saved.event;
   const blocked = section(copy.blocked, element("p", copy.request), element("strong", answer),
     element("pre", saved.denial), record(copy.blocked));
+  blocked.id = "blocked";
 
   page.append(element("p", copy.guide), meta, stopped, blocked);
   const receipt = createReceipt(page, { ...saved.receipt, takeback: "complete" });
-  page.querySelector(".card-receipt h2")!.textContent = copy.cards;
-  page.querySelector(".card-receipt")!.append(record(copy.cards, "receipt.json"));
-  page.append(commands(folder));
+  const cards = page.querySelector(".card-receipt")!;
+  cards.id = "cards";
+  cards.querySelector("h2")!.textContent = copy.cards;
+  cards.append(record(copy.cards, "receipt.json"));
+  const list = element("ul");
+  const limitLines = [copy.limitSent, copy.limitLoaded, copy.limitUnproven, copy.limitTested];
+  list.append(...limitLines.map(line => element("li", line)));
+  const limits = section(copy.limits, list);
+  limits.id = "limits";
+  page.append(limits, commands(folder));
   return receipt;
 }
 
@@ -129,6 +138,9 @@ export function mount(root: HTMLElement, saved: Run | null = run) {
   visit.append(link(copy.visit, "/"), element("p", copy.busy));
   page.append(visit);
   root.replaceChildren(page);
+  // The sections arrive after the browser first looks for the fragment.
+  const target = document.getElementById(location.hash.slice(1));
+  if (target?.matches("section") && page.contains(target)) target.scrollIntoView({ behavior: "instant" });
   return () => {
     receipt?.destroy();
     bar.destroy();

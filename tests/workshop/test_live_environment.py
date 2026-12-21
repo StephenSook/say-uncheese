@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -489,6 +490,51 @@ def test_take_back_can_end_the_turn_of_the_helper_it_checks(stack, monkeypatch):
     env.teardown()
 
 
+def test_take_back_tells_every_helper_plugin_after_the_origin_closes(stack, monkeypatch):
+    env = stack.env
+    helpers = env.boot()
+    order = []
+    close = OriginAdmin.takeback
+    monkeypatch.setattr(
+        OriginAdmin, "takeback", lambda self, asset: order.append("origin") or close(self, asset)
+    )
+    monkeypatch.setattr(
+        HelperProfile,
+        "withdraw",
+        lambda self, revision, paths: order.append((self.name, revision, paths)),
+    )
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    out = env.take_back(DIGEST, ASSET, helpers)
+    names = [env.profiles[helper].name for helper in helpers]
+    assert order == ["origin", *((name, out.revision, ["/p/" + ASSET, ASSET]) for name in names)]
+    assert out.status == "complete"
+    env.teardown()
+
+
+@pytest.mark.parametrize("error", [ProfileError("private detail"), OSError("private detail")])
+def test_a_plugin_that_cannot_be_told_never_stops_the_take_back(stack, monkeypatch, caplog, error):
+    # OpenShell is the boundary. The plugin is a second check, so its failure is only logged.
+    env = stack.env
+    helpers = env.boot()
+    monkeypatch.setattr(HelperProfile, "withdraw", Mock(side_effect=error))
+    assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
+    assert env.take_back(DIGEST, ASSET, helpers).status == "complete"
+    lines = [record.getMessage() for record in caplog.records]
+    expected = f"Helper plugin not told about the withdrawal ({HELPER}, {type(error).__name__})."
+    assert lines.count(expected) == 1 and "private detail" not in caplog.text
+    env.teardown()
+
+
+def test_teardown_keeps_the_plugin_record_of_every_tool_call(stack, tmp_path):
+    env = stack.env
+    env.boot()
+    row = '{"event":"before_tool_call","decision":"allowed"}\n'
+    (tmp_path / "tool-calls.jsonl").write_text(row)
+    env.teardown()
+    kept = stack.path.parent / "tool-calls" / f"{HELPER}.jsonl"
+    assert kept.read_text() == row and stat.S_IMODE(kept.stat().st_mode) == 0o600
+
+
 @pytest.mark.parametrize("step", ["denial", "rebuild"])
 def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, step):
     env = stack.env
@@ -883,6 +929,7 @@ def test_teardown_asks_the_gateway_when_a_helper_list_fails(stack, monkeypatch, 
     gw.stop = Mock(wraps=gw.stop)
     gw.sandboxes.clear()
     env.profiles[HELPER].sandboxes = Mock(side_effect=TimeoutError)
+    (env.profiles[HELPER].dir / "tool-calls.jsonl").write_text("{}\n")
     if gateway != "answers":
         answer = Mock(side_effect=OSError) if gateway == "fails" else Mock(return_value=None)
         with monkeypatch.context() as patch:
@@ -892,6 +939,7 @@ def test_teardown_asks_the_gateway_when_a_helper_list_fails(stack, monkeypatch, 
         # Nobody named the sandbox yet, so the gateway must stay up for the next try.
         gw.stop.assert_not_called()
     env.teardown()
+    assert (env.root / "tool-calls" / f"{HELPER}.jsonl").read_text() == "{}\n"
     assert stack.calls().count(["sandbox", "delete", "box-helper-1"]) == 1
     assert not env.profiles and gw.state is None
     gw.stop.assert_called_once()
@@ -1964,3 +2012,59 @@ def test_ready_proxy_requires_feature_and_no_visitor(stack):
     Ledger(path).close()
     with pytest.raises(ValueError, match="Missing or invalid"):
         LiveEnvironment("", path, stack.settings)._picture_digests()
+
+
+def test_a_take_back_tells_every_plugin_the_path_and_the_bare_id(caplog):
+    admin = Mock()
+    told, broken = Mock(), Mock()
+    broken.withdraw.side_effect = OSError
+    picture = live_module._ToldPicture(admin, {"h1": broken, "h2": told}, lambda: 7)
+    picture.takeback("abc123")
+    admin.takeback.assert_called_once_with("abc123")
+    told.withdraw.assert_called_once_with(7, ["/p/abc123", "abc123"])
+    # One plugin that cannot be told never stops the others or the take-back.
+    assert "h1, OSError" in caplog.text and "abc123" not in caplog.text
+
+
+@pytest.mark.parametrize("gateway", ["running", "ended"])
+def test_a_tool_record_that_cannot_be_copied_keeps_its_folder_for_the_next_cleanup(
+    stack, monkeypatch, gateway
+):
+    env = stack.env
+    env.boot()
+    gw = env.gateway
+    gw.stop = Mock(wraps=gw.stop)
+    source = env.profiles[HELPER].dir / "tool-calls.jsonl"
+    source.write_text('{"first": 1}\n')
+    kept = env.root / "tool-calls" / f"{HELPER}.jsonl"
+    if gateway == "ended":
+        gw.proc.kill()
+        gw.proc.wait()
+    with monkeypatch.context() as patch:
+        patch.setattr(env, "_keep_tool_record", Mock(side_effect=OSError))
+        with pytest.raises(GatewayError, match=f"tool record {HELPER}"):
+            env.teardown()
+    # The sandbox is gone, but the gateway that would delete the folder is still there.
+    gw.stop.assert_not_called()
+    assert source.exists() and not kept.exists() and HELPER in env.unkept_records
+    env.teardown()
+    assert kept.read_text() == '{"first": 1}\n'
+    assert not env.unkept_records and not env.profiles and gw.state is None
+    gw.stop.assert_called_once()
+
+
+def test_a_failed_second_copy_never_spoils_the_first(stack, monkeypatch):
+    env = stack.env
+    env.boot()
+    profile = env.profiles[HELPER]
+    (profile.dir / "tool-calls.jsonl").write_text('{"first": 1}\n')
+    env._keep_tool_record(HELPER, profile)
+    kept = env.root / "tool-calls" / f"{HELPER}.jsonl"
+    (profile.dir / "tool-calls.jsonl").write_text('{"first": 1}\n{"second": 2}\n')
+    with monkeypatch.context() as patch:
+        patch.setattr(live_module.os, "fdopen", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            env._keep_tool_record(HELPER, profile)
+    assert kept.read_text() == '{"first": 1}\n'
+    assert sorted(path.name for path in kept.parent.iterdir()) == [kept.name]
+    env.teardown()

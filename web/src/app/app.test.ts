@@ -78,6 +78,53 @@ test("default to the designed drawing with native controls and optional art fall
   controls();
 });
 
+test("only a frame needs a full page link, even when reading top throws", async () => {
+  const { isFramed } = await import("./app");
+  expect(isFramed(window)).toBe(false);
+  const frame = document.createElement("iframe");
+  root.append(frame);
+  expect(isFramed(frame.contentWindow!)).toBe(true);
+  expect(isFramed({ self: window, get top(): never { throw new Error("blocked"); } })).toBe(true);
+});
+
+test("session access tolerates both a blocked getter and a failed write", async () => {
+  const { withSession } = await import("./app");
+  withSession(store => store.setItem("workshop", "saved"));
+  expect(withSession(store => store.getItem("workshop"))).toBe("saved");
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  expect(withSession(store => store.setItem("workshop", "new"))).toBeUndefined();
+  withSession(store => store.removeItem("workshop"));
+  expect(sessionStorage.getItem("workshop")).toBeNull();
+  const denied = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  try {
+    expect(withSession(store => store.getItem("workshop"))).toBeUndefined();
+    expect(denied).toHaveBeenCalled();
+  } finally { denied.mockRestore(); }
+});
+
+test("a framed visit keeps its full address and shows the usual error when it cannot start", async () => {
+  vi.stubGlobal("self", {});
+  const denied = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  try {
+    const { open, ApiError } = await drawingSession();
+    open.mockRejectedValueOnce(new ApiError(0, "network", ""));
+    expect(root.querySelector(".draw-canvas")).toBeTruthy();
+    button("Make cards").click();
+    await tick();
+    expect(root.querySelector("[role=alert]")?.textContent).toBe("Check your connection");
+    const links = root.querySelectorAll("header a");
+    expect(links).toHaveLength(1);
+    expect(links[0]?.textContent).toBe("Open full page");
+    expect(links[0]?.getAttribute("href")).toBe(location.href);
+    expect(links[0]?.getAttribute("target")).toBe("_blank");
+    expect(links[0]?.getAttribute("rel")).toBe("noopener");
+  } finally { denied.mockRestore(); }
+});
+
 test("use plain only on explicit opt-in", async () => {
   await visit("/?plain=0");
   expect(root.querySelector(".draw-canvas")).toBeTruthy();

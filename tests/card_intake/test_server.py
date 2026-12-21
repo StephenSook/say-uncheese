@@ -441,6 +441,32 @@ def test_photo_card(app, tmp_path, fmt):
     assert files == {card, folder / "manifest.json"}
 
 
+def test_only_the_host_can_set_the_greeting(tmp_path):
+    app = IntakeApp(tmp_path)
+    line = "Welcome to your new home!"
+    app.register(JOB, HELPER, PICTURE, ["globe-v1"], SANDBOX, greeting=line)
+    check_error(post(app, b'{"greeting":"Other words"}', 400), "body")
+    body = picture() + b"greeting=Other words"
+    post(app, body, QUERY_STRING="greeting=Other+words", HTTP_X_GREETING="Other words")
+    [record] = app.cards(JOB)
+    path = Path(record["path"])
+    recipe = json.loads(path.with_name("manifest.json").read_bytes())["recipe"]
+    digest = sha256(body).hexdigest()
+    assert recipe["greeting"] == line
+    assert recipe["assets"] == {"photo": digest}
+    assert path.read_bytes() == render(recipe, {digest: body})
+
+
+@pytest.mark.parametrize(
+    ("design", "line"), [("tag-v1", "Welcome home"), ("post-v1", "See my photo")]
+)
+def test_invalid_greeting_registration(tmp_path, design, line):
+    app = IntakeApp(tmp_path)
+    with pytest.raises(ValueError):
+        app.register(JOB, HELPER, None, [design], SANDBOX, greeting=line)
+    assert not app.jobs
+
+
 def test_clean_card(tmp_path):
     app = IntakeApp(tmp_path)
     app.register(JOB, HELPER, None, ["globe-v1"], sandbox_id=SANDBOX)

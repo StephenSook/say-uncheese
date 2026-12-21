@@ -28,8 +28,8 @@ VALUES = {
 }
 
 
-def test_rendered_profile_passes_the_isolation_check():
-    cfg = op.render(VALUES)
+def test_rendered_profile_passes_the_isolation_check(tmp_path):
+    cfg = json.loads((make_profile(tmp_path).build() / "openclaw.json").read_text())
     op.check(cfg)
     shell = cfg["plugins"]["entries"]["openshell"]["config"]
     assert shell["gateway"] == "su-test" and shell["from"] == "say-uncheese-sandbox:dev"
@@ -138,6 +138,146 @@ def make_profile(tmp_path: Path, **kw) -> op.HelperProfile:
         openclaw=fake_bin,
         **kw,
     )
+
+
+def test_build_installs_plugin_files_outside_workspace(tmp_path):
+    pdir = make_profile(tmp_path).build()
+    cfg = json.loads((pdir / "openclaw.json").read_text())
+    plugin = pdir / "extensions/say-uncheese"
+    source = op.REPO / "openclaw/plugin"
+    files = {
+        "package.json",
+        "openclaw.plugin.json",
+        "index.js",
+        "files.js",
+        "hooks.js",
+        "command.js",
+    }
+    assert {p.name for p in plugin.iterdir()} == files
+    for name in files:
+        assert (plugin / name).read_bytes() == (source / name).read_bytes()
+    entry = cfg["plugins"]["entries"]["say-uncheese"]
+    assert entry["enabled"] is True
+    assert entry["config"] == {
+        "state_file": str(pdir / "withdrawn.json"),
+        "record_file": str(pdir / "tool-calls.jsonl"),
+        "session_file": str(pdir / "session.json"),
+    }
+    state = Path(entry["config"]["state_file"])
+    assert json.loads(state.read_bytes()) == {"revision": 0, "withdrawn": []}
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert not Path(entry["config"]["session_file"]).exists()
+    (plugin / "index.js").unlink()
+    with pytest.raises(op.ProfileError, match="say-uncheese"):
+        op.check(cfg)
+
+
+@pytest.mark.parametrize("change", ["missing", "disabled", "denied", "global", "load"])
+def test_check_requires_takeback_plugin(tmp_path, change):
+    pdir = make_profile(tmp_path).build()
+    cfg = json.loads((pdir / "openclaw.json").read_text())
+    plugins = cfg["plugins"]
+    entries = plugins["entries"]
+    if change == "missing":
+        entries.pop("say-uncheese", None)
+    elif change == "disabled":
+        entries["say-uncheese"] = {"enabled": False}
+    elif change == "denied":
+        plugins["deny"] = ["say-uncheese"]
+    elif change == "global":
+        plugins["enabled"] = False
+    else:
+        plugins["load"] = {"paths": [str(pdir / "workspace")]}
+    with pytest.raises(op.ProfileError, match="say-uncheese"):
+        op.check(cfg)
+
+
+@pytest.mark.parametrize("key", ["state_file", "record_file", "session_file"])
+def test_check_pins_takeback_plugin_paths(tmp_path, key):
+    pdir = make_profile(tmp_path).build()
+    cfg = json.loads((pdir / "openclaw.json").read_text())
+    cfg["plugins"]["entries"]["say-uncheese"]["config"][key] = str(pdir / "workspace" / key)
+    with pytest.raises(op.ProfileError, match="say-uncheese"):
+        op.check(cfg)
+
+
+@pytest.mark.parametrize("name", ["withdrawn.json", "record", "session", "index.js"])
+def test_takeback_plugin_refuses_links_into_the_workspace(tmp_path, name):
+    profile = make_profile(tmp_path)
+    pdir = profile.build()
+    cfg = json.loads((pdir / "openclaw.json").read_text())
+    if name == "index.js":
+        path = pdir / "extensions/say-uncheese/index.js"
+    elif name == "withdrawn.json":
+        path = pdir / name
+    else:
+        path = Path(cfg["plugins"]["entries"]["say-uncheese"]["config"][name + "_file"])
+    target = pdir / "workspace" / name
+    if path.exists():
+        path.rename(target)
+    path.symlink_to(target)
+    with pytest.raises(op.ProfileError, match="say-uncheese"):
+        op.check(cfg)
+    if name == "withdrawn.json":
+        with pytest.raises(op.ProfileError):
+            profile.withdraw(1, [])
+
+
+def test_withdraw_replaces_the_state_and_refuses_older_revisions(tmp_path):
+    profile = make_profile(tmp_path)
+    with pytest.raises(op.ProfileError, match="build"):
+        profile.withdraw(1, [])
+    path = profile.build() / "withdrawn.json"
+    paths = ["/p/retired", "retired"]
+    with path.open() as old:
+        profile.withdraw(4, paths)
+        assert json.load(old) == {"revision": 0, "withdrawn": []}
+        assert os.fstat(old.fileno()).st_ino != path.stat().st_ino
+    profile.withdraw(4, paths)
+    with pytest.raises(op.ProfileError, match="revision"):
+        profile.withdraw(3, [])
+    assert json.loads(path.read_bytes()) == {"revision": 4, "withdrawn": paths}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_withdraw_preserves_state_on_failed_replace(tmp_path, monkeypatch):
+    profile = make_profile(tmp_path)
+    path = profile.build() / "withdrawn.json"
+    original = path.read_bytes()
+
+    def fail(source, target):
+        assert Path(target) == path
+        assert Path(source).parent == path.parent
+        assert json.loads(Path(source).read_bytes()) == {"revision": 1, "withdrawn": ["id"]}
+        assert path.read_bytes() == original
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="disk failure"):
+        profile.withdraw(1, ["id"])
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("tmp*"))
+
+
+def test_withdraw_rejects_state_the_plugin_cannot_read(tmp_path):
+    profile = make_profile(tmp_path)
+    path = profile.build() / "withdrawn.json"
+    original = path.read_bytes()
+    for revision, paths in [
+        (True, []),
+        (2**53, []),
+        (1, "id"),
+        (1, [""]),
+        (1, [None]),
+        (1, ["a" * 2**20]),
+    ]:
+        with pytest.raises(op.ProfileError):
+            profile.withdraw(revision, paths)
+    assert path.read_bytes() == original
+    path.write_text("{}")
+    with pytest.raises(op.ProfileError):
+        profile.withdraw(1, [])
+    assert path.read_text() == "{}"
 
 
 def test_build_writes_a_private_profile(tmp_path):
