@@ -23,6 +23,7 @@ test.each([
   ["stopped", "The photo stopped"],
   ["blocked", "It stays blocked"],
   ["cards", "The cards came back"],
+  ["limits", "What it does not cover"],
 ])("the proof has one #%s section", (id, title) => {
   const { page, close } = render();
   try {
@@ -31,6 +32,23 @@ test.each([
     expect(matches[0]!.matches("section")).toBe(true);
     expect(matches[0]!.querySelector("h2")?.textContent).toBe(title);
   } finally { close(); }
+});
+
+test("the proof ends with what it does not cover, before the commands", () => {
+  const { page, close } = render();
+  try {
+    const limits = page.querySelector("#limits")!;
+    const items = [...limits.querySelectorAll("li")].map(li => li.textContent);
+    expect(items).toHaveLength(4);
+    expect(items[0]).toContain("already gone out stays out");
+    expect(limits.compareDocumentPosition(page.querySelector("#cards")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(limits.nextElementSibling?.matches("section, div, pre")).toBe(true);
+  } finally { close(); }
+});
+
+test("a page without a saved run has no limits section", () => {
+  const { page, close } = render(null);
+  try { expect(page.querySelector("#limits")).toBeNull(); } finally { close(); }
 });
 
 test("scroll the mounted section into view instantly and ignore unknown fragments", () => {

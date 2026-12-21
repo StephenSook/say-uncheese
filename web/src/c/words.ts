@@ -97,6 +97,13 @@ export const words = {
     request: "The app asked again from inside the sandbox.",
     shell: "OpenShell",
     cards: "The cards came back",
+    limits: "What it does not cover",
+    limitItems: [
+      "A card that has already gone out stays out. The receipt counts it.",
+      "If a download finished before the take-back, those bytes reached that sandbox. Its card is held and replaced.",
+      "If the app cannot prove a step, the receipt says incomplete and keeps the evidence.",
+      "The guard is tested on the paths in its tests, and no more.",
+    ],
     check: "Check it",
     copy: "Copy commands",
     copied: "Copied",

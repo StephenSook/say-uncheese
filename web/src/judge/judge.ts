@@ -116,7 +116,11 @@ function results(page: HTMLElement, saved: Run) {
   cards.id = "cards";
   cards.querySelector("h2")!.textContent = copy.cards;
   cards.append(record(copy.cards, "receipt.json"));
-  page.append(commands(folder));
+  const list = element("ul");
+  list.append(...copy.limitItems.map(item => element("li", item)));
+  const limits = section(copy.limits, list);
+  limits.id = "limits";
+  page.append(limits, commands(folder));
   return receipt;
 }
 
