@@ -1,5 +1,6 @@
 """Replay saved lines. Changed times, counter rows and outcomes are test cases."""
 
+import copy
 import json
 from pathlib import Path
 
@@ -82,6 +83,21 @@ def test_picture_open_requires_the_http_decision(tmp_path):
     growth = fetch(OPEN_PICTURE, DENIED_GET, after=DONE | {"requests": DONE["requests"] + 1})
     assert growth.status == "not_denied"
     assert growth.evidence["reason"] == "origin requests increased"
+
+
+@pytest.mark.parametrize("field", ["method", "path"])
+def test_picture_open_needs_the_denials_own_method_and_path(tmp_path, field):
+    # On the connection path the denial is an HTTP row, so it names both. A row that
+    # lacks either cannot show that the worker's GET of this photo was refused.
+    records = attempt(tmp_path, LOAD, OPEN_PICTURE, DENIED_GET)
+    assert facts.fetch(copy.deepcopy(records), **FETCH).status == "denied"
+    (deny,) = [row for row in records if row.get("layer") == facts.HTTP]
+    del deny[field]
+    result = facts.fetch(records, **FETCH)
+    assert (result.status, result.evidence["reason"]) == (
+        "could_not_check",
+        "invalid evidence records",
+    )
 
 
 def test_picture_open_cannot_borrow_a_denial(tmp_path):
