@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import cache
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from services.broker.gateway import Gateway, child_env
+from services.broker.gateway import Gateway, child_env, docker_container_ids
 from tests.egress import check
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,12 +61,15 @@ def decode(process):
 
 
 def plain(source, args=(), options=("--network", "none")):
-    return decode(
-        subprocess.run(
+    name = f"su-egress-plain-{uuid.uuid4().hex[:12]}"
+    try:
+        process = subprocess.run(
             [
                 "docker",
                 "run",
                 "--rm",
+                "--name",
+                name,
                 "--user",
                 "1000:1000",
                 *options,
@@ -81,7 +85,17 @@ def plain(source, args=(), options=("--network", "none")):
             text=True,
             timeout=120,
         )
-    )
+    except subprocess.TimeoutExpired:
+        # --rm only removes a container that exits, so remove a stuck one here.
+        subprocess.run(
+            ["docker", "rm", "-f", name],
+            env=child_env(),
+            capture_output=True,
+            check=False,
+            timeout=60,
+        )
+        raise
+    return decode(process)
 
 
 def sandbox(report, name, source, policy_file, args=()):
@@ -93,6 +107,17 @@ def sandbox(report, name, source, policy_file, args=()):
         report["sandbox"] = decode(gateway.exec(name, PYTHON, "-I", "-c", source, *args))
     finally:
         cleanup = gateway.stop()
+        # A failed create can leave containers before Gateway records the name.
+        label = ("--filter", f"label=openshell.ai/sandbox-name={name}")
+        ids = set(docker_container_ids(*label)) - gateway.containers_before
+        if ids:
+            subprocess.run(
+                ["docker", "rm", "-f", *sorted(ids)],
+                env=child_env(),
+                capture_output=True,
+                check=False,
+                timeout=60,
+            )
         if cleanup["errors"] or gateway.leftover_containers():
             raise RuntimeError("incomplete gateway cleanup")
 
