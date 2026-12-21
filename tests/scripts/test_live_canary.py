@@ -26,6 +26,7 @@ class Site:
         self.asset = secrets.token_urlsafe()
         self.rooms = 0
         self.taken = None
+        self.refusals = None  # with `taken`, how many creates are refused before one works
         self.opening = 0
         self.boot = "granting"
         self.events = [
@@ -78,9 +79,11 @@ class Site:
         elif route == "/v1/workshops":
             code = 201
             body = {"workshop_id": self.wid, "token": self.token}
-            if self.taken is not None:
+            if self.taken is not None and self.refusals != 0:
                 code, self.rooms = 503, self.taken
                 body = {"error": "busy", "fix": self.asset}
+                if self.refusals is not None:
+                    self.refusals -= 1
         elif route == "/picture":
             body = {"asset_id": self.asset}
         elif route == "/grant":
@@ -200,10 +203,29 @@ def test_busy_while_the_workshop_of_another_visitor_is_starting(site, run):
 
 def test_refusal_without_a_visitor_is_a_failure(site, run):
     # A worker that is down or stuck in cleanup must not look like a busy site.
-    site.taken, site.timeout = 0, 30
+    from scripts.live_canary import WARM_LIMIT
+
+    site.taken, site.timeout = 0, 900
     lines, _ = run("FAIL", 1)
     assert lines[-1] == "FAIL create: refused, but no workshop is open"
-    assert site.routes == ["/status.json", "/v1/workshops", *["/status.json"] * 5]
+    creates = site.routes.count("/v1/workshops")
+    assert creates > 1 and site.routes.count("/status.json") == 1 + 5 * creates
+    assert WARM_LIMIT <= site.now < WARM_LIMIT + 60
+
+
+def test_a_ready_room_that_is_still_starting_is_waited_for(site, run):
+    # After a worker start or a visit, the next ready room keeps the slot for minutes.
+    site.taken, site.refusals, site.timeout = 0, 8, 900
+    lines, _ = run("PASS", 0)
+    assert lines[-1].startswith("PASS canary")
+    assert site.routes.count("/v1/workshops") == 9
+
+
+def test_the_wait_outlasts_the_worker_limit_for_a_starting_room():
+    from scripts.live_canary import WARM_LIMIT
+    from services.workshop import service
+
+    assert WARM_LIMIT > service._SPARE_START + service._RETRY_DELAY
 
 
 def test_real_alarm_stops_a_visit_that_hangs(monkeypatch, capsys):
