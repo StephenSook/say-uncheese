@@ -39,6 +39,7 @@ The deployment scripts set their own installation prefix.
 | `HTTP_PROXY` | Sandbox proxy | yes | empty |
 | `INSTANCE` | Deployment operator | no | su-worker |
 | `NO_PROXY` | Sandbox operator | no | empty |
+| `OFFLIMITS` | Developer (path outside the repo, one hex colour per line) | no | empty |
 | `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
@@ -93,6 +94,9 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
+| `STILLS_ORIGIN` | Stills script (page origin) | no | empty |
+| `STILLS_OUT` | Stills script (capture directory) | no | empty |
+| `STILLS_VISIT` | Stills script (1 starts a visit) | no | 0 |
 | `SUDO_USER` | sudo (the operator who ran the core scene wrapper; owns the copied evidence) | no | empty |
 | `SU_RELEASE_DIR` | Deployment script | no | empty |
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |

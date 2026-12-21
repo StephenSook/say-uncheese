@@ -8,3 +8,13 @@ if [ -n "$docs" ]; then
   # shellcheck disable=SC2086
   (cd "$root" && python3 -I scripts/check_prose.py $docs)
 fi
+
+export LC_ALL=C
+for hook in "$root"/scripts/hooks/pre-commit.d/*; do
+  [[ -f "$hook" ]] || continue
+  if [[ ! -x "$hook" ]]; then
+    echo "pre-commit: $hook is not executable. Run chmod +x on it." >&2
+    exit 1
+  fi
+  "$hook"
+done

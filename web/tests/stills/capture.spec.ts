@@ -1,0 +1,111 @@
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator } from "@playwright/test";
+import { stamp, takeBack } from "../workshop";
+
+test("capture the deployed build", async ({ page }) => {
+  const origin = process.env.STILLS_ORIGIN!;
+  const out = process.env.STILLS_OUT!;
+  const visit = process.env.STILLS_VISIT === "1";
+  const screens: { screen: string; width: number; file: string; sha256: string }[] = [];
+  const cdp = await page.context().newCDPSession(page);
+  let build = "";
+
+  async function capture(screen: string, anchor?: Locator) {
+    expect(new URL(page.url()).origin).toBe(origin);
+    const mark = await page.locator('meta[name="say-uncheese-build"]').getAttribute("content");
+    if (!mark?.trim()) throw new Error("Missing build mark");
+    if (!build) build = mark;
+    expect(mark).toBe(build);
+    // Resize the same tab so the phone and desktop show the very same visit.
+    for (const [width, height, scale] of [[390, 844, 3], [1440, 900, 1]] as const) {
+      const mobile = width === 390;
+      await page.setViewportSize({ width, height });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
+      await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: mobile });
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await Promise.all([...document.images].map(image => image.decode()));
+        scrollTo(0, 0);
+      });
+      if (anchor) {
+        await anchor.evaluate(el => el.scrollIntoView({ block: "center" }));
+        await expect(anchor).toBeInViewport();
+      }
+      await page.evaluate(() => new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const file = screen + "-" + width + ".png";
+      const png = await page.screenshot({ path: join(out, file), scale: "device" });
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([width * scale, height * scale]);
+      screens.push({ screen, width, file, sha256: createHash("sha256").update(png).digest("hex") });
+    }
+  }
+
+  await page.goto(origin + "/judge");
+  await expect(page.getByRole("heading", { name: "The proof" })).toBeVisible();
+  await capture("judge");
+  // Each proof section links out to its raw record. Stay on the judged origin.
+  for (const [name, title] of [
+    ["stopped", "The photo stopped"], ["blocked", "It stays blocked"], ["cards", "The cards came back"],
+  ] as const) {
+    const link = page.getByRole("link", { name: "Raw record, " + title, exact: true });
+    await expect(link).toBeVisible();
+    await capture(name, link);
+  }
+
+  await page.goto(origin + "/");
+  const canvas = page.getByLabel("Draw your face");
+  await expect(canvas).toBeVisible();
+  await capture("landing");
+  if (visit) {
+    await canvas.scrollIntoViewIfNeeded();
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error("Missing drawing pad");
+    for (const [x, y, dx, dy] of [[.32, .32, 0, .08], [.68, .32, 0, .08],
+      [.28, .62, .22, .12], [.5, .74, .22, -.12]] as const) {
+      await page.mouse.move(box.x + x * box.width, box.y + y * box.height);
+      await page.mouse.down();
+      await page.mouse.move(box.x + (x + dx) * box.width, box.y + (y + dy) * box.height, { steps: 8 });
+      await page.mouse.up();
+    }
+    await capture("drawing", canvas);
+    // Pause the request while photographing the transient wait screen. Never replace its reply.
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    await page.route("**/v1/workshops", async route => {
+      await pending;
+      await route.continue();
+    });
+    try {
+      await page.getByRole("button", { name: "Make cards" }).click();
+      await expect(page.getByText("Making cards...", { exact: true })).toBeVisible();
+      await capture("waiting");
+    } finally {
+      resume();
+    }
+    const allow = page.getByRole("button", { name: "Allow", exact: true });
+    await expect(allow.first()).toBeVisible({ timeout: 120_000 });
+    await capture("approvals");
+    const requests = await page.getByRole("group").evaluateAll(groups =>
+      groups.map(group => group.getAttribute("aria-label")!));
+    expect(requests.length).toBeGreaterThan(0);
+    for (const name of requests) {
+      const group = page.getByRole("group", { name, exact: true });
+      const reply = page.waitForResponse(r => r.url().endsWith("/approve") && r.request().method() === "POST");
+      await group.getByRole("button", { name: "Allow", exact: true }).click();
+      expect((await reply).ok()).toBe(true);
+      await expect(group).toHaveCount(0);
+    }
+    await expect(stamp(page, "Has your photo").first()).toBeVisible({ timeout: 90_000 });
+    await capture("take-back");
+    await takeBack(page);
+    const open = page.getByRole("button", { name: "Open receipt" });
+    await expect(open).toBeVisible({ timeout: 90_000 });
+    await capture("result");
+    await open.click();
+    await expect(page.locator(".card-receipt dl")).toBeVisible();
+    await capture("receipt");
+  }
+  writeFileSync(join(out, "index.json"), JSON.stringify({ origin, build, visit, screens }, null, 2) + "\n");
+});

@@ -9,6 +9,7 @@ Service entries describe intended use.
 | @asamuzakjp/css-color | 4.1.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @asamuzakjp/dom-selector | 6.8.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @asamuzakjp/nwsapi | 2.3.9 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| @axe-core/playwright | 4.14.1 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
 | @babel/code-frame | 7.29.20 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @babel/helper-validator-identifier | 7.29.20 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @csstools/color-helpers | 6.1.3 | npm (web/package-lock.json) | MIT-0 | Keep the licence and notices. |
@@ -109,6 +110,7 @@ Service entries describe intended use.
 | aws-smithy-http | 0.62.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | aws-smithy-runtime-api | 1.9.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | aws-smithy-types | 1.3.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
+| axe-core | 4.14.1 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
 | axum | 0.8.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | axum-core | 0.5.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | backon | 1.7.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |

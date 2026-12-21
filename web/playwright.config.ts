@@ -4,6 +4,7 @@ const baseURL = "http://127.0.0.1:5179";
 
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: "**/stills/**",
   use: { baseURL, browserName: "chromium", reducedMotion: "reduce" },
   webServer: [
     {
