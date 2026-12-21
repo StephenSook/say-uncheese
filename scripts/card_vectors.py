@@ -130,7 +130,9 @@ def generate():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help="rewrite the pinned vectors")
+    mode.add_argument("--check", action="store_true", help="fail if the vectors are stale")
     args = parser.parse_args()
     vectors = generate()
     data = (json.dumps(vectors, indent=2, sort_keys=True) + "\n").encode()
