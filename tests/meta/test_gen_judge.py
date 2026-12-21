@@ -66,6 +66,24 @@ def test_missing_gate_and_stale_copy(tmp_path):
     assert output.read_text() == "hand edit"
 
 
+def test_missing_layer_label_keeps_previous_page(tmp_path, monkeypatch, capsys):
+    _, _, events, _ = sample(tmp_path)
+    layer = events["download.cut"]["evidence"]["deny"]["layer"]
+    words = tmp_path / "words.ts"
+    words.write_text(gen_judge.WORDS.read_text().replace(layer, "other_layer"))
+    monkeypatch.setattr(gen_judge, "WORDS", words)
+    output = tmp_path / "run.ts"
+    output.write_text("keep")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["gen_judge.py", "--gate", str(tmp_path / "gate.json"), "--output", str(output)],
+    )
+    assert gen_judge.main() == 1
+    assert layer in capsys.readouterr().err
+    assert output.read_text() == "keep"
+
+
 @pytest.mark.parametrize(
     ("case", "status", "error"),
     [
@@ -148,6 +166,8 @@ def test_saved_facts(tmp_path):
     assert saved["message"] == deny["message"]
     assert saved["captured"] == deny["captured_generation"]
     assert saved["current"] == deny["current_generation"]
+    assert saved["cutLayer"] == deny["layer"]
+    assert saved["retryLayer"] == fetch["deny"]["layer"]
     assert saved["event"] == fetch["deny"]["event"]
     assert saved["denial"] == fetch["deny"]["message"]
     counts = "N K F failed pending unverified S U U_changed U_unknown D".split()

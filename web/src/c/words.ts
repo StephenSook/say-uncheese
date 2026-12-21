@@ -80,6 +80,8 @@ export const words = {
     guide: "One saved run, with its raw files.",
     build: "Build",
     stopped: "The photo stopped",
+    stoppedBy: "Stopped by",
+    layers: { openshell_network: "OpenShell network", openshell_http: "OpenShell HTTP", },
     cut: "The photo was taken back while a helper was loading it. OpenShell closed the download.",
     control: "A script started the same download again, with the new policy held back. It finished.",
     push: "New policy",

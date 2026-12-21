@@ -36,6 +36,8 @@ export const run = {
       "inCut": true
     }
   ],
+  "cutLayer": "openshell_network",
+  "retryLayer": "openshell_network",
   "event": "deny",
   "denial": "Transparent TCP denied before relay: endpoint pictures.34-139-149-224.sslip.io:443 is not allowed by any policy",
   "receipt": {

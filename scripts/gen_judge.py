@@ -10,8 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import verify_evidence as base  # noqa: E402
 from eval import core_scene  # noqa: E402
+from scripts import check_ui_words  # noqa: E402
 
 GATE = ROOT / "evidence/core-scene/GATE.json"
+WORDS = ROOT / "web/src/c/words.ts"
 OUTPUT = ROOT / "web/src/judge/run.gen.ts"
 COUNTS = "N K F failed pending unverified S U U_changed U_unknown D".split()
 
@@ -58,7 +60,11 @@ def saved_run(path):
     scene = core_scene.Scene(folder)
     scene.facts()
     closed = scene.download["evidence"]["deny"]
-    fetch = scene.fetch["evidence"]
+    denied = scene.fetch["evidence"]["deny"]
+    layers = check_ui_words.check_words(WORDS.read_text(encoding="utf-8"))
+    for refusal in (closed, denied):
+        if refusal["layer"] not in layers:
+            raise ValueError(f"missing judge label for layer {refusal['layer']}")
     receipt = base.loads(scene.data["receipt.json"])
 
     def arm(key):
@@ -80,8 +86,10 @@ def saved_run(path):
         captured=closed["captured_generation"],
         current=closed["current_generation"],
         loads=policy_loads(scene.rows, scene.download["evidence"]["load"]),
-        event=fetch["deny"]["event"],
-        denial=fetch["deny"]["message"],
+        cutLayer=closed["layer"],
+        retryLayer=denied["layer"],
+        event=denied["event"],
+        denial=denied["message"],
         receipt={key: receipt[key] for key in COUNTS},
     )
 

@@ -16,6 +16,7 @@ type Run = {
   elapsedMs: number; captured: number; current: number; message: string;
   loads: { hash: string; version?: number; generation?: number; inCut: boolean }[];
   event: string; denial: string;
+  cutLayer: string; retryLayer: string;
   receipt: Record<"N" | "K" | "F" | "pending" | "unverified" | "S" | "U" | "U_changed" | "U_unknown" | "D", number>;
 };
 
@@ -60,6 +61,11 @@ function chart(saved: Run) {
   scale.append(element("span", "0"), element("span", size.toLocaleString("en-US") + " " + copy.bytes));
   plot.append(scale);
   return plot;
+}
+
+function stoppedBy(layer: string) {
+  const labels: Record<string, string> = copy.layers;
+  return element("strong", copy.stoppedBy + " " + labels[layer]);
 }
 
 function policyLoads(saved: Run) {
@@ -117,12 +123,12 @@ function results(page: HTMLElement, saved: Run) {
   links.className = "actions";
   links.append(record(copy.stopped), link(copy.pair, raw + "controls.json"));
   const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control),
-    chart(saved), details, element("pre", saved.message), element("strong", copy.loads),
+    chart(saved), details, stoppedBy(saved.cutLayer), element("pre", saved.message), element("strong", copy.loads),
     policyLoads(saved), links);
   stopped.id = "stopped";
   // OpenShell closed the connection itself, so there is no web status to show.
   const answer = copy.shell + " " + saved.event;
-  const blocked = section(copy.blocked, element("p", copy.request), element("strong", answer),
+  const blocked = section(copy.blocked, element("p", copy.request), element("p", answer), stoppedBy(saved.retryLayer),
     element("pre", saved.denial), record(copy.blocked));
   blocked.id = "blocked";
 

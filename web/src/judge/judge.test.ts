@@ -14,6 +14,7 @@ const saved = {
     { hash: "abcdef012345", inCut: true },
   ],
   event: "deny", denial: "Refused <b>again</b>",
+  cutLayer: "openshell_network", retryLayer: "openshell_http",
   receipt: { N: 3, K: 2, F: 1, failed: 1, pending: 0, unverified: 0, S: 1, U: 2, U_changed: 0, U_unknown: 0, D: 0 },
 };
 
@@ -23,6 +24,14 @@ function render(run: typeof saved | null = saved) {
   const close = mount(page, run);
   return { page, close };
 }
+
+test("each refusal names its own layer", () => {
+  const { page, close } = render();
+  try {
+    expect(page.querySelector("#stopped")?.textContent).toContain("Stopped by OpenShell network");
+    expect(page.querySelector("#blocked")?.textContent).toContain("Stopped by OpenShell HTTP");
+  } finally { close(); }
+});
 
 test("policy loads keep the cut generations separate from the hashes", () => {
   const { page, close } = render();
