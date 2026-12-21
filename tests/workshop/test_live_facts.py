@@ -245,6 +245,20 @@ def test_a_denial_seen_before_the_fetch_never_answers_it(kept):
     assert kept.facts.denial(HELP)[0].status == "could_not_check"
 
 
+def test_an_allow_after_a_kept_policy_take_back_still_counts(kept):
+    # The helper reached the picture after the take-back and before the host's fetch.
+    take_back(kept)
+    kept.logs.append(ALLOW)
+    assert kept.facts.denial(HELP)[0].status == "not_denied"
+
+
+def test_a_reload_after_a_kept_policy_take_back_proves_nothing(kept):
+    # Another policy, then the same one again: the policy in force loaded after the take-back.
+    take_back(kept)
+    kept.logs.extend([at(OTHER_LOAD, LOAD_MS + 10), at(LOAD, LOAD_MS + 20)])
+    assert kept.facts.denial(HELP)[0].status == "could_not_check"
+
+
 def test_a_kept_policy_with_a_later_load_proves_nothing(kept):
     # Someone loaded another policy after the snapshot. It is not the policy the push kept.
     take_back(kept)

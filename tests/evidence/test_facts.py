@@ -282,6 +282,45 @@ def test_a_kept_policy_reads_only_denials_after_the_take_back(tmp_path):
     assert allowed.status == "not_denied"
 
 
+def test_only_a_denial_after_the_answer_bound_answers_the_fetch(tmp_path):
+    params = FETCH | KEPT
+    deny_ms = _first_ms(DENY)
+    late = facts.fetch(attempt(tmp_path, LOAD, DENY), **params, answer_after_ms=deny_ms - 1)
+    assert late.status == "denied" and late.evidence["answer_after_ms"] == deny_ms - 1
+    # Already in the logs before the host's fetch, so it cannot be that fetch's answer.
+    seen = facts.fetch(attempt(tmp_path, LOAD, DENY), **params, answer_after_ms=deny_ms)
+    assert (seen.status, seen.evidence["reason"]) == (
+        "could_not_check",
+        "no matching fetch after load",
+    )
+    # An allow after the take-back still counts, even before the bound.
+    allowed = facts.fetch(
+        attempt(tmp_path, LOAD, DENY, ALLOW), **params, answer_after_ms=_first_ms(ALLOW) + 1
+    )
+    assert allowed.status == "not_denied"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"unchanged": False},  # Only a kept policy takes a second bound.
+        {"answer_after_ms": LOAD_MS},  # Before the take-back.
+        {"answer_after_ms": "later"},
+        {"answer_after_ms": True},
+    ],
+)
+def test_an_unclear_answer_bound_proves_nothing(tmp_path, change):
+    params = FETCH | KEPT | {"answer_after_ms": LOAD_MS + 10} | change
+    result = facts.fetch(attempt(tmp_path, LOAD, DENY), **params)
+    assert result.status == "could_not_check"
+    if change.get("unchanged") is not False:
+        assert result.evidence["reason"] == "invalid answer bound"
+
+
+def _first_ms(line):
+    return int(line[1:].partition("]")[0].replace(".", ""))
+
+
 @pytest.mark.parametrize("lines", [["bad line", LOAD], [LOAD, "bad line"]])
 def test_none_open_requires_complete_sandbox_log(tmp_path, lines):
     params = CUT | {"before": DONE, "after": DONE}

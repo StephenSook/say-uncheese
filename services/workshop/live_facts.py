@@ -359,9 +359,10 @@ class LiveFacts:
             self._refetch(helper)
             time.sleep(self.settle_seconds)
             records = self._records(helper)
+            # The take-back boundary stays as it was: an allow or a load after it still counts.
             picture = self._picture(helper, records)
             if kept:
-                picture["prior_load_ms"] = max(picture["prior_load_ms"], seen)
+                picture["answer_after_ms"] = max(picture["prior_load_ms"], seen)
             fetch = _observed(facts.fetch(records, path="/p/" + self.origin_id, **picture))
         except Exception as error:
             fetch = _missing("could_not_check", error)

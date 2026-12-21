@@ -423,13 +423,26 @@ def cut(
 
 
 def fetch(
-    records, *, helper_id, host, path, loaded_hash, prior_load_ms, before, after, unchanged=False
+    records,
+    *,
+    helper_id,
+    host,
+    path,
+    loaded_hash,
+    prior_load_ms,
+    before,
+    after,
+    unchanged=False,
+    answer_after_ms=None,
 ) -> Fact:
     """A stale tunnel closure describes the old request, not a new fetch.
 
     The host starts this fetch itself, so no tool call of the helper has to match it.
     Under a kept policy (`unchanged`) the take-back starts at `prior_load_ms`, not at the
-    load, so only a denial clearly after that time answers this fetch.
+    load, so only a denial clearly after that time answers this fetch. `answer_after_ms`
+    is the newest time already in the logs just before the host's fetch: a denial at or
+    before it cannot answer that fetch. An allow or an unclear row after `prior_load_ms`
+    still counts, wherever it falls.
     """
     evidence, events = _picture(
         records, helper_id, host, loaded_hash, prior_load_ms, before, after, unchanged
@@ -439,6 +452,14 @@ def fetch(
         return Fact("could_not_check", evidence)
     if not _text(path):
         return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
+    if answer_after_ms is not None:
+        if (
+            not evidence.get("unchanged")
+            or not _timestamp(answer_after_ms)
+            or answer_after_ms < prior_load_ms
+        ):
+            return Fact("could_not_check", evidence | {"reason": "invalid answer bound"})
+        evidence["answer_after_ms"] = answer_after_ms
     end = _next_load(records, helper_id, evidence["load"])
     start = prior_load_ms if evidence.get("unchanged") else _last(evidence["load"])
     unclear = None
@@ -469,6 +490,8 @@ def fetch(
             and row.get("process") in (None, "", WORKER)
             and row.get("unjoined_reason", _NO_CALL[0]) in _NO_CALL
             and _last(row) < end
+            # A denial already in the logs before the host's fetch did not answer it.
+            and (answer_after_ms is None or _first(row) > answer_after_ms)
         ):
             evidence["deny"] = row
     if after["requests"] > before["requests"]:
