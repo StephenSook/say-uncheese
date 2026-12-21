@@ -3,6 +3,12 @@ export const run = {
   "id": "20261220T183704.521677Z",
   "build": "2c7b029a2530c71ea371a23bfc320d754cf29847",
   "day": "2026-12-20",
+  "helper": {
+    "tool": "exec",
+    "command": "cd skills/make-card && python3 make_card.py --job card-1 --recipe globe-v1",
+    "method": "GET",
+    "path": "/p/<picture-push>"
+  },
   "push": {
     "sent": 51213,
     "arrived": 48905,
@@ -21,6 +27,29 @@ export const run = {
   "message": "L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:2 current_generation:3]",
   "captured": 2,
   "current": 3,
+  "loads": [
+    {
+      "hash": "41b3ac09213d",
+      "inCut": false,
+      "when": "start",
+      "sameAsStart": false,
+      "version": 1
+    },
+    {
+      "hash": "e3c9994f3548",
+      "inCut": false,
+      "when": "before",
+      "sameAsStart": false
+    },
+    {
+      "hash": "41b3ac09213d",
+      "inCut": true,
+      "when": "after",
+      "sameAsStart": true
+    }
+  ],
+  "cutLayer": "openshell_network",
+  "retryLayer": "openshell_network",
   "event": "deny",
   "denial": "Transparent TCP denied before relay: endpoint pictures.34-139-149-224.sslip.io:443 is not allowed by any policy",
   "receipt": {

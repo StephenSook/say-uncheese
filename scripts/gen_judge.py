@@ -10,10 +10,40 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import verify_evidence as base  # noqa: E402
 from eval import core_scene  # noqa: E402
+from scripts import check_ui_words  # noqa: E402
 
 GATE = ROOT / "evidence/core-scene/GATE.json"
+WORDS = ROOT / "web/src/c/words.ts"
 OUTPUT = ROOT / "web/src/judge/run.gen.ts"
 COUNTS = "N K F failed pending unverified S U U_changed U_unknown D".split()
+
+
+def policy_loads(rows, cut_load, takeback_ms):
+    """Each load in saved-time order, placed at start, before or after the take-back."""
+    found = [r for r in rows if r["layer"] == "openshell_policy" and r["event"] == "LOADED"]
+    found.sort(key=core_scene.time_ms)
+    loads = []
+    for row in found:
+        if not re.fullmatch("[0-9a-fA-F]{64}", row["policy_hash"]):
+            raise ValueError("invalid policy hash")
+        # The same hash can occur twice. Only the full record saved inside the cut
+        # identifies its load. Other loads are scoped to the run.
+        item = dict(hash=row["policy_hash"][:12], inCut=row == cut_load)
+        if not loads:
+            item |= dict(when="start", sameAsStart=False)
+        else:
+            after = core_scene.time_ms(row) >= core_scene.count(takeback_ms)
+            same = row["policy_hash"] == found[0]["policy_hash"]
+            item |= dict(when="after" if after else "before", sameAsStart=same)
+        for key in ("version", "generation"):
+            if key in row:
+                item[key] = core_scene.count(row[key])
+            elif match := re.search(rf"\[{key}:([0-9]+)\]", row["message"]):
+                item[key] = int(match[1])
+        loads.append(item)
+    if not loads:
+        raise ValueError("missing policy loads")
+    return loads
 
 
 def saved_run(path):
@@ -36,8 +66,13 @@ def saved_run(path):
 
     scene = core_scene.Scene(folder)
     scene.facts()
+    call, request = scene.started()
     closed = scene.download["evidence"]["deny"]
-    fetch = scene.fetch["evidence"]
+    denied = scene.fetch["evidence"]["deny"]
+    layers = check_ui_words.check_words(WORDS.read_text(encoding="utf-8"))
+    for refusal in (closed, denied):
+        if refusal["layer"] not in layers:
+            raise ValueError(f"missing judge label for layer {refusal['layer']}")
     receipt = base.loads(scene.data["receipt.json"])
 
     def arm(key):
@@ -50,6 +85,12 @@ def saved_run(path):
         id=scene.run["run_id"],
         build=scene.run["build"],
         day=scene.run["started_at"][:10],
+        helper=dict(
+            tool=call["tool"],
+            command=call["command"],
+            method=request["method"],
+            path=request["path"],
+        ),
         push=arm("push"),
         withhold=arm("withhold"),
         takebackMs=scene.commit["time_ms"],
@@ -58,8 +99,11 @@ def saved_run(path):
         message=closed["message"],
         captured=closed["captured_generation"],
         current=closed["current_generation"],
-        event=fetch["deny"]["event"],
-        denial=fetch["deny"]["message"],
+        loads=policy_loads(scene.rows, scene.download["evidence"]["load"], scene.commit["time_ms"]),
+        cutLayer=closed["layer"],
+        retryLayer=denied["layer"],
+        event=denied["event"],
+        denial=denied["message"],
         receipt={key: receipt[key] for key in COUNTS},
     )
 
