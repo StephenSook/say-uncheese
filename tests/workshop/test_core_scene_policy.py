@@ -12,6 +12,7 @@ import yaml
 
 from eval.run_cut_pair import eval_policy
 from services.broker.helpers import Decision
+from services.ledger import Ledger
 from services.workshop.live import LiveEnvironment
 from services.workshop.live_facts import SCENE_BACKGROUND_DONE
 from services.workshop.service import Workshops
@@ -60,12 +61,69 @@ def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp
         assert result.status == "complete"
         done.assert_called()
         (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
-        assert Path(push[push.index("--policy") + 1]).read_bytes() == expected
+        pushed = yaml.safe_load(Path(push[push.index("--policy") + 1]).read_bytes())
+        picture = pushed["network_policies"].pop("picture")
+        assert picture["endpoints"][0]["deny_rules"][0]["path"] == "/p/" + replay.ASSET
+        assert pushed == yaml.safe_load(expected)
+        assert env.base.read_bytes() == expected
         events = (env.root / "takeback/events.jsonl").read_text().splitlines()
         (download,) = [
             row for row in map(json.loads, events) if row["event"] == "download.none_open"
         ]
         assert download["evidence"]["core_scene_background"] is True
+    finally:
+        env.teardown()
+
+
+def test_withdrawal_keeps_earlier_denies_and_omits_restored_photos(stack):
+    env = stack.env
+    helpers = env.boot()
+    try:
+        boot = env.base.read_bytes()
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        with closing(Ledger(env.path)) as ledger:
+            for digit in ("1", "2"):
+                asset = digit * 64
+                ledger.grant(asset)
+                rule = dict(host=env.host, port=443, method="GET", path="/p/" + digit * 22)
+                revision = ledger.take_back(asset, rule=rule).revision
+            ledger.restore(asset, revision)
+        env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        saved = Path(push[push.index("--policy") + 1])
+        assert saved.stat().st_mode & 0o777 == 0o600
+        pushed = yaml.safe_load(saved.read_bytes())
+        picture = pushed["network_policies"].pop("picture")
+        assert [r["path"] for r in picture["endpoints"][0]["deny_rules"]] == [
+            "/p/" + origin + suffix for origin in ("1" * 22, replay.ASSET) for suffix in ("", "/")
+        ]
+        assert pushed == yaml.safe_load(boot)
+        assert env.base.read_bytes() == boot
+    finally:
+        env.teardown()
+
+
+def test_a_deny_policy_that_cannot_be_built_refuses_before_the_commit(stack):
+    # Building the deny policy after the commit could leave a recorded withdrawal while
+    # the helpers keep their grant. Any input it would refuse must stop the take-back first.
+    env = stack.env
+    helpers = env.boot()
+    try:
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        with closing(Ledger(env.path)) as ledger:
+            ledger.grant("1" * 64)
+            rule = dict(host="other.example", port=443, method="GET", path="/p/" + "1" * 22)
+            ledger.take_back("1" * 64, rule=rule)
+            before = ledger.list_withdrawn()
+        with pytest.raises(ValueError, match="picture host"):
+            env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        with closing(Ledger(env.path)) as ledger:
+            assert ledger.list_withdrawn() == before
+        assert not [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
     finally:
         env.teardown()
 

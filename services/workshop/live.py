@@ -29,6 +29,7 @@ import yaml
 
 from services.broker import settle
 from services.broker.control_policy import PolicyError, control_policy
+from services.broker.deny_rule import ORIGIN_ID, replacement_policy
 from services.broker.gateway import (
     Gateway,
     GatewayError,
@@ -55,7 +56,13 @@ from services.broker.openclaw_profile import (
 )
 from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
 from services.broker.rebuild import rebuild_after
-from services.broker.takeback import GatewayPolicies, HelperBinding, TakeBack, _grants
+from services.broker.takeback import (
+    GatewayPolicies,
+    HelperBinding,
+    TakeBack,
+    _grants,
+    _write_private,
+)
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2 as api
@@ -672,20 +679,35 @@ class LiveEnvironment:
         helpers: list[str],
         on_event: Callable[[dict], None] | None = None,
     ) -> TakeBackOutcome:
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{21,99}", origin_id):
+        if not ORIGIN_ID.fullmatch(origin_id):
             raise ValueError("Invalid origin id.")
         if sorted(helpers) != sorted(self.bindings):
             raise ValueError("Withdrawal must cover every bound helper.")
         picture = PictureApp(self.settings.config.origin_root)._path(origin_id)
         with suppress(FileNotFoundError):  # A repeat can follow a completed purge.
             self.picture_sizes[origin_id] = picture.stat().st_size
-        bindings = [HelperBinding(h, self.bindings[h][0], self.base) for h in helpers]
+        replacement = self.root / "takeback" / "withdrawn.yaml"
+        bindings = [HelperBinding(h, self.bindings[h][0], replacement) for h in helpers]
         gw = self.gateway
         policies = GatewayPolicies(gw)
         by_sandbox = {binding.sandbox: binding for binding in bindings}
         rule = dict(host=self.host, port=443, method="GET", path="/p/" + origin_id)
         with closing(_DeliveryLedger(self.path, self.delivered)) as ledger:
             rebuilt = False
+            # The real build runs after the commit, under the take-back lock. Refuse here,
+            # before anything is committed, every input that build would refuse, so a
+            # recorded withdrawal never waits on a policy that cannot be written.
+            replacement_policy(
+                yaml.safe_load(self.base.read_bytes()),
+                self.host,
+                WORKER,
+                [*ledger.list_withdrawn(), rule],
+            )
+
+            def prepare_policy():
+                base = yaml.safe_load(self.base.read_bytes())
+                data = replacement_policy(base, self.host, WORKER, ledger.list_withdrawn())
+                _write_private(replacement, data)
 
             def states(helper):
                 nonlocal rebuilt
@@ -735,7 +757,8 @@ class LiveEnvironment:
                 quarantine,
                 on_event=on_event,
             )
-            return TakeBackOutcome.from_report(broker.run(asset_id, origin_id, rule, bindings))
+            report = broker.run(asset_id, origin_id, rule, bindings, prepare_policy=prepare_policy)
+            return TakeBackOutcome.from_report(report)
 
     def rebuild(self, asset_id: str, withdrawal_revision: int) -> list[RebuildOutcome]:
         with closing(Ledger(self.path)) as ledger:
