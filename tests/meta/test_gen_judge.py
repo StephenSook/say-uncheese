@@ -41,19 +41,40 @@ def test_loads_from_cut(tmp_path):
     assert [item["hash"] for item in loads if item["inCut"]] == [load["policy_hash"][:12]]
 
 
-def test_only_loads_with_their_own_numbers():
-    initial = dict(
-        layer="openshell_policy", event="LOADED", policy_hash="a" * 64, message="[version:7]"
+def load(hash_char, time_ms, **extra):
+    row = dict(
+        layer="openshell_policy",
+        event="LOADED",
+        policy_hash=hash_char * 64,
+        message="reloaded",
+        time_ms=time_ms,
     )
-    reload = initial | dict(message="reloaded")
-    numbered = reload | dict(generation=11)
-    assert gen_judge.policy_loads([initial, numbered, reload], reload) == [
-        dict(hash="a" * 12, version=7, inCut=False),
-        dict(hash="a" * 12, generation=11, inCut=False),
-        dict(hash="a" * 12, inCut=True),
+    return row | extra
+
+
+def test_only_loads_with_their_own_numbers():
+    initial = load("a", 1, message="[version:7]")
+    numbered = load("a", 2, generation=11)
+    reload = load("a", 30)
+    assert gen_judge.policy_loads([initial, numbered, reload], reload, 20) == [
+        dict(hash="a" * 12, version=7, inCut=False, when="start", sameAsStart=False),
+        dict(hash="a" * 12, generation=11, inCut=False, when="before", sameAsStart=True),
+        dict(hash="a" * 12, inCut=True, when="after", sameAsStart=True),
     ]
     with pytest.raises(ValueError, match="policy load"):
-        gen_judge.policy_loads([initial | dict(event="ignored")], reload)
+        gen_judge.policy_loads([initial | dict(event="ignored")], reload, 20)
+
+
+def test_loads_are_placed_by_time_around_the_take_back():
+    # The saved run: the start policy, the photo grant, then the take-back restores
+    # the start policy's exact hash.
+    start, grant, restored = load("a", 100), load("b", 200), load("a", 400)
+    loads = gen_judge.policy_loads([restored, grant, start], restored, 300)
+    assert [(x["hash"][0], x["when"], x["sameAsStart"]) for x in loads] == [
+        ("a", "start", False),
+        ("b", "before", False),
+        ("a", "after", True),
+    ]
 
 
 def test_missing_gate_and_stale_copy(tmp_path):
