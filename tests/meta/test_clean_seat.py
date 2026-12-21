@@ -37,6 +37,7 @@ def run(tmp_path, section):
             "README.md": section,
             "eval/core_scene.py": (
                 "import sys\nfrom pathlib import Path\n"
+                "assert sys.version_info[:2] == (3, 12), sys.version\n"
                 "assert sys.argv[1:] == ['--verify', 'evidence/core-scene/fixture']\n"
                 "assert Path('marker').read_text().strip() == 'changed-step'\n"
                 "print('verified fixture')\n"

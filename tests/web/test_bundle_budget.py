@@ -1,8 +1,10 @@
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 SCRIPT = Path("scripts/bundle_budget.py").resolve()
+LIMIT = runpy.run_path(str(SCRIPT))["LIMIT"]
 
 
 def budget(folder, *args):
@@ -41,11 +43,11 @@ def test_budget_boundary(tmp_path):
     html = '<img src="/hero.webp">'
     (tmp_path / "index.html").write_text(html)
     hero = tmp_path / "hero.webp"
-    hero.write_bytes(b"x" * (3_000_000 - len(html)))
+    hero.write_bytes(b"x" * (LIMIT - len(html)))
     assert budget(tmp_path, "--check").returncode == 0
     with hero.open("ab") as stream:
         stream.write(b"x")
     assert budget(tmp_path).returncode == 0
     over = budget(tmp_path, "--check")
     assert over.returncode == 1
-    assert "Total: 3000001 bytes" in over.stdout
+    assert f"Total: {LIMIT + 1} bytes" in over.stdout

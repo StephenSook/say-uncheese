@@ -52,3 +52,18 @@ def test_index(tmp_path, visit):
     assert check(tmp_path).returncode == 1
     file.unlink()
     assert check(tmp_path).returncode == 1
+
+
+def test_an_output_folder_in_the_repo_must_be_ignored(tmp_path):
+    out = SCRIPT.parents[1] / "docs" / f"stills-{tmp_path.name}"
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", SCRIPT, "--origin", "https://workshop.test", "--out", out],
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0 and "git ignores" in result.stderr
+        assert not out.exists()
+    finally:
+        if out.is_dir() and not any(out.iterdir()):
+            out.rmdir()

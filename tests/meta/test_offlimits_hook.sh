@@ -33,9 +33,10 @@ stage '#abcdef'
 echo '#abc' > sample.css
 bash "$hook"
 stage '#abc'
+# A list that is set but missing is a mistake, so the commit stops.
 export OFFLIMITS="$tmp/missing"
-bash "$hook" > "$tmp/out"
-grep -q 'offlimits:.*did not run' "$tmp/out"
+if bash "$hook" > "$tmp/out" 2>&1; then echo "passed with a missing list"; exit 1; fi
+grep -q 'offlimits:.*no list at' "$tmp/out"
 unset OFFLIMITS
 bash "$hook" > "$tmp/out"
 grep -q 'offlimits:.*did not run' "$tmp/out"
@@ -46,4 +47,9 @@ for n in 30 10 05; do
 done
 if bash "$hook"; then exit 1; fi
 [[ "$(cat order)" == $'05\n10' ]]
-echo "PASS: staged colours, missing lists and hook order"
+# A hook that lost its executable bit must stop the commit, not be skipped.
+rm scripts/hooks/pre-commit.d/30 scripts/hooks/pre-commit.d/10 scripts/hooks/pre-commit.d/05
+printf '#!/usr/bin/env bash\nexit 0\n' > scripts/hooks/pre-commit.d/40
+if bash "$hook" > "$tmp/out" 2>&1; then echo "skipped a hook that is not executable"; exit 1; fi
+grep -q 'not executable' "$tmp/out"
+echo "PASS: staged colours, missing lists, hook order and executable hooks"
