@@ -28,7 +28,7 @@ from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
-from services.renderer_py.greetings import with_greeting
+from services.renderer_py.greetings import is_approved, with_greeting
 from services.renderer_py.render import CARDS, TEMPLATES, approved_recipe
 
 from .config import Config
@@ -373,6 +373,7 @@ class _Workshop:
             for r in accounting["rows"]
         }
         releases = {}
+        clean_recipes = {}
         states = {}
         events = []
         for item in outcomes:
@@ -387,6 +388,20 @@ class _Workshop:
                 and sha256(data).hexdigest() == ledger.version_digest(item.version)
             ):
                 releases[card] = data
+                # Original and replacement rows can share the same state. Only the
+                # released replacement ID may have a recipe in the receipt.
+                (template,) = ledger.db.execute(
+                    "SELECT card FROM versions WHERE id=?", (item.version,)
+                ).fetchone()
+                saved = ledger.pinned_recipe(template, self.digest)
+                if saved:
+                    recipe = json.loads(saved)
+                    if (
+                        is_approved(recipe)
+                        and recipe["template"] == template
+                        and not recipe["assets"]
+                    ):
+                        clean_recipes[card] = recipe
                 state = dict(state="rebuilt")
                 events.append(("card.rebuilt", dict(card=card, replaces=f"c{item.replaces}")))
             else:
@@ -406,6 +421,7 @@ class _Workshop:
         for version in self.versions + [r["replacement_version_id"] for r in accounting["rows"]]:
             state = states.get(version) or dict(state=ledger.card_state(version))
             cards.append(dict(card=f"c{version}", **state))
+        accounting["clean_recipes"] = clean_recipes
         return accounting, releases, events, cards
 
     def show(self, row):

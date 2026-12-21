@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from services.ledger import Denied, Ledger
 from services.renderer_py import render as cards
 from services.renderer_py import verify as gate
+from services.renderer_py.card_core import render_core
 from services.renderer_py.greetings import is_approved
 
 
@@ -45,23 +46,28 @@ def queue_card(ledger: Ledger, card: str, asset_id: str, expected_revision: int)
     return ledger.queue(card, [asset_id], expected_revision)
 
 
-def _verified(recipe, candidate, asset):
-    verdict = gate.verify(candidate, cards.manifest(recipe, candidate), [asset])
+def verified_replacement(recipe, candidate, asset, *, use_core=False):
+    verdict = gate.verify(candidate, cards.manifest(recipe, candidate), [asset], use_core=use_core)
     if not verdict.ok:
         raise Denied(verdict.check)
     # The verifier may cache a reference. Require a fresh host render too.
-    if verdict.release_png != cards.render(recipe):
+    draw = render_core if use_core else cards.render
+    if verdict.release_png != draw(recipe):
         raise Denied("Clean reference changed")
     return verdict.release_png
 
 
-def _rebuild(ledger, job, asset, renderer, expected_revision):
+def _rebuild(ledger, job, asset, renderer, expected_revision, use_core):
     recipe = _recipe(ledger, job.card, asset)
     version = job.version
+
+    def verified(data):
+        return verified_replacement(recipe, data, asset, use_core=use_core)
+
     if job.stage == "render":
-        ledger.render(version, lambda _: _verified(recipe, renderer(deepcopy(recipe)), asset))
+        ledger.render(version, lambda _: verified(renderer(deepcopy(recipe))))
     else:
-        ledger.check_staged(version, job.stage, lambda data: _verified(recipe, data, asset))
+        ledger.check_staged(version, job.stage, verified)
     if job.stage != "deliver":
         ledger.collect(version)
     fence = ledger.authorize(version, expected_revision)
@@ -76,8 +82,10 @@ def _failed(ledger, version):
         pass
 
 
-def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=cards.render):
+def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=None, *, use_core=False):
     """Process just this receipt, including work left by an interrupted worker."""
+    if renderer is None:
+        renderer = render_core if use_core else cards.render
     report = ledger.accounting(asset_id, withdrawal_revision)
     # A restore still allows this withdrawal's clean replacement because it has no picture.
     expected_revision = ledger.revision
@@ -99,7 +107,7 @@ def rebuild_after(ledger: Ledger, asset_id, withdrawal_revision, renderer=cards.
             errors[row["old_version_id"]] = "Superseded by another withdrawal"
             continue
         try:
-            _rebuild(ledger, jobs[version], asset_id, renderer, expected_revision)
+            _rebuild(ledger, jobs[version], asset_id, renderer, expected_revision, use_core)
         except Exception as exc:
             if isinstance(exc, sqlite3.Error) and not isinstance(exc, sqlite3.IntegrityError):
                 raise

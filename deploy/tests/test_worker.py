@@ -21,6 +21,12 @@ def unit(name):
     return (DEPLOY / "systemd" / f"say-uncheese-{name}.service").read_text().splitlines()
 
 
+def test_standalone_worker_includes_clean_renderer():
+    source = (DEPLOY / "provision.sh").read_text()
+    standalone = source.split("# Standalone provisioning")[1].split("fi\n")[0]
+    assert "web/public/card-core.wasm" in standalone
+
+
 PLUGIN = "@openclaw/openshell-sandbox"
 TEST_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
 # Stands in for curl: copies $FIXTURE to the -o path and logs each call to curl-calls.

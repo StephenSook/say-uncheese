@@ -1,5 +1,6 @@
 import type { Receipt } from "../api/client";
 import type { WorkshopEvent } from "../api/events";
+import { checkControl } from "../check/control";
 import { reducedMotion } from "./motion";
 import { createSweeper } from "./rebuild-sweep";
 import { createStickerLayer } from "./sticker";
@@ -173,6 +174,7 @@ type Options = {
   art?(template: string, item?: PlainItem): Element;
   /** Download a released card. The server refuses every other one. */
   load?(card: string): Promise<Blob>;
+  receipt?(): Promise<Receipt>;
 };
 export type WallTile = Omit<Tile, "stamps" | "state"> & {
   state: Tile["state"] | "not_made";
@@ -183,6 +185,7 @@ export type WallTile = Omit<Tile, "stamps" | "state"> & {
 /** Keep the picture of one released card. A download that fails is tried again twice. */
 function createReleasedCard(load: Options["load"], label: string, onReady: () => void) {
   let wanted = "";
+  let download: Promise<Blob> | undefined;
   let ready: HTMLElement | undefined;
   let url = "";
   let timer: number | undefined;
@@ -191,9 +194,11 @@ function createReleasedCard(load: Options["load"], label: string, onReady: () =>
     if (url) URL.revokeObjectURL(url);
     url = "";
     ready = undefined;
+    download = undefined;
   }
   function attempt(card: string, left: number) {
-    void load!(card).then(blob => {
+    download = load!(card);
+    void download.then(blob => {
       if (wanted !== card) return;
       url = URL.createObjectURL(blob);
       const image = new Image();
@@ -225,6 +230,7 @@ function createReleasedCard(load: Options["load"], label: string, onReady: () =>
       attempt(card, 2);
     },
     get: (card: string) => wanted === card ? ready : undefined,
+    bytes: (card: string) => wanted === card ? download : undefined,
     destroy() {
       wanted = "";
       clear();
@@ -232,7 +238,7 @@ function createReleasedCard(load: Options["load"], label: string, onReady: () =>
   };
 }
 
-function makeTile(model: WallTile, { onRetry, art, load }: Options, index: number) {
+function makeTile(model: WallTile, { onRetry, art, load, receipt }: Options, index: number) {
   const item = document.createElement("li");
   const face = document.createElement("div");
   face.className = "card-face";
@@ -253,9 +259,22 @@ function makeTile(model: WallTile, { onRetry, art, load }: Options, index: numbe
   item.append(face, owner, row);
   let currentVersion = model.id;
   const released = createReleasedCard(load, plainName ? "" : words.receipt.card + " " + (index + 1), () => place());
+  let control: HTMLElement | undefined;
+  function offerCheck(card: string) {
+    if (!receipt || !load || plainName || item.dataset.state !== "rebuilt" || card !== currentVersion) {
+      control?.remove();
+      control = undefined;
+      return;
+    }
+    if (control?.dataset.version === card) return;
+    control?.remove();
+    control = checkControl(card, receipt, released.bytes);
+    item.append(control);
+  }
   /** Show the real card, but only on the tile of the same version. */
   function place() {
     const picture = released.get(item.dataset.card!);
+    offerCheck(item.dataset.card!);
     if (picture && !version.contains(picture)) {
       version.replaceChildren(picture);
       face.classList.add("has-card");

@@ -9,6 +9,7 @@ from typing import Protocol, Self
 from services.broker.helpers import Decision
 from services.broker.takeback import Report
 from services.ledger import Ledger
+from services.renderer_py.card_core import render_core
 from services.renderer_py.render import render
 
 
@@ -86,7 +87,11 @@ def read_rebuilds(
             (card,) = ledger.db.execute(
                 "SELECT card FROM versions WHERE id=?", (version,)
             ).fetchone()
-            data = render(json.loads(ledger.pinned_recipe(card, asset_id)))
+            recipe = json.loads(ledger.pinned_recipe(card, asset_id))
+            # Keep earlier Pillow releases readable. Only the recorded digest can win.
+            data = render(recipe)
+            if sha256(data).hexdigest() != ledger.version_digest(version):
+                data = render_core(recipe)
         if ledger.manifest(version) or sha256(data).hexdigest() != ledger.version_digest(version):
             results.append(RebuildOutcome(version, old, None, "unverified"))
         else:
