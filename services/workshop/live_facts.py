@@ -67,6 +67,7 @@ def background_done(path: Path) -> bool:
         return False
     return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
 
+
 _NEVER_SERVED = dict(
     requests=0,
     bytes_sent=0,
