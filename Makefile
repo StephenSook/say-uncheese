@@ -41,8 +41,10 @@ ci-local:
 	cd web && npm run typecheck
 	cd web && npm run test
 	cd web && npm run build
+	cd web && python3 -I ../scripts/bundle_budget.py --dist dist --check
 	cd web && npm run e2e
 	bash scripts/core_gate.sh
+	bash scripts/clean_seat.sh
 
 guard-tests:
 	python -B -m pytest -q -p no:cacheprovider -m "not live" tests/guard
