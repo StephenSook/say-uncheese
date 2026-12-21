@@ -38,7 +38,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C23 | PLANNED | iOS app | `ios/` | | |
 | C24 | PLANNED | Android app | `android/` | | |
 | C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
-| C26 | PLANNED | "Check this card" in the browser | `web/src/check/` | | |
+| C26 | WIRED | "Check this card" redraws a rebuilt card in the browser and passes only the exact clean file | `crates/card-core/src/browser.rs`, `web/src/check/wasm.ts` | `crates/card-core/src/browser.rs::i32::from(png == delivered)` | `tests/renderer/test_card_file.py` |
 
 ## Terms
 

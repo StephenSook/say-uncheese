@@ -165,7 +165,7 @@ function results(page: HTMLElement, saved: Run) {
   cards.id = "cards";
   cards.querySelector("h2")!.textContent = copy.cards;
   cards.append(element("p", "Check this card redraws one card without the picture in your browser. " +
-    "Pass means every pixel matched the clean drawing. It does not prove when a card reached a person."),
+    "Pass means the file is the clean card, byte for byte. It does not prove when a card reached a person."),
     record(copy.cards, "receipt.json"));
   const list = element("ul");
   const limitLines = [copy.limitSent, copy.limitLoaded, copy.limitUnproven, copy.limitTested];
