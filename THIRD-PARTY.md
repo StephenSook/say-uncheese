@@ -51,6 +51,7 @@ Service entries describe intended use.
 | @types/node | 22.20.8 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @vitest/mocker | 5.1.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @vitest/spy | 5.1.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| Aileron-Regular.ttf | asset | crates/card-core/fonts/Aileron-Regular.ttf | crates/card-core/fonts/LICENSE | Keep the licence and notices. |
 | GitHub Actions | service | github.com/features/actions | GitHub terms | Run checks on pushes and pull requests. |
 | Google Cloud Compute Engine | service | cloud.google.com/compute | Google Cloud terms | Host the worker and asset origins. |
 | Higgsfield | service | higgsfield.ai | Higgsfield terms | Create media for the demo. |
@@ -59,7 +60,10 @@ Service entries describe intended use.
 | ProtestRiot-Regular.ttf | asset | ios/SayUncheese/Fonts/ProtestRiot-Regular.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
 | Requesty | service | requesty.ai | Requesty terms | Route hosted model requests. |
 | ShantellSans-Variable.ttf | asset | ios/SayUncheese/Fonts/ShantellSans-Variable.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
+| ab_glyph | 0.2.33 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
+| ab_glyph_rasterizer | 0.1.10 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | addr2line | 0.25.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| adler2 | 2.0.1 | crates/card-core/Cargo.lock (cargo metadata --offline) | 0BSD OR MIT OR Apache-2.0 | Keep the licence and notices. |
 | adler2 | 2.0.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | 0BSD OR MIT OR Apache-2.0 | Keep the licence and notices. |
 | agent-base | 7.1.4 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | ahash | 0.8.17 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -95,6 +99,7 @@ Service entries describe intended use.
 | async-trait | 0.1.92 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | atoi | 2.0.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | atomic-waker | 1.1.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| autocfg | 1.5.2 | crates/card-core/Cargo.lock (Cargo registry cache) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | autocfg | 1.5.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | aws-credential-types | 1.2.10 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | aws-lc-rs | 1.20.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | ISC AND (Apache-2.0 OR ISC) | Keep the licence and notices. |
@@ -117,19 +122,26 @@ Service entries describe intended use.
 | base64ct | 1.8.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | bidi-js | 1.1.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | bit-vec | 0.9.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| bitflags | 2.13.2 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | bitflags | 2.13.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | block-buffer | 0.10.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| block-buffer | 0.12.3 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | block-buffer | 0.12.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | brace-expansion | 2.1.8 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | bstr | 1.14.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| bumpalo | 3.20.4 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | bumpalo | 3.20.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| bytemuck | 1.25.2 | crates/card-core/Cargo.lock (Cargo registry cache) | Zlib OR Apache-2.0 OR MIT | Keep the licence and notices. |
 | byteorder | 1.5.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Unlicense OR MIT | Keep the licence and notices. |
+| byteorder-lite | 0.1.0 | crates/card-core/Cargo.lock (Cargo registry cache) | Unlicense OR MIT | Keep the licence and notices. |
 | bytes | 1.12.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | bytes | 1.12.2 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | bytes-utils | 0.1.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0/MIT | Keep the licence and notices. |
+| card-core | 0.1.0 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | card-worker | 0.1.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | cc | 1.15.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cc | 1.15.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| cfg-if | 1.0.5 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cfg-if | 1.0.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cfg-if | 1.0.5 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cfg_aliases | 0.2.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -141,18 +153,22 @@ Service entries describe intended use.
 | colorette | 1.4.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | com.squareup.okhttp3:mockwebserver | 4.12.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
 | com.squareup.okhttp3:okhttp | 4.12.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
+| const-oid | 0.10.3 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | core-foundation | 0.10.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | core-foundation-sys | 0.8.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | countme | 3.0.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cpufeatures | 0.2.17 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| cpufeatures | 0.3.2 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | cpufeatures | 0.3.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crc | 3.4.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crc-catalog | 2.5.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| crc32fast | 1.5.6 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crc32fast | 1.5.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | critical-section | 1.2.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crossbeam-queue | 0.3.14 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crossbeam-utils | 0.8.23 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crypto-common | 0.1.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| crypto-common | 0.2.2 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | crypto-common | 0.2.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | css-tree | 3.2.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | cssstyle | 5.3.7 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -171,6 +187,7 @@ Service entries describe intended use.
 | derive_more-impl | 2.1.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | detect-libc | 2.1.2 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | digest | 0.10.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| digest | 0.11.3 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | digest | 0.11.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | displaydoc | 0.2.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | dotenvy | 0.15.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -193,10 +210,12 @@ Service entries describe intended use.
 | expect-type | 1.4.0 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | fast-deep-equal | 3.1.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | fastrand | 2.5.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| fdeflate | 0.3.7 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | fdir | 6.5.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | find-msvc-tools | 0.1.18 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | find-msvc-tools | 0.1.18 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | fixedbitset | 0.5.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| flate2 | 1.1.11 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | flate2 | 1.1.11 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | flume | 0.12.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0/MIT | Keep the licence and notices. |
 | fnv | 1.0.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 / MIT | Keep the licence and notices. |
@@ -252,6 +271,7 @@ Service entries describe intended use.
 | httparse | 1.10.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | httpdate | 1.0.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | https-proxy-agent | 7.0.6 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| hybrid-array | 0.4.16 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | hybrid-array | 0.4.16 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | hyper | 1.13.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | hyper-rustls | 0.27.11 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR ISC OR MIT | Keep the licence and notices. |
@@ -268,12 +288,14 @@ Service entries describe intended use.
 | ident_case | 1.0.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT/Apache-2.0 | Keep the licence and notices. |
 | idna | 1.1.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | idna_adapter | 1.2.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| image | 0.25.9 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | index-to-position | 1.2.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | indexmap | 2.15.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | ipnet | 2.12.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | is-potential-custom-element-name | 1.0.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | is_ci | 1.2.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | ISC | Keep the licence and notices. |
 | itertools | 0.15.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| itoa | 1.0.19 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | itoa | 1.0.19 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | itoa | 1.0.19 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | jiff | 0.2.46 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Unlicense OR MIT | Keep the licence and notices. |
@@ -307,7 +329,9 @@ Service entries describe intended use.
 | lazy_static | 1.5.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | lenis | 1.3.31 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | libc | 0.2.191 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| libc | 0.2.192 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | libc | 0.2.192 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| libm | 0.2.16 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | libm | 0.2.16 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | libredox | 0.1.25 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | libsqlite3-sys | 0.38.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -334,6 +358,7 @@ Service entries describe intended use.
 | matchit | 0.8.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT AND BSD-3-Clause | Keep the licence and notices. |
 | md-5 | 0.11.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | mdn-data | 2.27.1 | npm (web/package-lock.json) | CC0-1.0 | Keep the licence and notices. |
+| memchr | 2.8.4 | crates/card-core/Cargo.lock (cargo metadata --offline) | Unlicense OR MIT | Keep the licence and notices. |
 | memchr | 2.8.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Unlicense OR MIT | Keep the licence and notices. |
 | memchr | 2.8.4 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | Unlicense OR MIT | Keep the licence and notices. |
 | memoffset | 0.9.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -342,9 +367,12 @@ Service entries describe intended use.
 | mime | 0.3.18 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | minimal-lexical | 0.2.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT/Apache-2.0 | Keep the licence and notices. |
 | minimatch | 5.1.9 | npm (web/package-lock.json) | ISC | Keep the licence and notices. |
+| miniz_oxide | 0.8.9 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Zlib OR Apache-2.0 | Keep the licence and notices. |
 | miniz_oxide | 0.8.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Zlib OR Apache-2.0 | Keep the licence and notices. |
+| miniz_oxide | 0.9.1 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Zlib OR Apache-2.0 | Keep the licence and notices. |
 | miniz_oxide | 0.9.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Zlib OR Apache-2.0 | Keep the licence and notices. |
 | mio | 1.2.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| moxcms | 0.7.11 | crates/card-core/Cargo.lock (Cargo registry cache) | BSD-3-Clause OR Apache-2.0 | Keep the licence and notices. |
 | ms | 2.1.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | msvc_spectre_libs | 0.1.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | multimap | 0.10.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -359,6 +387,7 @@ Service entries describe intended use.
 | num-conv | 0.1.0 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | num-conv | 0.2.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | num-integer | 0.1.47 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| num-traits | 0.2.19 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | num-traits | 0.2.19 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | numpy | 2.5.5 | PyPI (requirements-dev.txt) | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Keep the licence and notices. |
 | numpy | 2.5.5 | PyPI (requirements-worker.txt) | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 | Keep the licence and notices. |
@@ -396,6 +425,7 @@ Service entries describe intended use.
 | org.jetbrains.kotlinx:kotlinx-serialization-json | 1.9.0 | android/gradle/libs.versions.toml | Apache-2.0 | Keep the licence and notices. |
 | org.robolectric:robolectric | 4.18.1 | android/gradle/libs.versions.toml | MIT | Keep the licence and notices. |
 | outref | 0.5.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| owned_ttf_parser | 0.25.3 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | owo-colors | 4.4.2 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | parking | 2.2.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | parking_lot | 0.12.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -428,6 +458,7 @@ Service entries describe intended use.
 | playwright | 1.66.1 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | playwright-core | 1.66.1 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | pluralize | 8.0.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| png | 0.18.1 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | portable-atomic | 1.15.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | portable-atomic-util | 0.2.8 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | postcss | 8.5.35 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
@@ -437,6 +468,7 @@ Service entries describe intended use.
 | ppv-lite86 | 0.2.21 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | prettyplease | 0.2.37 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | prettyplease | 0.3.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| proc-macro2 | 1.0.107 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | proc-macro2 | 1.0.107 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | proc-macro2 | 1.0.107 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | prost | 0.14.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
@@ -459,9 +491,11 @@ Service entries describe intended use.
 | pulldown-cmark | 0.13.6 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | pulldown-cmark-to-cmark | 22.0.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | punycode | 2.3.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| pxfm | 0.1.30 | crates/card-core/Cargo.lock (Cargo registry cache) | BSD-3-Clause OR Apache-2.0 | Keep the licence and notices. |
 | pytest | 9.2.0 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
 | pyyaml | 6.0.5 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
 | pyyaml | 6.0.5 | PyPI (requirements-worker.txt) | MIT | Keep the licence and notices. |
+| quote | 1.0.47 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | quote | 1.0.47 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | quote | 1.0.47 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | r-efi | 5.3.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 OR LGPL-2.1-or-later | Keep the licence and notices. |
@@ -504,6 +538,7 @@ Service entries describe intended use.
 | rustls-platform-verifier-android | 0.2.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | rustls-webpki | 0.103.17 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | ISC | Keep the licence and notices. |
 | rustls-webpki | 0.103.17 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | ISC | Keep the licence and notices. |
+| rustversion | 1.0.23 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | rustversion | 1.0.23 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | ryu | 1.0.23 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR BSL-1.0 | Keep the licence and notices. |
 | saxes | 6.0.0 | npm (web/package-lock.json) | ISC | Keep the licence and notices. |
@@ -515,15 +550,19 @@ Service entries describe intended use.
 | security-framework | 3.7.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | security-framework-sys | 2.17.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | semver | 1.0.28 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| serde | 1.0.230 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde | 1.0.230 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde | 1.0.230 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde-saphyr | 2.2.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde-value | 0.7.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| serde_core | 1.0.230 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_core | 1.0.230 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_core | 1.0.230 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| serde_derive | 1.0.230 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_derive | 1.0.230 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_derive | 1.0.230 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_derive_internals | 0.30.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| serde_json | 1.0.157 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_json | 1.0.157 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_json | 1.0.157 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | serde_path_to_error | 0.1.20 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -532,6 +571,7 @@ Service entries describe intended use.
 | sha1 | 0.10.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | sha1 | 0.11.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | sha2 | 0.10.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| sha2 | 0.11.0 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | sha2 | 0.11.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | shantell_sans_variable.ttf | asset | android/app/src/main/res/font/shantell_sans_variable.ttf | android/app/src/main/assets/licenses/OFL.txt | Keep the licence and notices. |
 | sharded-slab | 0.1.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
@@ -539,6 +579,7 @@ Service entries describe intended use.
 | shlex | 2.0.1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | signal-hook-registry | 1.4.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | signature | 2.2.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
+| simd-adler32 | 0.3.10 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | simd-adler32 | 0.3.10 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | simd_cesu8 | 1.2.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |
 | simdutf8 | 0.1.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -569,6 +610,7 @@ Service entries describe intended use.
 | supports-unicode | 3.0.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | symbol-tree | 3.2.4 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | syn | 2.0.119 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| syn | 3.0.10 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | syn | 3.0.10 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | syn | 3.0.10 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | sync_wrapper | 1.0.3 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
@@ -619,7 +661,9 @@ Service entries describe intended use.
 | tracing-serde | 0.2.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | tracing-subscriber | 0.3.24 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | try-lock | 0.2.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| ttf-parser | 0.25.1 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | type-fest | 4.41.0 | npm (web/package-lock.json) | (MIT OR CC0-1.0) | Keep the licence and notices. |
+| typenum | 1.20.1 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | typenum | 1.20.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | typescript | 5.9.3 | npm (web/package-lock.json) | Apache-2.0 | Keep the licence and notices. |
 | typing-extensions | 4.16.0 | PyPI (requirements-dev.txt) | PSF-2.0 | Keep the licence and notices. |
@@ -628,6 +672,7 @@ Service entries describe intended use.
 | undici-types | 6.21.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | unicase | 2.10.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | unicode-bidi | 0.3.18 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| unicode-ident | 1.0.27 | crates/card-core/Cargo.lock (cargo metadata --offline) | (MIT OR Apache-2.0) AND Unicode-3.0 | Keep the licence and notices. |
 | unicode-ident | 1.0.27 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | (MIT OR Apache-2.0) AND Unicode-3.0 | Keep the licence and notices. |
 | unicode-ident | 1.0.27 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | (MIT OR Apache-2.0) AND Unicode-3.0 | Keep the licence and notices. |
 | unicode-linebreak | 0.1.5 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
@@ -654,10 +699,14 @@ Service entries describe intended use.
 | wasi | 0.11.1+wasi-snapshot-preview1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Keep the licence and notices. |
 | wasi | 0.11.1+wasi-snapshot-preview1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Keep the licence and notices. |
 | wasip2 | 1.0.1+wasi-0.2.4 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Keep the licence and notices. |
+| wasm-bindgen | 0.2.130 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | wasm-bindgen | 0.2.130 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | wasm-bindgen-futures | 0.4.80 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| wasm-bindgen-macro | 0.2.130 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | wasm-bindgen-macro | 0.2.130 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| wasm-bindgen-macro-support | 0.2.130 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | wasm-bindgen-macro-support | 0.2.130 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
+| wasm-bindgen-shared | 0.2.130 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | wasm-bindgen-shared | 0.2.130 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | web-sys | 0.3.107 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | web-time | 1.1.0 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
@@ -716,6 +765,10 @@ Service entries describe intended use.
 | zerovec | 0.11.9 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Unicode-3.0 | Keep the licence and notices. |
 | zerovec-derive | 0.11.7 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Unicode-3.0 | Keep the licence and notices. |
 | zizmor | 1.33.1 | PyPI (requirements-dev.txt) | MIT | Keep the licence and notices. |
+| zlib-rs | 0.6.10 | crates/card-core/Cargo.lock (cargo metadata --offline) | Zlib | Keep the licence and notices. |
 | zlib-rs | 0.6.10 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Zlib | Keep the licence and notices. |
+| zmij | 1.0.23 | crates/card-core/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | zmij | 1.0.23 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
 | zmij | 1.0.23 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT | Keep the licence and notices. |
+| zune-core | 0.5.5 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 OR Zlib | Keep the licence and notices. |
+| zune-jpeg | 0.5.17 | crates/card-core/Cargo.lock (Cargo registry cache) | MIT OR Apache-2.0 OR Zlib | Keep the licence and notices. |
