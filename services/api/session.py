@@ -36,11 +36,13 @@ def owner_digest() -> bytes | None:
     path = os.environ.get("SAY_UNCHEESE_OWNER_TOKEN_FILE")
     if not path:
         return None
+    # Only the one file the operator wrote counts: never a link to another file,
+    # and never a file that a second name could change.
+    flags = os.O_NONBLOCK | os.O_NOFOLLOW
     try:
-        with open(
-            path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)
-        ) as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+        with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 return None
             digest = source.read(65)
     except OSError:
