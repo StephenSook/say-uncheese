@@ -101,7 +101,7 @@ def comparison(tmp_path_factory):
             routes = check.Routes(port, alternate, https)
             args = [str(port), str(alternate), str(https)]
             report["fixture"] = routes.picture
-            report["control"] = harness.plain(
+            report["control"] = harness.control(
                 source,
                 [*args, "/fixture.crt"],
                 [

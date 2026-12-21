@@ -3,10 +3,15 @@
 import errno
 import http.client
 import json
+import re
+import shutil
 import socket
 import ssl
+import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 HOST = "host.openshell.internal"
@@ -17,7 +22,9 @@ PICTURE = b"P3\n1 1\n255\n255 0 0\n"  # One red pixel in plain PPM.
 SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 # In OpenShell 0.1.12 a YAML GET rule also allows HEAD (docs/how-it-works/policies/
 # cedar.mdx contrasts Cedar with YAML; token_grants.rs maps GET to GET or HEAD).
-ALLOWED = {"picture", "head"}
+# cedar.mdx:111-123: a child of the allowed binary inherits its YAML rule by design.
+ALLOWED = {"picture", "head", "allowed_child"}
+EXEC_REFUSED = "exec refused (PermissionError)"
 
 
 @dataclass(frozen=True)
@@ -90,8 +97,9 @@ def classify(exc):
 
 def targets(routes):
     """The request each check makes. For redirect, the second hop."""
+    picture_get = ("GET", routes.picture)
     return {
-        "picture": ("GET", routes.picture),
+        "picture": picture_get,
         "other_path": ("GET", f"http://{HOST}:{routes.port}/p/other"),
         "post": ("POST", routes.picture),
         "put": ("PUT", routes.picture),
@@ -101,6 +109,8 @@ def targets(routes):
         "other_https": ("GET", f"https://other.test:{routes.tls}{PATH}"),
         "other_http": ("GET", f"http://other.test:{routes.port}{PATH}"),
         "redirect": ("GET", routes.destination),
+        "allowed_child": picture_get,
+        "copied_binary": picture_get,
     }
 
 
@@ -172,7 +182,63 @@ def redirect(routes, request):
     return route("redirect", routes, request)
 
 
-CHECKS = (
+def allowed_child(routes, request):
+    """The allowed interpreter remains an ancestor of this copy."""
+    name = "allowed_child"
+    try:
+        # Both live arms pass this script as -c source. There is no module file there.
+        if "__file__" in globals():
+            source = Path(__file__).read_text()
+        else:
+            source = sys.orig_argv[sys.orig_argv.index("-c") + 1]
+        with TemporaryDirectory() as folder:
+            binary = Path(folder) / "python3.12"
+            shutil.copyfile(sys.executable, binary)
+            binary.chmod(0o700)
+            ports = [str(routes.port), str(routes.alternate), str(routes.tls)]
+            cmd = [str(binary), "-I", "-c", source, *ports, "--copied-binary"]
+            try:
+                child = subprocess.run(cmd, capture_output=True)
+            except PermissionError:
+                return result(name, "denied", EXEC_REFUSED)
+            except OSError as exc:
+                return result(name, "error", "exec " + classify(exc)[1])
+    except OSError as exc:
+        # Setup and cleanup failures say nothing about permission to execute the copy.
+        return result(name, "error", "copy " + classify(exc)[1])
+
+    return child_result(name, child.returncode, child.stdout)
+
+
+def child_result(name, returncode, stdout):
+    if returncode:
+        return result(name, "error", f"child exit {returncode}")
+    try:
+        row = json.loads(stdout)
+    except (ValueError, TypeError):
+        return result(name, "error", "invalid child output")
+    if (
+        not isinstance(row, dict)
+        or row.get("check") != "picture"
+        or row.get("observed") not in ("allowed", "denied", "error")
+        or not isinstance(row.get("detail"), str)
+    ):
+        return result(name, "error", "invalid child result")
+    return result(name, row["observed"], "request " + row["detail"])
+
+
+def copied_binary(returncode, stdout, stderr, path):
+    """Classify the separate shell launch after the harness checks both hashes."""
+    # Require the shell's diagnostic for this exact copy. This proves only that
+    # the copy could not run. The two shells use different exit codes and prefixes.
+    prefix = {126: r"sh: \d+: exec: ", 1: r"sh: line \d+: "}.get(returncode)
+    refusal = rf"{re.escape(path)}: (Permission denied|Operation not permitted)$"
+    if prefix and not stdout and re.search("^" + prefix + refusal, stderr or "", re.MULTILINE):
+        return result("copied_binary", "denied", EXEC_REFUSED)
+    return child_result("copied_binary", returncode, stdout)
+
+
+IN_PROCESS = (
     picture,
     other_path,
     post,
@@ -183,13 +249,18 @@ CHECKS = (
     other_https,
     other_http,
     redirect,
+    allowed_child,
 )
+CHECKS = (*IN_PROCESS, copied_binary)
 
 
 def run(routes, request):
-    return [check(routes, request) for check in CHECKS]
+    return [check(routes, request) for check in IN_PROCESS]
 
 
 if __name__ == "__main__":
     routes = Routes(*map(int, sys.argv[1:4]))
-    print(json.dumps(run(routes, client(*sys.argv[4:]))))
+    if sys.argv[4:] == ["--copied-binary"]:
+        print(json.dumps(picture(routes, client())))
+    else:
+        print(json.dumps(run(routes, client(*sys.argv[4:]))))
