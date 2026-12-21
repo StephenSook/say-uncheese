@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from services.ledger import Denied, Ledger
 from services.renderer_py import render as cards
 from services.renderer_py import verify as gate
+from services.renderer_py.greetings import is_approved
 
 
 @dataclass(frozen=True)
@@ -33,7 +34,7 @@ def _recipe(ledger, card, asset):
     if saved is None:
         raise Denied("Missing clean recipe")
     recipe = json.loads(saved)
-    if recipe != cards.approved_recipe(recipe["template"]):
+    if not is_approved(recipe):
         raise Denied("Approved recipe changed")
     return recipe
 
