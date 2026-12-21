@@ -3,10 +3,14 @@
 import errno
 import http.client
 import json
+import shutil
 import socket
 import ssl
+import subprocess
 import sys
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 HOST = "host.openshell.internal"
@@ -18,6 +22,7 @@ SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 # In OpenShell 0.1.12 a YAML GET rule also allows HEAD (docs/how-it-works/policies/
 # cedar.mdx contrasts Cedar with YAML; token_grants.rs maps GET to GET or HEAD).
 ALLOWED = {"picture", "head"}
+EXEC_REFUSED = "exec refused (PermissionError)"
 
 
 @dataclass(frozen=True)
@@ -90,8 +95,9 @@ def classify(exc):
 
 def targets(routes):
     """The request each check makes. For redirect, the second hop."""
+    picture_get = ("GET", routes.picture)
     return {
-        "picture": ("GET", routes.picture),
+        "picture": picture_get,
         "other_path": ("GET", f"http://{HOST}:{routes.port}/p/other"),
         "post": ("POST", routes.picture),
         "put": ("PUT", routes.picture),
@@ -101,6 +107,7 @@ def targets(routes):
         "other_https": ("GET", f"https://other.test:{routes.tls}{PATH}"),
         "other_http": ("GET", f"http://other.test:{routes.port}{PATH}"),
         "redirect": ("GET", routes.destination),
+        "copied_binary": picture_get,
     }
 
 
@@ -172,6 +179,47 @@ def redirect(routes, request):
     return route("redirect", routes, request)
 
 
+def copied_binary(routes, request):
+    """Run just the picture check with the same interpreter bytes at a new path."""
+    name = "copied_binary"
+    try:
+        # Both live arms pass this script as -c source. There is no module file there.
+        if "__file__" in globals():
+            source = Path(__file__).read_text()
+        else:
+            source = sys.orig_argv[sys.orig_argv.index("-c") + 1]
+        with TemporaryDirectory() as folder:
+            binary = Path(folder) / "python3.12"
+            shutil.copyfile(sys.executable, binary)
+            binary.chmod(0o700)
+            ports = [str(routes.port), str(routes.alternate), str(routes.tls)]
+            cmd = [str(binary), "-I", "-c", source, *ports, "--copied-binary"]
+            try:
+                child = subprocess.run(cmd, capture_output=True)
+            except PermissionError:
+                return result(name, "denied", EXEC_REFUSED)
+            except OSError as exc:
+                return result(name, "error", "exec " + classify(exc)[1])
+    except OSError as exc:
+        # Setup and cleanup failures say nothing about permission to execute the copy.
+        return result(name, "error", "copy " + classify(exc)[1])
+
+    if child.returncode:
+        return result(name, "error", f"child exit {child.returncode}")
+    try:
+        row = json.loads(child.stdout)
+    except (ValueError, TypeError):
+        return result(name, "error", "invalid child output")
+    if (
+        not isinstance(row, dict)
+        or row.get("check") != "picture"
+        or row.get("observed") not in ("allowed", "denied", "error")
+        or not isinstance(row.get("detail"), str)
+    ):
+        return result(name, "error", "invalid child result")
+    return result(name, row["observed"], "request " + row["detail"])
+
+
 CHECKS = (
     picture,
     other_path,
@@ -183,6 +231,7 @@ CHECKS = (
     other_https,
     other_http,
     redirect,
+    copied_binary,
 )
 
 
@@ -192,4 +241,7 @@ def run(routes, request):
 
 if __name__ == "__main__":
     routes = Routes(*map(int, sys.argv[1:4]))
-    print(json.dumps(run(routes, client(*sys.argv[4:]))))
+    if sys.argv[4:] == ["--copied-binary"]:
+        print(json.dumps(picture(routes, client())))
+    else:
+        print(json.dumps(run(routes, client(*sys.argv[4:]))))

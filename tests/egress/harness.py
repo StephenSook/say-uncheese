@@ -223,6 +223,9 @@ def explain(sandbox, events, routes):
                 for e in events
             )
         elif row["observed"] == "denied":
+            # A refused exec never made a request for the supervisor to log.
+            if row["check"] == "copied_binary" and row["detail"] == check.EXEC_REFUSED:
+                continue
             found = any(
                 e["action"] == "Denied" and same(e, e["class"] == "HTTP Activity") for e in events
             )
