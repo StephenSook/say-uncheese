@@ -63,6 +63,7 @@ local.properties
 # Raw live-run attempts hold full sandbox logs; commit only curated evidence.
 evidence/attempts/
 evidence/stills/
+evidence/egress/
 evidence/openshell-live/
 *.sock
 *.sqlite3

@@ -34,17 +34,30 @@ def check_words(source):
         seen.add(name)
         return name
 
+    def label(field):
+        value = take(r'"([^"\\\r\n]*)"\s*,')[1]
+        if BANNED.search(value):
+            raise ValueError(f"{field}: banned text")
+        return value
+
     take(r"export\s+const\s+words\s*=\s*\{")
     screens = set()
+    layers = set()
     for _ in SCREENS:
         screen = key(screens)
         take(r"\{")
         fields = set()
         while not source[offset:].lstrip().startswith("}"):
             name = key(fields)
-            value = take(r'"([^"\\\r\n]*)"\s*,')[1]
-            if BANNED.search(value):
-                raise ValueError(f"{screen}.{name}: banned text")
+            if screen == "judge" and name == "layers":
+                take(r"\{")
+                while not source[offset:].lstrip().startswith("}"):
+                    layer = key(layers)
+                    if not 1 <= len(label(f"judge.layers.{layer}").split()) <= 3:
+                        raise ValueError(f"judge.layers.{layer}: label must have 1 to 3 words")
+                take(r"\}\s*,")
+                continue
+            value = label(f"{screen}.{name}")
             sentence = screen == "judge" and name in (
                 "request",
                 "cards",
@@ -67,6 +80,7 @@ def check_words(source):
     take(r"\}\s+as\s+const;\s*\Z")
     if screens != SCREENS:
         raise ValueError(f"missing screens: {SCREENS - screens}")
+    return layers
 
 
 def main():

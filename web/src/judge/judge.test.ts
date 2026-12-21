@@ -4,11 +4,18 @@ import { mount } from "./judge";
 
 const saved = {
   id: "sample", build: "a".repeat(40), day: "2026-12-01",
+  helper: { tool: "exec", command: "run <example>", method: "GET", path: "/p/<photo>" },
   push: { sent: 250, arrived: 240, size: 1000, finished: false },
   withhold: { sent: 1000, arrived: 1000, size: 1000, finished: true },
   takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
   captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
+  loads: [
+    { hash: "abcdef012345", version: 4, inCut: false, when: "start", sameAsStart: false },
+    { hash: "123456789abc", generation: 6, inCut: false, when: "before", sameAsStart: false },
+    { hash: "abcdef012345", inCut: true, when: "after", sameAsStart: true },
+  ],
   event: "deny", denial: "Refused <b>again</b>",
+  cutLayer: "openshell_network", retryLayer: "openshell_http",
   receipt: { N: 3, K: 2, F: 1, failed: 1, pending: 0, unverified: 0, S: 1, U: 2, U_changed: 0, U_unknown: 0, D: 0 },
 };
 
@@ -18,6 +25,43 @@ function render(run: typeof saved | null = saved) {
   const close = mount(page, run);
   return { page, close };
 }
+
+test("the helper's command and photo request precede the app's proof", () => {
+  const { page, close } = render();
+  try {
+    const groups = page.querySelectorAll(".judge > section");
+    const [helper, proof] = [...groups];
+    expect(helper?.querySelector("h2")?.textContent).toBe("The helper's steps");
+    expect(helper?.textContent).toContain(saved.helper.tool);
+    expect(helper?.textContent).toContain(saved.helper.command);
+    expect(helper?.textContent).toContain(saved.helper.method + " " + saved.helper.path);
+    expect(helper?.querySelector("example, photo")).toBeNull();
+    expect(proof?.querySelector("h2")?.textContent).toBe("What we proved");
+    expect([...proof!.querySelectorAll("section[id]")].map(section => section.id))
+      .toEqual(["stopped", "blocked", "cards", "limits"]);
+  } finally { close(); }
+});
+
+test("each refusal names its own layer", () => {
+  const { page, close } = render();
+  try {
+    expect(page.querySelector("#stopped")?.textContent).toContain("Stopped by OpenShell network");
+    expect(page.querySelector("#blocked")?.textContent).toContain("Stopped by OpenShell HTTP");
+  } finally { close(); }
+});
+
+test("policy loads keep the cut generations separate from the hashes", () => {
+  const { page, close } = render();
+  try {
+    const loads = page.querySelectorAll("#stopped li");
+    expect([...loads].map(li => li.textContent)).toEqual([
+      "At start · Version 4 · abcdef012345",
+      "Before take-back · Generation 6 · 123456789abc",
+      "After take-back · abcdef012345 · Same as start · In cut record",
+    ]);
+    expect(page.querySelector("#stopped")?.textContent).toContain("Policy generation 7 → 8");
+  } finally { close(); }
+});
 
 test.each([
   ["stopped", "The photo stopped"],
@@ -107,7 +151,7 @@ test("without a gate there are only links and no result", () => {
 test("show literal log text, the app's retry and the prior send", () => {
   const { page, close } = render();
   try {
-    expect(page.querySelector("pre")?.textContent).toBe(saved.message);
+    expect(page.querySelector("#stopped pre")?.textContent).toBe(saved.message);
     expect(page.querySelector("pre img, pre b")).toBeNull();
     expect(page.textContent).toContain(saved.denial);
     expect(page.textContent).toContain("8.4 seconds after take-back");
@@ -156,6 +200,7 @@ test("the links name their records and copy gives the whole command block", asyn
   try {
     const links = [...page.querySelectorAll("a")].filter(a => a.textContent === "Raw record");
     expect(links.map(a => a.ariaLabel)).toEqual([
+      "Raw record, The helper's steps",
       "Raw record, The photo stopped", "Raw record, It stays blocked", "Raw record, The cards came back",
     ]);
     const button = page.querySelector("button")!;
