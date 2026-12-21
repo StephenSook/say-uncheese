@@ -8,4 +8,4 @@ vercel_url = "https://say-uncheese-web.vercel.app"
 netlify_site = "say-uncheese"
 netlify_site_id = "4c20d7bb-3f7f-4e68-8e2a-36602533590e"
 netlify_url = "https://say-uncheese.netlify.app"
-monthly_cap = 12
+monthly_cap = 30

@@ -79,6 +79,9 @@ def release(tmp_path, release_env):
 
     def run(case="normal", *args):
         (tools / "case").write_text(case)
+        # The fake Netlify returns exactly as many deploys as the configured cap.
+        cap = tomllib.loads(Path("deploy/front.toml").read_text())["monthly_cap"]
+        (tools / "cap").write_text(str(cap))
         if case == "relative":
             release_env["TMPDIR"] = ".."
         result = subprocess.run(
