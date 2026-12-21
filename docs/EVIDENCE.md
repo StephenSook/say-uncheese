@@ -1,7 +1,7 @@
 # Check a withdrawal run
 
 ```sh
-python3 -I verify_evidence.py
+python3 -I verify_evidence.py evidence/core-scene/*/
 ```
 
 **PASS means the folder is complete, internally consistent and matches the
@@ -17,7 +17,8 @@ before recording, or prove that a reported control ran.
 ## Choose runs
 
 With no paths, the script checks each entry in `evidence/runs/` beside the
-script, in name order. To select runs, pass their folder paths. Use
+script, in name order. This repo ships its saved run under
+`evidence/core-scene/`, so pass that folder as shown above. To select runs, pass their folder paths. Use
 `--build <sha>` once to require an exact, case-sensitive match with the recorded
 build. Use 40 hex digits. Run `python3 -I verify_evidence.py --selftest` alone
 to check temporary examples. Usage errors exit 2.
