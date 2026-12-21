@@ -1008,6 +1008,10 @@ def still_granted(policy, rule: dict) -> list[str]:
 SUBMITTED_LINE = re.compile(
     r"(?:\u2713\s+)?Policy version (\d+) submitted \(hash: ([0-9a-f]{8,64})\)"
 )
+# The sandbox already holds this exact policy. OpenShell 0.1.12 exits 0 and does not wait.
+UNCHANGED_LINE = re.compile(
+    r"(?:\u00b7\s+)?Policy unchanged \(version (\d+), hash: ([0-9a-f]{8,64})\)"
+)
 
 
 class GatewayPolicies:
@@ -1035,7 +1039,18 @@ class GatewayPolicies:
         ]
         submitted = {(int(m[1]), m[2]) for line in lines if (m := SUBMITTED_LINE.fullmatch(line))}
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
-        if len(loads) == 1:
+        unchanged = {(int(m[1]), m[2]) for line in lines if (m := UNCHANGED_LINE.fullmatch(line))}
+        if unchanged:
+            # A take-back before any helper asked for the picture pushes the policy the
+            # sandbox already has. Accept exactly one such answer and nothing else, and still
+            # ask the gateway until that version is the active one. The caller then reads
+            # the policy back and checks that no grant is left.
+            if len(unchanged) == 1 and not loads and not submitted:
+                pair = unchanged.pop()
+                if self._active(sandbox, pair[0], end):
+                    self.submitted[sandbox] = pair
+                    return pair[0]
+        elif len(loads) == 1:
             version, active = loads.pop()
             if active >= version or self._active(sandbox, version, end):
                 if len(submitted) == 1:

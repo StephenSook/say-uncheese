@@ -479,6 +479,53 @@ def test_push_without_a_loaded_line_is_an_error(tmp_path):
         tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
 
 
+# A take-back seconds after consent, before any helper asked for the picture: the
+# sandbox already holds the replacement, so OpenShell 0.1.12 prints this line, exits 0
+# and waits for nothing (openshell-cli run.rs, live visit 2026-12-21 02:56).
+UNCHANGED = "\u00b7 Policy unchanged (version 1, hash: 2f463015df1a)\n"
+
+
+@pytest.mark.parametrize("active", [(1,), (0, 1)])
+def test_push_accepts_a_policy_the_sandbox_already_holds(tmp_path, active):
+    gw = FakeGateway("")
+    gw.active = list(active)
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw, workspace="w1")
+    assert policies.push("sb-0", tmp_path / "p.yaml") == 1
+    assert policies.submitted == {"sb-0": (1, "2f463015df1a")}
+    # Unchanged is not proof the version is active yet: the gateway is asked.
+    path, request = gw.requests[0]
+    assert path.endswith("/GetSandboxPolicyStatus")
+    assert (request.sandbox, request.version) == ("sb-0", 1)
+
+
+def test_push_of_an_unchanged_policy_that_never_becomes_active_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(tb, "ACTIVE_WAIT", 0.2)
+    gw = FakeGateway("", active=(0,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert policies.submitted == {}
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # Two answers for one push, or an unchanged line beside a load, are not one answer.
+        UNCHANGED + "\u00b7 Policy unchanged (version 2, hash: 2f463015df1a)\n",
+        UNCHANGED + "\u2713 Policy version 1 loaded (active version: 1)\n",
+        # Only the whole line counts.
+        "error: Policy unchanged (version 1, hash: 2f463015df1a) was expected\n",
+    ],
+)
+def test_push_refuses_an_unclear_unchanged_answer(tmp_path, output):
+    gw = FakeGateway("", active=(1,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", output)
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
+
+
 def test_effective_reads_the_version_and_policy_of_the_named_sandbox():
     gw = FakeGateway(SET_OUTPUT, version=4)
     got = tb.GatewayPolicies(gw, workspace="w1").effective("sb-0")
