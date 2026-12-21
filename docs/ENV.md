@@ -37,6 +37,7 @@ The deployment scripts set their own installation prefix.
 | `HTTP_PROXY` | Sandbox proxy | yes | empty |
 | `INSTANCE` | Deployment operator | no | su-worker |
 | `NO_PROXY` | Sandbox operator | no | empty |
+| `OFFLIMITS` | Developer (path outside the repo, one hex colour per line) | no | empty |
 | `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |

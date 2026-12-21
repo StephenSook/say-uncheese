@@ -8,3 +8,10 @@ if [ -n "$docs" ]; then
   # shellcheck disable=SC2086
   (cd "$root" && python3 -I scripts/check_prose.py $docs)
 fi
+
+export LC_ALL=C
+for hook in "$root"/scripts/hooks/pre-commit.d/*; do
+  if [[ -f "$hook" && -x "$hook" ]]; then
+    "$hook"
+  fi
+done
