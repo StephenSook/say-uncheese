@@ -1,5 +1,10 @@
 //! A clean card is entirely determined by a validated recipe.
 mod art;
+#[cfg(all(
+    feature = "browser",
+    any(test, all(target_arch = "wasm32", target_os = "unknown"))
+))]
+mod browser;
 mod draw;
 pub mod png;
 pub mod verify;
