@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 from threading import BoundedSemaphore, Lock
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
+from services.renderer_py.greetings import with_greeting
 from services.renderer_py.render import (
     CARDS,
     TEMPLATES,
@@ -68,6 +69,7 @@ class _Job:
     picture_path: str | None
     recipes: frozenset[str]
     sandbox_id: str
+    greeting: str | None
 
 
 class IntakeApp:
@@ -103,6 +105,8 @@ class IntakeApp:
         picture_path: str | None,
         recipes: Iterable[str],
         sandbox_id: str,
+        *,
+        greeting: str | None = None,
     ):
         if not isinstance(job_id, str) or not _JOB.fullmatch(job_id):
             raise ValueError("Invalid job_id.")
@@ -114,9 +118,13 @@ class IntakeApp:
             raise ValueError("Invalid picture_path.")
         if not isinstance(sandbox_id, str) or not _SANDBOX.fullmatch(sandbox_id):
             raise ValueError("Invalid sandbox_id.")
-        job = _Job(helper_id, picture_path, frozenset(recipes), sandbox_id)
+        job = _Job(helper_id, picture_path, frozenset(recipes), sandbox_id, greeting)
         if not job.recipes.issubset(TEMPLATES):
             raise ValueError("Use only approved recipe ids.")
+        if greeting is not None:
+            if len(job.recipes) != 1:
+                raise ValueError("Choose one card design for the greeting.")
+            with_greeting(next(iter(job.recipes)), greeting)
         with self._jobs_lock:
             if job_id in self.jobs:
                 raise ValueError("Use a new job_id.")
@@ -191,11 +199,13 @@ class IntakeApp:
                 start_response, None, "Retry in a few seconds.", "503 Service Unavailable"
             )
         try:
-            return self._create_card(environ["wsgi.input"], size, start_response, job_id, recipe_id)
+            return self._create_card(
+                environ["wsgi.input"], size, start_response, job_id, recipe_id, job.greeting
+            )
         finally:
             self.slots.release()
 
-    def _create_card(self, stream, size, start_response, job_id, recipe_id):
+    def _create_card(self, stream, size, start_response, job_id, recipe_id, greeting):
         # Reading past Content-Length can block. If the declared length cuts
         # the photo short, the decoder reports the error on the body.
         try:
@@ -205,7 +215,9 @@ class IntakeApp:
         if body is None or len(body) != size:
             return _error(start_response, "Content-Length", "Match the number of bytes sent.")
 
-        recipe = approved_recipe(recipe_id)
+        recipe = (
+            approved_recipe(recipe_id) if greeting is None else with_greeting(recipe_id, greeting)
+        )
         sha = None
         if size:
             try:

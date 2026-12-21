@@ -61,12 +61,17 @@ PRIVATE = re.compile(
 
 
 class Refused(ValueError):
-    """A check in this file failed. Its message is fixed text."""
+    """A check in this file failed. Its message is fixed text; detail holds only integers."""
+
+    def __init__(self, reason, detail=None):
+        super().__init__(reason)
+        self.detail = detail or {}
+        assert all(type(value) is int for value in self.detail.values())
 
 
-def require(ok, reason):
+def require(ok, reason, **detail):
     if not ok:
-        raise Refused(reason)
+        raise Refused(reason, detail)
 
 
 def installed_release():
@@ -405,6 +410,12 @@ def product(work, picture, background, private):
             opened["requests"] == cp.open_downloads(opened) == 1
             and MIN_BYTES <= opened["bytes_sent"] < picture.size,
             "picture window",
+            requests=int(opened["requests"]),
+            open=int(cp.open_downloads(opened)),
+            bytes_sent=int(opened["bytes_sent"]),
+            size=int(picture.size),
+            min_bytes=int(MIN_BYTES),
+            after_open_ms=round((time.time() - times["picture_open"]) * 1000),
         )
         times["push_sent"] = time.time()
         reply = api.call("/takeback")
@@ -711,6 +722,8 @@ def step(work, stamp, phase):
         )
         if waited := ran_out(error):
             attempt["waiting_for"] = waited
+        if isinstance(error, Refused) and error.detail:
+            attempt["detail"] = error.detail
         folder.mkdir()
         (folder / "attempts.jsonl").write_text(json.dumps(attempt) + "\n")
         for name in cp.ARMS:

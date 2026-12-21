@@ -115,6 +115,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the take-back plan is compared with its first commit
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -124,10 +125,11 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Fetch every locked crate before the tests, so no test needs the network
+        run: |
+          for manifest in $(git ls-files '*Cargo.toml'); do cargo fetch --locked --manifest-path "$manifest"; done
       - name: Tests (live tests run in the e2e job)
         run: python -m pytest -q -m "not live"
-      - name: Fetch locked crate metadata
-        run: cargo fetch --locked --manifest-path sandbox/card-worker/Cargo.toml
       - name: Third-party credits match the installed packages and crates
         run: python -B -I scripts/check_third_party.py --check
       - name: Live checker proves red and green
@@ -208,6 +210,7 @@ jobs:
         run: npm run check:api
       - run: npm run typecheck
       - run: npm run test
+      - run: npm exec -- vitest run --root ../openclaw/plugin --globals --no-cache --pool=threads
       - run: npm run build
       - name: Check the first screen budget
         run: python3 -I ../scripts/bundle_budget.py --dist dist --check

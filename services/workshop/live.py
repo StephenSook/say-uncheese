@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import json
+import logging
 import math
 import os
 import re
@@ -36,7 +37,13 @@ from services.broker.gateway import (
     remove_sandbox_containers,
 )
 from services.broker.grants import Approver
-from services.broker.helpers import Attempt, CardJob, Decision, HelperRunner, origin_requests
+from services.broker.helpers import (
+    Attempt,
+    CardJob,
+    Decision,
+    HelperRunner,
+    origin_requests,
+)
 from services.broker.openclaw_profile import (
     DEFAULT_PROXY_PORT,
     HelperProfile,
@@ -56,7 +63,8 @@ from services.guard.gen import openshell_pb2_grpc as rpc
 from services.ledger import Ledger
 from services.model_proxy import ModelProxy, proxy
 from services.picture.server import PictureApp
-from services.renderer_py.render import approved_recipe, render
+from services.renderer_py.greetings import check
+from services.renderer_py.render import CARDS, approved_recipe, render
 
 from .config import Config
 from .environment import (
@@ -69,6 +77,8 @@ from .environment import (
     read_rebuilds,
 )
 from .live_facts import LiveFacts
+
+_LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -87,6 +97,27 @@ class OriginPicture:
             # Only an expired budget before dispatch proves that nothing ran.
             # Retain the broker's intent so a retry repeats the idempotent POST.
             raise OriginError("Purge outcome unknown") from None
+
+
+@dataclass(frozen=True)
+class _ToldPicture(OriginPicture):
+    """Close the origin, then tell each helper's plugin which picture was taken back."""
+
+    profiles: dict[str, HelperProfile]
+    revision: Callable[[], int]
+
+    def takeback(self, asset_id: str) -> None:
+        super().takeback(asset_id)
+        for helper, profile in self.profiles.items():
+            try:
+                # The bare id too, so an encoded or rebuilt address cannot slip past the path.
+                profile.withdraw(self.revision(), ["/p/" + asset_id, asset_id])
+            except Exception as exc:  # noqa: BLE001 - OpenShell is the boundary, not the plugin
+                _LOG.warning(
+                    "Helper plugin not told about the withdrawal (%s, %s).",
+                    helper,
+                    type(exc).__name__,
+                )
 
 
 _POLICY = Path(__file__).resolve().parents[2] / "policy"
@@ -291,6 +322,8 @@ class LiveEnvironment:
         self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
+        # Helpers whose tool record has not been copied yet. Their folders must outlive cleanup.
+        self.unkept_records: dict[str, HelperProfile] = {}
         self.origin_runs: dict[str, str | None] = {}
         self.picture_sizes: dict[str, int] = {}
         self.cuts: defaultdict[str, set[str]] = defaultdict(set)
@@ -305,6 +338,7 @@ class LiveEnvironment:
         )
         self.bindings: dict[str, tuple[str, str]] = {}
         self.warm_turns: dict[str, dict] = {}
+        self.greetings: dict[str, str] = {}
         self.attempts: dict[str, Path] = {}
         self.versions: dict[str, list[int]] = {}
         self.failed: set[int] = set()
@@ -444,7 +478,23 @@ class LiveEnvironment:
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             return False
 
-    def _warm(self, helper, failures):
+    def _ask_greeting(self, runner, session, attempt, template):
+        """Let the helper write the line on one card design. Nothing here may stop a start."""
+        saved = {"template": template, "line": None, "fix": None}
+        try:
+            line = runner.greet(session, attempt, template)
+            if line is not None:
+                if len(line) >= 2 and line[0] == line[-1] == '"':
+                    line = line[1:-1].strip()
+                saved |= {"line": line, "fix": check(line)}
+                if saved["fix"] is None:
+                    self.greetings[template] = line
+        except Exception as exc:  # noqa: BLE001 - the card has a fixed line too
+            saved["error"] = type(exc).__name__
+        with suppress(OSError):
+            attempt.save("greeting.json", saved)
+
+    def _warm(self, helper, template, failures):
         step = "ledger"
         attempt = None
         try:
@@ -465,7 +515,11 @@ class LiveEnvironment:
                 step = f"warm {helper}"
                 if failures:
                     raise GatewayError("Another helper did not start.")
-                return runner.warm(f"agent:main:{helper}", attempt)
+                session = f"agent:main:{helper}"
+                warm = runner.warm(session, attempt)
+                if self._unused and not failures:
+                    self._ask_greeting(runner, session, attempt, template)
+                return warm
         except Exception:
             if attempt is not None and self._host_refused(attempt):
                 step += " model host refused"
@@ -479,7 +533,9 @@ class LiveEnvironment:
         helpers = [f"helper-{i}" for i in range(1, count + 1)]
         failures = {}
         with ThreadPoolExecutor(max_workers=count) as pool:
-            turns = {h: pool.submit(self._warm, h, failures) for h in helpers}
+            turns = {
+                h: pool.submit(self._warm, h, CARDS[i], failures) for i, h in enumerate(helpers)
+            }
             # A turn clears its stop when it begins, so a stop sent just before then is
             # lost. Once a start has failed, ask again each second until every start ends.
             pending = set(turns.values())
@@ -667,7 +723,7 @@ class LiveEnvironment:
             broker = TakeBack(
                 self.workshop_id,
                 ledger,
-                OriginPicture(self.admin),
+                _ToldPicture(self.admin, self.profiles, lambda: broker.revision),
                 policies,
                 facts,
                 gw.guard_alive,
@@ -760,6 +816,30 @@ class LiveEnvironment:
             errors.append(f"model proxy shutdown ({type(exc).__name__})")
         return errors
 
+    def _keep_tool_record(self, helper, profile):
+        # The gateway deletes the profile folder, so copy the plugin's record first.
+        # A cleanup that has to run again copies it again.
+        try:
+            rows = (profile.dir / "tool-calls.jsonl").read_bytes()
+        except FileNotFoundError:
+            return  # The helper never asked for a tool.
+        folder = self.root / "tool-calls"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        # Replace in one step, so a copy that fails halfway never spoils an earlier one.
+        part = folder / f".{helper}.jsonl.part"
+        try:
+            fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                kept = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with kept:
+                kept.write(rows)
+            os.replace(part, folder / f"{helper}.jsonl")
+        finally:
+            part.unlink(missing_ok=True)
+
     def teardown(self) -> dict:
         errors = self._stop_listeners()
         removed = []
@@ -773,6 +853,15 @@ class LiveEnvironment:
                 errors.append(f"{step} ({type(exc).__name__})")
 
         gw = self.gateway
+        # Copy each helper's tool record first: a gateway that ended makes cleanup forget
+        # the profiles, but their folders are still on this host. A record that cannot be
+        # copied stays listed for the next cleanup, and its folder is kept until then.
+        for helper, profile in {**self.unkept_records, **self.profiles}.items():
+            if profile.dir is not None:
+                self.unkept_records[helper] = profile
+                with attempt(f"tool record {helper}"):
+                    self._keep_tool_record(helper, profile)
+                    del self.unkept_records[helper]
         orphans = gw.state is None or gw.proc is None or gw.proc.poll() is not None
         if orphans:
             # A gateway that ended cannot list or delete its sandboxes. Docker still can.
@@ -809,8 +898,9 @@ class LiveEnvironment:
                     del errors[start:]
                     gw.sandboxes.remove(name)
                     removed.append(name)
-            # stop() erases the gateway registration and TLS files needed for retries.
-            if not gw.sandboxes and not self.profiles:
+            # stop() erases the gateway registration and TLS files needed for retries, and
+            # the profile folders that hold any tool record not yet copied.
+            if not gw.sandboxes and not self.profiles and not self.unkept_records:
                 with attempt("gateway stop"):
                     report = gw.stop()
                     errors.extend(f"gateway stop ({error})" for error in report["errors"])
