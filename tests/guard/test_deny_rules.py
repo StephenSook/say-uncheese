@@ -1,0 +1,152 @@
+"""A deny must cover the whole withdrawal on the endpoint that grants it."""
+
+from dataclasses import replace
+
+import pytest
+
+from services.guard import matching
+from services.guard.gen import sandbox_pb2 as sb
+
+from .test_guard import BLOCK, network
+
+
+def endpoint(method="GET", path=BLOCK.path, **selectors):
+    ep = network().endpoints[0]
+    ep.deny_rules.add(method=method, path=path, **selectors)
+    return ep
+
+
+@pytest.mark.parametrize("method", ["GET", "get", "*"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        BLOCK.path,
+        "**",
+        "/albums/*/photo",
+        "/albums/?/ph*",
+        "/albums/**",
+        "/**/photo",
+        "/albums/**/7/photo",
+        "/albums/**/**/photo",
+    ],
+)
+def test_deny_covers_get_and_head(method, path):
+    ep = endpoint(method, path)
+    ep.rules.add(allow=sb.L7Allow(method="HEAD", path="**"))
+    assert not matching.matches(ep, BLOCK)
+    ep.ClearField("deny_rules")
+    assert matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        0,
+        sb.NETWORK_ACCESS_PRESET_READ_ONLY,
+        sb.NETWORK_ACCESS_PRESET_READ_WRITE,
+        sb.NETWORK_ACCESS_PRESET_FULL,
+    ],
+)
+def test_deny_overrides_broad_allow_or_preset(preset):
+    ep = endpoint()
+    ep.ClearField("rules")
+    if preset:
+        ep.access = preset
+    else:
+        ep.rules.add(allow=sb.L7Allow(method="*", path="**"))
+    assert not matching.matches(ep, BLOCK)
+    ep.deny_rules[0].method = "HEAD"
+    assert matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize("method", ["", "POST", "HEAD", " GET ", "G*"])
+def test_partial_or_uncertain_method(method):
+    ep = endpoint(method)
+    assert matching.matches(ep, BLOCK)
+    ep.deny_rules.add(method="GET", path=BLOCK.path)
+    assert not matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "/albums/7",
+        "/albums/*",
+        "/albums/7/Photo",
+        "/albums/8/**",
+        BLOCK.path + "/",
+        BLOCK.path + "/**",
+        BLOCK.path + "/detail",
+        "/al**/photo",
+    ],
+)
+def test_deny_is_not_a_directory_prefix_or_a_different_path(path):
+    ep = endpoint(path=path)
+    assert matching.matches(ep, BLOCK)
+    ep.deny_rules[0].path = BLOCK.path
+    assert not matching.matches(ep, BLOCK)
+
+
+def test_trailing_slash_and_path_parameters():
+    ep = endpoint()
+    ep.rules[0].allow.path = "**"
+    assert matching.matches(ep, replace(BLOCK, path=BLOCK.path + "/"))
+    ep.deny_rules[0].path += "/"
+    assert not matching.matches(ep, replace(BLOCK, path=BLOCK.path + "/"))
+    # OpenShell strips path parameters before matching by default.
+    ep.deny_rules[0].path = BLOCK.path + ";size=small"
+    assert matching.matches(ep, replace(BLOCK, path=ep.deny_rules[0].path))
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        {"query": {"size": sb.L7QueryMatcher(glob="*")}},
+        {"query": {"size": sb.L7QueryMatcher(any=["small", "large"])}},
+        {"command": "SELECT"},
+        {"operation_type": "query"},
+        {"operation_name": "photo"},
+        {"fields": ["photo"]},
+        {"params": {"name": sb.L7QueryMatcher(glob="*")}},
+    ],
+)
+def test_conditional_deny_cannot_combine_with_partial_deny(selector):
+    ep = endpoint(**selector)
+    ep.deny_rules.add(method="HEAD", path=BLOCK.path)
+    assert matching.matches(ep, BLOCK)
+    ep.deny_rules[0].ClearField(next(iter(selector)))
+    assert not matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("protocol", "tcp"),
+        ("protocol", ""),
+        ("enforcement", sb.NETWORK_ENFORCEMENT_MODE_AUDIT),
+        ("enforcement", sb.NETWORK_ENFORCEMENT_MODE_UNSPECIFIED),
+        ("tls", sb.NETWORK_TLS_MODE_SKIP),
+        ("access", 999),
+    ],
+)
+def test_only_inspected_rest_can_prove_denial(field, value):
+    ep = endpoint()
+    assert not matching.matches(ep, BLOCK)
+    setattr(ep, field, value)
+    assert matching.matches(ep, BLOCK)
+
+
+def test_missing_allow_and_access_is_not_a_valid_deny_policy():
+    ep = endpoint()
+    assert not matching.matches(ep, BLOCK)
+    ep.ClearField("rules")
+    assert matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize("part", ["[", "]", "{", "}", "\\", "%", "/", ".", ".."])
+def test_check_deny_paths_before_disjoint_host(part):
+    ep = endpoint(path=f"/albums/{part}/photo")
+    ep.host = "other.example"
+    with pytest.raises(matching.CannotInspect, match="paths"):
+        matching.matches(ep, BLOCK)

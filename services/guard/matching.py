@@ -84,7 +84,11 @@ def checked_host(endpoint):
         raise CannotInspect("supply a valid DNS name") from None
     if any(c in host for c in "[]{}\\%:/") or not host or host.endswith("."):
         raise CannotInspect("use a host without a port or scheme")
-    for path in (endpoint.path, *(item.allow.path for item in endpoint.rules)):
+    for path in (
+        endpoint.path,
+        *(item.allow.path for item in endpoint.rules),
+        *(item.path for item in endpoint.deny_rules),
+    ):
         if any(c in path for c in "[]{}\\%") or "//" in path or {".", ".."} & set(path.split("/")):
             raise CannotInspect("use literal paths or star globs without %, // or dot segments")
     return host
@@ -98,13 +102,22 @@ def covers(pattern, path):
     if "**" not in pattern:
         # A directory prefix stops at a path component boundary.
         return path.startswith(pattern + "/")
-    # Each ** can independently consume zero or more whole components.
+    return _segment_match(pattern, path)
+
+
+def _segment_match(pattern, path, *, deny=False):
+    # OpenShell 0.1.12, sandbox-policy.rego:819-832 and containment.rs:2193-2225.
+    # A middle ** can consume zero directories. A final /** still needs its
+    # preceding slash. Keep the looser allow check for possible overlaps.
     # Track reachable positions instead of enumerating glob combinations.
     parts = path.split("/")
     positions = {0}
     for segment in pattern.split("/"):
         if segment == "**":
-            positions = range(min(positions), len(parts) + 1)
+            first = min(positions)
+            if deny and first == len(parts):
+                return False
+            positions = range(first, len(parts) + 1)
         else:
             positions = {
                 i + 1 for i in positions if i < len(parts) and fnmatchcase(parts[i], segment)
@@ -112,6 +125,29 @@ def covers(pattern, path):
         if not positions:
             return False
     return len(parts) in positions
+
+
+def _denies_withdrawal(endpoint, rule):
+    # The ledger stores literal GET paths. OpenShell strips path parameters
+    # before matching, so don't infer coverage from their wire spelling.
+    if rule.method != "GET" or ";" in rule.path:
+        return False
+    # Enforced REST requires exactly one base allow set, rules or a known preset.
+    if endpoint.access not in sandbox.NetworkAccessPreset.values():
+        return False
+    if bool(endpoint.access) == bool(endpoint.rules):
+        return False
+    for deny in endpoint.deny_rules:
+        # Both sides use method_matches (sandbox-policy.rego:341,567,805-817).
+        # GET covers HEAD too. Whitespace is significant.
+        if deny.method.upper() not in ("GET", "*"):
+            continue
+        # Only an unconditional matcher can exclude every query and selector.
+        if deny != sandbox.L7DenyRule(method=deny.method, path=deny.path):
+            continue
+        if _segment_match(deny.path, rule.path, deny=True):
+            return True
+    return False
 
 
 def matches(endpoint, rule, binaries=(), *, host=None):
@@ -136,6 +172,8 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     ):
         return True
     if not covers(endpoint.path, rule.path):
+        return False
+    if endpoint.deny_rules and _denies_withdrawal(endpoint, rule):
         return False
     if endpoint.access == sandbox.NETWORK_ACCESS_PRESET_READ_ONLY:
         return rule.method.upper() in ("GET", "HEAD", "OPTIONS")
