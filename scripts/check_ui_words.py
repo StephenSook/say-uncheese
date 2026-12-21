@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 COMPONENTS = Path(__file__).resolve().parents[1] / "web/src/c"
-SCREENS = {"wall", "stamp", "hold", "receipt", "loader", "draw", "common"}
+SCREENS = {"wall", "stamp", "hold", "receipt", "loader", "draw", "common", "judge"}
 BANNED = re.compile(
     r"[\u2013\u2014\u2018\u2019\u201c\u201d]|\b(simply|easily|seamless|leverage|robust)\b",
     re.I,
@@ -45,7 +45,8 @@ def check_words(source):
             value = take(r'"([^"\\\r\n]*)"\s*,')[1]
             if BANNED.search(value):
                 raise ValueError(f"{screen}.{name}: banned text")
-            if name in ("guide", "busy"):
+            sentence = screen == "judge" and name in ("request", "cards", "cut", "control")
+            if name in ("guide", "busy") or sentence:
                 if not 1 <= len(value) <= 90:
                     raise ValueError(f"{screen}.{name}: guide must have 1 to 90 characters")
             # A card here is never really mailed, so "(demo)" may follow any label.
@@ -63,7 +64,8 @@ def main():
     try:
         check_words((COMPONENTS / "words.ts").read_text(encoding="utf-8"))
         count = 0
-        for path in sorted(COMPONENTS.glob("*.ts")):
+        sources = [*COMPONENTS.glob("*.ts"), *COMPONENTS.with_name("judge").glob("*.ts")]
+        for path in sorted(sources):
             if path.name == "words.ts" or path.name.endswith(".test.ts"):
                 continue
             count += 1

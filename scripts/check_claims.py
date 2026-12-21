@@ -206,8 +206,13 @@ def surface_files(root: Path) -> list[Path]:
 def check_surface(path: Path, label: str, index: dict) -> list[str]:
     problems = []
     text = path.read_text(encoding="utf-8", errors="replace")
+    # A folder name in code, such as `ios/`, says where files are. It claims nothing.
+    prose = re.sub(r"`[A-Za-z0-9._/-]+/`", "", text)
+    if path.suffix == ".kt":
+        # The package line names a folder too. No one reads it on a screen.
+        prose = re.sub(r"\Apackage [a-z0-9_.]+\n", "", prose)
     for term, ids in index["terms"].items():
-        if re.search(rf"(?<![A-Za-z]){re.escape(term)}(?![A-Za-z])", text):
+        if re.search(rf"(?<![A-Za-z]){re.escape(term)}(?![A-Za-z])", prose, re.IGNORECASE):
             if not any(index["claims"].get(cid) == "WIRED" for cid in ids):
                 problems.append(
                     f"{label}: names '{term}' but no WIRED claim covers it ({', '.join(ids)})"

@@ -47,7 +47,7 @@ def parse(source, swift):
         if match := re.fullmatch(heading, line):
             group = match[1]
             continue
-        if group == "native" and swift:
+        if (group == "native" and swift) or (group == "judge" and not swift):
             continue
         if group and (match := re.fullmatch(item + r'("(?:[^"\\]|\\.)*"),?', line)):
             key = group + "." + match[1]
