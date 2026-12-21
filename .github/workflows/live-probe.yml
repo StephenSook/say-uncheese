@@ -1,0 +1,65 @@
+name: live-probe
+
+# Watches the public site through judging. Retires on Jan 8 2027 (see docs/MONITORS.md).
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+    - cron: "41 13 * * *"
+  workflow_dispatch:
+    inputs:
+      wrong_url:
+        description: "Point every check at this https URL to prove the probe fails"
+        required: false
+        default: ""
+      visit:
+        description: "Also run one whole visit (yes or no)"
+        required: false
+        default: "no"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: live-probe (every public host)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      active: ${{ steps.window.outputs.active }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check every public host
+        env:
+          WRONG_URL: ${{ inputs.wrong_url }}
+        run: python3 -I scripts/live_probe.py --wrong-url "$WRONG_URL" --json "$RUNNER_TEMP/probe.json"
+      - name: Say whether the watch is still on
+        id: window
+        run: python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1]))["result"]; print("active=" + ("false" if r == "retired" else "true"))' "$RUNNER_TEMP/probe.json" >> "$GITHUB_OUTPUT"
+
+  visit:
+    name: live-visit (one whole visit, once a day)
+    # A retired watch makes no visit.
+    if: needs.probe.outputs.active == 'true' && (github.event.schedule == '41 13 * * *' || inputs.visit == 'yes')
+    needs: probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run one visit from picture to take-back
+        run: |
+          set +e
+          python3 -I scripts/live_canary.py --api https://api.34-139-149-224.sslip.io --timeout 900
+          code=$?
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::A visitor was using the workshop, so the visit was skipped."
+            exit 0
+          fi
+          exit "$code"
