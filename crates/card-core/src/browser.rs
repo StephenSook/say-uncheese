@@ -5,6 +5,35 @@ use std::{ptr, slice, str};
 
 /// A delivered card larger than this is not one of ours.
 const MAX_PNG: usize = 16 * 1024 * 1024;
+const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Some(true) when the file holds only IHDR, an optional PLTE, contiguous IDAT chunks and a
+/// final IEND. Some(false) when it carries anything else: a text, colour, metadata or
+/// animation chunk, or bytes after IEND. Any of those could hold a picture, or show one, while
+/// the decoded pixels match. None when the chunk layout cannot be read.
+fn only_pixels(bytes: &[u8]) -> Option<bool> {
+    let mut rest = bytes.strip_prefix(SIGNATURE)?;
+    let mut last: Option<[u8; 4]> = None;
+    loop {
+        if rest.len() < 12 {
+            return None;
+        }
+        let length = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        if length > rest.len() - 12 {
+            return None;
+        }
+        let kind: [u8; 4] = rest[4..8].try_into().ok()?;
+        rest = &rest[12 + length..];
+        match (&kind, last.as_ref()) {
+            (b"IHDR", None) => {}
+            (b"PLTE", Some(b"IHDR")) => {}
+            (b"IDAT", Some(b"IHDR" | b"PLTE" | b"IDAT")) => {}
+            (b"IEND", Some(b"IDAT")) => return Some(length == 0 && rest.is_empty()),
+            _ => return Some(false),
+        }
+        last = Some(kind);
+    }
+}
 
 enum Delivered {
     Pixels(u32, u32, Vec<u8>),
@@ -48,9 +77,9 @@ fn read_png(bytes: &[u8]) -> Option<Delivered> {
     Some(Delivered::Pixels(frame.width, frame.height, rgb))
 }
 
-/// 1: the PNG holds exactly the clean card's pixels. 0: it decodes, but its size or pixels
-/// differ. -1: no verdict, because the recipe is not a clean card or the file is not a PNG
-/// this check can read.
+/// 1: the PNG holds exactly the clean card's pixels and nothing else. 0: its size or pixels
+/// differ, or it carries more than pixels. -1: no verdict, because the recipe is not a clean
+/// card or the file is not a PNG this check can read.
 pub fn check(raw: &str, delivered: &[u8]) -> i32 {
     let Ok(recipe) = Recipe::parse(raw) else {
         return -1;
@@ -61,6 +90,11 @@ pub fn check(raw: &str, delivered: &[u8]) -> i32 {
     let Ok(expected) = render_clean(&recipe) else {
         return -1;
     };
+    match only_pixels(delivered) {
+        None => return -1,
+        Some(false) => return 0,
+        Some(true) => {}
+    }
     match read_png(delivered) {
         None => -1,
         Some(Delivered::Translucent) => 0,
@@ -176,6 +210,32 @@ mod tests {
         );
         pixels.rgb[last] ^= 1;
         assert_eq!(check(&raw, &encode(&pixels).unwrap()), 0);
+    }
+
+    /// Insert one chunk after IHDR (8-byte signature plus a 25-byte IHDR chunk).
+    fn with_chunk(png: &[u8], kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(data);
+        let crc = crc32fast::hash(&chunk[4..]);
+        chunk.extend_from_slice(&crc.to_be_bytes());
+        [&png[..33], &chunk[..], &png[33..]].concat()
+    }
+
+    #[test]
+    fn a_file_that_carries_more_than_pixels_differs() {
+        let (raw, pixels) = clean();
+        let png = encode(&pixels).unwrap();
+        assert_eq!(check(&raw, &png), 1);
+        // An animated PNG can show other frames while its default image is the clean card.
+        let actl = [0, 0, 0, 2, 0, 0, 0, 0];
+        assert_eq!(check(&raw, &with_chunk(&png, b"acTL", &actl)), 0);
+        // Text and bytes after IEND can carry a picture without changing a pixel.
+        assert_eq!(
+            check(&raw, &with_chunk(&png, b"tEXt", b"Comment\0photo")),
+            0
+        );
+        assert_eq!(check(&raw, &[&png[..], b"photo"].concat()), 0);
     }
 
     #[test]

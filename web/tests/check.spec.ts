@@ -12,6 +12,12 @@ async function rebuilt(page: Page) {
   return page.locator('[data-card="c9"]');
 }
 
+test("the card exactly as the server sent it passes", async ({ page }) => {
+  const tile = await rebuilt(page);
+  await tile.getByRole("button", { name: label }).click();
+  await expect(tile.getByRole("status")).toHaveText("Pass");
+});
+
 for (const tamper of [false, true]) {
   test(tamper ? "one changed pixel differs" : "a re-encoded clean card passes", async ({ page }) => {
     let loads = 0, downloads = 0;
