@@ -83,7 +83,7 @@ struct Endpoint {
     access: Value,
     tls: Value,
     rules: Vec<Allow>,
-    deny_rules: Vec<Matcher>,
+    deny_rules: Vec<Deny>,
 }
 
 fn mode(value: Value, parse: impl FnOnce(&str) -> Option<i32>) -> Result<i32> {
@@ -128,6 +128,23 @@ struct Matcher {
     path: String,
 }
 
+// A request without parameters escapes every conditional deny. It cannot
+// establish what a conditional allow admits, so keep those unsupported.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Deny {
+    method: String,
+    path: String,
+    query: HashMap<String, QueryMatcher>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct QueryMatcher {
+    glob: String,
+    any: Vec<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Allow {
@@ -146,11 +163,16 @@ impl From<Allow> for L7Rule {
     }
 }
 
-impl From<Matcher> for L7DenyRule {
-    fn from(item: Matcher) -> Self {
+impl From<Deny> for L7DenyRule {
+    fn from(item: Deny) -> Self {
         Self {
             method: item.method,
             path: item.path,
+            query: item
+                .query
+                .into_iter()
+                .map(|(key, QueryMatcher { glob, any })| (key, L7QueryMatcher { glob, any }))
+                .collect(),
             ..Default::default()
         }
     }
@@ -218,7 +240,7 @@ enum Operation {
     },
     AddDenyRules {
         target: Scope,
-        deny_rules: Vec<Matcher>,
+        deny_rules: Vec<Deny>,
     },
 }
 

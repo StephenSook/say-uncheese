@@ -223,6 +223,35 @@ def replacements():
     )
 
 
+def deny_cases():
+    for label, method, path, why in (
+        ("exact", "GET", BLOCK.path, "GET deny also covers HEAD"),
+        ("any-method", "*", BLOCK.path, "Block every method on the picture"),
+        ("get-head", "GET", BLOCK.path, "GET deny also overrides an explicit HEAD allow"),
+        ("segment", "GET", "/albums/?/ph*", "Match within each path segment"),
+        ("recursive", "GET", "/albums/**", "Match all descendants"),
+        ("zero-directories", "GET", "/albums/**/7/photo", "A middle ** can match no directory"),
+        ("preset", "GET", BLOCK.path, "Override read-only access"),
+        ("head-only", "HEAD", BLOCK.path, "A HEAD deny leaves GET open"),
+        ("query", "GET", BLOCK.path, "Without size both GET and HEAD stay open"),
+        ("narrower", "GET", BLOCK.path + "/**", "Deny descendants but leave the picture open"),
+        ("other-path", "GET", "/albums/8/photo", "Only deny a different picture"),
+        ("prefix", "GET", "/albums/7", "A literal parent does not deny the picture"),
+        ("single-star", "GET", "/albums/*", "A single star cannot cross a slash"),
+    ):
+        rule = grant(PYTHON)
+        ep = rule.endpoints[0]
+        if label == "preset":
+            ep.ClearField("rules")
+            ep.access = sb.NETWORK_ACCESS_PRESET_READ_ONLY
+        elif label == "get-head":
+            ep.rules.add(allow=sb.L7Allow(method="HEAD", path=BLOCK.path))
+        deny = ep.deny_rules.add(method=method, path=path)
+        if label == "query":
+            deny.query["size"].glob = "small"
+        yield case("deny-" + label, why, update(rule))
+
+
 def merges():
     def change():
         return api.UpdateConfigRequest(sandbox="helper", workspace_scope=SCOPE)
@@ -372,7 +401,7 @@ def providers():
 
 
 def generate():
-    cases = [*replacements(), *merges(), *lifecycle(), *drafts(), *providers()]
+    cases = [*replacements(), *deny_cases(), *merges(), *lifecycle(), *drafts(), *providers()]
     for entry, verdict in zip(cases, guard_verdicts(cases), strict=True):
         entry["guard"] = verdict
     return json.dumps(cases, indent=2, sort_keys=True) + "\n"

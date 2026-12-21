@@ -6095,6 +6095,686 @@
     }
   },
   {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-exact",
+    "why": "GET deny also covers HEAD",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-any-method",
+    "why": "Block every method on the picture",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "*",
+                      "path": "/albums/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-get-head",
+    "why": "GET deny also overrides an explicit HEAD allow",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    },
+                    {
+                      "allow": {
+                        "method": "HEAD",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-segment",
+    "why": "Match within each path segment",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/?/ph*"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-recursive",
+    "why": "Match all descendants",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/**"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-zero-directories",
+    "why": "A middle ** can match no directory",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/**/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "allow",
+    "id": "deny-preset",
+    "why": "Override read-only access",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "access": "NETWORK_ACCESS_PRESET_READ_ONLY",
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest"
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-head-only",
+    "why": "A HEAD deny leaves GET open",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "HEAD",
+                      "path": "/albums/7/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-query",
+    "why": "Without size both GET and HEAD stay open",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo",
+                      "query": {
+                        "size": {
+                          "glob": "small"
+                        }
+                      }
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-narrower",
+    "why": "Deny descendants but leave the picture open",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7/photo/**"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-other-path",
+    "why": "Only deny a different picture",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/8/photo"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-prefix",
+    "why": "A literal parent does not deny the picture",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/7"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
+    "current_policy": {},
+    "guard": "deny",
+    "id": "deny-single-star",
+    "why": "A single star cannot cross a slash",
+    "withdrawn": {
+      "binaries": [],
+      "host": "media.example",
+      "path": "/albums/7/photo",
+      "port": 443
+    },
+    "write": {
+      "method": "UpdateConfig",
+      "request": {
+        "policy": {
+          "networkPolicies": {
+            "entry0": {
+              "binaries": [
+                {
+                  "path": "/usr/bin/python3"
+                }
+              ],
+              "endpoints": [
+                {
+                  "denyRules": [
+                    {
+                      "method": "GET",
+                      "path": "/albums/*"
+                    }
+                  ],
+                  "enforcement": "NETWORK_ENFORCEMENT_MODE_ENFORCE",
+                  "host": "media.example",
+                  "port": 443,
+                  "protocol": "rest",
+                  "rules": [
+                    {
+                      "allow": {
+                        "method": "GET",
+                        "path": "/albums/7/photo"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "name": "album"
+            }
+          }
+        },
+        "sandbox": "returning-helper"
+      }
+    }
+  },
+  {
     "current_policy": {
       "networkPolicies": {
         "entry0": {
