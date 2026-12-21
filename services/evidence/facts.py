@@ -521,13 +521,18 @@ def fetch(
         # turns under one policy load: each connection opens after the previous denial and
         # before its own. A card still running at the take-back can retry its fetch, so
         # one load can show several pairs. Every decision on the port must be one of these
-        # denials, so no request can hide between them.
-        paired = len(connections) == len(decisions) == len(denies) and all(
-            decision is deny for decision, deny in zip(decisions, denies, strict=True)
+        # denials, so no request can hide between them. A refused tunnel is a denial with
+        # no decision row; it may come before the pairs, but the newest denial must be the
+        # last decision, as with one pair.
+        requests = [deny for deny in denies if deny["layer"] == HTTP]
+        paired = (
+            len(connections) == len(decisions) == len(requests)
+            and denies[-1] is decisions[-1]
+            and all(d is r for d, r in zip(decisions, requests, strict=True))
         )
         previous = None
         # Unequal counts already failed above, so a short zip changes nothing.
-        for opened, deny in zip(connections, denies, strict=False):
+        for opened, deny in zip(connections, requests, strict=False):
             paired = paired and (
                 deny.get("policy_name") == "picture"
                 and deny.get("policy_version") == opened.get("policy_version")

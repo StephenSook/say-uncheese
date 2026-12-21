@@ -148,6 +148,12 @@ def test_a_card_that_retries_after_the_take_back_shows_each_denied_pair(tmp_path
         assert fetch(*lines).status == "could_not_check", lines
     allowed = at(ALLOW.replace(POLICY, "picture"), LOAD_MS + 21)
     assert fetch(*pairs[:3], allowed).status == "not_denied"
+    # A refused tunnel before the pairs is one more denial and hides nothing. After
+    # the last pair it would be the newest denial, which no connection was paired with.
+    refused = at(DENY, LOAD_MS + 5)
+    assert fetch(refused, *pairs).status == "denied"
+    assert fetch(refused, *pairs[:2]).status == "denied"
+    assert fetch(*pairs, at(DENY, LOAD_MS + 30)).status == "could_not_check"
 
 
 def test_kept_picture_policy_requires_a_fresh_pair(tmp_path):
