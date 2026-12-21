@@ -188,7 +188,7 @@ def decisions(gateway, name):
     return rows
 
 
-def sandbox(report, name, source, policy_file, args=()):
+def sandbox(report, name, source, policy_file, args=(), *, raw=False):
     tag = image()
     gateway = Gateway(name=name)
     gateway.start()
@@ -202,6 +202,15 @@ def sandbox(report, name, source, policy_file, args=()):
             report["openshell"] = decisions(gateway, name)
         except Exception as exc:  # noqa: BLE001 - recorded, and never hides the run's own error
             report["openshell"] = {"error": type(exc).__name__}
+        if raw:
+            # The same two inputs the workshop's fact check reads (live_facts._sandbox_snapshot).
+            try:
+                report["raw"] = {
+                    "logs": gateway.run("logs", "-n", "2000", name, timeout=30).stdout,
+                    "events": gateway.supervisor_ocsf_events(name),
+                }
+            except Exception as exc:  # noqa: BLE001 - recorded, and never hides the run's own error
+                report["raw"] = {"error": type(exc).__name__}
         cleanup = gateway.stop()
         # A failed create can leave containers before Gateway records the name.
         label = ("--filter", f"label=openshell.ai/sandbox-name={name}")
