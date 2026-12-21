@@ -80,6 +80,7 @@ jobs:
         run: |
           python -B -I scripts/public_checklist.py --selftest
           python -B -I scripts/public_checklist.py
+          python -B -I scripts/art_manifest.py --check
 
   meta:
     name: meta tests (guards prove red, then green)

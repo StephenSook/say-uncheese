@@ -17,6 +17,7 @@ ci-local:
 	zizmor --min-severity medium .github/workflows/
 	python -B -I scripts/public_checklist.py --selftest
 	python -B -I scripts/public_checklist.py
+	python -B -I scripts/art_manifest.py --check
 	python -B -m pytest -q tests/meta/test_actions_pinned.py
 	bash scripts/check_env.sh
 	python -B scripts/check_ci_mirror.py
