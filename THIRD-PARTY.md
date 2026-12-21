@@ -9,6 +9,7 @@ Service entries describe intended use.
 | @asamuzakjp/css-color | 4.1.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @asamuzakjp/dom-selector | 6.8.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @asamuzakjp/nwsapi | 2.3.9 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| @axe-core/playwright | 4.14.1 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
 | @babel/code-frame | 7.29.20 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @babel/helper-validator-identifier | 7.29.20 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | @csstools/color-helpers | 6.1.3 | npm (web/package-lock.json) | MIT-0 | Keep the licence and notices. |
@@ -73,6 +74,7 @@ Service entries describe intended use.
 | ansi-colors | 4.1.3 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | argparse | 2.0.1 | npm (web/package-lock.json) | Python-2.0 | Keep the licence and notices. |
 | assertion-error | 2.0.1 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
+| axe-core | 4.14.1 | npm (web/package-lock.json) | MPL-2.0 | Keep the licence and notices. |
 | balanced-match | 1.0.2 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
 | base64 | 0.22.1 | sandbox/card-worker/Cargo.lock (cargo metadata --offline) | MIT OR Apache-2.0 | Keep the licence and notices. |
 | bidi-js | 1.1.0 | npm (web/package-lock.json) | MIT | Keep the licence and notices. |
