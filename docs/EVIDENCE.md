@@ -184,3 +184,17 @@ and record the policy load while the picture job is still open. A missing
 observation fails the run. The scripted helper runs the withheld control
 on the same release. Check the copied folder with
 `python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
+
+## Sandbox policy checks
+
+CI uploads `evidence/egress/` as `openshell-egress-evidence`. Keep these files
+out of Git. The UTC file `<stamp>.json` compares proxy requests with plain
+Docker. The helper base gets a temporary Python GET rule for a local HTTP
+fixture. This checks the route shape separately from the worker's approved
+HTTPS grant. Check `mismatches` and `unconfirmed` even when `complete` is true.
+A timeout is an error. An unconfirmed route did not pass the plain control.
+
+The write report lists each directory in `rows`. It compares the same user
+in the same image. A write that succeeds in plain Docker and fails with a
+permission error in the helper shows a difference. A denial in both leaves
+the cause open.
