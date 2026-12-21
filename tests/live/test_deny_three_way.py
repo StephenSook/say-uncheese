@@ -51,6 +51,8 @@ def test_deny_three_way(tmp_path):
         )
         (ep,) = request.policy.network_policies["picture"].endpoints
         ep.deny_rules.add(method="*", path=PICTURE["path"])
+        # The guard treats /photo and /photo/ as one path, so deny both.
+        ep.deny_rules.add(method="*", path=PICTURE["path"] + "/")
         accepted = write(client, request, "covered", grpc.StatusCode.OK)
         saved = client.read(name, floor=accepted.version)
         (picture,) = saved.policy.network_policies["picture"].endpoints
