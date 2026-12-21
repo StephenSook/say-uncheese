@@ -98,7 +98,7 @@ state=/var/lib/say-uncheese-takeback/$plan
 mkdir -p "$state"
 previous=0
 if [[ -f $state/last ]]; then read -r previous < "$state/last"; fi
-[[ $previous =~ ^([0-9]|1[0-2])$ ]] || exit 4
+[[ $previous =~ ^([0-9]|[12][0-9]|30)$ ]] || exit 4
 entry=$state/$number
 status=0
 if [[ $stamp == recover ]]; then

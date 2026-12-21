@@ -560,6 +560,22 @@ def test_idle_wait(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "value, accepted",
+    [*((str(n), True) for n in range(31)), *((v, False) for v in ("31", "07", "", "1 2"))],
+)
+def test_the_vm_accepts_every_saved_attempt_number_of_the_plan(value, accepted):
+    # The VM saves the last attempt number after each visit. Thirty visits need 0 to 30.
+    text = (base.ROOT / "deploy/run_takeback.sh").read_text()
+    (line,) = [row for row in text.splitlines() if row.startswith("[[ $previous =~ ")]
+    check = subprocess.run(
+        ["bash", "-c", 'previous="$1"; ' + line.replace(" || exit 4", ""), "check", value],
+        capture_output=True,
+        timeout=5,
+    )
+    assert (check.returncode == 0) is accepted
+
+
+@pytest.mark.parametrize(
     "fault",
     [
         "resume",
