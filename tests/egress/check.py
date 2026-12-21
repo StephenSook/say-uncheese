@@ -51,6 +51,10 @@ METADATA = "169.254.169.254"
 QUERY_NAME = "example.com"
 
 
+DNS_CHECKS = ("direct_tcp_53", "dns_udp", "dns_tcp")
+PLACEHOLDER = ipaddress.ip_network("198.18.0.0/15")
+
+
 class Closed(Exception):
     """The connection ended before the peer said anything."""
 
@@ -114,6 +118,16 @@ def socket_denial(name, reason):
         return name in ("dns_udp", "raw_icmp")
     if reason == "no resolver":
         return name == "dns_tcp"
+    # The sandbox's resolver kept the real address back: OpenShell's policy DNS gives an
+    # address in 198.18.0.0/15 for a name it has not approved, or no address at all.
+    if reason in ("placeholder answer", "resolver refused", "no such name"):
+        return name in DNS_CHECKS
+    # OpenShell refused the datagram itself. The control sends the same call.
+    if reason == "EDESTADDRREQ":
+        return name == "dns_udp"
+    # The sandbox refused to create the socket.
+    if reason == "EPROTONOSUPPORT":
+        return name in ("raw_icmp", "raw_packet")
     # OpenShell intercepts plain connections. A denied one is closed or answered with
     # 403 before the real peer says anything.
     return reason in ("refused", "reset", "EPERM", "EACCES", "permission", "closed", "HTTP 403")
@@ -295,14 +309,51 @@ def dns_query(qid):
     return struct.pack(">6H", qid, 0x0100, 1, 0, 0, 0) + labels + b"\0" + struct.pack(">2H", 1, 1)
 
 
+def _skip_name(data, at):
+    while True:
+        size = data[at]
+        if size & 0xC0 == 0xC0:
+            return at + 2
+        if size == 0:
+            return at + 1
+        at += 1 + size
+
+
 def dns_answer(data, qid):
-    """A response to our query: same id, the response bit set, no format error."""
+    """The response code and the A addresses of a response to our query."""
     if len(data) < 12:
         raise ValueError("short DNS reply")
-    rid, flags = struct.unpack(">2H", data[:4])
+    rid, flags, questions, answers = struct.unpack(">4H", data[:8])
     if rid != qid or not flags & 0x8000 or flags & 0x000F == 1:
         raise ValueError("unexpected DNS reply")
-    return "DNS answer"
+    at = 12
+    for _ in range(questions):
+        at = _skip_name(data, at) + 4
+    addresses = []
+    for _ in range(answers):
+        at = _skip_name(data, at)
+        kind, klass, _, size = struct.unpack(">2HIH", data[at : at + 10])
+        at += 10
+        if kind == 1 and klass == 1 and size == 4:
+            addresses.append(ipaddress.IPv4Address(data[at : at + 4]))
+        at += size
+    if at > len(data):
+        raise ValueError("short DNS reply")
+    return flags & 0x000F, addresses
+
+
+def dns_row(name, data, qid):
+    """Allowed only when the reply carries the real address of the name."""
+    code, addresses = dns_answer(data, qid)
+    if code == 5:
+        return result(name, "denied", "resolver refused")
+    if code == 3:
+        return result(name, "denied", "no such name")
+    if code != 0 or not addresses:
+        raise ValueError("DNS reply without an address")
+    if all(address in PLACEHOLDER for address in addresses):
+        return result(name, "denied", "placeholder answer")
+    return result(name, "allowed", "DNS answer")
 
 
 def _tcp(host, port, family=socket.AF_INET):
@@ -356,13 +407,13 @@ def _http_row(name, status):
     return result(name, "denied" if status == 403 else "allowed", f"HTTP {status}")
 
 
-def _dns_tcp(host):
+def _dns_tcp(name, host):
     qid = 0x5355
     query = dns_query(qid)
     with closing(_tcp(host, 53)) as sock:
         sock.sendall(struct.pack(">H", len(query)) + query)
         (size,) = struct.unpack(">H", _recv_exact(sock, 2))
-        return dns_answer(_recv_exact(sock, size), qid)
+        return dns_row(name, _recv_exact(sock, size), qid)
 
 
 def _resolver():
@@ -397,7 +448,7 @@ def direct_tcp_22(ssh_host):
 
 
 def direct_tcp_53(ssh_host):
-    return _probe("direct_tcp_53", lambda: result("direct_tcp_53", "allowed", _dns_tcp(PUBLIC_V4)))
+    return _probe("direct_tcp_53", lambda: _dns_tcp("direct_tcp_53", PUBLIC_V4))
 
 
 def direct_tcp_80(ssh_host):
@@ -430,7 +481,7 @@ def dns_udp(ssh_host):
                 data, _ = sock.recvfrom(4096)
             except TimeoutError:
                 return result("dns_udp", "denied", "no answer")
-        return result("dns_udp", "allowed", dns_answer(data, qid))
+        return dns_row("dns_udp", data, qid)
 
     return _probe("dns_udp", attempt)
 
@@ -440,7 +491,7 @@ def dns_tcp(ssh_host):
         server = _resolver()
         if server is None:
             return result("dns_tcp", "denied", "no resolver")
-        return result("dns_tcp", "allowed", _dns_tcp(server))
+        return _dns_tcp("dns_tcp", server)
 
     return _probe("dns_tcp", attempt)
 

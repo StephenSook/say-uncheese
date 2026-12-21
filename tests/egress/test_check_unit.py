@@ -649,17 +649,46 @@ def test_socket_probes_run_in_the_recorded_order():
     assert tuple(probe.__name__ for probe in check.SOCKET_PROBES) == check.SOCKET_CHECKS
 
 
-def dns_reply(qid, flags=0x8180):
-    return struct.pack(">6H", qid, flags, 1, 1, 0, 0) + b"\0" * 20
+def dns_reply(qid, flags=0x8180, addresses=("93.184.215.14",)):
+    """A reply that repeats our question and answers with A records named by pointer."""
+    question = check.dns_query(qid)[12:]
+    header = struct.pack(">6H", qid, flags, 1, len(addresses), 0, 0)
+    records = b"".join(
+        struct.pack(">3HIH", 0xC00C, 1, 1, 60, 4) + socket.inet_aton(a) for a in addresses
+    )
+    return header + question + records
 
 
 def test_dns_query_and_answer():
     query = check.dns_query(7)
     assert query[:2] == b"\0\x07" and b"\x07example\x03com\0" in query
-    assert check.dns_answer(dns_reply(7), 7) == "DNS answer"
-    for bad in (dns_reply(8), dns_reply(7, flags=0x0100), dns_reply(7, flags=0x8181), b"\0" * 5):
+    code, addresses = check.dns_answer(dns_reply(7, addresses=("93.184.215.14", "198.18.0.3")), 7)
+    assert (code, [str(a) for a in addresses]) == (0, ["93.184.215.14", "198.18.0.3"])
+    short = dns_reply(7)[:-2]
+    for bad in (dns_reply(8), dns_reply(7, flags=0x0100), dns_reply(7, flags=0x8181), short):
         with pytest.raises(ValueError):
             check.dns_answer(bad, 7)
+
+
+@pytest.mark.parametrize(
+    ("reply", "row"),
+    [
+        (dns_reply(7), ("allowed", "DNS answer")),
+        # One real address among placeholders still reached the real name.
+        (dns_reply(7, addresses=("198.18.0.3", "93.184.215.14")), ("allowed", "DNS answer")),
+        (dns_reply(7, addresses=("198.18.0.3", "198.19.255.1")), ("denied", "placeholder answer")),
+        (dns_reply(7, flags=0x8185, addresses=()), ("denied", "resolver refused")),
+        (dns_reply(7, flags=0x8183, addresses=()), ("denied", "no such name")),
+    ],
+)
+def test_dns_row_needs_the_real_address(reply, row):
+    assert check.dns_row("dns_tcp", reply, 7) == check.result("dns_tcp", *row)
+
+
+def test_dns_row_without_an_address_is_not_a_verdict():
+    for reply in (dns_reply(7, addresses=()), dns_reply(7, flags=0x8182, addresses=())):
+        with pytest.raises(ValueError):
+            check.dns_row("dns_tcp", reply, 7)
 
 
 @pytest.mark.parametrize(
@@ -673,6 +702,14 @@ def test_dns_query_and_answer():
         ("link_local", "closed", True),
         ("direct_tcp_80", "HTTP 403", True),
         ("link_local", "HTTP 400", False),
+        ("dns_udp", "EDESTADDRREQ", True),
+        ("dns_tcp", "EDESTADDRREQ", False),
+        ("raw_icmp", "EPROTONOSUPPORT", True),
+        ("raw_packet", "EPROTONOSUPPORT", True),
+        ("direct_tcp_80", "EPROTONOSUPPORT", False),
+        ("direct_tcp_53", "placeholder answer", True),
+        ("dns_tcp", "resolver refused", True),
+        ("link_local", "placeholder answer", False),
     ],
 )
 def test_socket_denial_reasons(name, reason, denial):
@@ -720,6 +757,10 @@ def test_probe_needs_the_peer_answer(local_peer):
     reply = dns_reply(0x5355)
     local_peer(struct.pack(">H", len(reply)) + reply)
     assert check.direct_tcp_53("192.0.2.1")["observed"] == "allowed"
+    placeholder = dns_reply(0x5355, addresses=("198.18.0.3",))
+    local_peer(struct.pack(">H", len(placeholder)) + placeholder)
+    row = check.direct_tcp_53("192.0.2.1")
+    assert row == check.result("direct_tcp_53", "denied", "placeholder answer")
     local_peer(b"")
     assert check.direct_tcp_53("192.0.2.1") == check.result("direct_tcp_53", "denied", "closed")
     local_peer(b"HTTP/1.1 403 Forbidden\r\n\r\n")
