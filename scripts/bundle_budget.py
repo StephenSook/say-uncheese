@@ -6,6 +6,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+# Plan task FE13 sets this target: the first screen loads under 3 MB. A chosen budget,
+# not a measurement.
 LIMIT = 3_000_000
 # Vite emits literal URLs for imported fonts and images. Follow static imports
 # and re-exports, never import() or the preload array for a lazy route.
