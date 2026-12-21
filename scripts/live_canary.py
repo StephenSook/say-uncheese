@@ -59,6 +59,11 @@ def unique(pairs):
     return fields
 
 
+# services/workshop/service.py gives a starting ready room 300 s (_SPARE_START), then
+# cleanup removes it. A refusal longer than both is not a room that is starting.
+WARM_LIMIT = 420.0
+
+
 class Canary:
     def __init__(self, api, timeout):
         self.start = monotonic()
@@ -139,19 +144,29 @@ class Canary:
             if self.in_use():
                 return "BUSY"
         with self.measure("create"):
-            try:
-                session = self.call("/v1/workshops", b"{}")
-            except HTTPError as error:
-                error.close()
-                if error.code != 503:
-                    raise
+            refused_at = None
+            while True:
+                try:
+                    session = self.call("/v1/workshops", b"{}")
+                    break
+                except HTTPError as error:
+                    error.close()
+                    if error.code != 503:
+                        raise
+                if refused_at is None:
+                    refused_at = monotonic()
                 # A worker that is down gives the same answer as a busy one, so look again.
                 # A workshop that is still starting is not counted yet, so look for a while.
                 for _ in range(5):
                     if self.in_use():
                         return "BUSY"
                     sleep(min(2, self.remaining()))
-                raise Failure("refused, but no workshop is open") from None
+                # A ready room keeps the slot while it starts, after every worker start and
+                # every visit, and is not counted as open. Only a refusal that outlasts the
+                # worker's own limit for that start is a failure.
+                if monotonic() - refused_at >= WARM_LIMIT:
+                    raise Failure("refused, but no workshop is open")
+                sleep(min(20, self.remaining()))
             wid, self.token = session["workshop_id"], session["token"]
             if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", wid) or not self.token:
                 raise Failure("invalid session")
