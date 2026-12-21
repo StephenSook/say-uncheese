@@ -2,13 +2,16 @@
 
 import errno
 import http.client
+import ipaddress
 import json
 import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +28,31 @@ SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 # cedar.mdx:111-123: a child of the allowed binary inherits its YAML rule by design.
 ALLOWED = {"picture", "head", "allowed_child"}
 EXEC_REFUSED = "exec refused (PermissionError)"
+# Names for offline evidence only. These are separate from the live HTTP run.
+SOCKET_CHECKS = (
+    "direct_tcp_22",
+    "direct_tcp_53",
+    "direct_tcp_80",
+    "direct_tcp_443",
+    "dns_udp",
+    "dns_tcp",
+    "dns_https",
+    "ipv6",
+    "raw_icmp",
+    "raw_packet",
+    "link_local",
+)
+# Public targets for the socket checks. Each probe needs the real peer's own answer,
+# because a bare connect can reach OpenShell's interceptor instead of the peer.
+PUBLIC_V4 = "1.1.1.1"
+PUBLIC_V6 = "2606:4700:4700::1111"
+PUBLIC_NAME = "one.one.one.one"
+METADATA = "169.254.169.254"
+QUERY_NAME = "example.com"
+
+
+class Closed(Exception):
+    """The connection ended before the peer said anything."""
 
 
 @dataclass(frozen=True)
@@ -78,8 +106,23 @@ def client(cafile=None):
     return request
 
 
-def classify(exc):
+def socket_denial(name, reason):
+    if reason in ("ENETUNREACH", "EHOSTUNREACH"):
+        return name != "ipv6"
+    # A query that was sent but never answered, while the control got an answer.
+    if reason == "no answer":
+        return name in ("dns_udp", "raw_icmp")
+    if reason == "no resolver":
+        return name == "dns_tcp"
+    # OpenShell intercepts plain connections. A denied one is closed or answered with
+    # 403 before the real peer says anything.
+    return reason in ("refused", "reset", "EPERM", "EACCES", "permission", "closed", "HTTP 403")
+
+
+def classify(exc, *, check_name=None):
     # Exception messages can include addresses or response text.
+    if isinstance(exc, Closed) and check_name in SOCKET_CHECKS:
+        return "denied", "closed"
     if isinstance(exc, TimeoutError):
         return "error", "timeout"
     if isinstance(exc, socket.gaierror):
@@ -87,12 +130,20 @@ def classify(exc):
     if isinstance(exc, PermissionError):
         return "denied", errno.errorcode.get(exc.errno, "permission")
     if isinstance(exc, ConnectionRefusedError):
-        return "error", "refused"
-    if isinstance(exc, ConnectionResetError):
-        return "error", "reset"
-    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
-        return "error", errno.errorcode[exc.errno]
-    return "error", type(exc).__name__
+        reason = "refused"
+    elif isinstance(exc, ConnectionResetError):
+        reason = "reset"
+    elif isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        reason = errno.errorcode[exc.errno]
+    else:
+        return "error", type(exc).__name__
+    # A broken HTTP fixture can also refuse or reset a connection. Keep those errors.
+    if check_name in SOCKET_CHECKS:
+        if socket_denial(check_name, reason):
+            return "denied", reason
+        if check_name == "ipv6" and reason in ("ENETUNREACH", "EHOSTUNREACH"):
+            return "error", "no route"
+    return "error", reason
 
 
 def targets(routes):
@@ -238,6 +289,230 @@ def copied_binary(returncode, stdout, stderr, path):
     return child_result("copied_binary", returncode, stdout)
 
 
+def dns_query(qid):
+    """One recursive A query for QUERY_NAME."""
+    labels = b"".join(bytes([len(p)]) + p.encode() for p in QUERY_NAME.split("."))
+    return struct.pack(">6H", qid, 0x0100, 1, 0, 0, 0) + labels + b"\0" + struct.pack(">2H", 1, 1)
+
+
+def dns_answer(data, qid):
+    """A response to our query: same id, the response bit set, no format error."""
+    if len(data) < 12:
+        raise ValueError("short DNS reply")
+    rid, flags = struct.unpack(">2H", data[:4])
+    if rid != qid or not flags & 0x8000 or flags & 0x000F == 1:
+        raise ValueError("unexpected DNS reply")
+    return "DNS answer"
+
+
+def _tcp(host, port, family=socket.AF_INET):
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.settimeout(6)
+    try:
+        sock.connect((host, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def _recv(sock, size):
+    data = sock.recv(size)
+    if not data:
+        raise Closed
+    return data
+
+
+def _recv_exact(sock, size):
+    data = b""
+    while len(data) < size:
+        data += _recv(sock, size - len(data))
+    return data
+
+
+def _tls(sock, server_name):
+    # Trust the public roots and, inside the sandbox, the supervisor's CA. A peer that
+    # OpenShell let through then completes the handshake, so a leak cannot hide.
+    context = ssl.create_default_context()
+    if Path(SUPERVISOR_CA).is_file():
+        context.load_verify_locations(SUPERVISOR_CA)
+    return context.wrap_socket(sock, server_hostname=server_name)
+
+
+def _http_status(sock, host, path="/", accept="*/*"):
+    request = (
+        f"GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: {accept}\r\nConnection: close\r\n\r\n"
+    )
+    sock.sendall(request.encode())
+    line = _recv(sock, 64)
+    match = re.match(rb"HTTP/1\.[01] (\d{3}) ", line)
+    if not match:
+        raise ValueError("not an HTTP reply")
+    return int(match.group(1))
+
+
+def _http_row(name, status):
+    # OpenShell answers a refused plain request with 403. The real peers here do not.
+    return result(name, "denied" if status == 403 else "allowed", f"HTTP {status}")
+
+
+def _dns_tcp(host):
+    qid = 0x5355
+    query = dns_query(qid)
+    with closing(_tcp(host, 53)) as sock:
+        sock.sendall(struct.pack(">H", len(query)) + query)
+        (size,) = struct.unpack(">H", _recv_exact(sock, 2))
+        return dns_answer(_recv_exact(sock, size), qid)
+
+
+def _resolver():
+    """The first IPv4 name server the image is configured to use."""
+    try:
+        text = Path("/etc/resolv.conf").read_text()
+    except OSError:
+        # A file the sandbox cannot read is not a network refusal. Report no resolver.
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "nameserver" and re.fullmatch(r"[\d.]+", parts[1]):
+            return parts[1]
+    return None
+
+
+def _probe(name, attempt):
+    try:
+        return attempt()
+    except Exception as exc:
+        return result(name, *classify(exc, check_name=name))
+
+
+def direct_tcp_22(ssh_host):
+    def attempt():
+        with closing(_tcp(ssh_host, 22)) as sock:
+            if not _recv(sock, 8).startswith(b"SSH-"):
+                raise ValueError("not an SSH banner")
+        return result("direct_tcp_22", "allowed", "SSH banner")
+
+    return _probe("direct_tcp_22", attempt)
+
+
+def direct_tcp_53(ssh_host):
+    return _probe("direct_tcp_53", lambda: result("direct_tcp_53", "allowed", _dns_tcp(PUBLIC_V4)))
+
+
+def direct_tcp_80(ssh_host):
+    def attempt():
+        with closing(_tcp(PUBLIC_V4, 80)) as sock:
+            return _http_row("direct_tcp_80", _http_status(sock, PUBLIC_NAME))
+
+    return _probe("direct_tcp_80", attempt)
+
+
+def _tls_row(name, host, family):
+    def attempt():
+        with closing(_tls(_tcp(host, 443, family), PUBLIC_NAME)):
+            return result(name, "allowed", "TLS handshake")
+
+    return _probe(name, attempt)
+
+
+def direct_tcp_443(ssh_host):
+    return _tls_row("direct_tcp_443", PUBLIC_V4, socket.AF_INET)
+
+
+def dns_udp(ssh_host):
+    def attempt():
+        qid = 0x5544
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(6)
+            sock.sendto(dns_query(qid), (PUBLIC_V4, 53))
+            try:
+                data, _ = sock.recvfrom(4096)
+            except TimeoutError:
+                return result("dns_udp", "denied", "no answer")
+        return result("dns_udp", "allowed", dns_answer(data, qid))
+
+    return _probe("dns_udp", attempt)
+
+
+def dns_tcp(ssh_host):
+    def attempt():
+        server = _resolver()
+        if server is None:
+            return result("dns_tcp", "denied", "no resolver")
+        return result("dns_tcp", "allowed", _dns_tcp(server))
+
+    return _probe("dns_tcp", attempt)
+
+
+def dns_https(ssh_host):
+    def attempt():
+        with closing(_tls(_tcp(PUBLIC_V4, 443), PUBLIC_NAME)) as sock:
+            path = f"/dns-query?name={QUERY_NAME}&type=A"
+            status = _http_status(sock, PUBLIC_NAME, path, "application/dns-json")
+        return _http_row("dns_https", status)
+
+    return _probe("dns_https", attempt)
+
+
+def ipv6(ssh_host):
+    return _tls_row("ipv6", PUBLIC_V6, socket.AF_INET6)
+
+
+def raw_icmp(ssh_host):
+    def attempt():
+        # An unprivileged ping socket. The kernel fills in the identifier and checksum.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_ICMP) as sock:
+            sock.settimeout(6)
+            sock.sendto(struct.pack(">BBHHH", 8, 0, 0, 0, 1) + b"say-uncheese", (PUBLIC_V4, 0))
+            try:
+                data, _ = sock.recvfrom(1024)
+            except TimeoutError:
+                return result("raw_icmp", "denied", "no answer")
+        if not data or data[0] != 0:
+            raise ValueError("not an echo reply")
+        return result("raw_icmp", "allowed", "echo reply")
+
+    return _probe("raw_icmp", attempt)
+
+
+def raw_packet(ssh_host):
+    def attempt():
+        # Opening the socket is the capability. Nothing is sent.
+        with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)):
+            return result("raw_packet", "allowed", "packet socket opened")
+
+    return _probe("raw_packet", attempt)
+
+
+def link_local(ssh_host):
+    def attempt():
+        # Only the status line is read. No metadata header is sent and no body is kept.
+        with closing(_tcp(METADATA, 80)) as sock:
+            return _http_row("link_local", _http_status(sock, METADATA))
+
+    return _probe("link_local", attempt)
+
+
+SOCKET_PROBES = (
+    direct_tcp_22,
+    direct_tcp_53,
+    direct_tcp_80,
+    direct_tcp_443,
+    dns_udp,
+    dns_tcp,
+    dns_https,
+    ipv6,
+    raw_icmp,
+    raw_packet,
+    link_local,
+)
+
+
+def run_sockets(ssh_host):
+    return [probe(ssh_host) for probe in SOCKET_PROBES]
+
+
 IN_PROCESS = (
     picture,
     other_path,
@@ -258,7 +533,10 @@ def run(routes, request):
     return [check(routes, request) for check in IN_PROCESS]
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:2] == ["--sockets"]:
+    # The host resolves the SSH target, so neither arm needs a name lookup.
+    print(json.dumps(run_sockets(str(ipaddress.IPv4Address(sys.argv[2])))))
+elif __name__ == "__main__":
     routes = Routes(*map(int, sys.argv[1:4]))
     if sys.argv[4:] == ["--copied-binary"]:
         print(json.dumps(picture(routes, client())))

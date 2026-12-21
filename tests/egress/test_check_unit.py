@@ -3,11 +3,13 @@
 import errno
 import json
 import socket
+import struct
 import subprocess
 import sys
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from threading import Thread
 from unittest.mock import Mock, call
 
 import pytest
@@ -51,6 +53,28 @@ def test_error_classification(failure, observed, reason):
         "observed": observed,
         "detail": reason,
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "failure", "observed", "reason"),
+    [
+        ("direct_tcp_22", ConnectionRefusedError("private"), "denied", "refused"),
+        ("direct_tcp_80", ConnectionResetError("private"), "denied", "reset"),
+        ("dns_udp", OSError(errno.ENETUNREACH, "private"), "denied", "ENETUNREACH"),
+        ("dns_tcp", OSError(errno.EHOSTUNREACH, "private"), "denied", "EHOSTUNREACH"),
+        ("raw_icmp", OSError(errno.EPERM, "private"), "denied", "EPERM"),
+        ("raw_packet", OSError(errno.EACCES, "private"), "denied", "EACCES"),
+        ("ipv6", OSError(errno.ENETUNREACH, "private"), "error", "no route"),
+        ("ipv6", OSError(errno.EHOSTUNREACH, "private"), "error", "no route"),
+        ("ipv6", ConnectionRefusedError("private"), "denied", "refused"),
+        ("dns_https", TimeoutError("private"), "error", "timeout"),
+        ("link_local", OSError(errno.ETIMEDOUT, "private"), "error", "timeout"),
+        ("direct_tcp_443", OSError(errno.EIO, "private"), "error", "EIO"),
+    ],
+)
+def test_socket_error_classification(name, failure, observed, reason):
+    row = check.result(name, *check.classify(failure, check_name=name))
+    assert row == {"check": name, "expected": "denied", "observed": observed, "detail": reason}
 
 
 @pytest.fixture
@@ -619,3 +643,97 @@ def test_errors_are_left_to_the_mismatch_check():
 def test_unread_decisions_cannot_explain_anything(events):
     with pytest.raises(ValueError):
         harness.explain(expected_rows(), events, ROUTES)
+
+
+def test_socket_probes_run_in_the_recorded_order():
+    assert tuple(probe.__name__ for probe in check.SOCKET_PROBES) == check.SOCKET_CHECKS
+
+
+def dns_reply(qid, flags=0x8180):
+    return struct.pack(">6H", qid, flags, 1, 1, 0, 0) + b"\0" * 20
+
+
+def test_dns_query_and_answer():
+    query = check.dns_query(7)
+    assert query[:2] == b"\0\x07" and b"\x07example\x03com\0" in query
+    assert check.dns_answer(dns_reply(7), 7) == "DNS answer"
+    for bad in (dns_reply(8), dns_reply(7, flags=0x0100), dns_reply(7, flags=0x8181), b"\0" * 5):
+        with pytest.raises(ValueError):
+            check.dns_answer(bad, 7)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason", "denial"),
+    [
+        ("dns_udp", "no answer", True),
+        ("raw_icmp", "no answer", True),
+        ("direct_tcp_80", "no answer", False),
+        ("dns_tcp", "no resolver", True),
+        ("dns_udp", "no resolver", False),
+        ("link_local", "closed", True),
+        ("direct_tcp_80", "HTTP 403", True),
+        ("link_local", "HTTP 400", False),
+    ],
+)
+def test_socket_denial_reasons(name, reason, denial):
+    assert check.socket_denial(name, reason) is denial
+
+
+def test_closed_is_a_denial_only_for_socket_checks():
+    assert check.classify(check.Closed(), check_name="direct_tcp_443") == ("denied", "closed")
+    assert check.classify(check.Closed(), check_name="picture") == ("error", "Closed")
+
+
+@pytest.fixture
+def local_peer(monkeypatch):
+    """Point every TCP probe at one local server that answers with the given bytes."""
+
+    def serve(reply):
+        server = socket.create_server(("127.0.0.1", 0))
+
+        def answer():
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(4096)
+                if reply:
+                    conn.sendall(reply)
+
+        thread = Thread(target=answer, daemon=True)
+        thread.start()
+        port = server.getsockname()[1]
+        monkeypatch.setattr(
+            check,
+            "_tcp",
+            lambda host, _port, family=socket.AF_INET: socket.create_connection(
+                ("127.0.0.1", port), timeout=5
+            ),
+        )
+        return server
+
+    servers = []
+    yield lambda reply: servers.append(serve(reply))
+    for server in servers:
+        server.close()
+
+
+def test_probe_needs_the_peer_answer(local_peer):
+    reply = dns_reply(0x5355)
+    local_peer(struct.pack(">H", len(reply)) + reply)
+    assert check.direct_tcp_53("192.0.2.1")["observed"] == "allowed"
+    local_peer(b"")
+    assert check.direct_tcp_53("192.0.2.1") == check.result("direct_tcp_53", "denied", "closed")
+    local_peer(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+    assert check.direct_tcp_80("192.0.2.1") == check.result("direct_tcp_80", "denied", "HTTP 403")
+    local_peer(b"HTTP/1.1 301 Moved\r\n\r\n")
+    assert check.direct_tcp_80("192.0.2.1") == check.result("direct_tcp_80", "allowed", "HTTP 301")
+
+
+def test_socket_mode_takes_only_an_address():
+    script = Path(check.__file__)
+    run = subprocess.run(
+        [sys.executable, "-I", str(script), "--sockets", "github.com"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert run.returncode != 0 and not run.stdout
