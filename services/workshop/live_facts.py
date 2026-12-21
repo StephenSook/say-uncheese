@@ -1,6 +1,8 @@
 """Read each helper's own sandbox and the guarded gateway while both still run."""
 
 import json
+import os
+import stat
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
@@ -52,6 +54,19 @@ def _missing(status, error):
 
 
 _TURN_POLL = 0.25
+# The core scene harness writes this file in the room when its background download
+# returned. Its verifier needs that download to end before the cut is saved.
+SCENE_BACKGROUND_DONE = "core-scene-background.done"
+
+
+def background_done(path: Path) -> bool:
+    """True only for our own regular file at path, never a link or another user's file."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+
 _NEVER_SERVED = dict(
     requests=0,
     bytes_sent=0,
@@ -90,6 +105,10 @@ class LiveFacts:
     failed: set[int] = field(default_factory=set)
     replacements: dict[int, int] = field(default_factory=dict)
     core_scene_background: bool = False
+    # Checked only in a core scene run. The wait is bounded, so a missing marker never
+    # holds up the take-back; the verifier still checks the real times.
+    scene_background_done: Callable[[], bool] = lambda: True
+    scene_background_wait_seconds: float = 30
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
     _closed: dict[str, dict] = field(default_factory=dict, init=False)
     _grace_ends: float | None = field(default=None, init=False)
@@ -235,11 +254,19 @@ class LiveFacts:
                 with suppress(Exception):
                     self.stop_turn(helper_id)
 
+    def _wait_for_scene_background(self):
+        waited = 0.0
+        while waited < self.scene_background_wait_seconds and not self.scene_background_done():
+            time.sleep(_TURN_POLL)
+            waited += _TURN_POLL
+
     def cut(self, helper: HelperBinding) -> Observation:
         try:
             # The turn and the gateway logs share the same settling window.
             # Do not start another gateway read if the turn missed that deadline.
             time.sleep(self.settle_seconds)
+            if self.core_scene_background:
+                self._wait_for_scene_background()
             attempt = self.attempts[helper.helper_id]
             names = ("job.json", "summary.json", "log-settle.json")
             # A mid-run take-back cuts the helper inside its turn; its records appear only
