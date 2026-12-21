@@ -1,0 +1,124 @@
+name: Card pixels
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      vectors: ${{ steps.check.outputs.vectors }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the native and picture paths
+        working-directory: crates/card-core
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 test --locked --release --features picture
+          cargo +1.100.1 test --locked --features wasm --doc
+      - id: check
+        name: Render and record Linux hashes
+        working-directory: crates/card-core
+        run: |
+          set -euo pipefail
+          cargo +1.100.1 run --locked --release --example vectors > vectors.log
+          cat vectors.log
+          test -s vectors.log
+          python3 -I -c 'import json; print("vectors=" + json.dumps(open("vectors.log").read()))' >> "$GITHUB_OUTPUT"
+
+  # The runner guard reserves this job ID for the repo's pinned Apple image.
+  ios:
+    name: macOS arm64
+    runs-on: xcode-27
+    timeout-minutes: 20
+    outputs:
+      vectors: ${{ steps.check.outputs.vectors }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        name: Render and record macOS hashes
+        working-directory: crates/card-core
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 run --locked --release --example vectors > vectors.log
+          cat vectors.log
+          test -s vectors.log
+          python3 -I -c 'import json; print("vectors=" + json.dumps(open("vectors.log").read()))' >> "$GITHUB_OUTPUT"
+
+  wasm32:
+    name: WebAssembly WASI preview 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      vectors: ${{ steps.check.outputs.vectors }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pinned Wasmtime archive against its SHA-256
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          tag=v40.0.0
+          archive="wasmtime-$tag-x86_64-linux.tar.xz"
+          # The release's published asset digest (11,329,156 bytes), kept here so the
+          # step never calls the GitHub API, which rate-limits shared runner addresses.
+          digest=cbf4cc21d78c53bbde2bc8d3b37c97cec84e63044fa2e4b793afab1b831dc67f
+          curl -fsSL --retry 3 "https://github.com/bytecodealliance/wasmtime/releases/download/$tag/$archive" -o "$archive"
+          printf '%s  %s\n' "$digest" "$archive" > checksum
+          sha256sum --check checksum
+          tar -xJf "$archive" --strip-components=1 "${archive%.tar.xz}/wasmtime"
+          ./wasmtime --version
+      - id: check
+        name: Render and record WASI hashes
+        working-directory: crates/card-core
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-wasip1
+          cargo +1.100.1 build --locked --release --target wasm32-wasip1 --features wasm --example vectors
+          "$RUNNER_TEMP/wasmtime" run target/wasm32-wasip1/release/examples/vectors.wasm > vectors.log
+          cat vectors.log
+          test -s vectors.log
+          python3 -I -c 'import json; print("vectors=" + json.dumps(open("vectors.log").read()))' >> "$GITHUB_OUTPUT"
+
+  parity:
+    name: parity
+    if: always()
+    needs: [linux, ios, wasm32]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all targets and identical ordered vector lists
+        env:
+          CARD_PARITY_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 -I - "$CARD_PARITY_RESULTS" <<'PY'
+          import json, re, sys
+          jobs = json.loads(sys.argv[1])
+          assert set(jobs) == {"linux", "ios", "wasm32"}
+          lists = set()
+          for name, job in jobs.items():
+              assert job["result"] == "success", name
+              rows = json.loads(job["outputs"]["vectors"])
+              assert isinstance(rows, str) and rows, name
+              hashes = re.findall(r"^bundle-[-a-z0-9]+ [0-9a-f]{64}$", rows, re.M)
+              assert len(set(hashes)) == 5, name
+              lists.add(rows)
+          assert len(lists) == 1, "card vector lists differ"
+          print("Matching card vector lists")
+          PY

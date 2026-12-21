@@ -13,6 +13,7 @@ import yaml
 from eval.run_cut_pair import eval_policy
 from services.broker.helpers import Decision
 from services.workshop.live import LiveEnvironment
+from services.workshop.live_facts import SCENE_BACKGROUND_DONE
 from services.workshop.service import Workshops
 from tests.workshop import test_live_environment as replay
 
@@ -51,8 +52,13 @@ def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp
         assert env.make_card(
             replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
         ).card_bytes
+        # The harness marks its background download done; the scene's cut waits for it.
+        (env.root / SCENE_BACKGROUND_DONE).write_bytes(b"")
+        done = Mock(wraps=env._scene_background_done)
+        env._scene_background_done = done
         result = env.take_back(replay.DIGEST, replay.ASSET, helpers)
         assert result.status == "complete"
+        done.assert_called()
         (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
         assert Path(push[push.index("--policy") + 1]).read_bytes() == expected
         events = (env.root / "takeback/events.jsonl").read_text().splitlines()
@@ -145,6 +151,13 @@ def test_invalid_policy_fails_grant_before_gateway_start(stack, monkeypatch, pro
         start.assert_not_called()
         stack.listen.assert_not_called()
         assert errors == ["Invalid core scene policy."]
+
+
+def test_the_scene_wait_reads_the_marker_in_its_own_room(stack):
+    env = stack.env
+    assert not env._scene_background_done()
+    (env.root / SCENE_BACKGROUND_DONE).write_bytes(b"")
+    assert env._scene_background_done()
 
 
 def test_a_reused_environment_drops_the_rule_when_the_request_is_gone(stack):
