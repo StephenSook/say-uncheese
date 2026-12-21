@@ -21,6 +21,21 @@ export const run = {
   "message": "L7 tunnel closed before inspection because policy changed: policy generation is stale [captured_generation:2 current_generation:3]",
   "captured": 2,
   "current": 3,
+  "loads": [
+    {
+      "hash": "41b3ac09213d",
+      "inCut": false,
+      "version": 1
+    },
+    {
+      "hash": "e3c9994f3548",
+      "inCut": false
+    },
+    {
+      "hash": "41b3ac09213d",
+      "inCut": true
+    }
+  ],
   "event": "deny",
   "denial": "Transparent TCP denied before relay: endpoint pictures.34-139-149-224.sslip.io:443 is not allowed by any policy",
   "receipt": {

@@ -8,6 +8,11 @@ const saved = {
   withhold: { sent: 1000, arrived: 1000, size: 1000, finished: true },
   takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
   captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
+  loads: [
+    { hash: "abcdef012345", version: 4, inCut: false },
+    { hash: "123456789abc", generation: 6, inCut: false },
+    { hash: "abcdef012345", inCut: true },
+  ],
   event: "deny", denial: "Refused <b>again</b>",
   receipt: { N: 3, K: 2, F: 1, failed: 1, pending: 0, unverified: 0, S: 1, U: 2, U_changed: 0, U_unknown: 0, D: 0 },
 };
@@ -18,6 +23,19 @@ function render(run: typeof saved | null = saved) {
   const close = mount(page, run);
   return { page, close };
 }
+
+test("policy loads keep the cut generations separate from the hashes", () => {
+  const { page, close } = render();
+  try {
+    const loads = page.querySelectorAll("#stopped li");
+    expect([...loads].map(li => li.textContent)).toEqual([
+      "Version 4 · abcdef012345",
+      "Generation 6 · 123456789abc",
+      "abcdef012345 · In cut record",
+    ]);
+    expect(page.querySelector("#stopped")?.textContent).toContain("Policy generation 7 → 8");
+  } finally { close(); }
+});
 
 test.each([
   ["stopped", "The photo stopped"],

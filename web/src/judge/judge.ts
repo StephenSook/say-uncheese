@@ -14,6 +14,7 @@ type Run = {
   id: string; build: string; day: string;
   push: Transfer; withhold: Transfer;
   elapsedMs: number; captured: number; current: number; message: string;
+  loads: { hash: string; version?: number; generation?: number; inCut: boolean }[];
   event: string; denial: string;
   receipt: Record<"N" | "K" | "F" | "pending" | "unverified" | "S" | "U" | "U_changed" | "U_unknown" | "D", number>;
 };
@@ -61,6 +62,19 @@ function chart(saved: Run) {
   return plot;
 }
 
+function policyLoads(saved: Run) {
+  const list = element("ul");
+  for (const load of saved.loads) {
+    const parts = [];
+    if (load.version !== undefined) parts.push(copy.version + " " + load.version);
+    if (load.generation !== undefined) parts.push(copy.generation + " " + load.generation);
+    parts.push(load.hash);
+    if (load.inCut) parts.push(copy.inCut);
+    list.append(element("li", parts.join(" · ")));
+  }
+  return list;
+}
+
 function commands(folder: string) {
   const text = [
     "git clone " + repo + ".git",
@@ -102,7 +116,9 @@ function results(page: HTMLElement, saved: Run) {
   const links = element("div");
   links.className = "actions";
   links.append(record(copy.stopped), link(copy.pair, raw + "controls.json"));
-  const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control), chart(saved), details, element("pre", saved.message), links);
+  const stopped = section(copy.stopped, element("p", copy.cut), element("p", copy.control),
+    chart(saved), details, element("pre", saved.message), element("strong", copy.loads),
+    policyLoads(saved), links);
   stopped.id = "stopped";
   // OpenShell closed the connection itself, so there is no web status to show.
   const answer = copy.shell + " " + saved.event;

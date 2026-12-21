@@ -8,6 +8,7 @@ import pytest
 
 import verify_evidence as base
 from eval import core_scene
+from scripts import gen_judge
 from services.evidence.run_folder import write_run
 from tests.eval.core_scene_folders import plant
 
@@ -31,6 +32,28 @@ def gate(tmp_path, status="PASS"):
 def test_published_run_is_current():
     result = subprocess.run([*CLI, "--check"], capture_output=True, text=True, cwd=base.ROOT)
     assert result.returncode == 0, result.stderr
+
+
+def test_loads_from_cut(tmp_path):
+    _, _, events, _ = sample(tmp_path)
+    load = events["download.cut"]["evidence"]["load"]
+    loads = gen_judge.saved_run(tmp_path / "gate.json")["loads"]
+    assert [item["hash"] for item in loads if item["inCut"]] == [load["policy_hash"][:12]]
+
+
+def test_only_loads_with_their_own_numbers():
+    initial = dict(
+        layer="openshell_policy", event="LOADED", policy_hash="a" * 64, message="[version:7]"
+    )
+    reload = initial | dict(message="reloaded")
+    numbered = reload | dict(generation=11)
+    assert gen_judge.policy_loads([initial, numbered, reload], reload) == [
+        dict(hash="a" * 12, version=7, inCut=False),
+        dict(hash="a" * 12, generation=11, inCut=False),
+        dict(hash="a" * 12, inCut=True),
+    ]
+    with pytest.raises(ValueError, match="policy load"):
+        gen_judge.policy_loads([initial | dict(event="ignored")], reload)
 
 
 def test_missing_gate_and_stale_copy(tmp_path):
