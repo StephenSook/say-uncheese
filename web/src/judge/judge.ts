@@ -30,6 +30,18 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   return el;
 }
 
+/** A command line that wraps only between words, so a flag like --recipe never splits. */
+function commandLine(text: string) {
+  const pre = element("pre");
+  text.split(" ").forEach((word, i) => {
+    if (i) pre.append(" ");
+    const span = element("span", word);
+    span.className = "word";
+    pre.append(span);
+  });
+  return pre;
+}
+
 function link(label: string, href: string) {
   const a = element("a", label);
   a.href = href;
@@ -127,8 +139,8 @@ function results(page: HTMLElement, saved: Run) {
 
   const { tool, command, method, path } = saved.helper;
   const helper = section(copy.helper,
-    element("strong", copy.tool + " · " + tool), element("pre", command),
-    element("strong", copy.photoRequest), element("pre", method + " " + path),
+    element("strong", copy.tool + " · " + tool), commandLine(command),
+    element("strong", copy.photoRequest), commandLine(method + " " + path),
     record(copy.helper));
 
   const details = element("p", (saved.elapsedMs / 1000).toFixed(1) + " " + copy.elapsed + " · " +
