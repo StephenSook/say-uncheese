@@ -145,6 +145,36 @@ def test_a_failed_build_after_the_commit_still_cuts_with_the_boot_policy(
         env.teardown()
 
 
+def test_the_boot_policy_is_read_once_before_the_commit(stack, monkeypatch):
+    # After the commit nothing may depend on reading the boot policy file again: if it
+    # were gone by then, no policy at all would be pushed to the helpers.
+    from services.workshop import live
+
+    env = stack.env
+    real = live.replacement_policy
+    calls = []
+
+    def first_call_removes_the_file(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            env.base.unlink()
+        return real(*args)
+
+    helpers = env.boot()
+    try:
+        assert env.make_card(
+            replay.queue(stack), lambda _: Decision(True, "test-fixture:yes")
+        ).card_bytes
+        monkeypatch.setattr(live, "replacement_policy", first_call_removes_the_file)
+        env.take_back(replay.DIGEST, replay.ASSET, helpers)
+        (push,) = [cmd for cmd in stack.calls() if cmd[:2] == ["policy", "set"]]
+        pushed = yaml.safe_load(Path(push[push.index("--policy") + 1]).read_bytes())
+        deny = pushed["network_policies"]["picture"]["endpoints"][0]["deny_rules"]
+        assert [r["path"] for r in deny] == ["/p/" + replay.ASSET + s for s in ("", "/")]
+    finally:
+        env.teardown()
+
+
 def test_a_base_policy_that_cannot_carry_the_rule_refuses_before_the_commit(stack):
     # The dry run builds the new photo's rule before anything is committed, so a policy
     # the post-commit build would refuse stops the take-back with the ledger untouched.

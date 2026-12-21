@@ -719,11 +719,12 @@ class LiveEnvironment:
             # The real build runs after the commit, under the take-back lock. Refuse here,
             # before anything is committed, a boot policy or a new rule that build would
             # refuse. Earlier rows are not checked here: one the deny rule cannot carry is
-            # left out after the commit, and must never block a new take-back.
-            replacement_policy(yaml.safe_load(self.base.read_bytes()), self.host, WORKER, [rule])
+            # left out after the commit, and must never block a new take-back. The boot
+            # policy is read once, here: after the commit nothing depends on that file.
+            boot = self.base.read_bytes()
+            replacement_policy(yaml.safe_load(boot), self.host, WORKER, [rule])
 
             def prepare_policy():
-                boot = self.base.read_bytes()
                 try:
                     data = _deny_policy(boot, self.host, ledger.list_withdrawn())
                 except Exception as exc:  # noqa: BLE001 - the boot policy below still cuts
