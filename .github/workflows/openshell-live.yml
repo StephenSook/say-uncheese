@@ -42,8 +42,14 @@ jobs:
           .venv/bin/python -B - <<'PY'
           import json
           from pathlib import Path
-          files = list(Path("evidence/openshell-live").glob("*Z/test_*.json"))
-          assert len(files) == len({p.stem for p in files}) == 7, "missing or duplicate cases"
+          cases = {
+              "test_guard_matrix", "test_late_commit", "test_stock_vs_guard", "test_many_rebuilds",
+              "test_fresh_process_retry", "test_killed_helper", "test_guard_supervision",
+          }
+          runs = [p for p in Path("evidence/openshell-live").iterdir() if p.is_dir()]
+          assert len(runs) == 1, f"want one run folder, got {len(runs)}"
+          files = list(runs[0].iterdir())
+          assert {p.name for p in files} == {c + ".json" for c in cases}, "missing or extra cases"
           for path in files:
               record = json.loads(path.read_text())
               assert record["test"] == path.stem and record["outcome"] == "passed", path
