@@ -10,9 +10,9 @@ const saved = {
   takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
   captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
   loads: [
-    { hash: "abcdef012345", version: 4, inCut: false },
-    { hash: "123456789abc", generation: 6, inCut: false },
-    { hash: "abcdef012345", inCut: true },
+    { hash: "abcdef012345", version: 4, inCut: false, when: "start", sameAsStart: false },
+    { hash: "123456789abc", generation: 6, inCut: false, when: "before", sameAsStart: false },
+    { hash: "abcdef012345", inCut: true, when: "after", sameAsStart: true },
   ],
   event: "deny", denial: "Refused <b>again</b>",
   cutLayer: "openshell_network", retryLayer: "openshell_http",
@@ -55,9 +55,9 @@ test("policy loads keep the cut generations separate from the hashes", () => {
   try {
     const loads = page.querySelectorAll("#stopped li");
     expect([...loads].map(li => li.textContent)).toEqual([
-      "Version 4 · abcdef012345",
-      "Generation 6 · 123456789abc",
-      "abcdef012345 · In cut record",
+      "At start · Version 4 · abcdef012345",
+      "Before take-back · Generation 6 · 123456789abc",
+      "After take-back · abcdef012345 · Same as start · In cut record",
     ]);
     expect(page.querySelector("#stopped")?.textContent).toContain("Policy generation 7 → 8");
   } finally { close(); }

@@ -15,7 +15,10 @@ type Run = {
   helper: { tool: string; command: string; method: string; path: string };
   push: Transfer; withhold: Transfer;
   elapsedMs: number; captured: number; current: number; message: string;
-  loads: { hash: string; version?: number; generation?: number; inCut: boolean }[];
+  loads: {
+    hash: string; version?: number; generation?: number; inCut: boolean;
+    when: string; sameAsStart: boolean;
+  }[];
   event: string; denial: string;
   cutLayer: string; retryLayer: string;
   receipt: Record<"N" | "K" | "F" | "pending" | "unverified" | "S" | "U" | "U_changed" | "U_unknown" | "D", number>;
@@ -71,11 +74,15 @@ function stoppedBy(layer: string) {
 
 function policyLoads(saved: Run) {
   const list = element("ul");
+  const when: Record<string, string> = {
+    start: copy.loadStart, before: copy.loadBefore, after: copy.loadAfter,
+  };
   for (const load of saved.loads) {
-    const parts = [];
+    const parts = [when[load.when]];
     if (load.version !== undefined) parts.push(copy.version + " " + load.version);
     if (load.generation !== undefined) parts.push(copy.generation + " " + load.generation);
     parts.push(load.hash);
+    if (load.sameAsStart) parts.push(copy.sameAsStart);
     if (load.inCut) parts.push(copy.inCut);
     list.append(element("li", parts.join(" · ")));
   }
