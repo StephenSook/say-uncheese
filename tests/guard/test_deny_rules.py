@@ -10,9 +10,13 @@ from services.guard.gen import sandbox_pb2 as sb
 from .test_guard import BLOCK, network
 
 
-def endpoint(method="GET", path=BLOCK.path, **selectors):
+def endpoint(method="GET", path=BLOCK.path, *, slash=True, **selectors):
     ep = network().endpoints[0]
     ep.deny_rules.add(method=method, path=path, **selectors)
+    if slash:
+        # The guard treats /photo and /photo/ as one path (covers() strips the
+        # slash), so a deny must cover both spellings.
+        ep.deny_rules.add(method="GET", path=BLOCK.path + "/")
     return ep
 
 
@@ -88,12 +92,31 @@ def test_deny_is_not_a_directory_prefix_or_a_different_path(path):
     assert not matching.matches(ep, BLOCK)
 
 
-def test_trailing_slash_and_path_parameters():
+@pytest.mark.parametrize("rule_path", [BLOCK.path, BLOCK.path + "/"])
+def test_deny_must_cover_both_slash_spellings(rule_path):
+    rule = replace(BLOCK, path=rule_path)
+    ep = endpoint(slash=False)
+    ep.rules[0].allow.path = "**"
+    assert matching.matches(ep, rule)
+    ep.deny_rules[0].path = BLOCK.path + "/"
+    assert matching.matches(ep, rule)
+    ep.deny_rules.add(method="GET", path=BLOCK.path)
+    assert not matching.matches(ep, rule)
+    del ep.deny_rules[:]
+    ep.deny_rules.add(method="*", path=BLOCK.path)
+    ep.deny_rules.add(method="GET", path=BLOCK.path + "/**")
+    assert not matching.matches(ep, rule)
+
+
+@pytest.mark.parametrize("path", ["**", "/albums/**", "/**"])
+def test_recursive_deny_covers_both_spellings_alone(path):
+    ep = endpoint(path=path, slash=False)
+    assert not matching.matches(ep, BLOCK)
+
+
+def test_path_parameters():
     ep = endpoint()
     ep.rules[0].allow.path = "**"
-    assert matching.matches(ep, replace(BLOCK, path=BLOCK.path + "/"))
-    ep.deny_rules[0].path += "/"
-    assert not matching.matches(ep, replace(BLOCK, path=BLOCK.path + "/"))
     # OpenShell strips path parameters before matching by default.
     ep.deny_rules[0].path = BLOCK.path + ";size=small"
     assert matching.matches(ep, replace(BLOCK, path=ep.deny_rules[0].path))
@@ -150,3 +173,35 @@ def test_check_deny_paths_before_disjoint_host(part):
     ep.host = "other.example"
     with pytest.raises(matching.CannotInspect, match="paths"):
         matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("allow_encoded_slash", True),
+        ("allow_uninspected_credentials", True),
+        ("advisor_proposed", True),
+        ("graphql_max_body_bytes", 1),
+    ],
+)
+def test_unmodelled_endpoint_field_keeps_the_grant(field, value):
+    # allow_encoded_slash lets /albums%2F7%2Fphoto past an exact deny, and the
+    # picture server's WSGI PATH_INFO decodes it back to the picture path.
+    ep = endpoint()
+    ep.rules[0].allow.path = "**"
+    assert not matching.matches(ep, BLOCK)
+    setattr(ep, field, value)
+    assert matching.matches(ep, BLOCK)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_unknown_field_keeps_the_grant(nested):
+    unknown = b"\xc0\x3e\x01"  # field 1000, varint 1: not in this schema
+    ep = endpoint()
+    assert not matching.matches(ep, BLOCK)
+    if nested:
+        raw = ep.deny_rules[0].SerializeToString() + unknown
+        ep.deny_rules[0].CopyFrom(sb.L7DenyRule.FromString(raw))
+    else:
+        ep = sb.NetworkEndpoint.FromString(ep.SerializeToString() + unknown)
+    assert matching.matches(ep, BLOCK)

@@ -127,16 +127,59 @@ def _segment_match(pattern, path, *, deny=False):
     return len(parts) in positions
 
 
+# Endpoint fields whose effect on request matching this module models. Any
+# other field (allow_encoded_slash changes which spellings reach the upstream,
+# for one) means a deny cannot prove the picture is blocked.
+_DENY_PROOF_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "ports",
+        "protocol",
+        "tls",
+        "enforcement",
+        "access",
+        "rules",
+        "deny_rules",
+        "path",
+        "allowed_ips",
+    }
+)
+
+
+def _only_modelled_fields(endpoint):
+    if any(field.name not in _DENY_PROOF_FIELDS for field, _ in endpoint.ListFields()):
+        return False
+    # Fields from a newer schema survive parsing as unknown fields, at any
+    # depth. A dict round trip drops them, so the bytes differ.
+    try:
+        clean = ParseDict(
+            MessageToDict(endpoint, preserving_proto_field_name=True), type(endpoint)()
+        )
+    except ParseError:
+        return False
+    return clean.SerializeToString(deterministic=True) == endpoint.SerializeToString(
+        deterministic=True
+    )
+
+
 def _denies_withdrawal(endpoint, rule):
     # The ledger stores literal GET paths. OpenShell strips path parameters
     # before matching, so don't infer coverage from their wire spelling.
     if rule.method != "GET" or ";" in rule.path:
+        return False
+    if not _only_modelled_fields(endpoint):
         return False
     # Enforced REST requires exactly one base allow set, rules or a known preset.
     if endpoint.access not in sandbox.NetworkAccessPreset.values():
         return False
     if bool(endpoint.access) == bool(endpoint.rules):
         return False
+    # covers() treats /photo and /photo/ as one path on the allow side, so a
+    # deny proves the withdrawal only when it blocks both spellings.
+    base = rule.path.removesuffix("/")
+    spellings = {base, base + "/"} if base else {rule.path}
+    blocked = set()
     for deny in endpoint.deny_rules:
         # Both sides use method_matches (sandbox-policy.rego:341,567,805-817).
         # GET covers HEAD too. Whitespace is significant.
@@ -145,9 +188,8 @@ def _denies_withdrawal(endpoint, rule):
         # Only an unconditional matcher can exclude every query and selector.
         if deny != sandbox.L7DenyRule(method=deny.method, path=deny.path):
             continue
-        if _segment_match(deny.path, rule.path, deny=True):
-            return True
-    return False
+        blocked.update(s for s in spellings if _segment_match(deny.path, s, deny=True))
+    return blocked == spellings
 
 
 def matches(endpoint, rule, binaries=(), *, host=None):
