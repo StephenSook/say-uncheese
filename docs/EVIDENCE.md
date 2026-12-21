@@ -189,16 +189,20 @@ on the same release. Check the copied folder with
 ## Sandbox policy checks
 
 CI uploads `evidence/egress/` as `openshell-egress-evidence`. Keep these files
-out of Git. The UTC file `<stamp>.json` compares proxy requests with plain
-Docker. The helper base gets a temporary Python GET rule for a local HTTP
+out of Git. The UTC file `<stamp>.json` compares requests from the sandbox with
+plain Docker. The sandbox connects directly, and OpenShell intercepts each
+connection. The helper base gets a temporary Python GET rule for a local HTTP
 fixture. This checks the route shape separately from the worker's approved
-HTTPS grant. Check `mismatches` and `unconfirmed` even when `complete` is true.
-A timeout is an error. An unconfirmed route did not pass the plain control.
+HTTPS grant. In OpenShell 0.1.12 a YAML GET rule also allows HEAD, so the
+test expects HEAD to pass. Check `mismatches`, `unconfirmed` and `unexplained`
+even when `complete` is true. A timeout is an error. An unconfirmed route did
+not pass the plain control. `openshell` holds OpenShell's own allow and deny
+log for the sandbox. An unexplained route has no matching entry in that log.
 
 The write report lists each directory in `rows`. It compares the same user
 in the same image. A write that succeeds in plain Docker and fails with a
 permission error in the helper shows a difference. A denial in both leaves
-the cause open.
+the cause open. The run fails unless at least one write shows a difference.
 
 ## OpenShell live tests
 
