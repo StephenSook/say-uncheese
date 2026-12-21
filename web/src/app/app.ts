@@ -44,20 +44,31 @@ function valid(saved: unknown): saved is Saved {
   return events === undefined || (Array.isArray(events) && events.every(event => parseEvent(JSON.stringify(event))));
 }
 
+export function isFramed(view: Pick<Window, "self" | "top">) {
+  try { return view.self !== view.top; }
+  catch { return true; }
+}
+
+// A sandbox can block the storage getter as well as individual operations.
+export function withSession<T>(use: (store: Storage) => T): T | undefined {
+  try { return use(window.sessionStorage); }
+  catch { return undefined; }
+}
+
 function clearWorkshop() {
-  try { sessionStorage.removeItem("workshop"); } catch { /* Storage is optional. */ }
+  withSession(store => store.removeItem("workshop"));
 }
 
 function restore(): Saved | undefined {
+  const raw = withSession(store => store.getItem("workshop"));
+  if (raw == null) return;
   try {
-    const raw = sessionStorage.getItem("workshop");
-    if (raw === null) return;
     const saved: unknown = JSON.parse(raw);
     if (valid(saved)) {
       saved.state.pending = saved.state.pending?.filter(p => p.expiresAt > Date.now());
       return saved;
     }
-  } catch { /* Storage is optional. */ }
+  } catch { /* Discard unreadable visits. */ }
   clearWorkshop();
 }
 
@@ -113,6 +124,14 @@ export function mount(root: HTMLElement) {
   main.className = "workshop";
   const bar = document.createElement("header");
   bar.append(art("wordmark"), words.common.brand);
+  if (isFramed(window)) {
+    const link = document.createElement("a");
+    link.href = location.href;
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = words.judge.fullPage;
+    bar.append(link);
+  }
   const title = document.createElement("h1");
   title.tabIndex = -1;
   const panel = document.createElement("div");
@@ -152,9 +171,9 @@ export function mount(root: HTMLElement) {
 
   function save() {
     if (signal.aborted) return;
-    try {
-      sessionStorage.setItem("workshop", JSON.stringify({ origin: location.origin, workshop: api.workshop, state, events }));
-    } catch { /* Continue in memory. */ }
+    withSession(store => store.setItem("workshop", JSON.stringify({
+      origin: location.origin, workshop: api.workshop, state, events,
+    })));
   }
 
   function clearReceipt() {

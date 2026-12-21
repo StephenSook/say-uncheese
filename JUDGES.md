@@ -4,6 +4,7 @@
 
 - Watch the film. Link PENDING.
 - Open [/judge](https://say-uncheese-web.vercel.app/judge) without starting a visit.
+- Jump to [The photo stopped](https://say-uncheese-web.vercel.app/judge#stopped), [It stays blocked](https://say-uncheese-web.vercel.app/judge#blocked) or [The cards came back](https://say-uncheese-web.vercel.app/judge#cards).
 
 ## 5 minutes
 

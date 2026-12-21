@@ -19,6 +19,59 @@ function render(run: typeof saved | null = saved) {
   return { page, close };
 }
 
+test.each([
+  ["stopped", "The photo stopped"],
+  ["blocked", "It stays blocked"],
+  ["cards", "The cards came back"],
+  ["limits", "Not covered"],
+])("the proof has one #%s section", (id, title) => {
+  const { page, close } = render();
+  try {
+    const matches = page.querySelectorAll("#" + id);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.matches("section")).toBe(true);
+    expect(matches[0]!.querySelector("h2")?.textContent).toBe(title);
+  } finally { close(); }
+});
+
+test("the proof ends with what it does not cover, before the commands", () => {
+  const { page, close } = render();
+  try {
+    const limits = page.querySelector("#limits")!;
+    const items = [...limits.querySelectorAll("li")].map(li => li.textContent);
+    expect(items).toHaveLength(4);
+    expect(items[0]).toContain("already gone out stays out");
+    expect(limits.compareDocumentPosition(page.querySelector("#cards")!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(limits.nextElementSibling?.matches("section, div, pre")).toBe(true);
+  } finally { close(); }
+});
+
+test("a page without a saved run has no limits section", () => {
+  const { page, close } = render(null);
+  try { expect(page.querySelector("#limits")).toBeNull(); } finally { close(); }
+});
+
+test("scroll the mounted section into view instantly and ignore unknown fragments", () => {
+  const scroll = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scroll;
+  const root = document.createElement("main");
+  document.body.append(root);
+  media(true, false);
+  try {
+    history.replaceState(null, "", "/judge#blocked");
+    const close = mount(root, saved);
+    close();
+    history.replaceState(null, "", "/judge#nothing");
+    mount(root, saved)();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ behavior: "instant" });
+    expect(scroll.mock.contexts[0]).toHaveProperty("id", "blocked");
+  } finally {
+    history.replaceState(null, "", "/");
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
 test("both transfers use the same zero and full size", () => {
   const { page, close } = render();
   try {

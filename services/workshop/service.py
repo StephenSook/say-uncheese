@@ -28,6 +28,7 @@ from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
+from services.renderer_py.greetings import with_greeting
 from services.renderer_py.render import CARDS, TEMPLATES, approved_recipe
 
 from .config import Config
@@ -1025,9 +1026,14 @@ class Workshops:
         with room.changed:
             room.require("picture")
             with closing(Ledger(room.path)) as ledger:
+                greetings = room.env.greetings if room.boot_result is not None else {}
                 for template in TEMPLATES:
-                    recipe = json.dumps(approved_recipe(template), sort_keys=True)
-                    ledger.pin_recipe(template, room.digest, recipe)
+                    clean = (
+                        with_greeting(template, greetings.get(template))
+                        if template in CARDS
+                        else approved_recipe(template)
+                    )
+                    ledger.pin_recipe(template, room.digest, json.dumps(clean, sort_keys=True))
                 ledger.grant(room.digest)
             room.state = "granting"
         try:

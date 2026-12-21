@@ -46,6 +46,7 @@ class FakePolicies:
         self.keep = set(keep_rule_after_push)
         self.pushes = []
         self.submitted = {}
+        self.unchanged = set()
         self.fail_push = None
         self.stale = set()
         self.problem = {}
@@ -370,10 +371,11 @@ SET_OUTPUT = (
 
 
 class FakeGateway:
-    def __init__(self, stdout, version=3, active=()):
+    def __init__(self, stdout, version=3, active=(), revision=None):
         self.stdout, self.calls, self.requests, self.waits = stdout, [], [], []
         self.version = version
         self.active = list(active)  # one active version per status read; the last one stays
+        self.revision = revision  # the revision a status read names; None names the one asked
 
     def run(self, *args, timeout=120.0, **kw):
         self.calls.append(args)
@@ -396,7 +398,9 @@ class FakeGateway:
                         gateway.waits.append(timeout)
                         active = gateway.active.pop(0) if gateway.active[1:] else gateway.active[0]
                         reply = osh.GetSandboxPolicyStatusResponse(active_version=active)
-                        reply.revision.version = request.version
+                        reply.revision.version = (
+                            request.version if gateway.revision is None else gateway.revision
+                        )
                         return reply
                     reply = sb.GetSandboxConfigResponse(
                         version=gateway.version,
@@ -477,6 +481,105 @@ def test_push_without_a_loaded_line_is_an_error(tmp_path):
     gw = FakeGateway("\u2713 Policy version 2 submitted (hash: edceea09edc6)\n")
     with pytest.raises(subprocess.CalledProcessError):
         tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
+
+
+# A take-back seconds after consent, before any helper asked for the picture: the
+# sandbox already holds the replacement, so OpenShell 0.1.12 prints this line, exits 0
+# and waits for nothing (openshell-cli run.rs, live visit 2026-12-21 02:56).
+UNCHANGED = "\u00b7 Policy unchanged (version 1, hash: 2f463015df1a)\n"
+
+
+@pytest.mark.parametrize("active", [(1,), (0, 1)])
+def test_push_accepts_a_policy_the_sandbox_already_holds(tmp_path, active):
+    gw = FakeGateway("")
+    gw.active = list(active)
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw, workspace="w1")
+    assert policies.push("sb-0", tmp_path / "p.yaml") == 1
+    assert policies.submitted == {"sb-0": (1, "2f463015df1a")}
+    # The evidence reads the policy in force, since no load follows this answer.
+    assert policies.unchanged == {"sb-0"}
+    # Unchanged is not proof the version is active yet: the gateway is asked.
+    path, request = gw.requests[0]
+    assert path.endswith("/GetSandboxPolicyStatus")
+    assert (request.sandbox, request.version) == ("sb-0", 1)
+    # A later push that loads a new policy is read the usual way again.
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", SET_OUTPUT)
+    assert policies.push("sb-0", tmp_path / "p.yaml") == 2
+    assert policies.unchanged == set()
+
+
+def test_push_of_an_unchanged_policy_that_never_becomes_active_is_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(tb, "ACTIVE_WAIT", 0.2)
+    gw = FakeGateway("", active=(0,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert policies.submitted == {} and policies.unchanged == set()
+
+
+@pytest.mark.parametrize("revision", [None, 2])
+def test_push_of_an_unchanged_policy_behind_a_newer_active_one_is_an_error(tmp_path, revision):
+    # OpenShell kept version 1, yet version 2 is active: the kept policy is not in force.
+    # The answer is final at once, even when the status read names another revision.
+    gw = FakeGateway("", active=(2,), revision=revision)
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert policies.submitted == {} and policies.unchanged == set()
+    assert len(gw.waits) == 1
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # Two answers for one push, or an unchanged line beside a load, are not one answer.
+        UNCHANGED + "\u00b7 Policy unchanged (version 2, hash: 2f463015df1a)\n",
+        UNCHANGED + "\u2713 Policy version 1 loaded (active version: 1)\n",
+        UNCHANGED + "\u2713 Policy version 1 submitted (hash: 2f463015df1a)\n",
+        # The same answer twice is still not one answer.
+        UNCHANGED + UNCHANGED,
+        # Only the whole line counts.
+        "error: Policy unchanged (version 1, hash: 2f463015df1a) was expected\n",
+    ],
+)
+def test_push_refuses_an_unclear_unchanged_answer(tmp_path, output):
+    gw = FakeGateway("", active=(1,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", output)
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert policies.unchanged == set()
+
+
+def test_push_refuses_an_unchanged_answer_from_a_failed_command(tmp_path):
+    gw = FakeGateway("", active=(1,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", UNCHANGED)
+    with pytest.raises(subprocess.CalledProcessError):
+        tb.GatewayPolicies(gw).push("sb-0", tmp_path / "p.yaml")
+
+
+def test_a_kept_policy_is_named_on_its_load_notice(tmp_path, ledger):
+    # A helper that was never allowed the picture keeps its policy (live visit, 2026-12-21).
+    hs = helpers(tmp_path)
+    policies = FakePolicies([h.sandbox for h in hs])
+    push = policies.push
+
+    def keep(sandbox, policy_path, *, timeout=120):
+        version = push(sandbox, policy_path, timeout=timeout)
+        if sandbox == hs[0].sandbox:
+            policies.unchanged.add(sandbox)
+        return version
+
+    policies.push = keep
+    run, _, _ = make(tmp_path, ledger, hs, policies=policies)
+    report = run.run(ASSET, ORIGIN, RULE, hs)
+    assert report.status == "complete"
+    loads = {e["helper"]: e for e in report.events if e["event"] == "policy.loaded"}
+    assert loads[hs[0].helper_id]["unchanged"] is True
+    assert "unchanged" not in loads[hs[1].helper_id]
 
 
 def test_effective_reads_the_version_and_policy_of_the_named_sandbox():

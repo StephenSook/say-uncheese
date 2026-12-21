@@ -34,6 +34,24 @@ async function bundle(sample: boolean, output: string) {
   return { assets, folder, entry };
 }
 
+for (const hash of ["blocked", "nothing"]) {
+  test("open /judge#" + hash, async ({ page }) => {
+    const errors: Error[] = [];
+    page.on("pageerror", error => errors.push(error));
+    await page.goto("/judge#" + hash);
+    const blocked = page.locator("section#blocked h2");
+    await expect(blocked).toHaveText("It stays blocked");
+    if (hash === "blocked") {
+      await expect(blocked).toBeInViewport();
+      await expect(page.locator("section#blocked")).toBeInViewport();
+    } else {
+      await expect(page.getByRole("heading", { name: "The proof" })).toBeInViewport();
+      expect(await page.evaluate(() => scrollY)).toBe(0);
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 test("the saved run loads separately and stays within the main bundle budget", async ({}, info) => {
   const { entry, assets } = await bundle(true, info.outputPath("."));
   // Include the shared modules loaded on the main page, once each.
