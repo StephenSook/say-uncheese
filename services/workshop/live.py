@@ -76,7 +76,7 @@ from .environment import (
     TakeBackOutcome,
     read_rebuilds,
 )
-from .live_facts import LiveFacts
+from .live_facts import SCENE_BACKGROUND_DONE, LiveFacts, background_done
 
 _LOG = logging.getLogger(__name__)
 
@@ -423,6 +423,9 @@ class LiveEnvironment:
             destination.write_text(yaml.safe_dump(policy, sort_keys=False))
         self.core_scene_background = scene is not None
 
+    def _scene_background_done(self) -> bool:
+        return background_done(self.root / SCENE_BACKGROUND_DONE)
+
     def _counters(self, origin_id):
         """Read the origin. Remember its run from the first read, before any card asks."""
         report = self.admin.counters(origin_id)
@@ -710,6 +713,7 @@ class LiveEnvironment:
                 failed=self.failed,
                 stop_turn=lambda helper: self.profiles[helper].stop_turn(),
                 core_scene_background=self.core_scene_background,
+                scene_background_done=self._scene_background_done,
             )
             quarantine = settle.for_gateway(
                 gw,
