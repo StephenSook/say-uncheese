@@ -36,6 +36,7 @@ class RecordingEnvironment:
     decisions: dict = field(default_factory=dict)
     stopped: Event = field(default_factory=Event)
     stops: int = 0
+    greetings: dict[str, str] = field(default_factory=dict)
     path: Path = field(init=False)
     wid: str = field(init=False)
 

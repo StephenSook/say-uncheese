@@ -1,0 +1,15 @@
+{
+  "id": "say-uncheese",
+  "name": "Say Uncheese",
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["state_file", "record_file"],
+    "properties": {
+      "state_file": { "type": "string", "pattern": "^/[^\\u0000]+$" },
+      "record_file": { "type": "string", "pattern": "^/[^\\u0000]+$" },
+      "session_file": { "type": "string", "pattern": "^/[^\\u0000]+$" }
+    }
+  }
+}

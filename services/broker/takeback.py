@@ -183,6 +183,8 @@ class Readback:
 class Policies(Protocol):
     # What OpenShell said it was sent, for each sandbox: the version and the start of its hash.
     submitted: dict[str, tuple[int, str]]
+    # Sandboxes whose last push kept the policy they already had (no new load).
+    unchanged: set[str]
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback: ...
@@ -759,6 +761,9 @@ class TakeBack:
         # Save what was sent, so a reader can compare it with the hash that OpenShell loaded.
         sent = self.policies.submitted.get(helper.sandbox)
         named = {"submitted": list(sent)} if sent else {}
+        if helper.sandbox in self.policies.unchanged:
+            # OpenShell kept the policy in force. Say so, so no reader waits for a new load.
+            named["unchanged"] = True
         self._event("policy.loaded", helper=helper.helper_id, version=version, **named)
         got = self.policies.effective(helper.sandbox)
         if got.problem:
@@ -1008,6 +1013,10 @@ def still_granted(policy, rule: dict) -> list[str]:
 SUBMITTED_LINE = re.compile(
     r"(?:\u2713\s+)?Policy version (\d+) submitted \(hash: ([0-9a-f]{8,64})\)"
 )
+# The sandbox already holds this exact policy. OpenShell 0.1.12 exits 0 and does not wait.
+UNCHANGED_LINE = re.compile(
+    r"(?:\u00b7\s+)?Policy unchanged \(version (\d+), hash: ([0-9a-f]{8,64})\)"
+)
 
 
 class GatewayPolicies:
@@ -1017,9 +1026,12 @@ class GatewayPolicies:
         self.gateway = gateway
         self.workspace = workspace
         self.submitted: dict[str, tuple[int, str]] = {}
+        # Sandboxes whose last push was answered "unchanged": no new load follows it.
+        self.unchanged: set[str] = set()
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         self.submitted.pop(sandbox, None)
+        self.unchanged.discard(sandbox)
         end = time.monotonic() + timeout
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
@@ -1035,7 +1047,21 @@ class GatewayPolicies:
         ]
         submitted = {(int(m[1]), m[2]) for line in lines if (m := SUBMITTED_LINE.fullmatch(line))}
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
-        if len(loads) == 1:
+        unchanged = [(int(m[1]), m[2]) for line in lines if (m := UNCHANGED_LINE.fullmatch(line))]
+        if unchanged:
+            # A take-back before any helper was allowed the picture pushes the policy the
+            # sandbox already has. Accept exactly one such line and no other answer, and still
+            # ask the gateway until that version is the active one. The caller then reads
+            # the policy back and checks that no grant is left. No load follows, so the
+            # evidence reads the policy already in force (services/evidence/facts.py).
+            if out.returncode == 0 and len(unchanged) == 1 and not loads and not submitted:
+                pair = unchanged[0]
+                # The kept policy must be the active one itself, never an older one.
+                if self._active(sandbox, pair[0], end, exact=True):
+                    self.submitted[sandbox] = pair
+                    self.unchanged.add(sandbox)
+                    return pair[0]
+        elif len(loads) == 1:
             version, active = loads.pop()
             if active >= version or self._active(sandbox, version, end):
                 if len(submitted) == 1:
@@ -1047,8 +1073,10 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def _active(self, sandbox: str, version: int, end: float) -> bool:
+    def _active(self, sandbox: str, version: int, end: float, *, exact: bool = False) -> bool:
         """Ask until the gateway names this version, or a newer one, as the active one.
+
+        With `exact`, only this version counts, and a newer active version fails at once.
 
         The gateway marks a version loaded, then moves the active version in a second
         write. The CLI reads once a second and stops at "loaded", so it can stop between
@@ -1068,8 +1096,12 @@ class GatewayPolicies:
             stub = rpc.OpenShellStub(channel)
             while (left := end - time.monotonic()) > 0:
                 got = stub.GetSandboxPolicyStatus(query, timeout=left)
+                if exact and got.active_version > version:
+                    return False
                 if got.revision.version == version and got.active_version >= version:
-                    return True
+                    if not exact or got.active_version == version:
+                        return True
+                    return False
                 time.sleep(0.05)
         return False
 
