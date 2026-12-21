@@ -6,6 +6,7 @@ depends on timing, and 2 of about 23 live runs on 2026-12-21 failed it.
 """
 
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,6 +28,7 @@ def clock(live, monkeypatch):
         state.elapsed += seconds
 
     monkeypatch.setattr(live_facts, "time", SimpleNamespace(sleep=sleep))
+    live.facts.clock = lambda: state.elapsed
     live.row.update(OPEN)
     push(live)
     live.row.update(SHORT)
@@ -50,6 +52,29 @@ def test_a_scene_cut_stops_waiting_at_the_bound(live, clock):
     live.facts.scene_background_wait_seconds = 2.0
     assert live.facts.cut(HELP).status == "cut"
     assert clock.elapsed == pytest.approx(live.facts.settle_seconds + 2.0)
+
+
+def test_the_wait_never_sleeps_past_its_bound(live, clock):
+    live.facts.core_scene_background = True
+    live.facts.scene_background_done = lambda: False
+    live.facts.scene_background_wait_seconds = 0.1
+    live.facts.cut(HELP)
+    assert clock.elapsed == pytest.approx(live.facts.settle_seconds + 0.1)
+
+
+def test_helpers_share_one_scene_wait(live, clock, tmp_path):
+    # Three helpers with a missing marker must not wait three times: the take-back has a
+    # fixed time limit (eval/run_core_scene.py TAKEBACK_SECONDS).
+    live.facts.core_scene_background = True
+    live.facts.scene_background_done = lambda: False
+    live.facts.scene_background_wait_seconds = 2.0
+    live.facts.cut(HELP)
+    first = clock.elapsed
+    other = replace(HELP, helper_id="helper-2")
+    live.facts.attempts["helper-2"] = tmp_path / "helper-2"
+    live.facts.attempts["helper-2"].mkdir()
+    live.facts.cut(other)
+    assert clock.elapsed == pytest.approx(first + live.facts.settle_seconds)
 
 
 def test_a_cut_outside_the_scene_never_waits(live, clock):

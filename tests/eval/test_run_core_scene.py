@@ -429,6 +429,8 @@ def test_takeback_waits_as_long_as_the_product_may_take(case):
     assert case.run("push") == 0
     facts = {field.name: field.default for field in fields(LiveFacts)}
     longest = len(_HELPERS) * (facts["turn_wait_seconds"] + 3 * facts["settle_seconds"])
+    # A core scene cut may also wait once for the background marker, shared by all helpers.
+    longest += facts["scene_background_wait_seconds"]
     assert case.waits["takeback"] > longest
     assert case.waits["grant"] == case.waits["approve"] == 120
 
@@ -684,6 +686,16 @@ def test_the_background_marker_is_written_only_after_the_fetch_returns(tmp_path)
         gate.set()
         future.result()
     assert marker.is_file() and marker.stat().st_mode & 0o777 == 0o600
+    # A fetch that raised writes no marker: it never returned an end time.
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(lambda: 1 / 0)
+        scene.watch_background(future, failed)
+        with pytest.raises(ZeroDivisionError):
+            future.result()
+    time.sleep(0.05)
+    assert not (failed / SCENE_BACKGROUND_DONE).exists()
     # One marker per room: a second write is refused, never merged.
     with pytest.raises(FileExistsError):
         scene.mark_background_done(tmp_path)
