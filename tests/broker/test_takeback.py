@@ -516,6 +516,16 @@ def test_push_of_an_unchanged_policy_that_never_becomes_active_is_an_error(tmp_p
     assert policies.submitted == {} and policies.unchanged == set()
 
 
+def test_push_of_an_unchanged_policy_behind_a_newer_active_one_is_an_error(tmp_path):
+    # OpenShell kept version 1, yet version 2 is active: the kept policy is not in force.
+    gw = FakeGateway("", active=(2,))
+    gw.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", UNCHANGED)
+    policies = tb.GatewayPolicies(gw)
+    with pytest.raises(subprocess.CalledProcessError):
+        policies.push("sb-0", tmp_path / "p.yaml")
+    assert policies.submitted == {} and policies.unchanged == set()
+
+
 @pytest.mark.parametrize(
     "output",
     [

@@ -1056,7 +1056,8 @@ class GatewayPolicies:
             # evidence reads the policy already in force (services/evidence/facts.py).
             if out.returncode == 0 and len(unchanged) == 1 and not loads and not submitted:
                 pair = unchanged[0]
-                if self._active(sandbox, pair[0], end):
+                # The kept policy must be the active one itself, never an older one.
+                if self._active(sandbox, pair[0], end, exact=True):
                     self.submitted[sandbox] = pair
                     self.unchanged.add(sandbox)
                     return pair[0]
@@ -1072,8 +1073,10 @@ class GatewayPolicies:
             out.returncode, "openshell policy set", "no 'loaded' confirmation"
         )
 
-    def _active(self, sandbox: str, version: int, end: float) -> bool:
+    def _active(self, sandbox: str, version: int, end: float, *, exact: bool = False) -> bool:
         """Ask until the gateway names this version, or a newer one, as the active one.
+
+        With `exact`, only this version counts, and a newer active version fails at once.
 
         The gateway marks a version loaded, then moves the active version in a second
         write. The CLI reads once a second and stops at "loaded", so it can stop between
@@ -1094,7 +1097,9 @@ class GatewayPolicies:
             while (left := end - time.monotonic()) > 0:
                 got = stub.GetSandboxPolicyStatus(query, timeout=left)
                 if got.revision.version == version and got.active_version >= version:
-                    return True
+                    if not exact or got.active_version == version:
+                        return True
+                    return False
                 time.sleep(0.05)
         return False
 

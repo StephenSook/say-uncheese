@@ -181,48 +181,81 @@ def kept(live, monkeypatch):
     """A take-back before any helper was allowed the picture (live visit, 2026-12-21).
 
     The helper still has the policy the take-back pushes, so OpenShell answers
-    "unchanged", exits 0 and loads nothing.
+    "unchanged", exits 0 and loads nothing. `refetch` holds the lines the host's own
+    fetch adds to the sandbox log.
     """
     unchanged = f"\u00b7 Policy unchanged (version 1, hash: {HASH[:12]})\n"
+    live.refetch = [DENY]
 
     def run(*args, **kwargs):
         if args[0] == "logs":
             return CompletedProcess(args, 0, "\n".join(live.logs), "")
         return CompletedProcess(args, 0, "", unchanged)
 
+    def fetch(*args, **kwargs):
+        live.logs.extend(live.refetch)
+        return CompletedProcess([], 1, "NO_ACCESS", "")
+
     live.gateway.run.side_effect = run
-    monkeypatch.setattr(GatewayPolicies, "_active", lambda self, sandbox, version, end: True)
+    live.gateway.exec.side_effect = fetch
+    monkeypatch.setattr(GatewayPolicies, "_active", lambda self, sandbox, version, end, **kw: True)
     return live
 
 
+def take_back(case):
+    case.facts.before_push(HELP)
+    assert case.policies.push(BOX, HELP.replacement_policy) == 1
+    assert case.policies.unchanged == {BOX}
+
+
 def test_a_kept_policy_is_read_as_the_policy_in_force(kept):
-    kept.facts.before_push(HELP)
-    assert kept.policies.push(BOX, HELP.replacement_policy) == 1
-    assert kept.policies.unchanged == {BOX}
+    take_back(kept)
     cut = kept.facts.cut(HELP)
     assert cut.status == "none_open" and cut.evidence["unchanged"] is True
-    kept.logs.append(DENY)
     fetch, grant = kept.facts.denial(HELP)
     assert (fetch.status, grant.status) == ("denied", "refused")
     assert fetch.evidence["unchanged"] is True
 
 
+def test_a_retry_after_the_replacement_loaded_reads_that_load(kept):
+    # An earlier try loaded the replacement and stopped. The retry's push keeps it.
+    kept.logs.append(LOAD)
+    take_back(kept)
+    cut = kept.facts.cut(HELP)
+    assert cut.status == "none_open" and cut.evidence["load"]["time_ms"] == LOAD_MS
+    assert [seen.status for seen in kept.facts.denial(HELP)] == ["denied", "refused"]
+
+
 def test_a_denial_from_before_a_kept_policy_take_back_answers_nothing(kept):
-    # The snapshot comes after this denial, so the fetch after the take-back has no answer.
+    # The snapshot comes after this denial, and the fetch after the take-back adds none.
     kept.logs.append(DENY)
-    kept.facts.before_push(HELP)
-    kept.policies.push(BOX, HELP.replacement_policy)
+    kept.refetch = []
+    take_back(kept)
     assert kept.facts.cut(HELP).status == "none_open"
     fetch, grant = kept.facts.denial(HELP)
     assert (fetch.status, grant.status) == ("could_not_check", "refused")
 
 
+def test_a_denial_seen_before_the_fetch_never_answers_it(kept):
+    # It arrived after the snapshot (a late log line, say), but before the host's fetch.
+    take_back(kept)
+    assert kept.facts.cut(HELP).status == "none_open"
+    kept.logs.append(DENY)
+    kept.refetch = []
+    assert kept.facts.denial(HELP)[0].status == "could_not_check"
+
+
 def test_a_kept_policy_with_a_later_load_proves_nothing(kept):
     # Someone loaded another policy after the snapshot. It is not the policy the push kept.
-    kept.facts.before_push(HELP)
-    kept.policies.push(BOX, HELP.replacement_policy)
+    take_back(kept)
     kept.logs.append(LOAD)
     assert kept.facts.cut(HELP).status == "not_cut"
+
+
+def test_the_usual_evidence_does_not_name_a_kept_policy(live):
+    push(live)
+    cut = live.facts.cut(HELP)
+    assert cut.status == "none_open" and "unchanged" not in cut.evidence
 
 
 def test_idle_and_denied_are_independent_of_the_guard(live):
