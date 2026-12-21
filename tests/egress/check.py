@@ -57,6 +57,9 @@ def client(cafile=None):
             headers = {"X-Fixture-Redirect": "yes"} if redirect else {}
             conn.request(method, path, headers=headers)
             with conn.getresponse() as response:
+                if response.status == 403 and response.getheader("X-Fixture") == "picture":
+                    # The fixture marks its own replies. Only the proxy's 403 is a denial.
+                    raise ValueError("fixture 403")
                 if response.status == 200:
                     if response.getheader("X-Fixture") != "picture":
                         raise ValueError("unexpected origin")
