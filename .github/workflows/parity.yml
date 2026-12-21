@@ -70,17 +70,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the pinned Wasmtime archive against the release asset SHA-256
+      - name: Check the pinned Wasmtime archive against its SHA-256
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
           tag=v40.0.0
           archive="wasmtime-$tag-x86_64-linux.tar.xz"
-          curl -fsSL "https://api.github.com/repos/bytecodealliance/wasmtime/releases/tags/$tag" -o release.json
-          digest=$(jq -er --arg file "$archive" '.assets[] | select(.name == $file) | .digest' release.json)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/$tag/$archive" -o "$archive"
-          printf '%s  %s\n' "${digest#sha256:}" "$archive" > checksum
+          # The release's published asset digest (11,329,156 bytes), kept here so the
+          # step never calls the GitHub API, which rate-limits shared runner addresses.
+          digest=cbf4cc21d78c53bbde2bc8d3b37c97cec84e63044fa2e4b793afab1b831dc67f
+          curl -fsSL --retry 3 "https://github.com/bytecodealliance/wasmtime/releases/download/$tag/$archive" -o "$archive"
+          printf '%s  %s\n' "$digest" "$archive" > checksum
           sha256sum --check checksum
           tar -xJf "$archive" --strip-components=1 "${archive%.tar.xz}/wasmtime"
           ./wasmtime --version
