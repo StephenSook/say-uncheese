@@ -4,11 +4,15 @@ import re
 
 from .render import CARDS, approved_recipe, validate
 
+# Whole words, and stems that refuse every form (photographs, smiling, cheesy).
 PICTURE_WORDS = (
-    "photo photos photograph picture pictures pic pics image images portrait selfie "
-    "face faces smile smiles cheese camera snapshot"
+    "pic pics image images imaged imaging face faces faced shot shots lens snap snaps snapped"
 ).split()
-REFUSED = ("hell", "damn", "kill", "die", "dead", "death", "hate", "sex", "drunk")
+PICTURE_STEMS = ("photo", "pictur", "portrait", "selfie", "smil", "chees", "camera", "snapshot")
+REFUSED = (
+    "hell damn damned kill kills killed killing killer die dies died dying dead death deaths "
+    "hate hates hated hating sex sexy drunk"
+).split()
 
 
 def check(text: str) -> str | None:
@@ -27,7 +31,7 @@ def check(text: str) -> str | None:
     if not re.search(r" [,.!-]*[A-Za-z]", text):
         return "Write at least two words."
     words = re.findall(r"[a-z]+", text.lower())
-    if any(word in PICTURE_WORDS for word in words):
+    if any(word in PICTURE_WORDS or word.startswith(PICTURE_STEMS) for word in words):
         return "Write a wish that does not mention the picture."
     if any(word in REFUSED for word in words):
         return "Choose kinder words."

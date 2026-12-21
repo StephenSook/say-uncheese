@@ -6,6 +6,9 @@ from services.renderer_py import greetings, render
 
 GOOD = (
     "Hi there",
+    "Hello and welcome home",
+    "Imagine snow tonight",
+    "Picnic in the spring",
     "Snow, stars and joy!",
     "Hello, far-away friend.",
     "Warm wishes. Come home soon",
@@ -13,6 +16,12 @@ GOOD = (
 )
 BAD = (
     "Hi dear",
+    "Enjoy your photographs!",
+    "Keep smiling, friend",
+    "So cheesy and warm",
+    "Picturing you home soon",
+    "Killing it this year",
+    "Hated to miss you",
     "A " + "b" * 39,
     "Joyeux No\u00ebl",
     "Happy day 2",
