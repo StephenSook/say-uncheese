@@ -34,7 +34,7 @@ sequenceDiagram
     Host->>You: receipt
 ```
 
-1. **You add a picture.** The app starts three OpenClaw helpers and gives each one two cards to make. Each one has its own OpenShell sandbox, and no sandbox can reach your picture.
+1. **You add a picture.** The app starts three OpenClaw helpers and gives each one two cards to make. Each one has its own OpenShell sandbox, and no sandbox can reach your picture until you allow it.
 2. **A helper asks.** Its `make-card` skill comes back with `NO_ACCESS`. It runs a second skill that asks OpenShell for one file, on one host, for one program.
 3. **You decide.** You see the request and choose Allow or Don't allow. A policy check has to pass before your Allow counts.
 4. **You take it back.** The app writes your decision down first. Then it loads a new policy into each sandbox, and OpenShell closes the download that is still open. The sandbox keeps running.
