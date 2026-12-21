@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630"
+     viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#fdf3e1"/>
+  <g transform="translate(600 184) scale(4.2) translate(-50 -49.5)">
+    <g stroke-linecap="round" stroke-linejoin="round">
+      <path fill="#f4513f" stroke="#1c1512" stroke-width="3" d="M17 19L83 19Q90 19 90 26L90 73Q90 80 83 80L17 80Q10 80 10 73L10 26Q10 19 17 19Z"/>
+      <path fill="none" stroke="#1c1512" stroke-width="3" d="M12 23L50 56L88 23M12 77L38 46M88 77L62 46"/>
+      <path fill="#f6b93b" stroke="#1c1512" stroke-width="3" d="M50 30L56 43L71 45L60 55L63 70L50 63L37 70L40 55L29 45L44 43Z"/>
+    </g>
+  </g>
+  <g text-anchor="middle" fill="#1c1512" font-family="Protest Riot">
+    <text x="600" y="440" font-size="106">Say Uncheese</text>
+    <text x="600" y="552" font-size="52">I took my photo back from the Christmas card.</text>
+  </g>
+</svg>

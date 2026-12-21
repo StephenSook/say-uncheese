@@ -150,6 +150,10 @@ class Environment(Protocol):
         """
         ...
 
+    def stop_turns(self) -> None:
+        """End each helper's running turn. Called when a room is over, before teardown."""
+        ...
+
     def teardown(self) -> dict:
         """Stop resources idempotently, even after partial boot or restart.
 

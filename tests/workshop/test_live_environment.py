@@ -8,6 +8,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import time
 from contextlib import closing, nullcontext
 from hashlib import sha256
 from pathlib import Path
@@ -138,6 +139,7 @@ def stack(tmp_path, monkeypatch):
         app=app,
         server=server,
         boxes={},
+        phase=live_module.api.SANDBOX_PHASE_READY,
         profile_methods={
             name: getattr(HelperProfile, name) for name in ("build", "agent_turn", "sandboxes")
         },
@@ -224,6 +226,8 @@ def stack(tmp_path, monkeypatch):
         side_effect=lambda host, port, app, *_: proxy if isinstance(app, ModelProxy) else server
     )
     monkeypatch.setattr("services.workshop.live.make_server", case.listen)
+    case.sweep = Mock(return_value=[])
+    monkeypatch.setattr("services.workshop.live.remove_sandbox_containers", case.sweep)
     monkeypatch.setattr(Gateway, "start", start)
     monkeypatch.setattr(Gateway, "_terminate", staticmethod(terminate))
     monkeypatch.setattr(Gateway, "guard_alive", lambda self: True)
@@ -243,7 +247,10 @@ def stack(tmp_path, monkeypatch):
         def ListSandboxes(self, query, timeout):
             return SimpleNamespace(
                 sandboxes=[
-                    SimpleNamespace(metadata=SimpleNamespace(name=name))
+                    SimpleNamespace(
+                        metadata=SimpleNamespace(name=name),
+                        status=SimpleNamespace(phase=case.phase),
+                    )
                     for names in case.boxes.values()
                     for name in names
                     if not (tmp_path / ("deleted-" + name)).exists()
@@ -572,6 +579,32 @@ def test_complete_run(stack):
     assert not list(stack.path.parent.rglob("*.png"))
 
 
+def test_a_failed_start_stops_a_turn_that_begins_after_the_stop(stack, monkeypatch):
+    # Helper 2 passes the "did another helper fail" check, then helper 1 fails and asks
+    # every turn to stop. Helper 2's turn only begins after that and clears the stop, as
+    # HelperProfile.run does. Boot must still end promptly instead of waiting out the turn.
+    monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
+    stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
+    peer_waiting = Event()
+
+    def turn(profile, session, *args):
+        if session.endswith("1"):
+            assert peer_waiting.wait(10)
+            raise OSError("interrupted")
+        peer_waiting.set()
+        assert profile._stop.wait(10)  # Helper 1's stop has landed.
+        profile._stop.clear()  # The turn starts now and clears it.
+        if profile._stop.wait(10):
+            raise OSError("stopped")
+        raise AssertionError("the stop was lost")
+
+    monkeypatch.setattr(HelperProfile, "agent_turn", turn)
+    start = time.monotonic()
+    with pytest.raises(OSError, match="interrupted"):
+        stack.env.boot()
+    assert time.monotonic() - start < 5
+
+
 @pytest.mark.parametrize(
     "failure", ["gateway", "profile", "listener", "first", "second", "card", "push"]
 )
@@ -589,11 +622,18 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
         monkeypatch.setenv("SAY_UNCHEESE_HELPER_COUNT", "2")
         stack.env = LiveEnvironment("room", stack.path, LiveSettings.from_env())
         original = HelperProfile.agent_turn
+        other_done = Event()
 
         def interrupt(profile, session, *args):
             if session.endswith("2" if failure == "second" else "1"):
+                # The helpers start at the same time. Fail only after the other helper's
+                # first turn is over, so that helper is always bound when boot stops.
+                assert other_done.wait(30)
                 fail()
-            return original(profile, session, *args)
+            try:
+                return original(profile, session, *args)
+            finally:
+                other_done.set()
 
         monkeypatch.setattr(HelperProfile, "agent_turn", interrupt)
     env = stack.env
@@ -610,12 +650,12 @@ def test_cleanup_after_failure(stack, monkeypatch, tmp_path, failure):
     else:
         with pytest.raises(OSError) as error:
             env.boot()
-        if failure == "second":
-            assert isinstance(error.value, PartialBoot) and error.value.helpers == [HELPER]
+        if failure in ("first", "second"):
+            other = "helper-2" if failure == "first" else HELPER
+            assert isinstance(error.value, PartialBoot) and error.value.helpers == [other]
     report = env.teardown()
-    assert report["sandboxes_deleted"] == (
-        ["box-helper-1"] if failure in ("second", "card", "push") else []
-    )
+    expected = ["box-helper-1"] if failure in ("second", "card", "push") else []
+    assert report["sandboxes_deleted"] == (["box-helper-2"] if failure == "first" else expected)
     assert not env.teardown()["sandboxes_deleted"]
     assert stack.server.server_close.call_count == int(stack.server.serve_forever.called)
 
@@ -759,8 +799,16 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
     partial = step in ("second warm", "shared sandbox")
     if partial:
         first = ("box-1", NODE, {})
-        results = [first, error if step == "second warm" else first]
-        monkeypatch.setattr(live.HelperRunner, "warm", Mock(side_effect=results))
+        started = Event()
+
+        def warm(runner, session, attempt):
+            if step == "second warm" and session.endswith("2"):
+                assert started.wait(3)
+                raise error
+            started.set()
+            return first
+
+        monkeypatch.setattr(live.HelperRunner, "warm", warm)
     else:
         monkeypatch.setattr(f"services.workshop.live.{step}", Mock(side_effect=error))
     try:
@@ -775,10 +823,9 @@ def test_boot_failure_closes_proxy(stack, monkeypatch, step):
             assert failure.value.__cause__.boot_step == "warm helper-2"
         else:
             assert failure.value is error
-            assert error.boot_step == {
-                "Ledger": "ledger",
-                "HelperRunner.warm": "warm helper-1",
-            }.get(step, "profile helper-1")
+            # Both helpers fail here, and either one can be the first.
+            name = {"Ledger": "ledger", "HelperRunner.warm": "warm"}.get(step, "profile")
+            assert error.boot_step in (name, f"{name} helper-1", f"{name} helper-2")
         stack.proxy_server.serve_forever.assert_called_once()
         stack.proxy_server.shutdown.assert_called_once()
         stack.proxy_server.server_close.assert_called_once()
@@ -1188,8 +1235,41 @@ def test_recovered_room_waits_for_previous_gateway(stack):
         recovered = LiveEnvironment("room", stack.path, stack.settings)
         with pytest.raises(GatewayError):
             recovered.teardown()
+    stack.sweep.assert_not_called()
     recovered.teardown()
+    # The worker that made these containers is gone, and so is its gateway.
+    stack.sweep.assert_called_once_with()
     assert not directory.exists()
+
+
+def test_a_room_without_a_gateway_never_asks_docker(stack):
+    LiveEnvironment("room", stack.path, stack.settings).teardown()
+    stack.sweep.assert_not_called()
+
+
+def test_teardown_after_the_gateway_died_frees_the_room(stack, monkeypatch):
+    env = stack.env
+    env.boot()
+    env.intake.root.mkdir(exist_ok=True)
+    stack.path.with_name("gateway.lock").touch()
+    run = Mock(side_effect=AssertionError("the gateway is gone"))
+    monkeypatch.setattr(env.gateway, "run", run)
+    env.gateway.proc.returncode = 1
+    env.gateway.proc.poll.return_value = 1
+    stack.sweep.side_effect = [GatewayError("1 sandbox containers remain."), ["box-1", "box-2"]]
+    with pytest.raises(GatewayError, match="gateway lock"):
+        env.teardown()
+    assert env.intake.root.exists()
+    assert env.teardown()["sandboxes_deleted"] == ["box-1", "box-2"]
+    run.assert_not_called()
+    assert env.gateway.state is None and not env.intake.root.exists()
+
+
+def test_teardown_with_a_living_gateway_leaves_docker_alone(stack):
+    stack.env.boot()
+    stack.path.with_name("gateway.lock").touch()
+    assert stack.env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
+    stack.sweep.assert_not_called()
 
 
 def test_changed_session_cannot_run_a_prepared_card(stack):
@@ -1655,3 +1735,232 @@ def test_quarantine_repush_needs_new_load_and_denial(stack, tmp_path, monkeypatc
                 assert not stack.app._path(ASSET).exists()
     finally:
         env.teardown()
+
+
+@pytest.mark.parametrize("failures", [(), (1,), (1, 3), (1, 2, 3), ("box",), ("node",)])
+def test_parallel_boot_keeps_order_and_reports_the_first_failure(stack, monkeypatch, failures):
+    from dataclasses import replace
+    from threading import Barrier, get_ident
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=3))
+    together = Barrier(3, timeout=1)
+    done = [Event() for _ in range(4)]
+    done[3].set()
+    finished = []
+    builds = {}
+    connections = {}
+
+    def build(profile):
+        builds[profile.name] = get_ident()
+
+    def warm(runner, session, attempt):
+        helper = runner.profile.name
+        number = int(helper[-1])
+        assert builds[helper] == get_ident()
+        assert session == f"agent:main:{helper}"
+        assert attempt.path.name.endswith(helper)
+        connections[helper] = runner.ledger.db
+        assert runner.ledger.revision > 0
+        together.wait()
+        assert done[number].wait(1)
+        finished.append(number)
+        done[number - 1].set()
+        if number in failures:
+            raise OSError(helper)
+        box = 1 if "box" in failures and number == 2 else number
+        node = 1 if "node" in failures and number == 2 else number
+        return f"box-{box}", f"node-{node}", {"helper": helper}
+
+    monkeypatch.setattr(HelperProfile, "build", build)
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    expected = [f"helper-{i}" for i in (1, 2, 3) if i not in failures]
+    if "box" in failures or "node" in failures:
+        expected.remove("helper-2")
+    try:
+        if failures:
+            with pytest.raises(PartialBoot if expected else OSError) as caught:
+                env.boot()
+            if expected:
+                assert caught.value.helpers == expected
+                error = caught.value.__cause__
+            else:
+                assert env.gateway.state is None
+                error = caught.value
+            if 1 in failures:
+                assert str(error) in [f"helper-{i}" for i in failures]
+                assert error.boot_step == f"warm {error}"
+            else:
+                assert isinstance(error, GatewayError)
+                assert error.boot_step == "warm helper-2"
+        else:
+            assert env.boot() == expected
+        assert finished == [3, 2, 1]
+        assert len(set(connections.values())) == len(set(builds.values())) == 3
+        assert list(env.bindings) == list(env.warm_turns) == list(env.versions) == expected
+    finally:
+        env.teardown()
+
+
+def test_stop_turns_ends_every_first_turn(stack, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+
+    env = LiveEnvironment("", stack.path, replace(stack.settings, helper_count=3))
+    running = Barrier(4, timeout=3)
+    monkeypatch.setattr(HelperProfile, "build", lambda profile: None)
+
+    def warm(runner, session, attempt):
+        # A real turn clears an older request first. Only a later one may end it.
+        runner.profile._stop.clear()
+        running.wait()
+        assert runner.profile._stop.wait(3)
+        raise OSError("stopped")
+
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    env.stop_turns()  # Nothing has started. This must not fail.
+    with ThreadPoolExecutor(1) as pool:
+        boot = pool.submit(env.boot)
+        running.wait()
+        assert not boot.done()
+        env.stop_turns()
+        with pytest.raises(OSError, match="stopped"):
+            boot.result(timeout=3)
+    assert env.gateway.state is None and not env.healthy()
+
+
+def test_one_failed_start_ends_the_others(stack, monkeypatch):
+    from dataclasses import replace
+
+    env = LiveEnvironment("", stack.path, replace(stack.settings, helper_count=3))
+    running, failed = Event(), Event()
+    seen = []  # Checked below. boot() keeps an error from a helper's own thread.
+
+    def build(profile):
+        if profile.name == "helper-3":
+            seen.append(("helper-1 ended", failed.wait(3)))
+
+    def warm(runner, session, attempt):
+        helper = runner.profile.name
+        if helper == "helper-1":
+            runner.profile._stop.clear()
+            running.set()
+            seen.append(("stopped", runner.profile._stop.wait(3)))
+            failed.set()
+            raise OSError("stopped")
+        seen.append((helper, running.wait(3)))
+        raise OSError("no model")
+
+    monkeypatch.setattr(HelperProfile, "build", build)
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    with pytest.raises(OSError, match="no model") as caught:
+        env.boot()
+    assert caught.value.boot_step == "warm helper-2"
+    assert env.gateway.state is None
+    # helper-3 was not ready yet when helper-2 failed, so it never starts a turn.
+    assert sorted(seen) == [("helper-1 ended", True), ("helper-2", True), ("stopped", True)]
+
+
+@pytest.mark.parametrize("own", [None, 200, 402])
+def test_parallel_boot_refusal_belongs_to_failing_turn(stack, monkeypatch, own):
+    from dataclasses import replace
+    from threading import Barrier
+
+    env = LiveEnvironment("room", stack.path, replace(stack.settings, helper_count=2))
+    together = Barrier(2, timeout=1)
+
+    def warm(runner, session, attempt):
+        if session.endswith("1") and own:
+            (attempt.path / "model-requests.jsonl").write_text(
+                json.dumps({"tries": [{"status": own}]})
+            )
+        if session.endswith("2"):
+            env.proxy.record.write_text(json.dumps({"tries": [{"status": 402}]}))
+        together.wait()
+        if session.endswith("1"):
+            raise OSError()
+        return "box", "node", {}
+
+    monkeypatch.setattr(live_module.HelperRunner, "warm", warm)
+    try:
+        with pytest.raises(PartialBoot) as caught:
+            env.boot()
+        suffix = " model host refused" if own == 402 else ""
+        assert caught.value.__cause__.boot_step == "warm helper-1" + suffix
+    finally:
+        env.teardown()
+
+
+def test_ready_boot_is_idempotent_and_rejects_late_scene(stack):
+    env = stack.env
+    try:
+        assert env.boot() == [HELPER]
+        assert env.boot() == [HELPER]
+        assert stack.listen.call_count == 2
+        scene = env.root / "core-scene.yaml"
+        live_module.control_policy(
+            live_module._POLICY / "helper.base.yaml", env.settings.background_host, scene
+        )
+        with pytest.raises(ValueError, match=live_module._INVALID_SCENE):
+            env.boot()
+    finally:
+        env.teardown()
+
+
+def test_ready_health_checks_process_guard_and_all_sandboxes(stack, monkeypatch):
+    env = stack.env
+    assert not env.healthy()
+    try:
+        env.boot()
+        assert env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env.gateway.proc.poll, "return_value", 1)
+            assert not env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env.gateway, "guard_alive", lambda: False)
+            assert not env.healthy()
+        with monkeypatch.context() as patch:
+            patch.setattr(env, "_listed", Mock(side_effect=[None, [], ["other"], OSError]))
+            for _ in range(4):
+                assert not env.healthy()
+        # A sandbox that stopped or broke is still on the list, and cannot make a card.
+        for phase in ("UNSPECIFIED", "ERROR", "STOPPED", "SUSPENDED", "DELETING"):
+            stack.phase = getattr(live_module.api, f"SANDBOX_PHASE_{phase}")
+            assert not env.healthy()
+            assert env._listed() == ["box-helper-1"]
+    finally:
+        env.teardown()
+
+
+@pytest.mark.parametrize("picture", [False, True])
+def test_ready_proxy_exception_ends_at_adoption(stack, picture):
+    from dataclasses import replace
+
+    from tests.model_proxy.test_proxy import request as send
+
+    path = stack.path if picture else stack.path.with_name("empty.db")
+    Ledger(path).close()
+    settings = replace(stack.settings, config=replace(stack.settings.config, ready_room=True))
+    env = LiveEnvironment("", path, settings)
+    env.proxy.connect = Mock(side_effect=AssertionError("Unexpected forwarding"))
+    if picture:
+        assert env._picture_digests() == {DIGEST}
+        send(env.proxy, json.dumps({"text": DIGEST}).encode())
+        assert json.loads(env.proxy.record.read_text())["verdict"] == "picture_digest"
+    else:
+        assert env._picture_digests() == set()
+    env.adopt("visitor")
+    assert env.workshop_id == "visitor"
+    if not picture:
+        assert send(env.proxy, b"{}")[0] == 503
+        assert json.loads(env.proxy.record.read_text())["verdict"] == "digests_unavailable"
+        with pytest.raises(ValueError):
+            LiveEnvironment("ordinary", path, stack.settings)._picture_digests()
+    env.proxy.connect.assert_not_called()
+
+
+def test_ready_proxy_requires_feature_and_no_visitor(stack):
+    path = stack.path.with_name("empty.db")
+    Ledger(path).close()
+    with pytest.raises(ValueError, match="Missing or invalid"):
+        LiveEnvironment("", path, stack.settings)._picture_digests()

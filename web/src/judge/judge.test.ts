@@ -1,0 +1,114 @@
+import { expect, test, vi } from "vitest";
+import { media } from "../c/test-support";
+import { mount } from "./judge";
+
+const saved = {
+  id: "sample", build: "a".repeat(40), day: "2026-12-01",
+  push: { sent: 250, arrived: 240, size: 1000, finished: false },
+  withhold: { sent: 1000, arrived: 1000, size: 1000, finished: true },
+  takebackMs: 100, closedMs: 8511, elapsedMs: 8411,
+  captured: 7, current: 8, message: "  <img src=x>\n &amp;  ",
+  event: "deny", denial: "Refused <b>again</b>",
+  receipt: { N: 3, K: 2, F: 1, failed: 1, pending: 0, unverified: 0, S: 1, U: 2, U_changed: 0, U_unknown: 0, D: 0 },
+};
+
+function render(run: typeof saved | null = saved) {
+  media(true, false);
+  const page = document.createElement("main");
+  const close = mount(page, run);
+  return { page, close };
+}
+
+test("both transfers use the same zero and full size", () => {
+  const { page, close } = render();
+  try {
+    const bars = [...page.querySelectorAll("meter")];
+    expect(bars.map(b => [b.min, b.max, b.value])).toEqual([[0, 1000, 250], [0, 1000, 1000]]);
+  } finally { close(); }
+});
+
+test("the short transfer belongs to the new policy", () => {
+  const { page, close } = render();
+  try {
+    const labels = [...page.querySelectorAll("label")];
+    expect(labels).toHaveLength(2);
+    expect(labels[0]!.textContent).toMatch(/^New policyStopped250 bytes sent · 240 arrived$/);
+    expect(labels[0]!.querySelector("meter")?.value).toBe(250);
+    const parts = labels.map(l => l.querySelector("meter")!.style.getPropertyValue("--part"));
+    expect(parts).toEqual(["25%", "100%"]);
+    expect(labels[1]!.textContent).toMatch(/^Policy held backFinished1,000 bytes sent · 1,000 arrived$/);
+    expect(labels[1]!.querySelector("meter")?.value).toBe(1000);
+  } finally { close(); }
+});
+
+test("without a gate there are only links and no result", () => {
+  const { page, close } = render(null);
+  try {
+    expect(page.textContent).not.toMatch(/\d|stopped|blocked|came back|saved run/i);
+    expect(page.querySelector("pre, meter, dl")).toBeNull();
+    expect(page.querySelector('a[href="/"]')).toBeTruthy();
+    expect(page.querySelector('a[href$="/docs/EVIDENCE.md"]')).toBeTruthy();
+  } finally { close(); }
+});
+
+test("show literal log text, the app's retry and the prior send", () => {
+  const { page, close } = render();
+  try {
+    expect(page.querySelector("pre")?.textContent).toBe(saved.message);
+    expect(page.querySelector("pre img, pre b")).toBeNull();
+    expect(page.textContent).toContain(saved.denial);
+    expect(page.textContent).toContain("8.4 seconds after take-back");
+    expect(page.textContent).toContain("The app asked again from inside the sandbox.");
+    expect(page.textContent).toContain("OpenShell deny");
+    const sent = [...page.querySelectorAll("dt")].find(label => label.textContent === "Already sent (demo)");
+    expect(sent?.nextElementSibling?.textContent).toBe("1");
+    expect(page.querySelector("code")?.textContent).toBe([
+      "git clone https://github.com/StephenSook/say-uncheese.git",
+      "cd say-uncheese",
+      "python3 -I -B eval/core_scene.py --verify evidence/core-scene/sample",
+    ].join("\n"));
+    const raw = [...page.querySelectorAll("a")].map(a => a.href);
+    for (const file of ["run", "records", "receipt", "controls"]) {
+      expect(raw).toContain("https://github.com/StephenSook/say-uncheese/blob/main/evidence/core-scene/sample/" + file + ".json");
+    }
+    expect(raw).toContain("https://github.com/StephenSook/say-uncheese/commit/" + saved.build);
+  } finally { close(); }
+});
+
+test.each(["/judge", "/judge/?plain=1"])("%s never starts a visit", async path => {
+  media(true, false);
+  vi.resetModules();
+  vi.doMock("../base/fonts", () => ({}));
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  document.body.append(document.createElement("main"));
+  history.replaceState(null, "", path);
+  try {
+    await import("../main");
+    await vi.dynamicImportSettled();
+    expect(document.querySelector("h1")?.textContent).toBe("The proof");
+    expect(document.querySelector("canvas")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    window.dispatchEvent(new Event("pagehide"));
+    history.replaceState(null, "", "/");
+    vi.doUnmock("../base/fonts");
+  }
+});
+
+test("the links name their records and copy gives the whole command block", async () => {
+  const { page, close } = render();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  try {
+    const links = [...page.querySelectorAll("a")].filter(a => a.textContent === "Raw record");
+    expect(links.map(a => a.ariaLabel)).toEqual([
+      "Raw record, The photo stopped", "Raw record, It stays blocked", "Raw record, The cards came back",
+    ]);
+    const button = page.querySelector("button")!;
+    button.click();
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledWith(page.querySelector("code")!.textContent);
+    expect(button.textContent).toBe("Copied");
+  } finally { close(); }
+});

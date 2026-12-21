@@ -1052,12 +1052,20 @@ def test_outcome_mirror_conflict():
     assert records[1]["values"] == ["refused", "duplicate"]
 
 
-@pytest.mark.parametrize("source", ["text", "empty", "chunk_id", "actor", "rejection_reason"])
-def test_incomplete_rejection(attempt, source):
+@pytest.mark.parametrize(
+    ("source", "origin"),
+    [("text", "gateway")]
+    + [
+        (source, origin)
+        for source in ("empty", "chunk_id", "actor", "rejection_reason")
+        for origin in ("sandbox", "gateway")
+    ],
+)
+def test_incomplete_rejection(attempt, source, origin):
     log = attempt / "sandbox-logs.txt"
-    path = attempt / "ocsf-events.json"
     event = {"class_name": "Device Config State Change", "state": "REJECTED", "time": 1}
     fields = {"chunk_id": "test", "actor": "gateway:auto", "rejection_reason": "Denied"}
+    gateway = None
     if source == "text":
         line = log.read_text().splitlines()[3]
         log.write_text(line.partition(" [chunk_id:")[0])
@@ -1068,12 +1076,62 @@ def test_incomplete_rejection(attempt, source):
         if source != "empty":
             event["unmapped"] = {k: v for k, v in fields.items() if k != source}
             fields = {source: fields[source]}
-        path.write_text(json.dumps([event]))
-    records = collect(attempt)
+        if origin == "sandbox":
+            path = attempt / "ocsf-events.json"
+            path.write_text(json.dumps([event]))
+        else:
+            path = attempt / "gateway/gateway-ocsf.jsonl"
+            write_rows(path, [event])
+            gateway = path.parent
+    if origin == "sandbox":
+        # Only the gateway's record names who rejected a draft (OpenShell 0.1.12).
+        fields.pop("actor", None)
+    records = collect(attempt, gateway)
     (rejected,) = [r for r in records if r["event"] == "REJECTED"]
+    if not fields:
+        assert not gaps(records, path.name) and rejected["refused_by"] == "openshell_policy"
+        return
     assert not rejected["joined"] and "refused_by" not in rejected
     (gap,) = gaps(records, path.name)
     assert gap["source"] == rejected["source"] and set(gap["missing"]) == set(fields)
+
+
+SUPERSEDED_ID = "a5b031d4-02af-4a5a-be2e-d6e39f1489db"
+NEWER_ID = "174e6460-0015-4a98-96ad-f66e2a76c492"
+
+
+@pytest.mark.parametrize("structured", [True, False])
+def test_sandbox_rejection_has_no_actor(attempt, structured):
+    # OpenShell 0.1.12 writes this while a helper waits on a draft that a newer one replaced.
+    # Reading it as a hole turned a finished download into "Not stopped" (live, 2026-12-20).
+    reason = f"superseded by chunk {NEWER_ID}"
+    target = f"on pictures.example.test:443 [GET /p/a] by {WORKER}"
+    message = f'chunk:{SUPERSEDED_ID} rejected {target} reason:"{reason}"'
+    escaped = reason.replace(" ", "\\u{20}")
+    (attempt / "sandbox-logs.txt").write_text(
+        f"[1.000] [sandbox] [OCSF ] [ocsf] CONFIG:REJECTED [LOW] {message} "
+        f"[chunk_id:{SUPERSEDED_ID} rejection_reason:{escaped}]"
+    )
+    unmapped = {"chunk_id": SUPERSEDED_ID, "rejection_reason": reason}
+    event = dict(
+        class_name="Device Config State Change", state="REJECTED", time=1000, message=message
+    )
+    (attempt / "ocsf-events.json").write_text(
+        json.dumps([event | {"unmapped": unmapped}] if structured else [])
+    )
+    records = collect(attempt)
+    (rejected,) = [r for r in records if r["event"] == "REJECTED"]
+    assert rejected["chunk_id"] == SUPERSEDED_ID and rejected["rejection_reason"] == reason
+    assert "actor" not in rejected and "unjoined_reason" not in rejected
+    assert (rejected["host"], rejected["port"], rejected["path"]) == (
+        "pictures.example.test",
+        443,
+        "/p/a",
+    )
+    assert rejected["process"] == WORKER and rejected["refused_by"] == "openshell_policy"
+    if structured:
+        assert rejected["sandbox_source"] == "sandbox-logs.txt:1"
+    assert not gaps(records, "sandbox-logs.txt") and not gaps(records, "ocsf-events.json")
 
 
 @pytest.mark.parametrize(

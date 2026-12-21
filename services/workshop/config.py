@@ -9,6 +9,8 @@ from typing import Self
 
 _CAPACITY = "Set SAY_UNCHEESE_WORKSHOPS_MAX to a positive whole number."
 _IDLE = "Set SAY_UNCHEESE_IDLE_SECONDS to a whole number from 60 to 1800."
+_READY = "Set SAY_UNCHEESE_READY_ROOM to 0 or 1."
+_AGE = "Set SAY_UNCHEESE_READY_ROOM_SECONDS to a whole number from 600 to 86400."
 _TIMEOUT = "Set SAY_UNCHEESE_APPROVAL_TIMEOUT to a positive, finite number of seconds."
 
 
@@ -28,6 +30,8 @@ class Config:
     workshops_max: int = 1
     approval_timeout: float = 120.0
     idle_seconds: int = 120
+    ready_room: bool = False
+    ready_room_seconds: int = 21600
 
     def __post_init__(self):
         protected = (Path(__file__).resolve().parents[2], Path.home().resolve())
@@ -55,6 +59,10 @@ class Config:
             raise ValueError(_CAPACITY)
         if type(self.idle_seconds) is not int or not 60 <= self.idle_seconds <= 1800:
             raise ValueError(_IDLE)
+        if type(self.ready_room) is not bool:
+            raise ValueError(_READY)
+        if type(self.ready_room_seconds) is not int or not 600 <= self.ready_room_seconds <= 86400:
+            raise ValueError(_AGE)
         if not math.isfinite(self.approval_timeout) or self.approval_timeout <= 0:
             raise ValueError(_TIMEOUT)
 
@@ -72,6 +80,12 @@ class Config:
         idle = os.environ.get("SAY_UNCHEESE_IDLE_SECONDS", str(cls.idle_seconds))
         if not re.fullmatch(r"[0-9]{1,4}", idle):
             raise ValueError(_IDLE)
+        ready = os.environ.get("SAY_UNCHEESE_READY_ROOM", "0")
+        if ready not in ("0", "1"):
+            raise ValueError(_READY)
+        age = os.environ.get("SAY_UNCHEESE_READY_ROOM_SECONDS", str(cls.ready_room_seconds))
+        if not re.fullmatch(r"[0-9]{1,5}", age):
+            raise ValueError(_AGE)
         origin = _root("SAY_UNCHEESE_ORIGIN_ROOT").resolve()
         evidence = _root("SAY_UNCHEESE_EVIDENCE_ROOT").resolve()
         if origin.is_relative_to(evidence) or evidence.is_relative_to(origin):
@@ -85,4 +99,6 @@ class Config:
             capacity,
             timeout,
             int(idle),
+            ready == "1",
+            int(age),
         )

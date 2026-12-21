@@ -13,9 +13,9 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
     const audit = window.audit = { seq: 0, added: [] as string[], early: [] as string[] };
     const allowed = new Map<string, number>();
     const labels: Record<string, string> = {
-      "card.made": "Has your photo", "card.failed": "Not made", "download.cut": "Stopped by OpenShell",
+      "card.made": "Has your photo", "download.cut": "Stopped by OpenShell",
       "regrant.refused": "Refused", "card.rebuilt": "Rebuilt",
-      "card.not_rebuilt": "Not rebuilt yet",
+      "card.not_rebuilt": "Not rebuilt yet", "card.failed": "Not made",
     };
     const fetch = window.fetch.bind(window);
     window.fetch = async (...args) => {
@@ -31,10 +31,10 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
             const event = JSON.parse(line);
             if (event.seq <= audit.seq) continue;
             audit.seq = event.seq;
-            // The first picture already went to the recipient. The second never arrived.
-            if (event.data.helper !== "helper-3" && event.name === "regrant.refused") continue;
             const label = labels[event.name];
-            if (label) allowed.set(label, (allowed.get(label) ?? 0) + 1);
+            // A refusal covers both cards of its helper. The first card already went to the recipient.
+            const cards = event.name === "regrant.refused" && event.data.helper !== "helper-1" ? 2 : 1;
+            if (label) allowed.set(label, (allowed.get(label) ?? 0) + cards);
           }
           controller.enqueue(chunk);
         },
@@ -74,7 +74,7 @@ test("replay exactly the missing effects after two seconds offline", async ({ pa
   expect(audit.seq).toBeGreaterThan(after);
   expect(audit.early).toEqual([]);
   expect(audit.added).toEqual([
-    "Has your photo", "Has your photo", "Not made",
-    "Stopped by OpenShell", "Refused", "Rebuilt", "Not rebuilt yet",
+    ...Array(5).fill("Has your photo"), "Not made",
+    "Refused", "Stopped by OpenShell", ...Array(4).fill("Refused"), ...Array(4).fill("Rebuilt"), "Not rebuilt yet",
   ]);
 });

@@ -26,6 +26,7 @@ The deployment scripts set their own installation prefix.
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
+| `GITHUB_OUTPUT` | Actions runner | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
 | `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
 | `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
@@ -81,6 +82,8 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_PICTURE_FILE` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_HOST` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_TOKEN_ENV` | Workshop operator (name of the variable that holds the picture admin token) | no | PICTURE_ADMIN_TOKEN |
+| `SAY_UNCHEESE_READY_ROOM` | Workshop operator (0 disables warmup, 1 keeps one unused room ready) | no | 0 |
+| `SAY_UNCHEESE_READY_ROOM_SECONDS` | Workshop operator (maximum age of an unused room, 600 to 86400 whole seconds) | no | 21600 |
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
@@ -93,10 +96,12 @@ The deployment scripts set their own installation prefix.
 | `TEST_MODEL_AUTH` | Unit tests | yes | empty |
 | `TEST_SESSION_KEY` | Unit tests | yes | empty |
 | `TMPDIR` | Web release lock and private build directory | no | /tmp |
+| `UNCHEESE_SNAPSHOT_DIR` | Mobile snapshot tests (folder outside the repo for screen captures; unset writes none) | no | empty |
 | `VITE_SAY_UNCHEESE_API_ORIGIN` | Web build | no | page origin when unset |
 | `VITE_SAY_UNCHEESE_APPROVAL_TIMEOUT` | Web build (seconds the approval card stays open; match the workshop's approval timeout) | no | 120 |
 | `VM_HOST` | Deployment operator | no | empty |
 | `WITHDRAWAL_GUARD_TOKEN` | Service operator | yes | empty |
+| `WRONG_URL` | Live probe job (an https URL that is not ours, to prove the probe fails) | no | empty |
 | `ZONE` | Deployment operator | no | us-east1-b |
 | `http_proxy` | Sandbox proxy | yes | empty |
 | `https_proxy` | Sandbox proxy | yes | empty |

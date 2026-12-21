@@ -1,5 +1,6 @@
 export function hold(confirm: () => void) {
   const button = document.createElement("button");
+  button.className = "hold";
   button.textContent = "Hold to take it back";
   const hint = document.createElement("p");
   hint.id = "hold-hint";

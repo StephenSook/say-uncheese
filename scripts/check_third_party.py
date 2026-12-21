@@ -147,7 +147,13 @@ def inventory():
                 yield name, version, str(path), licence, NOTICE
         font = path.suffix.lower() in {".ttf", ".otf", ".woff2"}
         if font or path.parts[0] == "art":
-            licence = "UNKNOWN" if font else supplied.get(str(path), "UNKNOWN")
+            licence = supplied.get(str(path), "UNKNOWN")
+            if (
+                font
+                and licence != "UNKNOWN"
+                and not (Path(licence).is_file() and Path(licence).stat().st_size)
+            ):
+                raise SystemExit(f"missing licence file for {path}: {licence}")
             for sibling in sorted(paths):
                 if (
                     sibling.parent == path.parent

@@ -23,16 +23,16 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C08 | WIRED | Each refusal is read from OpenShell's own OCSF log line | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf` | `tests/evidence/test_collector.py` |
 | C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def _verified` | `tests/broker/test_rebuild.py` |
 | C10 | WIRED | The card worker inside each sandbox is a small static Rust binary | `sandbox/card-worker/Cargo.toml`, `sandbox/Dockerfile` | `sandbox/Dockerfile::COPY card-worker/src ./src` | `cargo test --manifest-path sandbox/card-worker/Cargo.toml` |
-| C11 | PLANNED | The same helper's next fetch was denied | `tests/live/test_returning_helper.py` | | |
+| C11 | WIRED | After the take-back, a new request for the picture from the same sandbox was denied by OpenShell. The app makes this request, not the helper | `services/workshop/live_facts.py`, `eval/core_scene.py`, `evidence/core-scene/20261220T183704.521677Z/records.json` | `evidence/core-scene/20261220T183704.521677Z/records.json::Transparent TCP denied before relay` | `python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z` |
 | C12 | PLANNED | The guard refused every re-grant path we tested live | `services/guard/`, `tests/live/test_guard_matrix.py` | | |
 | C13 | PLANNED | The guard fails closed | `services/guard/guard.py`, `deploy/systemd/` | | |
 | C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
 | C15 | PLANNED | The model never receives the picture (checked on the outgoing request) | `services/model_proxy/`, `tests/live/test_model_payload.py` | | |
 | C16 | PLANNED | Each visitor is isolated | `services/api/session.py`, `services/broker/sessions.py` | | |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
-| C18 | PLANNED | The model provider and model names (Requesty) | `services/broker/model_route.py` | | |
-| C19 | PLANNED | Third-party code and services are credited | `THIRD-PARTY.md` | | |
-| C20 | PLANNED | Tool versions are pinned | `versions.lock` | | |
+| C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/live.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/live.py::nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
+| C19 | WIRED | Third-party code and services are credited | `THIRD-PARTY.md`, `scripts/check_third_party.py` | `THIRD-PARTY.md::How we credit it` | `tests/meta/test_third_party.py` |
+| C20 | WIRED | Tool versions are pinned | `versions.lock`, `scripts/preflight.sh` | `versions.lock::openshell=0.1.12` | `tests/meta/test_ci_mirror.py` |
 | C21 | PLANNED | Landlock blocks writes outside the work folder | `tests/live/test_landlock_control.py` | | |
 | C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
 | C23 | PLANNED | iOS app | `ios/` | | |

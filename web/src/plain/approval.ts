@@ -19,8 +19,9 @@ export function approvals(api: Api, dismiss: (request: string, expired?: boolean
       if (groups.has(request)) continue;
       const group = document.createElement("div");
       group.setAttribute("role", "group");
-      group.textContent = helper + " wants to fetch your picture";
-      group.setAttribute("aria-label", group.textContent);
+      const ask = document.createElement("span");
+      ask.textContent = helper + " wants to fetch your picture";
+      group.setAttribute("aria-label", ask.textContent);
       const allow = document.createElement("button");
       allow.textContent = "Allow";
       const decline = document.createElement("button");
@@ -52,7 +53,7 @@ export function approvals(api: Api, dismiss: (request: string, expired?: boolean
         }
         if (groups.has(request)) dismiss(request);
       };
-      group.append(allow, decline);
+      group.append(ask, allow, decline);
       const timer = window.setTimeout(() => {
         if (!allow.disabled) expire();
       }, expiresAt - Date.now());

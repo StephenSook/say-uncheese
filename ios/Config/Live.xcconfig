@@ -1,0 +1,3 @@
+// Release builds talk to the live workshop. tests/meta/test_phone_address.py compares this
+// address with deploy/front.toml. Split the slashes so xcconfig does not read them as a comment.
+API_BASE_URL = https:/$()/api.34-139-149-224.sslip.io

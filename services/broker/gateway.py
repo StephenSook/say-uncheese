@@ -699,9 +699,9 @@ class Gateway:
         self.stop()
 
 
-def docker_container_ids() -> list[str]:
+def docker_container_ids(*filters: str) -> list[str]:
     out = subprocess.run(
-        ["docker", "ps", "-aq", "--no-trunc"],
+        ["docker", "ps", "-aq", "--no-trunc", *filters],
         env=child_env(),
         capture_output=True,
         text=True,
@@ -711,3 +711,21 @@ def docker_container_ids() -> list[str]:
     if out.returncode != 0:
         raise GatewayError(f"docker ps failed: {out.stderr.strip()[-200:]}")
     return [line for line in out.stdout.split() if line]
+
+
+def remove_sandbox_containers() -> list[str]:
+    """Remove each container that OpenShell made. Only for a host with no gateway left."""
+    ours = ("--filter", "label=openshell.ai/managed-by=openshell")
+    found = docker_container_ids(*ours)
+    if found:
+        subprocess.run(
+            ["docker", "rm", "-f", *found],
+            env=child_env(),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        # A container can go by itself meanwhile. Only the list tells what is left.
+        if left := docker_container_ids(*ours):
+            raise GatewayError(f"{len(left)} sandbox containers remain.")
+    return found

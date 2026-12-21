@@ -118,3 +118,38 @@ def test_bad_hashed_version(hashed_lock, version):
     result = run()
     assert result.returncode == 1
     assert "Expected pinned dependencies" in result.stderr and lock.name in result.stderr
+
+
+def test_font_licence_kept_elsewhere(tmp_path):
+    """Android's res/font holds only fonts, so its licence is named in services.toml."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    font = "android/res/font/face.ttf"
+    licence = "android/assets/licenses/OFL.txt"
+    (scripts / "services.toml").write_text(
+        '[[service]]\nname="Cloud"\nsource="Vendor"\nlicence="Terms"\ncredit="Compute"\n'
+        f'[licences]\n"{font}" = "{licence}"\n'
+    )
+    script = scripts / "check_third_party.py"
+    shutil.copyfile(Path("scripts") / script.name, script)
+
+    def run(mode):
+        return subprocess.run(
+            [sys.executable, "-B", str(script), mode], cwd=tmp_path, capture_output=True, text=True
+        )
+
+    (tmp_path / font).parent.mkdir(parents=True)
+    (tmp_path / font).write_text("sample")
+    missing = run("--write")
+    assert missing.returncode == 1 and "missing licence file" in missing.stderr
+    (tmp_path / licence).parent.mkdir(parents=True)
+    (tmp_path / licence).write_text("Fixture licence")
+    assert run("--write").returncode == 0
+    assert run("--check").returncode == 0, run("--check").stderr
+    row = next(
+        line
+        for line in (tmp_path / "THIRD-PARTY.md").read_text().splitlines()
+        if "face.ttf" in line
+    )
+    assert licence in row
