@@ -216,3 +216,68 @@ def test_missing_picture_bytes_fail_even_with_the_right_header(monkeypatch):
     response.read.return_value = b""
     monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
     assert check.picture(ROUTES, check.client())["observed"] == "error"
+
+
+@pytest.mark.parametrize(("marker", "observed"), [("picture", "error"), (None, "denied")])
+def test_only_a_proxy_403_counts_as_denied(monkeypatch, marker, observed):
+    """The fixture marks its own replies, so a 403 it sent never passes as a proxy denial."""
+    monkeypatch.setattr(check, "getproxies_environment", lambda: {"http": "http://proxy.test:80"})
+    connection = Mock()
+    response = connection.return_value.getresponse.return_value
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = 403
+    response.getheader.side_effect = lambda name: marker if name == "X-Fixture" else None
+    monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
+    assert check.post(ROUTES, check.client())["observed"] == observed
+
+
+def test_a_plain_run_that_times_out_is_removed(monkeypatch):
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if cmd[:2] == ["docker", "run"]:
+            raise harness.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness.subprocess, "run", run)
+    with pytest.raises(harness.subprocess.TimeoutExpired):
+        harness.plain("print(1)")
+    name = calls[0][calls[0].index("--name") + 1]
+    assert name.startswith("su-egress-plain-")
+    assert calls[1] == ["docker", "rm", "-f", name]
+
+
+def test_a_failed_create_removes_its_containers(monkeypatch):
+    """A failed create can leave containers before the gateway records the sandbox name."""
+    removed = []
+
+    class Fake:
+        containers_before = {"old"}
+
+        def __init__(self, name):
+            self.name = name
+
+        def start(self):
+            pass
+
+        def create_sandbox(self, *args):
+            raise RuntimeError("create failed")
+
+        def stop(self):
+            return {"errors": []}
+
+        def leftover_containers(self):
+            return []
+
+    monkeypatch.setattr(harness, "Gateway", Fake)
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: ["old", "new"])
+    monkeypatch.setattr(
+        harness.subprocess, "run", lambda cmd, **_: removed.append(list(cmd)) or Mock(returncode=0)
+    )
+    with pytest.raises(RuntimeError, match="create failed"):
+        harness.sandbox({}, "su-egress", "print(1)", "policy.yaml")
+    assert removed == [["docker", "rm", "-f", "new"]]
