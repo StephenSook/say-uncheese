@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime
 from fnmatch import fnmatchcase
 from http.client import HTTPException
 from pathlib import Path
@@ -26,6 +27,10 @@ POLICY = "http://policy.local"
 # The gateway's own reason when a newer draft replaces a pending one (OpenShell 0.1.12).
 SUPERSEDED = re.compile(r"superseded by chunk ([A-Za-z0-9_-]+)")
 RESUBMITS = 3
+# OpenShell 0.1.12 flushes denials every 10 s by default. Allow 1 s more.
+# crates/openshell-supervisor/src/lib.rs:1574-1577
+# crates/openshell-supervisor/src/denial_aggregator.rs:77-110
+FLUSH_SETTLE = 11
 CONFIG_PATH = Path("/etc/say-uncheese/access.json")
 REQUIRED_OWNER_UID = 0
 PRIVATE = re.compile(
@@ -471,6 +476,20 @@ def denial_match(event, a):
     )
 
 
+def denial_time(event):
+    line = event.get("message") if isinstance(event, dict) else event
+    if not isinstance(line, str):
+        return None
+    # fromisoformat alone accepts other separators and incomplete times.
+    token = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)(?=\s|$)", line, re.ASCII)
+    if not token:
+        return None
+    try:
+        return datetime.fromisoformat(token[1]).timestamp()
+    except ValueError:
+        return None
+
+
 def check_denials(policy, a):
     events = policy.call("/v1/denials").get("denials")
     named = False
@@ -479,7 +498,7 @@ def check_denials(policy, a):
             match = denial_match(event, a)
             if match:
                 print("Matching denial hint for the human. The helper itself can produce it.")
-                return
+                return denial_time(event)
             if match is False:
                 named = True
     if named:
@@ -488,6 +507,18 @@ def check_denials(policy, a):
         "No denial hint for the worker. Using the broker host, port and binary. "
         "The human must re-check the path against the job."
     )
+    return None
+
+
+def settle(started, denied_at):
+    age = time.time() - denied_at if denied_at is not None else None
+    if age is None or age < 0:
+        # The worker reported the denial before this script started.
+        age = max(0, time.monotonic() - started)
+    delay = FLUSH_SETTLE - age
+    if delay > 0:
+        print(f"Waiting {math.ceil(delay)} s so OpenShell's own draft goes in first.", flush=True)
+        time.sleep(delay)
 
 
 def check_after_submission(a, chunk):
@@ -499,7 +530,7 @@ def check_after_submission(a, chunk):
         raise PolicyError("refresh --rules-file and check drafts offline") from None
 
 
-def run(a):
+def run(a, started):
     if a.rules_file:
         broad = broader_draft(a)
         if a.check_drafts:
@@ -514,7 +545,8 @@ def run(a):
     if already_loaded(policy, request["operations"][0]["addRule"]["rule"]):
         print("The rule for this picture is already loaded. No new request was filed.")
         return "APPROVED_AND_RELOADED (the broker confirms the rule)"
-    check_denials(policy, a)
+    denied_at = check_denials(policy, a)
+    settle(started, denied_at)
     deadline = time.monotonic() + a.wait
     for _ in range(RESUBMITS):
         decision, chunk = submit_and_wait(policy, a, request, data, deadline)
@@ -571,8 +603,9 @@ def submit_and_wait(policy, a, request, data, deadline):
 
 
 def main():
+    started = time.monotonic()
     try:
-        result = run(arguments())
+        result = run(arguments(), started)
     except Refused as exc:
         print(exc)
         result = "REFUSED_LOCAL"

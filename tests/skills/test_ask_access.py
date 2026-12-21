@@ -8,6 +8,7 @@ import re
 import shlex
 import stat
 import sys
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ DENIALS = "/v1/denials"
 CURRENT = "/v1/policy/current"
 NET = "NET:OPEN [MED] DENIED /bin/other(12) -> images.example:443"
 HTTP = "HTTP:GET [MED] DENIED GET https://images.example/items [reason:L7]"
+NOW = datetime(2026, 12, 21, 15, 55, 43, 123000, tzinfo=UTC)
 EVENT = {
     "host": "images.example",
     "port": 443,
@@ -101,6 +103,9 @@ def server(monkeypatch, tmp_path):
     rules.write_text(DRAFT)
     state = SimpleNamespace(
         calls=[],
+        sleeps=[],
+        elapsed=0.0,
+        lookup_delay=0.0,
         policy_reads=[],
         policy=(200, {"format": "yaml", "policy_yaml": BASE_POLICY}),
         replies=[(202, ACCEPT), (200, LOADED)],
@@ -112,6 +117,18 @@ def server(monkeypatch, tmp_path):
         later_snapshot=None,
         main=ask_access.main,
     )
+
+    def sleep(seconds):
+        # Record where the sleep fell among the HTTP calls and advance both clocks.
+        state.sleeps.append((len(state.calls), seconds))
+        state.elapsed += seconds
+
+    clock = SimpleNamespace(
+        monotonic=lambda: state.elapsed,
+        time=lambda: NOW.timestamp() + state.elapsed,
+        sleep=sleep,
+    )
+    monkeypatch.setattr(ask_access, "time", clock)
 
     def reply(status, data):
         if isinstance(data, Exception):
@@ -135,6 +152,7 @@ def server(monkeypatch, tmp_path):
         state.calls.append((method, path, headers, body, conn.host))
         if path == DENIALS:
             assert method == "GET" and body is None
+            state.elapsed += state.lookup_delay
             status, data = state.lookup
         else:
             assert state.replies, "unexpected request"
@@ -183,6 +201,102 @@ def posted(server):
 
 def rule(server):
     return posted(server)["operations"][0]["addRule"]["rule"]
+
+
+def stamp(age):
+    return (NOW - timedelta(seconds=age)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_settle_before_first_post(run, server, as_dict):
+    line = f"{stamp(3)} OCSF {HTTP}"
+    event = {"message": line} if as_dict else line
+    server.lookup = (200, {"denials": [NET, event, f"{stamp(20)} {HTTP}"]})
+    assert run(wait=0) == "REQUESTED"
+    assert [c[:2] for c in server.calls] == [("GET", DENIALS), ("POST", "/v1/proposals")]
+    assert server.sleeps == [(1, pytest.approx(8))]
+    message = "Waiting 8 s so OpenShell's own draft goes in first."
+    assert server.output.splitlines().count(message) == 1
+
+
+def test_settle_untimed_match_from_start(run, server):
+    server.lookup = (200, {"denials": ["x " + HTTP, f"{stamp(20)} {HTTP}"]})
+    server.lookup_delay = 2
+    assert run(wait=0) == "REQUESTED"
+    assert server.sleeps == [(1, 9)]
+    assert server.elapsed == 11
+
+
+def test_settle_without_match(run, server):
+    assert run(wait=0) == "REQUESTED"
+    assert server.sleeps == [(1, 11)]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        f"{stamp(-60)} {HTTP}",
+        f"{stamp(3).replace('-12-', '-13-')} {HTTP}",
+        f"{stamp(3)}junk {HTTP}",
+        f"{stamp(3)[:-1]}+00:00 {HTTP}",
+        f"{stamp(3)[:10]}Z {HTTP}",
+        f"x {stamp(3)} {HTTP}",
+        dict(EVENT, timestamp=stamp(3)),
+    ],
+    ids=["future", "bad-month", "suffix", "offset", "date-only", "not-leading", "dict-field"],
+)
+def test_settle_invalid_time_from_start(run, server, event):
+    server.lookup = (200, {"denials": [event]})
+    server.lookup_delay = 1
+    assert run(wait=0) == "REQUESTED"
+    assert server.sleeps == [(1, 10)]
+    assert server.elapsed == 11
+
+
+def test_settle_skips_old_denial(run, server):
+    server.lookup = (200, {"denials": [f"{stamp(3)} {HTTP}"]})
+    assert run(wait=0) == "REQUESTED"
+    server.elapsed = 17  # The same denial is now 20 seconds old.
+    server.replies = [(202, ACCEPT)]
+    assert run(wait=0) == "REQUESTED"
+    assert "Waiting" not in server.output
+    assert server.sleeps == [(1, pytest.approx(8))]
+
+
+def test_settle_skips_loaded_rule(run, server):
+    assert run() == "APPROVED_AND_RELOADED"
+    server.policy = (200, {"format": "yaml", "policy_yaml": loaded_policy(rule(server)["name"])})
+    server.calls.clear()
+    assert run() == "APPROVED_AND_RELOADED"
+    assert "already loaded" in server.output
+    assert server.calls == []
+    assert server.sleeps == [(1, 11)]  # Only the first request slept.
+
+
+def test_settle_once_when_superseded(run, server):
+    server.replies = [
+        (202, ACCEPT),
+        (200, superseded("c1")),
+        newer(),
+        (202, dict(ACCEPT, accepted_chunk_ids=["c2"])),
+        (200, dict(LOADED, chunk_id="c2")),
+    ]
+    assert run() == "APPROVED_AND_RELOADED"
+    assert [c[:2] for c in server.calls] == [
+        ("GET", DENIALS),
+        ("POST", "/v1/proposals"),
+        ("GET", WAIT + "300"),
+        ("GET", "/v1/proposals/m1"),
+        ("POST", "/v1/proposals"),
+        ("GET", "/v1/proposals/c2/wait?timeout=300"),
+    ]
+    assert server.sleeps == [(1, 11)]
+
+
+def test_wait_budget_starts_after_settle(run, server):
+    assert run(wait=5) == "APPROVED_AND_RELOADED"
+    assert server.sleeps == [(1, 11)]
+    assert server.calls[-1][:2] == ("GET", WAIT + "5")
 
 
 def test_policy_only_and_wire_format(run, server):
