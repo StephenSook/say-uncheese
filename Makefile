@@ -9,6 +9,10 @@ preflight:
 
 # Every CI command in the order CI runs it (scripts/check_ci_mirror.py proves this).
 ci-local:
+	@changes="$$(git status --porcelain --untracked-files=all)" || exit 1; \
+	if [[ -n "$$changes" ]]; then \
+		echo "ci-local: clean-seat tests HEAD only. Commit or set aside uncommitted changes first." >&2; exit 1; \
+	fi
 	bash scripts/scan_secrets.sh
 	bash scripts/check_trailers.sh HEAD
 	bash scripts/check_forbidden_files.sh
@@ -46,7 +50,7 @@ ci-local:
 	cd web && python3 -I ../scripts/bundle_budget.py --dist dist --check
 	cd web && npm run e2e
 	bash scripts/core_gate.sh
-	bash scripts/clean_seat.sh
+	bash scripts/clean_seat.sh "$$(git rev-parse HEAD)" .
 
 guard-tests:
 	python -B -m pytest -q -p no:cacheprovider -m "not live" tests/guard
