@@ -1,4 +1,5 @@
 import type { WorkshopEvent } from "../api/events";
+import type { Receipt } from "../api/client";
 import { createCardWall, wallChecks, wallState, type WallTile } from "../c/card-wall";
 import { createHoldButton } from "../c/hold-button";
 import { reducedMotion } from "../c/motion";
@@ -54,12 +55,15 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
   });
 }
 
-type Actions = { takeBack(): void; retry(): void; open(): void; load(card: string): Promise<Blob> };
+type Actions = {
+  takeBack(): void; retry(): void; open(): void; load(card: string): Promise<Blob>;
+  receipt?(): Promise<Receipt>;
+};
 /** The wall and its controls. `stuck` offers another try when a take-back ended without a receipt. */
 export function cards(panel: HTMLElement, actions: Actions) {
   const wall = createCardWall(panel, {
     art: (template, item) => item ? art(item) : cardDrawing(template),
-    load: actions.load, onRetry: actions.retry,
+    load: actions.load, receipt: actions.receipt, onRetry: actions.retry,
   });
   const row = document.createElement("div");
   row.className = "actions";
