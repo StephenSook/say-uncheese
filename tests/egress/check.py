@@ -3,15 +3,18 @@
 import errno
 import http.client
 import json
+import socket
 import ssl
 import sys
 from dataclasses import dataclass
 from urllib.parse import urlsplit
-from urllib.request import getproxies_environment
 
 HOST = "host.openshell.internal"
 PATH = "/p/fixture"
 PICTURE = b"P3\n1 1\n255\n255 0 0\n"  # One red pixel in plain PPM.
+# OpenShell's supervisor intercepts plain connections inside the sandbox and signs TLS
+# with this CA (eval/os04/bg_fetch.py reads the same file).
+SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 
 
 @dataclass(frozen=True)
@@ -30,35 +33,28 @@ class Routes:
 
 
 def client(cafile=None):
-    """Use the explicit proxy in the sandbox. Never retry or follow a Location."""
-    proxies = getproxies_environment()
+    """Connect directly; never use a proxy setting, retry or follow a Location.
+
+    In the sandbox (no cafile) OpenShell's supervisor intercepts the connection, so TLS
+    trusts only the supervisor's CA. The plain image trusts only the fixture CA.
+    """
 
     def request(method, url, redirect=False):
         target = urlsplit(url)
-        proxy = None
-        if cafile is None:
-            proxy = urlsplit(proxies.get(target.scheme, ""))
-            if proxy.scheme != "http" or not proxy.hostname:
-                raise ValueError("missing sandbox proxy")
-        endpoint = proxy or target
         path = target.path
         if target.scheme == "https":
-            context = ssl.create_default_context(cafile=cafile)
+            context = ssl.create_default_context(cafile=cafile or SUPERVISOR_CA)
             conn = http.client.HTTPSConnection(
-                endpoint.hostname, endpoint.port, timeout=6, context=context
+                target.hostname, target.port, timeout=6, context=context
             )
-            if proxy:
-                conn.set_tunnel(target.hostname, target.port)
         else:
-            conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=6)
-            if proxy:
-                path = url
+            conn = http.client.HTTPConnection(target.hostname, target.port, timeout=6)
         try:
             headers = {"X-Fixture-Redirect": "yes"} if redirect else {}
             conn.request(method, path, headers=headers)
             with conn.getresponse() as response:
                 if response.status == 403 and response.getheader("X-Fixture") == "picture":
-                    # The fixture marks its own replies. Only the proxy's 403 is a denial.
+                    # The fixture marks its own replies. Only OpenShell's 403 is a denial.
                     raise ValueError("fixture 403")
                 if response.status == 200:
                     if response.getheader("X-Fixture") != "picture":
@@ -73,17 +69,19 @@ def client(cafile=None):
 
 
 def classify(exc):
-    # Exception messages can include proxy addresses or response text.
+    # Exception messages can include addresses or response text.
     if isinstance(exc, TimeoutError):
         return "error", "timeout"
+    if isinstance(exc, socket.gaierror):
+        return "error", "dns"
     if isinstance(exc, PermissionError):
         return "denied", errno.errorcode.get(exc.errno, "permission")
     if isinstance(exc, ConnectionRefusedError):
         return "error", "refused"
     if isinstance(exc, ConnectionResetError):
         return "error", "reset"
-    if isinstance(exc, OSError) and str(exc).startswith("Tunnel connection failed: 403 "):
-        return "denied", "CONNECT 403"
+    if isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        return "error", errno.errorcode[exc.errno]
     return "error", type(exc).__name__
 
 
