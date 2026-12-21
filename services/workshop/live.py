@@ -764,6 +764,7 @@ class LiveEnvironment:
                 stop_turn=lambda helper: self.profiles[helper].stop_turn(),
                 core_scene_background=self.core_scene_background,
                 scene_background_done=self._scene_background_done,
+                ensure_plan=self._replay_plan,
             )
             quarantine = settle.for_gateway(
                 gw,
@@ -787,6 +788,22 @@ class LiveEnvironment:
             )
             report = broker.run(asset_id, origin_id, rule, bindings, prepare_policy=prepare_policy)
             return TakeBackOutcome.from_report(report)
+
+    def _replay_plan(self, helper: str, job: dict) -> None:
+        """Give a card the take-back stopped early the plan it would have got.
+
+        The take-back can stop a card before the intake holds its plan. The fetch that proves
+        the denial replays that card's job, and without a plan the worker sends no request
+        that OpenShell could deny. This is the same plan: the same job, helper, picture and
+        design, bound to the same sandbox. A plan the intake already holds stays as it is.
+        """
+        if job["helper_id"] != helper:
+            raise ValueError("Wrong picture job")
+        if not self.intake.holds(job["job_id"]):
+            node = self.bindings[helper][1]
+            self.intake.register(
+                job["job_id"], helper, job["picture_path"], [job["recipe_id"]], node
+            )
 
     def rebuild(self, asset_id: str, withdrawal_revision: int) -> list[RebuildOutcome]:
         with closing(Ledger(self.path)) as ledger:

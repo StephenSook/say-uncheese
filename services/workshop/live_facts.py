@@ -110,6 +110,9 @@ class LiveFacts:
     # holds up the take-back; the verifier still checks the real times.
     scene_background_done: Callable[[], bool] = lambda: True
     scene_background_wait_seconds: float = 30
+    # Called with the helper id and its job before the fetch replays that job. A card the
+    # take-back stopped early never got a plan, and the worker asks for nothing without one.
+    ensure_plan: Callable[[str, dict], object] = lambda helper, job: None
     _before: dict[str, tuple[dict, int]] = field(default_factory=dict, init=False)
     _closed: dict[str, dict] = field(default_factory=dict, init=False)
     _grace_ends: float | None = field(default=None, init=False)
@@ -325,6 +328,9 @@ class LiveFacts:
         job = json.loads((self.attempts[helper.helper_id] / "job.json").read_bytes())
         if job["helper_id"] != helper.helper_id or job["picture_path"] != "/p/" + self.origin_id:
             raise ValueError("Wrong picture job")
+        # The denial proof is the request OpenShell refused. Since the take-back policy
+        # opens the tunnel and denies the GET, the worker must have its plan to send one.
+        self.ensure_plan(helper.helper_id, job)
         # Reuse the registered plan and the same sealed worker. Its exit code
         # alone proves nothing about which layer denied the request.
         self.gateway.exec(helper.sandbox, WORKER, job["job_id"], job["recipe_id"], timeout=120)
