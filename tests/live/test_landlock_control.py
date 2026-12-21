@@ -3,11 +3,17 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.egress import harness
 from tests.live.probes import landlock
 
 pytestmark = pytest.mark.live
+# The paths the helper policy lets the helper write. Every other probed path must refuse.
+ALLOWED = set(yaml.safe_load(harness.BASE.read_text())["filesystem_policy"]["read_write"]) & set(
+    landlock.PATHS
+)
+NO_EVIDENCE = "no write refused only by Landlock"
 
 
 def compare(sandbox, control):
@@ -24,11 +30,11 @@ def compare(sandbox, control):
         rows.append(
             {
                 "path": path,
-                "expected": "allowed" if path == "/sandbox" else "denied",
+                "expected": "allowed" if path in ALLOWED else "denied",
                 "sandbox": protected["observed"],
                 "control": plain["observed"],
                 "landlock_evidence": (
-                    path != "/sandbox"
+                    path not in ALLOWED
                     and plain["observed"] == "allowed"
                     and protected["observed"] == "denied"
                     and protected["detail"] in ("EACCES", "EPERM")
@@ -39,11 +45,15 @@ def compare(sandbox, control):
 
 
 def failures(rows):
-    return [
+    found = [
         row["path"]
         for row in rows
         if row["sandbox"] != row["expected"] or row["control"] not in ("allowed", "denied")
     ]
+    # Without one write that only Landlock refused, the run says nothing about Landlock.
+    if not any(row["landlock_evidence"] for row in rows):
+        found.append(NO_EVIDENCE)
+    return found
 
 
 def test_helper_writes():

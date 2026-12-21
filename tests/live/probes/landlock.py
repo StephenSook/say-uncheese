@@ -5,7 +5,9 @@ import json
 import os
 from tempfile import NamedTemporaryFile
 
-PATHS = ("/sandbox", "/etc", "/usr", "/home", "/")
+# /var/tmp and /dev/shm are writable by everyone in a plain container but are not in the
+# helper policy's read_write list, so only Landlock can refuse them there.
+PATHS = ("/sandbox", "/tmp", "/var/tmp", "/dev/shm", "/etc", "/usr", "/home", "/")
 
 
 def write(directory):
