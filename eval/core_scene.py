@@ -297,6 +297,7 @@ class Scene:
             and bounds(stale)[0] <= count(call["end_ms"]),
             "the download did not start in the helper's command before the take-back",
         )
+        return call, asked
 
     def order(self):
         saved = [saved_us(r) for r in [self.commit, *self.steps]]
