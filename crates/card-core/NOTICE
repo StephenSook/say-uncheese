@@ -1,0 +1,33 @@
+The RGB drawing and layout code is adapted from Pillow 13.0.0
+(Draw.c, _imaging.c, _imagingft.c, ImageDraw.py and ImageOps.py).
+The upstream MIT-CMU copyright notices and terms appear at
+https://github.com/python-pillow/Pillow/blob/13.0.0/LICENSE
+
+PIL copyright (c) 1997-2011 Secret Labs AB
+PIL copyright (c) 1995-2011 the original author and contributors
+Pillow copyright (c) 2010 the original author and contributors
+
+By obtaining, using, and/or copying this software and/or its associated
+documentation, you agree that you have read, understood, and will comply
+with the following terms and conditions:
+
+Permission to use, copy, modify and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appears in all copies, and that
+both that copyright notice and this permission notice appear in supporting
+documentation, and that the name of Secret Labs AB or the author not be
+used in advertising or publicity pertaining to distribution of the software
+without specific, written prior permission.
+
+SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+fonts/Aileron-Regular.ttf is the Aileron Regular subset embedded in
+Pillow 13.0.0 ImageFont.py. It was decoded from the base64 data in
+ImageFont.load_default without changing the font. The font from
+dotcolon.net is CC0 1.0. See fonts/LICENSE.

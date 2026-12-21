@@ -1,0 +1,27 @@
+[package]
+name = "card-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "Draws a Say Uncheese card from its recipe. The clean path takes no picture."
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+ab_glyph = "0.2.33"
+image = { version = "0.25.9", default-features = false, features = ["jpeg", "png"], optional = true }
+libm = "0.2.16"
+png = "0.18.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha2 = "0.11.0"
+wasm-bindgen = { version = "0.2.130", optional = true }
+
+[features]
+default = []
+# The picture path. Off in the browser build, so that build has no way to take a picture.
+picture = ["dep:image"]
+wasm = ["dep:wasm-bindgen"]
