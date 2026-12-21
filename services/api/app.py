@@ -42,8 +42,10 @@ def _error(status, error, fix, headers=()):
 
 def _busy(error=None):
     seconds = 2
+    headers = ()
     message = "The workshop is busy. Please try again."
     if isinstance(error, SlotBusy):
+        headers = (("X-Workshop-Reason", error.reason),)
         seconds = error.retry_after
         duration = f"{seconds} second" + ("" if seconds == 1 else "s")
         message = {
@@ -52,8 +54,9 @@ def _busy(error=None):
             "session": f"The workshop is in use. This session ends in at most {duration}.",
             "cleanup": f"The last workshop is closing. Check again in about {duration}.",
             "starting": f"The workshop is getting ready. Check again in about {duration}.",
+            "paused": f"New workshops are paused. Check again in {duration}.",
         }[error.reason]
-    return _error(503, "busy", message, (("Retry-After", str(seconds)),))
+    return _error(503, "busy", message, (("Retry-After", str(seconds)), *headers))
 
 
 class _BadRequest(Exception):

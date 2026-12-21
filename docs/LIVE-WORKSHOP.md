@@ -54,6 +54,10 @@ To pause warmup, create `ready-room.off` in `SAY_UNCHEESE_EVIDENCE_ROOT` as the 
 The worker cleans up the unused room and leaves a visitor's room alone.
 Remove the file to allow warmup again. The core scene script handles this pause itself.
 
+To pause new visits too, create `workshops.off` in the same directory.
+Current visitors can finish. New visits get HTTP 503 with `X-Workshop-Reason: paused`
+and a retry delay. Remove the file to reopen admission.
+
 ## Before the first workshop
 
 1. Start Docker Desktop. For the default local route, start Ollama and load the
