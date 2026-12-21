@@ -67,7 +67,7 @@ def test_same_policy_except_for_the_embed():
         "default-src 'self'",
         f"connect-src 'self' {api}",
         f"img-src 'self' data: blob: {api}",
-        "script-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval'",
         "style-src 'self'",
         "object-src 'none'",
         "base-uri 'none'",

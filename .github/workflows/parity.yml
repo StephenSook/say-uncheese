@@ -24,9 +24,18 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          rustup toolchain install 1.100.1 --profile minimal
-          cargo +1.100.1 test --locked --release --features picture
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+          cargo +1.100.1 test --locked --release --features picture,browser
           cargo +1.100.1 test --locked --features wasm --doc
+      - name: Check the public browser renderer for drift
+        run: bash scripts/card_wasm.sh --check
+      - name: Keep the Linux browser renderer when it drifts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: card-core-wasm-linux
+          path: crates/card-core/target/wasm32-unknown-unknown/release/card_core.wasm
+          if-no-files-found: ignore
       - id: check
         name: Render and record Linux hashes
         working-directory: crates/card-core

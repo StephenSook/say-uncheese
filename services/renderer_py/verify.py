@@ -18,6 +18,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from .card_core import render_core
 from .greetings import check, is_approved
 from .render import (
     SIZE,
@@ -219,16 +220,21 @@ def check_manifest(record, withdrawn, png_sha256):
 
 
 @lru_cache(maxsize=8)
-def _reference_pixels(approved: BundledRecipe, greeting: str) -> tuple[bytes, bytes]:
+def _reference_pixels(
+    approved: BundledRecipe, greeting: str, use_core: bool
+) -> tuple[bytes, bytes]:
     """Cache the decoded RGB and the host PNG from the same clean render."""
-    png = render({**approved.recipe, "greeting": greeting})
+    draw = render_core if use_core else render
+    png = draw({**approved.recipe, "greeting": greeting})
     with Image.open(BytesIO(png), formats=("PNG",)) as expected:
         if expected.mode != "RGB" or expected.size != SIZES[approved.template]:
             raise ValueError("invalid reference image")
         return expected.tobytes(), png
 
 
-def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_photo=None) -> Verdict:
+def verify(
+    card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_photo=None, use_core=False
+) -> Verdict:
     """Check a replacement. The optional picture is only used for advisory flags.
 
     Discard the candidate. If verdict.ok, release only verdict.release_png.
@@ -263,7 +269,7 @@ def verify(card_bytes: bytes, manifest: dict, withdrawn_digests, *, compare_phot
     except Exception:
         return Verdict(png_sha256, (*errors, "decode"), {})
     try:
-        reference, host_png = _reference_pixels(approved, greeting)
+        reference, host_png = _reference_pixels(approved, greeting, use_core)
     except Exception:
         return Verdict(png_sha256, (*errors, "reference-unavailable"), {})
     if rgb != reference:

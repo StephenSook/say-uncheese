@@ -120,12 +120,22 @@ def test_full_workshop(service, env, tmp_path):
         with pytest.raises(UnknownCard):
             service.card(wid, f"c{job.version}")
     assert service.numbers() == {"workshops_open": 1, "cards_made": 6, "takebacks_completed": 0}
+    assert "clean_recipes" not in service.receipt(wid)
     post("/takeback")
     _, receipt = call(app, "GET", base + "/receipt", auth=auth)
     assert receipt["sender_name"] == "  snow  "
     assert receipt["takeback"] == "complete"
     assert receipt["state"] == "done"
     assert receipt["K"] == receipt["N"] == len(unsent)
+    templates = {job.version: job.template for _, job, *_ in jobs}
+    with closing(Ledger(env.path)) as ledger:
+        assert receipt["clean_recipes"] == {
+            f"c{row['replacement_version_id']}": json.loads(
+                ledger.pinned_recipe(templates[row["old_version_id"]], DIGEST)
+            )
+            for row in receipt["rows"]
+        }
+    assert all(recipe["assets"] == {} for recipe in receipt["clean_recipes"].values())
     assert receipt["S"] == 1 and receipt["D"] == 0
     # The envelope and the tag never held the picture. The receipt counts both as unchanged.
     assert receipt["U"] == 2 and receipt["U_changed"] == receipt["U_unknown"] == 0

@@ -37,6 +37,7 @@ test("the helper's command and photo request precede the app's proof", () => {
     expect(helper?.textContent).toContain(saved.helper.method + " " + saved.helper.path);
     expect(helper?.querySelector("example, photo")).toBeNull();
     expect(proof?.querySelector("h2")?.textContent).toBe("What we proved");
+    expect(proof?.querySelector("#cards")?.textContent).toContain("It does not prove when a card reached a person.");
     expect([...proof!.querySelectorAll("section[id]")].map(section => section.id))
       .toEqual(["stopped", "blocked", "cards", "limits"]);
   } finally { close(); }
