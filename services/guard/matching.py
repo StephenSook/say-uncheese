@@ -195,6 +195,15 @@ def _denies_withdrawal(endpoint, rule):
     return blocked == spellings
 
 
+class Merged(tuple):
+    """Binaries of an endpoint that OpenShell folds into the stored policy.
+
+    UpdateConfig merge operations change stored endpoints the guard cannot
+    read. Draft approvals carry OpenShell's own candidate_effective_policy,
+    and full replacements do not fold endpoints (merge.rs:2311-2316).
+    """
+
+
 def matches(endpoint, rule, binaries=(), *, host=None):
     if host is None:
         host = checked_host(endpoint)
@@ -203,19 +212,27 @@ def matches(endpoint, rule, binaries=(), *, host=None):
     # executable, so a grant to another binary on the withdrawn endpoint is
     # treated as overlapping. This costs availability only. `binaries` is kept
     # for callers and future use.
+    merged = isinstance(binaries, Merged)
     del binaries
     # A star may span more DNS labels than OpenShell allows. Overlap is safer
     # than missing a recursive wildcard.
     if not fnmatchcase(rule.host, host):
         return False
-    if rule.port not in endpoint_ports(endpoint):
+    # OpenShell's add_rule folds an endpoint into any stored one on the same
+    # host and path that shares a port, unions their ports and ORs settings
+    # such as allow_encoded_slash in (merge.rs:1597, 1667-1673, 2064-2075).
+    # The guard cannot see the stored endpoint, so a setting it does not model
+    # is a grant whatever this endpoint's own allow paths say: on every port
+    # of the withdrawn host for a merge, on the picture port otherwise.
+    unmodelled = not _only_modelled_fields(endpoint)
+    if merged and unmodelled:
+        return True
+    ports = endpoint_ports(endpoint)
+    if rule.port not in ports:
         return False
-    # OpenShell's add_rule merges an endpoint into the existing one for the
-    # same host and port and ORs settings such as allow_encoded_slash in
-    # (merge.rs:1667-1673). The guard cannot see the stored endpoint, so a
-    # setting it does not model, on the withdrawn host and port, is a grant
-    # whatever this endpoint's own allow paths say.
-    if not _only_modelled_fields(endpoint):
+    # A merged endpoint that spans the picture port and another port can carry
+    # a stored allow from the other port onto the picture port.
+    if unmodelled or (merged and len(ports) > 1):
         return True
     if (
         endpoint.protocol != "rest"
@@ -270,7 +287,8 @@ def update_endpoints(request):
     for merge in request.merge_operations:
         kind = merge.WhichOneof("operation")
         if kind == "add_rule":
-            yield from rule_endpoints(merge.add_rule.rule)
+            for endpoint, binaries in rule_endpoints(merge.add_rule.rule):
+                yield endpoint, Merged(binaries)
         elif kind == "add_allow_rules":
             add = merge.add_allow_rules
             if not add.rules:
@@ -283,7 +301,7 @@ def update_endpoints(request):
                 enforcement=sandbox.NETWORK_ENFORCEMENT_MODE_ENFORCE,
                 rules=add.rules,
             )
-            yield endpoint, ()
+            yield endpoint, Merged()
         elif kind not in ("remove_endpoint", "remove_rule", "remove_binary", "add_deny_rules"):
             raise CannotInspect("submit a supported merge operation")
 

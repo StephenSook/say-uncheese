@@ -223,11 +223,53 @@ def test_unmodelled_setting_on_the_withdrawn_host_is_a_grant(flag):
     # harmless-looking allow can switch them on for an endpoint the guard
     # accepted only because its deny covered the picture.
     ep = network(path="/albums/8/**").endpoints[0]
-    assert not matching.matches(ep, BLOCK)
+    assert not matching.matches(ep, BLOCK, matching.Merged())
     setattr(ep, flag, True)
     assert matching.matches(ep, BLOCK)
+    assert matching.matches(ep, BLOCK, matching.Merged())
+    # A later merge can fold another port's endpoint into the picture port,
+    # so for a merge the setting counts on every port of the withdrawn host.
     ep.port = 8443
+    assert matching.matches(ep, BLOCK, matching.Merged())
     assert not matching.matches(ep, BLOCK)
+    ep.host = "other.example"
+    assert not matching.matches(ep, BLOCK, matching.Merged())
+
+
+def test_an_endpoint_spanning_the_picture_port_and_another_is_a_grant():
+    # add_rule folds an endpoint into any stored one on the same host and path
+    # that shares a port and unions their ports (merge.rs:2064-2075, 1597), so
+    # [443, 8443] can carry a stored 8443 allow onto the picture port.
+    ep = network(path="/albums/8/**").endpoints[0]
+    assert not matching.matches(ep, BLOCK, matching.Merged())
+    ep.ports.extend([BLOCK.port, 8443])
+    assert matching.matches(ep, BLOCK, matching.Merged())
+    # A full replacement does not fold endpoints (merge.rs:2311-2316).
+    assert not matching.matches(ep, BLOCK)
+    del ep.ports[:]
+    ep.ports.append(8443)
+    ep.port = 8443
+    assert not matching.matches(ep, BLOCK, matching.Merged())
+
+
+@pytest.mark.parametrize("risky", ["allow_encoded_slash", "fold"])
+def test_two_step_merge_through_another_port_is_refused(client, state, risky):
+    withdrawn = ledger.change(state, "withdraw", "owner choice", rule=BLOCK)["id"]
+    first = api.UpdateConfigRequest(sandbox="helper")
+    other = network(path="**", port=8443)
+    if risky == "allow_encoded_slash":
+        other.endpoints[0].allow_encoded_slash = True
+    first.merge_operations.add().add_rule.rule.CopyFrom(other)
+    second = api.UpdateConfigRequest(sandbox="helper")
+    bridge = network(path="/albums/8/**")
+    bridge.endpoints[0].ports.extend([BLOCK.port, 8443])
+    second.merge_operations.add().add_rule.rule.CopyFrom(bridge)
+    if risky == "allow_encoded_slash":
+        denied(evaluate(client, first), withdrawn)
+    else:
+        # A plain allow on another port is not the withdrawn rule.
+        assert evaluate(client, first).allowed
+        denied(evaluate(client, second), withdrawn)
 
 
 @pytest.mark.parametrize("flag", MERGED_FLAGS)
