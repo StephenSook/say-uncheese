@@ -202,6 +202,7 @@ def test_sandbox_results_survive_cleanup_failure(tmp_path, monkeypatch):
     gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
     gateway.stop.return_value = {"errors": ["failed"]}
     gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.return_value = []
     monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
     monkeypatch.setattr(harness, "image", lambda: "image")
     monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
@@ -209,7 +210,8 @@ def test_sandbox_results_survive_cleanup_failure(tmp_path, monkeypatch):
         with harness.record() as report:
             harness.sandbox(report, "fixture", "source", harness.BASE)
     (path,) = tmp_path.glob("*Z.json")
-    assert json.loads(path.read_text()) == {"sandbox": ["done"], "complete": False}
+    saved = json.loads(path.read_text())
+    assert saved == {"sandbox": ["done"], "openshell": [], "complete": False}
 
 
 def test_a_failed_container_listing_still_checks_for_leftovers(tmp_path, monkeypatch):
@@ -218,6 +220,7 @@ def test_a_failed_container_listing_still_checks_for_leftovers(tmp_path, monkeyp
     gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
     gateway.stop.return_value = {"errors": []}
     gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.return_value = []
 
     def listing(*filters):
         raise harness.GatewayError("docker ps failed")
@@ -230,7 +233,8 @@ def test_a_failed_container_listing_still_checks_for_leftovers(tmp_path, monkeyp
             harness.sandbox(report, "fixture", "source", harness.BASE)
     gateway.leftover_containers.assert_called_once()
     (path,) = tmp_path.glob("*Z.json")
-    assert json.loads(path.read_text()) == {"sandbox": ["done"], "complete": False}
+    saved = json.loads(path.read_text())
+    assert saved == {"sandbox": ["done"], "openshell": [], "complete": False}
 
 
 @pytest.mark.parametrize("method, redirect", [("GET", False), ("HEAD", False), ("GET", True)])

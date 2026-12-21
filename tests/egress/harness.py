@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from services.broker.gateway import Gateway, child_env, docker_container_ids
+from services.broker.gateway import Gateway, GatewayError, child_env, docker_container_ids
 from tests.egress import check
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,6 +98,33 @@ def plain(source, args=(), options=("--network", "none")):
     return decode(process)
 
 
+def decisions(gateway, name):
+    """OpenShell's own Network and HTTP Activity events for this sandbox.
+
+    They say which layer allowed or refused each connection, which a client error alone
+    cannot. Read them before stop, which removes the supervisor container.
+    """
+    rows = []
+    for event in gateway.supervisor_ocsf_events(name):
+        kind = event.get("class_name")
+        if kind not in ("Network Activity", "HTTP Activity"):
+            continue
+        dst = event.get("dst_endpoint") or {}
+        request = event.get("http_request") or {}
+        rows.append(
+            {
+                "class": kind,
+                "action": event.get("action"),
+                "host": (dst.get("domain") or dst.get("hostname") or dst.get("ip") or "").lower(),
+                "port": dst.get("port"),
+                "method": request.get("http_method"),
+                "path": (request.get("url") or {}).get("path"),
+                "message": str(event.get("message") or "")[:200],
+            }
+        )
+    return rows
+
+
 def sandbox(report, name, source, policy_file, args=()):
     tag = image()
     gateway = Gateway(name=name)
@@ -106,10 +133,19 @@ def sandbox(report, name, source, policy_file, args=()):
         gateway.create_sandbox(name, tag, policy_file)
         report["sandbox"] = decode(gateway.exec(name, PYTHON, "-I", "-c", source, *args))
     finally:
+        try:
+            report["openshell"] = decisions(gateway, name)
+        except Exception as exc:  # noqa: BLE001 - recorded, and never hides the run's own error
+            report["openshell"] = {"error": type(exc).__name__}
         cleanup = gateway.stop()
         # A failed create can leave containers before Gateway records the name.
         label = ("--filter", f"label=openshell.ai/sandbox-name={name}")
-        ids = set(docker_container_ids(*label)) - gateway.containers_before
+        try:
+            listed = True
+            ids = set(docker_container_ids(*label)) - gateway.containers_before
+        except GatewayError:
+            # Without the list, leftovers cannot be removed, so the run cannot be clean.
+            listed, ids = False, set()
         if ids:
             subprocess.run(
                 ["docker", "rm", "-f", *sorted(ids)],
@@ -118,7 +154,8 @@ def sandbox(report, name, source, policy_file, args=()):
                 check=False,
                 timeout=60,
             )
-        if cleanup["errors"] or gateway.leftover_containers():
+        leftovers = gateway.leftover_containers()  # Checked even when the list failed.
+        if not listed or cleanup["errors"] or leftovers:
             raise RuntimeError("incomplete gateway cleanup")
 
 
