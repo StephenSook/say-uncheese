@@ -1,11 +1,19 @@
 The RGB drawing and layout code is adapted from Pillow 13.0.0
 (Draw.c, _imaging.c, _imagingft.c, ImageDraw.py and ImageOps.py).
-The upstream MIT-CMU copyright notices and terms appear at
+Its copyright notice and MIT-CMU terms follow, as in
 https://github.com/python-pillow/Pillow/blob/13.0.0/LICENSE
+(the copyright sign is written as (c)).
 
-PIL copyright (c) 1997-2011 Secret Labs AB
-PIL copyright (c) 1995-2011 the original author and contributors
-Pillow copyright (c) 2010 the original author and contributors
+The Python Imaging Library (PIL) is
+
+    Copyright (c) 1997-2011 by Secret Labs AB
+    Copyright (c) 1995-2011 by Fredrik Lundh and contributors
+
+Pillow is the friendly PIL fork. It is
+
+    Copyright (c) 2010 by Jeffrey 'Alex' Clark and contributors
+
+Like PIL, Pillow is licensed under the open source MIT-CMU License:
 
 By obtaining, using, and/or copying this software and/or its associated
 documentation, you agree that you have read, understood, and will comply
