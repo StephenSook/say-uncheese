@@ -184,3 +184,13 @@ and record the policy load while the picture job is still open. A missing
 observation fails the run. The scripted helper runs the withheld control
 on the same release. Check the copied folder with
 `python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
+
+## Withdrawal policy comparison
+
+Fetch the locked crates in `crates/guard-oracle` with `cargo fetch --locked`.
+From the repo root, run `python -B -m pytest -q -s tests/guard_diff`.
+The test compares the guard's write verdict with OpenShell's GET decision
+after the proposed write. These fixtures assume a stable policy without
+implicit provider layers or a global override. Optional `reads` supply
+draft or provider data. The test lists unchecked cases and extra refusals.
+See `tests/guard_diff/live/README.md` for recorded gateway decisions.
