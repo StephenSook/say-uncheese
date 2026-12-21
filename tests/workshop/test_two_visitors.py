@@ -74,3 +74,16 @@ def test_abandoned_upload_expires_and_next_visitor_gets_new_room(tmp_path):
         assert not origin.exists() and not first.path.parent.exists()
         second, _ = workshop(app)
         assert rooms._room(second.split("/")[-1]).env is not first.env
+
+
+def test_rehearse_live_pair(tmp_path):
+    from tests.live.test_two_visitors import check_pair, check_pause
+    from tests.workshop.test_ready_room import Factory
+
+    config = Config(tmp_path / "origin", "example.org", tmp_path / "rooms", ready_room=True)
+    factory = Factory()
+    with closing(Workshops(config, factory)) as rooms:
+        app = ApiApp(rooms, Sessions(secrets.token_bytes(32)), ORIGIN)
+        check_pair(app)
+        check_pause(app)
+        assert len(factory.envs) == 2 and not rooms._switch.exists()
