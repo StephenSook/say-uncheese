@@ -62,6 +62,7 @@ local.properties
 .run/
 # Raw live-run attempts hold full sandbox logs; commit only curated evidence.
 evidence/attempts/
+evidence/egress/
 evidence/openshell-live/
 .codex-steps/
 .codex-commits.json
