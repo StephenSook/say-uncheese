@@ -506,7 +506,7 @@ def test_take_back_tells_every_helper_plugin_after_the_origin_closes(stack, monk
     assert env.make_card(queue(stack), lambda _: Decision(True, "test-fixture:yes")).card_bytes
     out = env.take_back(DIGEST, ASSET, helpers)
     names = [env.profiles[helper].name for helper in helpers]
-    assert order == ["origin", *((name, out.revision, ["/p/" + ASSET]) for name in names)]
+    assert order == ["origin", *((name, out.revision, ["/p/" + ASSET, ASSET]) for name in names)]
     assert out.status == "complete"
     env.teardown()
 
@@ -2012,3 +2012,15 @@ def test_ready_proxy_requires_feature_and_no_visitor(stack):
     Ledger(path).close()
     with pytest.raises(ValueError, match="Missing or invalid"):
         LiveEnvironment("", path, stack.settings)._picture_digests()
+
+
+def test_a_take_back_tells_every_plugin_the_path_and_the_bare_id(caplog):
+    admin = Mock()
+    told, broken = Mock(), Mock()
+    broken.withdraw.side_effect = OSError
+    picture = live_module._ToldPicture(admin, {"h1": broken, "h2": told}, lambda: 7)
+    picture.takeback("abc123")
+    admin.takeback.assert_called_once_with("abc123")
+    told.withdraw.assert_called_once_with(7, ["/p/abc123", "abc123"])
+    # One plugin that cannot be told never stops the others or the take-back.
+    assert "h1, OSError" in caplog.text and "abc123" not in caplog.text

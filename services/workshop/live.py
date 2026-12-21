@@ -101,7 +101,7 @@ class OriginPicture:
 
 @dataclass(frozen=True)
 class _ToldPicture(OriginPicture):
-    """Close the origin, then tell each helper's plugin which path was taken back."""
+    """Close the origin, then tell each helper's plugin which picture was taken back."""
 
     profiles: dict[str, HelperProfile]
     revision: Callable[[], int]
@@ -110,7 +110,8 @@ class _ToldPicture(OriginPicture):
         super().takeback(asset_id)
         for helper, profile in self.profiles.items():
             try:
-                profile.withdraw(self.revision(), ["/p/" + asset_id])
+                # The bare id too, so an encoded or rebuilt address cannot slip past the path.
+                profile.withdraw(self.revision(), ["/p/" + asset_id, asset_id])
             except Exception as exc:  # noqa: BLE001 - OpenShell is the boundary, not the plugin
                 _LOG.warning(
                     "Helper plugin not told about the withdrawal (%s, %s).",
