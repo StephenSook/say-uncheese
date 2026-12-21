@@ -3,6 +3,12 @@ export const run = {
   "id": "20261220T183704.521677Z",
   "build": "2c7b029a2530c71ea371a23bfc320d754cf29847",
   "day": "2026-12-20",
+  "helper": {
+    "tool": "exec",
+    "command": "cd skills/make-card && python3 make_card.py --job card-1 --recipe globe-v1",
+    "method": "GET",
+    "path": "/p/<picture-push>"
+  },
   "push": {
     "sent": 51213,
     "arrived": 48905,

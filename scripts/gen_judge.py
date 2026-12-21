@@ -59,6 +59,7 @@ def saved_run(path):
 
     scene = core_scene.Scene(folder)
     scene.facts()
+    call, request = scene.started()
     closed = scene.download["evidence"]["deny"]
     denied = scene.fetch["evidence"]["deny"]
     layers = check_ui_words.check_words(WORDS.read_text(encoding="utf-8"))
@@ -77,6 +78,12 @@ def saved_run(path):
         id=scene.run["run_id"],
         build=scene.run["build"],
         day=scene.run["started_at"][:10],
+        helper=dict(
+            tool=call["tool"],
+            command=call["command"],
+            method=request["method"],
+            path=request["path"],
+        ),
         push=arm("push"),
         withhold=arm("withhold"),
         takebackMs=scene.commit["time_ms"],

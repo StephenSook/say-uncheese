@@ -152,6 +152,18 @@ def test_saved_facts(tmp_path):
     assert saved["id"] == folder.name
     assert saved["build"] == run["build"]
     assert saved["day"] == run["started_at"][:10]
+    call = events["call"]
+    _, rows, _ = base.read_folder(folder)
+    request = next(
+        row
+        for row in rows
+        if row["layer"] == "openshell_http"
+        and row["tool_call_id"] == call["tool_call_id"]
+        and row["call_source"] == call["source"]
+    )
+    assert saved["helper"] == dict(
+        tool=call["tool"], command=call["command"], method=request["method"], path=request["path"]
+    )
     arrived = cut_pair(folder)["helper_bytes"]
     assert 0 < arrived["push"] <= cut["after"]["bytes_sent"] < cut["size"] == arrived["withhold"]
     assert saved["push"] == dict(

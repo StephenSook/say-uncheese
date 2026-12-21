@@ -12,10 +12,12 @@
   padding-top: 1.75rem;
   border-top: 3px dashed var(--c-ink-chimney);
 }
-.judge section:not(.card-receipt) h2 {
+.judge section:not(.card-receipt) > h2 {
   margin: 0 0 1rem;
   font-size: clamp(2rem, 6vw, 3rem);
 }
+.judge section > #stopped { border-top: 0; padding-top: 0; margin-top: 1rem; }
+.judge section > section:not(.card-receipt) > h2 { font-size: 2rem; }
 .judge .card-receipt { max-width: none; margin-block: 2.5rem; }
 #limits ul, #stopped ul {
   max-width: 36rem;

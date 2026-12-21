@@ -12,6 +12,7 @@ const copy = words.judge;
 type Transfer = { sent: number; arrived: number; size: number; finished: boolean };
 type Run = {
   id: string; build: string; day: string;
+  helper: { tool: string; command: string; method: string; path: string };
   push: Transfer; withhold: Transfer;
   elapsedMs: number; captured: number; current: number; message: string;
   loads: { hash: string; version?: number; generation?: number; inCut: boolean }[];
@@ -117,6 +118,12 @@ function results(page: HTMLElement, saved: Run) {
   meta.append(link(saved.day + " · " + saved.id, raw + "run.json"),
     link(copy.build + " " + saved.build.slice(0, 8), repo + "/commit/" + saved.build));
 
+  const { tool, command, method, path } = saved.helper;
+  const helper = section(copy.helper,
+    element("strong", copy.tool + " · " + tool), element("pre", command),
+    element("strong", copy.photoRequest), element("pre", method + " " + path),
+    record(copy.helper));
+
   const details = element("p", (saved.elapsedMs / 1000).toFixed(1) + " " + copy.elapsed + " · " +
     copy.policy + " " + saved.captured + " → " + saved.current);
   const links = element("div");
@@ -132,9 +139,10 @@ function results(page: HTMLElement, saved: Run) {
     element("pre", saved.denial), record(copy.blocked));
   blocked.id = "blocked";
 
-  page.append(element("p", copy.guide), meta, stopped, blocked);
-  const receipt = createReceipt(page, { ...saved.receipt, takeback: "complete" });
-  const cards = page.querySelector(".card-receipt")!;
+  const proof = section(copy.proof, stopped, blocked);
+  page.append(element("p", copy.guide), meta, helper, proof);
+  const receipt = createReceipt(proof, { ...saved.receipt, takeback: "complete" });
+  const cards = proof.querySelector(".card-receipt")!;
   cards.id = "cards";
   cards.querySelector("h2")!.textContent = copy.cards;
   cards.append(record(copy.cards, "receipt.json"));
@@ -143,7 +151,8 @@ function results(page: HTMLElement, saved: Run) {
   list.append(...limitLines.map(line => element("li", line)));
   const limits = section(copy.limits, list);
   limits.id = "limits";
-  page.append(limits, commands(folder));
+  proof.append(limits, commands(folder));
+  for (const heading of proof.querySelectorAll("section > h2")) heading.ariaLevel = "3";
   return receipt;
 }
 
