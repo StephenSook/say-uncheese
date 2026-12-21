@@ -49,8 +49,8 @@ export async function redraw(recipe: object) {
   }
 }
 
-/** 1 same pixels, 0 different pixels, -1 no verdict. The module decodes the PNG itself, so
- * browser privacy noise on canvas reads cannot turn a genuine card into "differs". */
+/** 1 the exact clean card file, 0 any other PNG bytes, -1 no verdict. The module makes the clean
+ * file itself and compares bytes, so no canvas read (and no browser privacy noise) is involved. */
 export async function verifyPng(recipe: object, png: Uint8Array) {
   const wasm = await core();
   const text = encode(recipe);

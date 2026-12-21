@@ -19,7 +19,7 @@ test("the card exactly as the server sent it passes", async ({ page }) => {
 });
 
 for (const tamper of [false, true]) {
-  test(tamper ? "one changed pixel differs" : "a re-encoded clean card passes", async ({ page }) => {
+  test(tamper ? "one changed pixel differs" : "the same pixels saved again differ", async ({ page }) => {
     let loads = 0, downloads = 0;
     page.on("request", r => { if (r.url().endsWith(".wasm")) loads++; });
     await page.route("**/cards/c9", async route => {
@@ -52,7 +52,8 @@ for (const tamper of [false, true]) {
     expect(loads).toBe(0);
     await tile.getByRole("button", { name: label }).click();
     const stamp = tile.getByRole("status");
-    await expect(stamp).toHaveText(tamper ? "Differs" : "Pass");
+    // Only the exact file the server made passes. A re-saved copy has room for more than the card.
+    await expect(stamp).toHaveText("Differs");
     await expect(stamp.locator("svg path")).toHaveCount(2);
     expect(loads).toBe(1);
     expect(downloads).toBe(1);

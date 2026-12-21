@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
 import { createCardWall } from "../c/card-wall";
 import { event, media } from "../c/test-support";
-import { rgbPng } from "./test-png";
-import { redraw } from "./wasm";
+import { cardFile } from "./test-png";
 
 test("check only the visible replacement and keep its verdict separate from the rebuild", async () => {
   media(true);
@@ -34,16 +33,16 @@ test("check only the visible replacement and keep its verdict separate from the 
     expect(load).toHaveBeenCalledExactlyOnceWith("c9");
     expect(receipt).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
-    // No canvas is involved: the module decodes these real PNG bytes.
+    // No canvas is involved: the module compares these real file bytes.
     const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
-    const pixels = await redraw(recipe);
-    delivered = rgbPng(pixels);
+    const clean = await cardFile(recipe);
+    delivered = clean;
     const result = tile.querySelector('[role="status"]')!;
     const shapes = new Set<string>();
     for (const expected of ["Pass", "Differs", "Could not check"]) {
       if (expected === "Differs") {
-        pixels.data[0] = pixels.data[0]! ^ 1;
-        delivered = rgbPng(pixels);
+        delivered = clean.slice();
+        delivered[clean.length - 20] = delivered[clean.length - 20]! ^ 1;
       }
       if (expected === "Could not check") receipt.mockRejectedValueOnce(new Error("offline"));
       button.click();

@@ -42,3 +42,25 @@ export function rgbPng({ width, height, data }: { width: number; height: number;
     chunk("IHDR", header), chunk("IDAT", deflateSync(rows)), chunk("IEND", new Uint8Array()),
   ]));
 }
+
+/** Test only: the clean card file, made by the shipped module the way the server makes it. */
+export async function cardFile(recipe: object) {
+  const { readFileSync } = await import("node:fs");
+  const { instance } = await WebAssembly.instantiate(readFileSync("public/card-core.wasm"));
+  const core = instance.exports as unknown as {
+    memory: WebAssembly.Memory;
+    card_alloc(length: number): number;
+    card_png(input: number, length: number): number;
+    card_free(address: number, length: number): void;
+  };
+  const text = new TextEncoder().encode(JSON.stringify(recipe));
+  const input = core.card_alloc(text.length);
+  new Uint8Array(core.memory.buffer, input, text.length).set(text);
+  const output = core.card_png(input, text.length);
+  core.card_free(input, text.length);
+  if (!output) throw new Error("Invalid clean recipe");
+  const size = new DataView(core.memory.buffer, output, 4).getUint32(0, true);
+  const png = new Uint8Array(core.memory.buffer.slice(output + 4, output + 4 + size));
+  core.card_free(output, 4 + size);
+  return png;
+}

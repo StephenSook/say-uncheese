@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
-import { rgbPng } from "./test-png";
+import { cardFile, rgbPng } from "./test-png";
 import { redraw, verifyPng } from "./wasm";
 
 test("the shipped module reproduces native RGB and rejects a picture recipe", async () => {
@@ -28,7 +28,7 @@ test("the shipped module reproduces native RGB and rejects a picture recipe", as
   } finally { load.mockRestore(); }
 });
 
-test("the module decodes the delivered PNG itself and compares every pixel", async () => {
+test("only the clean card file itself passes, byte for byte", async () => {
   const bytes = readFileSync("public/card-core.wasm");
   const vectors: { name: string; recipe: object }[] =
     JSON.parse(readFileSync("../crates/card-core/tests/vectors/cases.json", "utf8"));
@@ -36,14 +36,17 @@ test("the module decodes the delivered PNG itself and compares every pixel", asy
   const picture = vectors.find(v => v.name === "globe-v1-snowman")!.recipe;
   const load = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(bytes));
   try {
-    const pixels = await redraw(recipe);
-    const png = rgbPng(pixels);
+    const png = await cardFile(recipe);
     expect(await verifyPng(recipe, png)).toBe(1);
-    const changed = pixels.data.slice();
-    changed[changed.length - 2] = changed[changed.length - 2]! ^ 1;
-    expect(await verifyPng(recipe, rgbPng({ ...pixels, data: changed }))).toBe(0);
-    expect(await verifyPng(recipe, png.slice(0, png.length - 20))).toBe(-1);
+    // The same pixels saved by another encoder still differ: that file has room for more.
+    const pixels = await redraw(recipe);
+    expect(await verifyPng(recipe, rgbPng(pixels))).toBe(0);
+    const flipped = png.slice();
+    flipped[png.length >> 1] = flipped[png.length >> 1]! ^ 1;
+    expect(await verifyPng(recipe, flipped)).toBe(0);
+    expect(await verifyPng(recipe, png.slice(0, png.length - 20))).toBe(0);
     expect(await verifyPng(recipe, new Uint8Array())).toBe(-1);
+    expect(await verifyPng(recipe, new TextEncoder().encode("<html>busy</html>"))).toBe(-1);
     expect(await verifyPng(picture, png)).toBe(-1);
   } finally { load.mockRestore(); }
 });
