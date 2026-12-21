@@ -2,6 +2,7 @@
 
 import errno
 import json
+import socket
 import subprocess
 from unittest.mock import Mock, call
 
@@ -33,8 +34,7 @@ DENIES = {
         (ConnectionRefusedError("private"), "error", "refused"),
         (ConnectionResetError("private"), "error", "reset"),
         (TimeoutError("private"), "error", "timeout"),
-        (OSError("Tunnel connection failed: 403 private"), "denied", "CONNECT 403"),
-        (OSError("Tunnel connection failed: 502 private"), "error", "OSError"),
+        (socket.gaierror(socket.EAI_NONAME, "private"), "error", "dns"),
         (OSError("private"), "error", "OSError"),
     ],
 )
@@ -147,16 +147,43 @@ def test_records_survive_failed_runs(tmp_path, monkeypatch):
     assert json.loads(path.read_text()) == {"control": ["done"], "complete": False}
 
 
-def test_no_direct_fallback_without_a_proxy(monkeypatch):
-    monkeypatch.setattr(check, "getproxies_environment", lambda: {})
+def fake_response(connection, status, marker=None, body=b""):
+    response = connection.return_value.getresponse.return_value
+    response.__enter__ = Mock(return_value=response)
+    response.__exit__ = Mock(return_value=False)
+    response.status = status
+    response.getheader.side_effect = lambda name: marker if name == "X-Fixture" else None
+    response.read.return_value = body
+    return response
+
+
+def test_the_sandbox_connects_directly_even_with_a_proxy_set(monkeypatch):
+    # CI run 50778439592: exec in an OpenShell 0.1.12 sandbox has no proxy variables, and
+    # the supervisor intercepts plain connections (eval/os04/bg_fetch.py does the same).
+    monkeypatch.setenv("http_proxy", "http://proxy.test:80")
     connection = Mock()
+    fake_response(connection, 200, "picture", check.PICTURE)
     monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
-    assert check.picture(ROUTES, check.client())["observed"] == "error"
-    connection.assert_not_called()
+    assert check.picture(ROUTES, check.client())["observed"] == "allowed"
+    connection.assert_called_once_with("host.openshell.internal", 18001, timeout=6)
+    connection.return_value.request.assert_called_once_with("GET", "/p/fixture", headers={})
+
+
+def test_sandbox_tls_trusts_only_the_supervisor_ca(monkeypatch):
+    contexts = []
+    monkeypatch.setattr(
+        check.ssl, "create_default_context", lambda cafile: contexts.append(cafile) or Mock()
+    )
+    connection = Mock()
+    fake_response(connection, 200, "picture", check.PICTURE)
+    monkeypatch.setattr(check.http.client, "HTTPSConnection", connection)
+    check.other_https(ROUTES, check.client())
+    assert contexts == [check.SUPERVISOR_CA]
+    assert connection.call_args.args == ("other.test", 18003)
+    connection.return_value.set_tunnel.assert_not_called()
 
 
 def test_wrong_origin_cannot_pass(monkeypatch):
-    monkeypatch.setattr(check, "getproxies_environment", lambda: {"http": "http://proxy.test:80"})
     connection = Mock()
     connection.return_value.getresponse.return_value = response = Mock()
     response.__enter__ = Mock(return_value=response)
@@ -165,19 +192,43 @@ def test_wrong_origin_cannot_pass(monkeypatch):
     response.getheader.return_value = None
     monkeypatch.setattr(check.http.client, "HTTPConnection", connection)
     assert check.picture(ROUTES, check.client())["observed"] == "error"
-    connection.assert_called_once_with("proxy.test", 80, timeout=6)
-    connection.return_value.request.assert_called_once_with("GET", GET, headers={})
 
 
 def test_sandbox_results_survive_cleanup_failure(tmp_path, monkeypatch):
+    # Never ask the real Docker: with no daemon, docker ps fails, and that failure once
+    # passed this test for the wrong reason (CI run 50778439863 had a daemon and failed).
     monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
-    gateway = Mock()
+    gateway = Mock(containers_before=set())
     gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
     gateway.stop.return_value = {"errors": ["failed"]}
+    gateway.leftover_containers.return_value = []
     monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
     monkeypatch.setattr(harness, "image", lambda: "image")
-    with pytest.raises(RuntimeError), harness.record() as report:
-        harness.sandbox(report, "fixture", "source", harness.BASE)
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with pytest.raises(RuntimeError, match="incomplete gateway cleanup"):
+        with harness.record() as report:
+            harness.sandbox(report, "fixture", "source", harness.BASE)
+    (path,) = tmp_path.glob("*Z.json")
+    assert json.loads(path.read_text()) == {"sandbox": ["done"], "complete": False}
+
+
+def test_a_failed_container_listing_still_checks_for_leftovers(tmp_path, monkeypatch):
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    gateway = Mock(containers_before=set())
+    gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
+    gateway.stop.return_value = {"errors": []}
+    gateway.leftover_containers.return_value = []
+
+    def listing(*filters):
+        raise harness.GatewayError("docker ps failed")
+
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", listing)
+    with pytest.raises(RuntimeError, match="incomplete gateway cleanup"):
+        with harness.record() as report:
+            harness.sandbox(report, "fixture", "source", harness.BASE)
+    gateway.leftover_containers.assert_called_once()
     (path,) = tmp_path.glob("*Z.json")
     assert json.loads(path.read_text()) == {"sandbox": ["done"], "complete": False}
 
@@ -206,7 +257,6 @@ def test_origin_in_memory(method, redirect):
 
 
 def test_missing_picture_bytes_fail_even_with_the_right_header(monkeypatch):
-    monkeypatch.setattr(check, "getproxies_environment", lambda: {"http": "http://proxy.test:80"})
     connection = Mock()
     response = connection.return_value.getresponse.return_value
     response.__enter__ = Mock(return_value=response)
@@ -221,7 +271,6 @@ def test_missing_picture_bytes_fail_even_with_the_right_header(monkeypatch):
 @pytest.mark.parametrize(("marker", "observed"), [("picture", "error"), (None, "denied")])
 def test_only_a_proxy_403_counts_as_denied(monkeypatch, marker, observed):
     """The fixture marks its own replies, so a 403 it sent never passes as a proxy denial."""
-    monkeypatch.setattr(check, "getproxies_environment", lambda: {"http": "http://proxy.test:80"})
     connection = Mock()
     response = connection.return_value.getresponse.return_value
     response.__enter__ = Mock(return_value=response)
@@ -281,3 +330,76 @@ def test_a_failed_create_removes_its_containers(monkeypatch):
     with pytest.raises(RuntimeError, match="create failed"):
         harness.sandbox({}, "su-egress", "print(1)", "policy.yaml")
     assert removed == [["docker", "rm", "-f", "new"]]
+
+
+def sandbox_gateway(events):
+    gateway = Mock(containers_before=set())
+    gateway.exec.return_value = subprocess.CompletedProcess([], 0, '["done"]')
+    gateway.stop.return_value = {"errors": []}
+    gateway.leftover_containers.return_value = []
+    gateway.supervisor_ocsf_events.side_effect = events
+    return gateway
+
+
+def test_the_sandbox_run_keeps_openshell_decisions(tmp_path, monkeypatch):
+    # OpenShell's own allow and deny events say who refused a route, not the client.
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    events = [
+        {
+            "class_name": "HTTP Activity",
+            "action": "Denied",
+            "message": "m" * 300,
+            "dst_endpoint": {"domain": "Host.OpenShell.Internal", "port": 18001},
+            "http_request": {"http_method": "POST", "url": {"path": "/p/fixture"}},
+        },
+        {
+            "class_name": "Network Activity",
+            "action": "Denied",
+            "message": "Transparent TCP denied before relay",
+            "dst_endpoint": {"domain": "other.test", "port": 18003},
+        },
+        {"class_name": "Process Activity", "action": "Allowed"},
+    ]
+    gateway = sandbox_gateway(lambda name: events)
+    gateway.stop.side_effect = lambda: (
+        gateway.supervisor_ocsf_events.assert_called_once_with("fixture") or {"errors": []}
+    )
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=gateway))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with harness.record() as report:
+        harness.sandbox(report, "fixture", "source", harness.BASE)
+    assert report["openshell"] == [
+        {
+            "class": "HTTP Activity",
+            "action": "Denied",
+            "host": "host.openshell.internal",
+            "port": 18001,
+            "method": "POST",
+            "path": "/p/fixture",
+            "message": "m" * 200,
+        },
+        {
+            "class": "Network Activity",
+            "action": "Denied",
+            "host": "other.test",
+            "port": 18003,
+            "method": None,
+            "path": None,
+            "message": "Transparent TCP denied before relay",
+        },
+    ]
+
+
+def test_unreadable_openshell_events_are_recorded_not_hidden(tmp_path, monkeypatch):
+    def broken(name):
+        raise harness.GatewayError("docker logs failed")
+
+    monkeypatch.setattr(harness, "EVIDENCE", tmp_path)
+    monkeypatch.setattr(harness, "Gateway", Mock(return_value=sandbox_gateway(broken)))
+    monkeypatch.setattr(harness, "image", lambda: "image")
+    monkeypatch.setattr(harness, "docker_container_ids", lambda *filters: [])
+    with harness.record() as report:
+        harness.sandbox(report, "fixture", "source", harness.BASE)
+    assert report["sandbox"] == ["done"]
+    assert report["openshell"] == {"error": "GatewayError"}
