@@ -189,13 +189,19 @@ def _names(value, host):
         return None
 
 
-def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after):
+def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after, unchanged=False):
     """Include events that could follow the load. Proof needs stricter ordering.
 
     The withdrawn policy can equal the helper's starting policy, so its hash can appear
     on the first load too. Only a load strictly after `prior_load_ms` (from
     `latest_load_ms` read before the push, on the sandbox's clock) can be the
     withdrawal's load, and it must be the only such load with the hash.
+
+    `unchanged` means OpenShell answered that the sandbox already had the pushed policy,
+    so no load follows the push. Then the policy in force is the newest load, which must
+    carry the hash and come no later than `prior_load_ms`. Only events that may come
+    after `prior_load_ms` are included, so nothing from before the take-back is read as
+    an answer to it.
     """
     evidence = dict(helper_id=helper_id, host=host, before=before, after=after)
     if not _timestamp(prior_load_ms) or prior_load_ms < 0:
@@ -208,13 +214,29 @@ def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after
     if not _text(host):
         return evidence | {"reason": "missing host"}, []
     loads = _loads(records, helper_id)
-    hits = [r for r in loads if _hash_matches(r, loaded_hash) and _first(r) > prior_load_ms]
-    if len(hits) != 1:
-        return evidence | {
-            "reason": "missing or ambiguous policy hash",
-            "loaded_hash": loaded_hash,
-        }, []
-    load = evidence["load"] = hits[0]
+    if unchanged is True:
+        in_force = [r for r in loads if _next_load(records, helper_id, r) == float("inf")]
+        if (
+            len(in_force) != 1
+            or not _hash_matches(in_force[0], loaded_hash)
+            or _last(in_force[0]) > prior_load_ms
+        ):
+            return evidence | {
+                "reason": "the kept policy is not the policy in force",
+                "loaded_hash": loaded_hash,
+            }, []
+        load = evidence["load"] = in_force[0]
+        evidence["unchanged"] = True
+    elif unchanged is not False:
+        return evidence | {"reason": "invalid unchanged flag"}, []
+    else:
+        hits = [r for r in loads if _hash_matches(r, loaded_hash) and _first(r) > prior_load_ms]
+        if len(hits) != 1:
+            return evidence | {
+                "reason": "missing or ambiguous policy hash",
+                "loaded_hash": loaded_hash,
+            }, []
+        load = evidence["load"] = hits[0]
     if any(isinstance(r, dict) and not all(k in r for k in _CLOSES) for r in (before, after)):
         return evidence | {"reason": "counters lack close counts"}, []
     if (
@@ -230,7 +252,7 @@ def _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after
             r["layer"] in (NETWORK, HTTP)
             and r["origin"] == "sandbox"
             and r.get("helper_id", helper_id) == helper_id
-            and _last(r) >= _first(load)
+            and (_last(r) > prior_load_ms if unchanged else _last(r) >= _first(load))
         ):
             named = [_names(r.get(key), host) for key in ("host", "sandbox_host")]
             if None in named:
@@ -317,9 +339,17 @@ def _valid_bytes(row, size):
     return complete <= row["bytes_sent"] <= complete + unfinished * (size - 1)
 
 
-def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, after) -> Fact:
-    """Require a policy closure and a short transfer at the origin."""
-    evidence, events = _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after)
+def cut(
+    records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, after, unchanged=False
+) -> Fact:
+    """Require a policy closure and a short transfer at the origin.
+
+    A kept policy (`unchanged`) loaded before the take-back, so it can show that nothing
+    was open, never that this take-back cut a download.
+    """
+    evidence, events = _picture(
+        records, helper_id, host, loaded_hash, prior_load_ms, before, after, unchanged
+    )
     if "reason" in evidence:
         return Fact("not_cut", evidence)
     open_before = open_count(before)
@@ -350,6 +380,8 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
         or not _valid_bytes(after, size)
     ):
         reason = "inconsistent size or counters"
+    elif unchanged and open_before:
+        reason = "a download was open, and no new policy loaded"
     elif open_before > 1:
         reason = "ordering unproven for more than one open download"
     elif open_before == 0:
@@ -390,25 +422,32 @@ def cut(records, *, helper_id, host, size, loaded_hash, prior_load_ms, before, a
     return Fact("not_cut", evidence | {"reason": reason})
 
 
-def fetch(records, *, helper_id, host, path, loaded_hash, prior_load_ms, before, after) -> Fact:
+def fetch(
+    records, *, helper_id, host, path, loaded_hash, prior_load_ms, before, after, unchanged=False
+) -> Fact:
     """A stale tunnel closure describes the old request, not a new fetch.
 
     The host starts this fetch itself, so no tool call of the helper has to match it.
+    Under a kept policy (`unchanged`) the take-back starts at `prior_load_ms`, not at the
+    load, so only a denial clearly after that time answers this fetch.
     """
-    evidence, events = _picture(records, helper_id, host, loaded_hash, prior_load_ms, before, after)
+    evidence, events = _picture(
+        records, helper_id, host, loaded_hash, prior_load_ms, before, after, unchanged
+    )
     evidence["path"] = path
     if "reason" in evidence:
         return Fact("could_not_check", evidence)
     if not _text(path):
         return Fact("could_not_check", evidence | {"reason": "invalid picture path"})
     end = _next_load(records, helper_id, evidence["load"])
+    start = prior_load_ms if evidence.get("unchanged") else _last(evidence["load"])
     unclear = None
     for row in events:
         # Even an unproven closure is not evidence of a new fetch.
         if row.get("path", path) != path or (row["event"] == "deny" and _closure(row)):
             continue
-        if _first(row) <= _last(evidence["load"]):
-            # Nobody can say whether it came before or after the load.
+        if _first(row) <= start:
+            # Nobody can say whether it came before or after the load (or the take-back).
             # A denial that was read without doubt gave nothing away in either case.
             if row["event"] != "deny" or row.get("unjoined_reason", _NO_CALL[0]) not in _NO_CALL:
                 unclear = unclear or row

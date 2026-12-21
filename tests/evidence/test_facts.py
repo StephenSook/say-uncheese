@@ -227,6 +227,61 @@ def test_none_open_requires_consistent_evidence(tmp_path):
     assert facts.cut(attempt(tmp_path, STALE), **params).status == "not_cut"
 
 
+# OpenShell answered "Policy unchanged": the helper already had the replacement, so no
+# load follows the push and the snapshot comes after the newest load (live visit,
+# 2026-12-21 02:56). The take-back starts at prior_load_ms.
+KEPT = dict(prior_load_ms=LOAD_MS + 5, unchanged=True)
+
+
+def test_a_kept_policy_can_show_nothing_was_open(tmp_path):
+    params = CUT | KEPT | {"before": DONE, "after": DONE}
+    records = attempt(tmp_path, LOAD)
+    result = facts.cut(records, **params)
+    assert result.status == "none_open" and result.evidence["unchanged"] is True
+    assert result.evidence["load"] == records[1]
+    # Without the flag the same lines prove nothing: no load follows the snapshot.
+    assert facts.cut(attempt(tmp_path, LOAD), **(params | {"unchanged": False})).status == "not_cut"
+
+
+@pytest.mark.parametrize(
+    "lines, change, reason",
+    [
+        # The newest load carries another policy.
+        ([LOAD, at(OTHER_LOAD, LOAD_MS + 1)], {}, "the kept policy is not the policy in force"),
+        # The policy loaded after the snapshot, so it is not the one the push kept.
+        ([LOAD], {"prior_load_ms": LOAD_MS - 1}, "the kept policy is not the policy in force"),
+        ([], {}, "the kept policy is not the policy in force"),
+        ([LOAD], {"unchanged": 1}, "invalid unchanged flag"),
+        # A download open under a kept policy was not cut by this take-back.
+        ([LOAD], {"before": OPEN, "after": OPEN}, "a download was open, and no new policy loaded"),
+    ],
+)
+def test_a_kept_policy_never_proves_a_cut(tmp_path, lines, change, reason):
+    params = CUT | KEPT | {"before": DONE, "after": DONE} | change
+    result = facts.cut(attempt(tmp_path, *lines), **params)
+    assert result.status == "not_cut" and result.evidence["reason"] == reason
+
+
+def test_a_closure_after_the_snapshot_still_contradicts_a_kept_idle_policy(tmp_path):
+    params = CUT | KEPT | {"before": DONE, "after": DONE}
+    result = facts.cut(attempt(tmp_path, LOAD, at(STALE, LOAD_MS + 9)), **params)
+    assert result.status == "not_cut"
+    assert result.evidence["reason"] == "closure conflicts with idle counters"
+
+
+def test_a_kept_policy_reads_only_denials_after_the_take_back(tmp_path):
+    params = FETCH | KEPT
+    result = facts.fetch(attempt(tmp_path, LOAD, DENY), **params)
+    assert result.status == "denied" and result.evidence["unchanged"] is True
+    # A denial from before the take-back answers nothing about the fetch after it.
+    early = facts.fetch(attempt(tmp_path, LOAD, at(DENY, LOAD_MS + 3)), **params)
+    assert early.status == "could_not_check"
+    assert early.evidence["reason"] == "no matching fetch after load"
+    # An allowed fetch after the take-back is still reported.
+    allowed = facts.fetch(attempt(tmp_path, LOAD, ALLOW), **params)
+    assert allowed.status == "not_denied"
+
+
 @pytest.mark.parametrize("lines", [["bad line", LOAD], [LOAD, "bad line"]])
 def test_none_open_requires_complete_sandbox_log(tmp_path, lines):
     params = CUT | {"before": DONE, "after": DONE}

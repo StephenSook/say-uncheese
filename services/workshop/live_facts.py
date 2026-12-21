@@ -192,13 +192,15 @@ class LiveFacts:
 
     def _load_hash(self, helper, records, prior):
         _, prefix = self.policies.submitted[helper.sandbox]
-        matches = [
-            tag
-            for row in _loads(records, helper.helper_id)
-            if min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"])) > prior
-            for tag in set(policy_hashes(row))
-            if tag.startswith(prefix)
-        ]
+        loads = _loads(records, helper.helper_id)
+        starts = [min(row["time_ms"], row.get("sandbox_time_ms", row["time_ms"])) for row in loads]
+        if helper.sandbox in self.policies.unchanged:
+            # No load followed the push. Name the newest one; the facts check it is in force.
+            newest = max(starts, default=None)
+            rows = [row for row, start in zip(loads, starts, strict=True) if start == newest]
+        else:
+            rows = [row for row, start in zip(loads, starts, strict=True) if start > prior]
+        matches = [tag for row in rows for tag in set(policy_hashes(row)) if tag.startswith(prefix)]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous load")
         return matches[0]
@@ -212,6 +214,7 @@ class LiveFacts:
             prior_load_ms=prior,
             before=before,
             after=self._row(helper, self._report()),
+            unchanged=helper.sandbox in self.policies.unchanged,
         )
 
     def _stop_unfinished(self):

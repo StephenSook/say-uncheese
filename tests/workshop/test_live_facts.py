@@ -176,6 +176,55 @@ def test_download_needs_one_positive_settle_count(live, bad, monkeypatch):
     assert live.facts.cut(HELP).status == "not_cut"
 
 
+@pytest.fixture
+def kept(live, monkeypatch):
+    """A take-back before any helper was allowed the picture (live visit, 2026-12-21).
+
+    The helper still has the policy the take-back pushes, so OpenShell answers
+    "unchanged", exits 0 and loads nothing.
+    """
+    unchanged = f"\u00b7 Policy unchanged (version 1, hash: {HASH[:12]})\n"
+
+    def run(*args, **kwargs):
+        if args[0] == "logs":
+            return CompletedProcess(args, 0, "\n".join(live.logs), "")
+        return CompletedProcess(args, 0, "", unchanged)
+
+    live.gateway.run.side_effect = run
+    monkeypatch.setattr(GatewayPolicies, "_active", lambda self, sandbox, version, end: True)
+    return live
+
+
+def test_a_kept_policy_is_read_as_the_policy_in_force(kept):
+    kept.facts.before_push(HELP)
+    assert kept.policies.push(BOX, HELP.replacement_policy) == 1
+    assert kept.policies.unchanged == {BOX}
+    cut = kept.facts.cut(HELP)
+    assert cut.status == "none_open" and cut.evidence["unchanged"] is True
+    kept.logs.append(DENY)
+    fetch, grant = kept.facts.denial(HELP)
+    assert (fetch.status, grant.status) == ("denied", "refused")
+    assert fetch.evidence["unchanged"] is True
+
+
+def test_a_denial_from_before_a_kept_policy_take_back_answers_nothing(kept):
+    # The snapshot comes after this denial, so the fetch after the take-back has no answer.
+    kept.logs.append(DENY)
+    kept.facts.before_push(HELP)
+    kept.policies.push(BOX, HELP.replacement_policy)
+    assert kept.facts.cut(HELP).status == "none_open"
+    fetch, grant = kept.facts.denial(HELP)
+    assert (fetch.status, grant.status) == ("could_not_check", "refused")
+
+
+def test_a_kept_policy_with_a_later_load_proves_nothing(kept):
+    # Someone loaded another policy after the snapshot. It is not the policy the push kept.
+    kept.facts.before_push(HELP)
+    kept.policies.push(BOX, HELP.replacement_policy)
+    kept.logs.append(LOAD)
+    assert kept.facts.cut(HELP).status == "not_cut"
+
+
 def test_idle_and_denied_are_independent_of_the_guard(live):
     push(live)
     assert live.facts.cut(HELP).status == "none_open"

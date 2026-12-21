@@ -183,6 +183,8 @@ class Readback:
 class Policies(Protocol):
     # What OpenShell said it was sent, for each sandbox: the version and the start of its hash.
     submitted: dict[str, tuple[int, str]]
+    # Sandboxes whose last push kept the policy they already had (no new load).
+    unchanged: set[str]
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int: ...
     def effective(self, sandbox: str, *, timeout: float = 20.0) -> Readback: ...
@@ -759,6 +761,9 @@ class TakeBack:
         # Save what was sent, so a reader can compare it with the hash that OpenShell loaded.
         sent = self.policies.submitted.get(helper.sandbox)
         named = {"submitted": list(sent)} if sent else {}
+        if helper.sandbox in self.policies.unchanged:
+            # OpenShell kept the policy in force. Say so, so no reader waits for a new load.
+            named["unchanged"] = True
         self._event("policy.loaded", helper=helper.helper_id, version=version, **named)
         got = self.policies.effective(helper.sandbox)
         if got.problem:
@@ -1021,9 +1026,12 @@ class GatewayPolicies:
         self.gateway = gateway
         self.workspace = workspace
         self.submitted: dict[str, tuple[int, str]] = {}
+        # Sandboxes whose last push was answered "unchanged": no new load follows it.
+        self.unchanged: set[str] = set()
 
     def push(self, sandbox: str, policy_path: Path, *, timeout: float = 120.0) -> int:
         self.submitted.pop(sandbox, None)
+        self.unchanged.discard(sandbox)
         end = time.monotonic() + timeout
         out = self.gateway.run(
             "policy", "set", sandbox, "--policy", str(policy_path), "--yes", "--wait",
@@ -1039,16 +1047,18 @@ class GatewayPolicies:
         ]
         submitted = {(int(m[1]), m[2]) for line in lines if (m := SUBMITTED_LINE.fullmatch(line))}
         loads = {(int(m[1]), int(m[2])) for line in lines if (m := LOADED_LINE.fullmatch(line))}
-        unchanged = {(int(m[1]), m[2]) for line in lines if (m := UNCHANGED_LINE.fullmatch(line))}
+        unchanged = [(int(m[1]), m[2]) for line in lines if (m := UNCHANGED_LINE.fullmatch(line))]
         if unchanged:
-            # A take-back before any helper asked for the picture pushes the policy the
-            # sandbox already has. Accept exactly one such answer and nothing else, and still
+            # A take-back before any helper was allowed the picture pushes the policy the
+            # sandbox already has. Accept exactly one such line and no other answer, and still
             # ask the gateway until that version is the active one. The caller then reads
-            # the policy back and checks that no grant is left.
-            if len(unchanged) == 1 and not loads and not submitted:
-                pair = unchanged.pop()
+            # the policy back and checks that no grant is left. No load follows, so the
+            # evidence reads the policy already in force (services/evidence/facts.py).
+            if out.returncode == 0 and len(unchanged) == 1 and not loads and not submitted:
+                pair = unchanged[0]
                 if self._active(sandbox, pair[0], end):
                     self.submitted[sandbox] = pair
+                    self.unchanged.add(sandbox)
                     return pair[0]
         elif len(loads) == 1:
             version, active = loads.pop()
