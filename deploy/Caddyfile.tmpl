@@ -4,7 +4,7 @@
 
 ${VM_HOST}:443 {
 	encode gzip
-	@owner path_regexp owner (?i)^/+v1/+(owner(/|$)|workshops/+[^/]+/+photo/*$)
+	@owner path_regexp owner (?i)^/+v1/+workshops/+[^/]+/+photo/*$|/owner(/|$)|(^|/)\.{1,2}(/|$)
 	handle @owner {
 		respond 404
 	}

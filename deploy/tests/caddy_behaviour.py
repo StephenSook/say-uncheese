@@ -42,6 +42,12 @@ OWNER_DENIED = [
         f"{ROOM}//photo",
         f"{ROOM}%2fphoto",
         "/v1/WORKSHOPS/short/PhOtO/",
+        # Dot segments: Caddy may clean these before proxying, so refuse them outright.
+        "/v1/./owner/workshops",
+        "/v1/x/../owner/workshops",
+        "/v1/%2e/owner/workshops",
+        f"{ROOM}/./photo",
+        f"/v1/workshops/x/..{ROOM[13:]}/photo",
     )
 ]
 DENIED = [
