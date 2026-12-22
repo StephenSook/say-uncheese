@@ -573,6 +573,16 @@ def test_measured_plugin_suppression_prefers_private_reason(tmp_path):
         PLUGIN_SENT | {"payload": None},
         PLUGIN_SUPPRESSED | {"channel": "discord"},
         PLUGIN_SUPPRESSED | {"dryRun": True},
+        # A success body never carries a contradictory status anywhere inside it.
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "failed"}},
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "suppressed"}},
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "sent"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"deliveryStatus": "partial_failed"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"ok": False}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"error": "Forbidden"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"dryRun": True}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"status": "failed"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": [{"ok": False}]}},
     ],
 )
 def test_unexpected_plugin_result(tmp_path, body):

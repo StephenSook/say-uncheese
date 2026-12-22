@@ -99,8 +99,20 @@ def _plugin_sent(body, owner):
         and isinstance(payload.get("messageId"), str)
         and re.fullmatch(r"[0-9]{1,20}", payload["messageId"]) is not None
         and body.get("messageId") == payload["messageId"]
-        and payload.get("status") in (None, "ok")
-        and all("delivered" not in obj or obj["delivered"] is True for obj in _objects(body))
+        and "sendResult" not in body
+        and all(_clean(obj) for obj in _objects(body))
+    )
+
+
+def _clean(obj):
+    # No object anywhere in a success body may say the send failed, was held or was a dry run.
+    return (
+        obj.get("ok") is not False
+        and obj.get("error") is None
+        and obj.get("dryRun", False) is False
+        and obj.get("deliveryStatus") in (None, "sent")
+        and obj.get("status") in (None, "ok")
+        and obj.get("delivered", True) is True
     )
 
 
