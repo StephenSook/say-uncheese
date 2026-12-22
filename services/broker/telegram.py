@@ -99,8 +99,7 @@ def _plugin_sent(body, owner):
         and isinstance(payload.get("messageId"), str)
         and re.fullmatch(r"[0-9]{1,20}", payload["messageId"]) is not None
         and body.get("messageId") == payload["messageId"]
-        and "sendResult" not in body
-        and all(_clean(obj) for obj in _objects(body))
+        and all("sendResult" not in obj and _clean(obj) for obj in _objects(body))
     )
 
 
@@ -113,6 +112,8 @@ def _clean(obj):
         and obj.get("deliveryStatus") in (None, "sent")
         and obj.get("status") in (None, "ok")
         and obj.get("delivered", True) is True
+        and "hookEffect" not in obj
+        and "cancelReason" not in obj
     )
 
 

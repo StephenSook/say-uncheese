@@ -480,6 +480,8 @@ SENT = {"deliveryStatus": "sent"}
         envelope(SENT) | {"sendResult": SENT | {"receipt": {"dryRun": True}}},
         envelope(SENT) | {"payload": SENT | {"receipt": {"deliveryStatus": "failed"}}},
         envelope(SENT) | {"payload": SENT | {"receipt": {"status": "suppressed"}}},
+        envelope(SENT) | {"sendResult": SENT | {"hookEffect": {"cancelReason": "withdrawn"}}},
+        envelope(SENT) | {"sendResult": SENT | {"cancelReason": "withdrawn"}},
     ],
 )
 def test_unexpected_transport_result(tmp_path, body):
@@ -590,6 +592,11 @@ def test_measured_plugin_suppression_prefers_private_reason(tmp_path):
         PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"dryRun": True}}},
         PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"status": "failed"}}},
         PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": [{"ok": False}]}},
+        # Codex round 3: a nested core result, or any cancel marker, is never a plugin send.
+        PLUGIN_SENT
+        | {"payload": PLUGIN_SENT["payload"] | {"sendResult": {"deliveryStatus": "sent"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"cancelReason": "withdrawn"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"hookEffect": {}}},
     ],
 )
 def test_unexpected_plugin_result(tmp_path, body):
