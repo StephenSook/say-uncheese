@@ -138,9 +138,11 @@ no data and not training on it. Check any model before you use it:
 python3 -I scripts/check_model_policy.py --model <model-id>
 ```
 
-With no `--model`, it checks the four defaults. It fails for NVIDIA's own API
-(`nvidia/` IDs), whose trial terms forbid production use, and for any model due
-to retire before Jan 8 2027. The `model-policy` job in
+With no `--model`, it checks the four defaults, not the worker's overrides. It
+fails for NVIDIA's own API (`nvidia/` IDs), whose trial terms forbid production
+use, and for any model due to retire before noon US Eastern on Jan 8 2027. The
+worker also refuses an `nvidia/` ID in `SAY_UNCHEESE_HOSTED_MODEL` or
+`SAY_UNCHEESE_HOSTED_FALLBACKS`. The `model-policy` job in
 `.github/workflows/live-probe.yml` runs it on the same schedule as the live probe.
 
 ## Check model requests

@@ -68,7 +68,7 @@ jobs:
 
   model-policy:
     name: model-policy (no-training model hosts)
-    # Runs on every trigger, so a changed host policy shows up within the hour.
+    # Runs on every trigger. It checks the published fields for the four default models.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
