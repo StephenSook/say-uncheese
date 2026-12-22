@@ -12,6 +12,7 @@ import sys
 import time
 from contextlib import closing, nullcontext
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -19,11 +20,12 @@ from unittest.mock import MagicMock, Mock
 
 import grpc
 import pytest
+from PIL import Image
 
 from services.broker import openclaw_profile, settle
 from services.broker.gateway import Gateway, GatewayError
 from services.broker.grants import Approved, Approver, Shown
-from services.broker.helpers import Decision
+from services.broker.helpers import Decision, RunError
 from services.broker.openclaw_profile import (
     HelperProfile,
     ProfileError,
@@ -409,6 +411,43 @@ def test_take_back_after_failed_card(stack, tmp_path, case):
     env.teardown()
 
 
+def test_a_take_back_that_stopped_a_card_before_its_plan_still_proves_the_fetch(stack, tmp_path):
+    # Daily live visit, 2026-12-21: the visitor took the picture back right after the
+    # grant. Each card stopped before the intake held its plan, and the worker sends no
+    # request without one. So the host's fetch found no denial and the receipt said
+    # "incomplete", although the policy in force denied the picture.
+    env = stack.env
+    helpers = env.boot()
+    (tmp_path / "logs").write_text(INITIAL + "\n")
+    job = queue(stack, "foil-v1")
+    env.intake.register = Mock(side_effect=RunError("The workshop job or its sandbox changed."))
+    outcome = env.make_card(job, lambda _: Decision(False, "test-fixture:no"))
+    del env.intake.register
+    assert outcome.error == "card_failed"
+    assert f"card-{job.version}" not in env.intake.jobs
+    real_exec = env.gateway.exec
+    plans = []
+
+    def worker(box, *cmd, **kwargs):
+        if cmd[:1] != (WORKER,):
+            return real_exec(box, *cmd, **kwargs)
+        # Like the real worker: ask the intake for the plan, and stop without one.
+        try:
+            path = f"/intake/{cmd[1]}/plan"
+            plans.append(request(env.intake, "GET", path, 200, HTTP_X_SANDBOX_ID=NODE))
+        except AssertionError:
+            return subprocess.CompletedProcess([], 5, "NO_PLAN", "")
+        return real_exec(box, *cmd, **kwargs)
+
+    env.gateway.exec = worker
+    out = env.take_back(DIGEST, ASSET, helpers)
+    events = [row["event"] for row in out.events]
+    assert plans and all(p["picture_path"] == JOB["picture_path"] for p in plans)
+    assert "fetch.denied" in events and "fetch.could_not_check" not in events
+    assert out.status == "complete"
+    env.teardown()
+
+
 @pytest.mark.parametrize("moment", ["during the card", "between two cards", "after the card"])
 def test_an_origin_restart_stops_a_complete_receipt(stack, moment):
     env = stack.env
@@ -605,7 +644,11 @@ def test_complete_run(stack):
     )
     assert not stack.app._path(ASSET).exists()
     (rebuilt,) = env.rebuild(DIGEST, out.revision)
-    assert rebuilt.card_bytes == render(approved_recipe("foil-v1"))
+    vectors = json.loads(Path("crates/card-core/tests/vectors/cases.json").read_text())
+    [foil] = [v for v in vectors if v["name"] == "bundle-foil-v1"]
+    with Image.open(BytesIO(rebuilt.card_bytes)) as image:
+        assert sha256(image.tobytes()).hexdigest() == foil["sha256"]
+    env.delivered.clear()
     assert env.rebuild(DIGEST, out.revision) == [rebuilt]
     with closing(Ledger(stack.path)) as ledger:
         assert len(ledger.releases()) == 2

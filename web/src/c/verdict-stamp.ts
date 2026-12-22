@@ -1,4 +1,5 @@
 import { reducedMotion } from "./motion";
+import type { Result } from "../check/check";
 import { words } from "./words";
 import "./verdict-stamp.css";
 
@@ -11,7 +12,10 @@ const shapes = {
   burst: "M16 1L20 6L27 5L26 12L31 16L26 20L27 27L20 26L16 31L12 26L5 27L6 20L1 16L6 12L5 5L12 6Z",
 };
 
-const marks: Record<Verdict | "photo", [keyof typeof shapes, string]> = {
+const marks: Record<Verdict | "photo" | Result, [keyof typeof shapes, string]> = {
+  Pass: ["circle", "M9 16L14 21L23 11"],
+  Differs: ["square", "M9 9L23 23M9 23L23 9"],
+  "Could not check": ["ticket", "M12 12A4 4 0 1 1 18 15L16 17V18M16 23V22"],
   photo: ["square", "M7 8H25V24H7ZM8 21L14 15L18 19L21 16L25 20M20 12H21"],
   cut: ["square", "M9 9L23 23M9 23L23 9"],
   denied: ["circle", "M8 16H24"],
@@ -28,12 +32,13 @@ const marks: Record<Verdict | "photo", [keyof typeof shapes, string]> = {
   changed: ["burst", "M9 13H23M9 19H23M20 9L12 23"],
 };
 
-export function createStamp(kind: Verdict | "photo", workshop = false) {
+export function createStamp(kind: Verdict | "photo" | Result, workshop = false) {
   const el = document.createElement("span");
   const [shape, icon] = marks[kind];
   el.className = "verdict-stamp";
   const label = kind === "photo" ? words.wall.photo :
-    workshop && kind === "sent" ? words.receipt.S : words.stamp[kind];
+    workshop && kind === "sent" ? words.receipt.S :
+    kind === "Pass" || kind === "Differs" || kind === "Could not check" ? kind : words.stamp[kind];
   el.dataset.verdict = kind;
   // The workshop tracks the flow's named stamps separately from helper details.
   if (!workshop) el.dataset.stamp = kind;

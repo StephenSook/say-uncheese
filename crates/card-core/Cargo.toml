@@ -27,3 +27,4 @@ default = []
 # The picture path. Off in the browser build, so that build has no way to take a picture.
 picture = ["dep:image"]
 wasm = ["dep:wasm-bindgen"]
+browser = []

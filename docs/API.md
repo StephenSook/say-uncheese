@@ -33,6 +33,8 @@ The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 
 After take-back, the receipt adds the ledger counts and rows, a `cards` list
 with each version's `card` and `state`, and the broker's `takeback` status.
+`clean_recipes` maps each released replacement ID to its pinned recipe with empty
+`assets`. The browser checks the downloaded card against that recipe on request.
 The envelope and the tag never use the picture. In the list, each has its
 `template` and the state `unchanged`, `changed` or `unknown`, from a comparison
 of its digest before and after the take-back. `U` counts the unchanged ones.

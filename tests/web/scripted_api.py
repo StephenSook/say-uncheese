@@ -10,6 +10,7 @@ from services.api.app import ApiApp
 from services.api.events import EventLog
 from services.api.service import UnknownRequest, WrongState
 from services.api.session import Sessions
+from services.renderer_py.card_core import render_core
 from services.renderer_py.render import approved_recipe, digest, grant, render
 from services.workshop.config import Config
 
@@ -36,7 +37,7 @@ def _draw(template, picture=None):
     """Draw the real card, so that a browser test shows what a visitor gets."""
     recipe = approved_recipe(template)
     if picture is None:
-        return render(recipe, {})
+        return render_core(recipe) if template in TEMPLATES else render(recipe, {})
     key = digest(picture)
     return render(grant(recipe, key), {key: picture})
 
@@ -224,6 +225,7 @@ class ScriptedWorkshops:
                 failed = len(work.rows) - len(work.rebuilt)
                 result.update(
                     takeback="complete",
+                    clean_recipes={k: approved_recipe(v) for k, v in work.rebuilt.items()},
                     cards=[dict(card=card, **state) for card, state in states.items()],
                     N=len(work.rows),
                     K=len(work.rebuilt),

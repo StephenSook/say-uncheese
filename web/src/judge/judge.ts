@@ -164,7 +164,9 @@ function results(page: HTMLElement, saved: Run) {
   const cards = proof.querySelector(".card-receipt")!;
   cards.id = "cards";
   cards.querySelector("h2")!.textContent = copy.cards;
-  cards.append(record(copy.cards, "receipt.json"));
+  cards.append(element("p", "Check this card redraws one card without the picture in your browser. " +
+    "Pass means the file is the clean card, byte for byte. It does not prove when a card reached a person."),
+    record(copy.cards, "receipt.json"));
   const list = element("ul");
   const limitLines = [copy.limitSent, copy.limitLoaded, copy.limitUnproven, copy.limitTested];
   list.append(...limitLines.map(line => element("li", line)));
