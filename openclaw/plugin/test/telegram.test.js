@@ -80,6 +80,9 @@ it("rechecks withdrawal, supersession and session closure at dispatch", () => {
   state(3, []);
   cancelled("superseded");
   state(0, []);
+  expect(hooks.message_sending(event, ctx)).toBeUndefined();
+  chmodSync(config.session_file, 0o644);
+  cancelled("unavailable");
   rmSync(config.session_file);
   cancelled("superseded");
 });
