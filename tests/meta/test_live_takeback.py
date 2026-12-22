@@ -24,6 +24,7 @@ def test_live_takeback_workflow():
     assert all(not step.get("env") for step in steps if step is not visit)
     assert visit["env"] == {
         "SAY_UNCHEESE_LIVE": "1",
+        "SAY_UNCHEESE_HELPER_COUNT": "1",
         "SAY_UNCHEESE_MODEL_ROUTE": "ollama",
         "SAY_UNCHEESE_LOCAL_MODEL": "granite4:micro",
         "SAY_UNCHEESE_PICTURE_HOST": "${{ steps.picture.outputs.host }}",
