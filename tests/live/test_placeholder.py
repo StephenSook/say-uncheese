@@ -101,8 +101,7 @@ def test_placeholder(tmp_path):
             origin(address=("127.0.0.1", port), received=picture),
             origin(address=(socket.gethostbyname(OTHER), port), received=other),
         ):
-            result = harness.decode(
-                gw.exec(
+            process = gw.exec(
                     NAME,
                     harness.PYTHON,
                     "-I",
@@ -113,7 +112,18 @@ def test_placeholder(tmp_path):
                     check.PATH,
                     digest,
                 )
-            )
+            if process.returncode:
+                import json as _json
+                import subprocess as _sp
+
+                print("DIAG hosts:", Path("/etc/hosts").read_text())
+                print("DIAG getent:", _sp.run(["getent", "hosts", OTHER], capture_output=True, text=True).stdout)
+                print("DIAG resolvectl:", _sp.run(["resolvectl", "query", OTHER], capture_output=True, text=True).stdout)
+                for event in gw.supervisor_ocsf_events(NAME):
+                    if "other.test" in _json.dumps(event):
+                        print("DIAG ocsf:", _json.dumps(event))
+                print("DIAG stderr:", process.stderr[-2000:])
+            result = harness.decode(process)
         record("placeholder", safe=result["safe"])
         assert result["safe"] is True
         record("other_control", status=result["control"])

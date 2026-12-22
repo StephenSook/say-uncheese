@@ -69,11 +69,13 @@ jobs:
             sleep 1
           done
           resolvectl query --type=A other.test
-      - name: Boot gateways and compare sandbox and plain Docker results
-        run: >-
-          SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q
-          tests/egress tests/live/test_landlock_control.py tests/live/test_deny_rule.py
-          tests/live/test_placeholder.py
+      - name: Diagnose the placeholder probe four times
+        run: |
+          fail=0
+          for i in 1 2 3 4; do
+            SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q -s tests/live/test_placeholder.py || fail=1
+          done
+          exit $fail
       - name: Keep the policy checks even on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
