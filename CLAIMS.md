@@ -33,7 +33,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/hosted_models.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/hosted_models.py::nebius/nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
 | C19 | WIRED | Third-party code and services are credited | `THIRD-PARTY.md`, `scripts/check_third_party.py` | `THIRD-PARTY.md::How we credit it` | `tests/meta/test_third_party.py` |
 | C20 | WIRED | Tool versions are pinned | `versions.lock`, `scripts/preflight.sh` | `versions.lock::openshell=0.1.12` | `tests/meta/test_ci_mirror.py` |
-| C21 | PLANNED | Landlock blocks writes outside the work folder | `tests/live/test_landlock_control.py` | | |
+| C21 | WIRED | Landlock blocks the helper's writes outside `/sandbox` and `/tmp`, checked beside a plain container run as the same user | `policy/helper.base.yaml`, `tests/live/test_landlock_control.py`, `tests/live/probes/landlock.py` | `policy/helper.base.yaml::compatibility: hard_requirement`; `tests/live/test_landlock_control.py::no write refused only by Landlock` | `tests/live/test_landlock_control.py` |
 | C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
 | C23 | PLANNED | iOS app | `ios/` | | |
 | C24 | PLANNED | Android app | `android/` | | |
