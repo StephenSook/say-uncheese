@@ -49,6 +49,7 @@ ci-local:
 	cd web && npm run build
 	cd web && python3 -I ../scripts/bundle_budget.py --dist dist --check
 	cd web && npm run e2e
+	bash scripts/plugin_package_check.sh
 	bash scripts/core_gate.sh
 	bash scripts/clean_seat.sh "$$(git rev-parse HEAD)" .
 

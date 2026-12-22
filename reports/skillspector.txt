@@ -1,0 +1,8 @@
+SkillSpector v2.14.0 (commit 507556b02a3025923859f9e6bc3b539d46ef8c4e), offline rules (--no-llm), on openclaw/skills/* and openclaw/plugin
+plugin: SAFE, score 0/100, 0 finding(s)
+skills/make-card: SAFE, score 16/100, 2 finding(s)
+  MEDIUM skills/make-card:LP3:SKILL.md:1: OpenClaw skills have no tool-scope field. The helper profile allows only exec, read, write and ls in the sandbox (openclaw/profile/config.json5.tmpl), and OpenShell lets only the card worker binary reach the picture host.
+  MEDIUM skills/make-card:AST4:make_card.py:59: subprocess.run gets an argument list with no shell: a constant worker path, a job id checked by a regex and a recipe from a fixed list.
+skills/openshell-request-access: SAFE, score 7/100, 1 finding(s)
+  MEDIUM skills/openshell-request-access:LP3:SKILL.md:1: OpenClaw skills have no tool-scope field. The helper profile allows only exec, read, write and ls in the sandbox (openclaw/profile/config.json5.tmpl), and the request it files is a draft that only a person approving in OpenShell can turn into a rule.
+skills/write-greeting: SAFE, score 0/100, 0 finding(s)
