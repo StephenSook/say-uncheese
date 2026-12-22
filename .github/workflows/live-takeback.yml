@@ -50,7 +50,7 @@ jobs:
       - name: Load the local model
         run: |
           docker run -d --name e2-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.13.5
-          curl --fail --retry 5 --retry-connrefused http://127.0.0.1:11434/api/version
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:11434/api/version
           docker exec e2-ollama ollama pull granite4:micro
       - name: Give the test picture a public HTTPS address
         id: picture
