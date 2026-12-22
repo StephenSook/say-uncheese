@@ -27,6 +27,9 @@
   line-height: 1.5;
 }
 #limits li + li, #stopped li + li { margin-top: .5rem; }
+/* Result lines in the comparison are centred, so a list marker would float far from its text. */
+#pair ul { list-style: none; margin: .5rem auto 1.25rem; padding: 0; line-height: 1.5; }
+#pair li + li { margin-top: .5rem; }
 .judge .card-receipt h2 { font-size: clamp(2rem, 6vw, 3rem); }
 .judge .card-receipt dl > div { flex-basis: 29%; }
 .judge .card-receipt small { display: block; margin: .75rem 0 1.25rem; }

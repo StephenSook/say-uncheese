@@ -93,5 +93,10 @@ for (const measured of [false, true]) {
         await expect(item).toContainText(arm.control_ok + " controls passed");
       }
     }
+    // Centred result lines carry no list marker: a bullet would sit far from its text.
+    const markers = await pair.locator("li").evaluateAll(items =>
+      items.map(item => getComputedStyle(item).listStyleType));
+    expect(markers.length).toBeGreaterThan(0);
+    expect(markers.filter(type => type !== "none")).toEqual([]);
   });
 }
