@@ -89,7 +89,10 @@ internal fun validReplacement(original: String, version: String): Boolean {
     return new > old
 }
 
-data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
+data class Entry(val seq: Long, val name: String, val time: String, val event: Event) {
+    // Every owner event, known or not, belongs to the owner branch.
+    val isOwner: Boolean get() = name.startsWith("owner.")
+}
 
 sealed interface Event {
     sealed interface Owner : Event
@@ -99,6 +102,12 @@ sealed interface Event {
     ) : Owner
     @Serializable data class PhotoRefused(val reason: String) : Owner
     @Serializable data class PhotoAccepted(val width: Int, val height: Int) : Owner
+    @Serializable data class Telegram(
+        val state: String,
+        @SerialName("delivery_unconfirmed") val deliveryUnconfirmed: Boolean? = null,
+        val reason: String? = null,
+        val error: String? = null,
+    ) : Owner
     @Serializable data class Ready(val helpers: List<String>) : Event
     @Serializable data class Access(
         val request: String, val helper: String, val method: String,
@@ -148,6 +157,7 @@ private fun decodePayload(name: String, data: JsonObject): Event {
         "owner.model_check" -> json.decodeFromJsonElement<Event.ModelCheck>(data)
         "owner.photo_refused" -> json.decodeFromJsonElement<Event.PhotoRefused>(data)
         "owner.photo_accepted" -> json.decodeFromJsonElement<Event.PhotoAccepted>(data)
+        "owner.telegram" -> json.decodeFromJsonElement<Event.Telegram>(data)
         "workshop.ready" -> json.decodeFromJsonElement<Event.Ready>(data)
         "access.requested" -> json.decodeFromJsonElement<Event.Access>(data)
         "grant.loaded" -> json.decodeFromJsonElement<Event.Grant>(data)

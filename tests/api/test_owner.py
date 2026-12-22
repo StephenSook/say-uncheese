@@ -21,7 +21,7 @@ from services.api.app import ApiApp
 from services.api.session import Sessions
 from services.model_proxy import ModelProxy
 from services.workshop.config import Config
-from services.workshop.live import LiveEnvironment
+from services.workshop.live import LiveEnvironment, _check_ready
 from services.workshop.service import Workshops
 from tests.api.test_app import ORIGIN, ROOT, call, workshop
 from tests.api.test_images import PNG, SIGNATURE, chunk, header
@@ -406,6 +406,38 @@ def test_clean_record(api):
     path.rmdir()
     path.write_bytes(good * 2)
     upload(app, session)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "fields", "calls", "choices", "passed"),
+    [
+        ("{}", {"type": "function"}, 1, 1, True),
+        (" { } ", {}, 1, 1, True),
+        ("not JSON", {}, 1, 1, False),
+        ('{"unexpected":true}', {}, 1, 1, False),
+        ('{"key":1,"key":2}', {}, 1, 1, False),
+        ("[]", {}, 1, 1, False),
+        ({}, {}, 1, 1, False),
+        ("", {}, 1, 1, False),
+        (None, {}, 1, 1, False),
+        ("{}", {}, 2, 1, False),
+        ("{}", {}, 1, 2, False),
+        ("{}", {"type": "custom"}, 1, 1, False),
+        ("{}", {"type": None}, 1, 1, False),
+    ],
+)
+def test_ready_call(arguments, fields, calls, choices, passed, caplog):
+    function = {"name": "ready"}
+    if arguments is not None:
+        function["arguments"] = arguments
+    message = {"tool_calls": [{"function": function, **fields}] * calls, "content": "private reply"}
+
+    def proxy(request, start, **kwargs):
+        start("200 OK", [])
+        return [json.dumps({"choices": [{"message": message}] * choices}).encode()]
+
+    assert _check_ready(proxy, "scripted", []) is passed
+    assert "private reply" not in caplog.text
 
 
 @pytest.mark.parametrize(

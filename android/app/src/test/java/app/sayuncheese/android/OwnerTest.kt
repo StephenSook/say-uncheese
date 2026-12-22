@@ -19,7 +19,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -101,8 +105,82 @@ class OwnerTest {
     }
 
     @Test fun ownerEventsAreKnown() {
-        for (line in listOf(started, checked, refused, accepted)) {
-            assertFalse(decodeEvent(line).event is Event.Unknown)
+        val telegram = entry(4, "owner.telegram", """{"state":"channel_busy"}""")
+        for (line in listOf(started, checked, refused, accepted, telegram)) {
+            assertTrue(decodeEvent(line).event is Event.Owner)
+        }
+    }
+
+    @Test fun telegramKeepsTheReportedFields() {
+        fun telegram(data: String) = decodeEvent(entry(4, "owner.telegram", data)).event
+        assertEquals(Event.Telegram("channel_off", reason = "disabled"),
+            telegram("""{"state":"channel_off","reason":"disabled"}"""))
+        assertEquals(Event.Telegram("transport_accepted", deliveryUnconfirmed = true),
+            telegram("""{"state":"transport_accepted","delivery_unconfirmed":true}"""))
+        assertEquals(Event.Telegram("send_failed", error = "TimeoutError"),
+            telegram("""{"state":"send_failed","error":"TimeoutError"}"""))
+    }
+
+    @Test fun telegramAfterFailedGrantKeepsRetry() =
+        failedGrant(entry(4, "owner.telegram", """{"state":"channel_off","reason":"disabled"}"""))
+
+    @Test fun unknownOwnerEventAfterFailedGrantKeepsRetry() =
+        failedGrant(entry(4, "owner.future", "{}"))
+
+    @Test fun visitorReadyAfterFailedGrantStillOpensWall() = failedGrant(null)
+
+    private fun failedGrant(ownerEvent: String?) = runTest {
+        val backlog = if (ownerEvent == null) fixture("events.ndjson").lineSequence().first()
+            else listOf(started, checked.replace("false", "true"), accepted, ownerEvent).joinToString("\n")
+        var grants = 0
+        var polls = 0
+        var receipts = 0
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val model = testWorkshop { request ->
+            when (request.url.pathSegments.last()) {
+                "workshops" -> 201 to fixture("create.json")
+                "photo", "picture" -> 200 to fixture("picture.json")
+                "grant" -> if (++grants == 1) 500 to "{}" else 200 to "{}"
+                "receipt" -> {
+                    receipts++
+                    200 to """{"state":"picture"}"""
+                }
+                "events" -> 200 to if (++polls == 2) backlog else ""
+                else -> error("Unexpected request")
+            }
+        }
+        try {
+            if (ownerEvent == null) {
+                model.start(byteArrayOf(1))
+            } else {
+                val storage = store()
+                assertTrue(storage.save(secret))
+                model.startPhoto(storage) { OwnerPhoto("image/png", byteArrayOf(1)) }
+            }
+            model.viewModelScope.coroutineContext.job.children.single().join()
+            runCurrent()
+            assertEquals(1, receipts)
+            assertNull(model.wall)
+            val failure = checkNotNull(model.error)
+            advanceTimeBy(501)
+            assertEquals(2, polls)
+            if (ownerEvent == null) {
+                assertNull(model.error)
+                assertEquals(1L, model.wall?.last)
+                assertEquals(1, grants)
+            } else {
+                assertEquals(failure, model.error)
+                assertNull(model.wall)
+                model.retryStart()
+                runCurrent()
+                assertEquals(2, grants)
+                assertNull(model.error)
+                assertEquals(4L, model.wall?.last)
+            }
+        } finally {
+            model.viewModelScope.cancel()
+            runCurrent()
+            Dispatchers.resetMain()
         }
     }
 
