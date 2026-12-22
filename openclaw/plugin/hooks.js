@@ -1,16 +1,20 @@
 import { createHash } from "node:crypto";
+import { lstatSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { commandReplies, endpoint } from "./command.js";
 import { append, readJson } from "./files.js";
 
 const blockReason = "The picture was taken back. This job is over. Run nothing else.";
 
-function readWithdrawn(path) {
-  const state = readJson(path);
+function readState(path, privateFile = false) {
+  const state = readJson(path, privateFile);
   if (!Number.isSafeInteger(state.revision) || state.revision < 0 ||
       !Array.isArray(state.withdrawn) || Object.keys(state).length !== 2 ||
       !state.withdrawn.every(s => typeof s === "string" && s.length > 0)) {
     throw new Error("Invalid picture state.");
   }
-  return state.withdrawn;
+  return state;
 }
 
 // Walk JSON without recursion. Sort object keys as strings, keep array order,
@@ -64,12 +68,17 @@ function record(config, name, event, ctx) {
   const before = name === "before_tool_call";
   let withdrawn;
   try {
-    withdrawn = readWithdrawn(config.state_file);
+    withdrawn = readState(config.state_file).withdrawn;
   } catch {
     // Still record the failure, without copying unchecked text into the log.
   }
   const matches = text => withdrawn?.some(s => text.includes(s));
-  const field = text => withdrawn && typeof text === "string" && !matches(text) ? text : null;
+  const field = text => withdrawn && typeof text === "string" && !matches(text) &&
+    !(config.owner_id && text.includes(config.owner_id)) ? text : null;
+  const session = ctx?.sessionKey;
+  const salted = withdrawn && typeof session === "string" && !matches(session) &&
+    /^[a-f0-9]{64}$/.test(config.session_salt)
+    ? createHash("sha256").update(config.session_salt).update(session).digest("hex") : null;
   let blocked, digest;
   try {
     ({ blocked, digest } = inspect(event.params, matches));
@@ -83,7 +92,7 @@ function record(config, name, event, ctx) {
     time: new Date().toISOString(),
     event: name,
     tool_name: field(event.toolName),
-    session_key: field(ctx?.sessionKey),
+    session_key: salted,
     tool_call_id: field(event.toolCallId),
     decision,
     params_sha256: digest,
@@ -98,7 +107,89 @@ function record(config, name, event, ctx) {
   if (before && blocked) return { block: true, blockReason };
 }
 
+const guidance = "Use /takeback to take your picture back.";
+const privateWrite = { mode: 0o600, flag: "wx" };
+
+function refusal(config, event, ctx, running) {
+  const target = event.to;
+  const owner = config.owner_id;
+  const meta = event.metadata;
+  if (typeof owner !== "string" || !/^[0-9]{1,20}$/.test(owner) ||
+      (target !== owner && target !== "telegram:" + owner) || ctx.channelId !== "telegram" ||
+      (ctx.accountId !== undefined && ctx.accountId !== "default") ||
+      (meta && (meta.channel !== "telegram" ||
+        (meta.accountId !== undefined && meta.accountId !== "default")))) return "wrong_target";
+
+  // OpenClaw also projects text replies through this hook. Only our fixed lines may pass.
+  const urls = meta?.mediaUrls;
+  if (urls === undefined || (Array.isArray(urls) && !urls.length)) {
+    if (event.content === guidance || commandReplies.has(event.content)) return;
+    return "invalid_media";
+  }
+  if (!running) return "unavailable";
+  if (ctx.conversationId !== target || event.threadId !== undefined) return "wrong_target";
+  const card = join(dirname(config.record_file), "media", "first.png");
+  if (!Array.isArray(urls) || urls.length !== 1 ||
+      (urls[0] !== card && urls[0] !== pathToFileURL(card).href) ||
+      event.content !== "Here is your card.") return "invalid_media";
+  const file = lstatSync(card);
+  if (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid() ||
+      (file.mode & 0o7777) !== 0o600 || !file.size ||
+      realpathSync(card) !== join(realpathSync(dirname(config.record_file)), "media", "first.png")) {
+    return "invalid_media";
+  }
+
+  // One picture, one original card. A newer revision invalidates this pending send.
+  const state = readState(config.state_file, true);
+  if (state.withdrawn.length) return "withdrawn";
+  if (state.revision !== 0) return "superseded";
+  try {
+    const session = readJson(config.session_file, true);
+    if (!endpoint(session)) return "unavailable";
+  } catch (error) {
+    // The worker closes the session before committing a take-back.
+    return error.code === "ENOENT" ? "superseded" : "unavailable";
+  }
+}
+
+function checkSend(config, event, ctx, running) {
+  // OpenClaw sends unchanged on a thrown exception. Even diagnostics must not escape.
+  let cancelReason = "unavailable";
+  try {
+    cancelReason = refusal(config, event, ctx, running);
+    if (!cancelReason) return;
+  } catch {
+    cancelReason = "unavailable";
+  }
+  try {
+    if (config.owner_id && event.content === "Here is your card.") {
+      // The CLI may omit hookEffect. Keep only our own fixed reason.
+      writeFileSync(join(dirname(config.record_file), "cancel.json"),
+        JSON.stringify(cancelReason), privateWrite);
+    }
+  } catch {
+    // A failed record must still cancel the send.
+  }
+  return { cancel: true, cancelReason };
+}
+
 export function registerHooks(api, config) {
+  // Owner gateway profile only. Helper profiles deny messaging, and a send hook there
+  // would also see their own projected replies.
+  if (config.owner_id) {
+    // The CLI can fall back to a direct send. Only the gateway may send the card.
+    let running = false;
+    api.on("message_sending", (event, ctx) => checkSend(config, event, ctx, running));
+    api.on("gateway_start", () => {
+      writeFileSync(join(dirname(config.record_file), "ready"), "ready", privateWrite);
+      running = true;
+    });
+    api.on("before_agent_reply", (event, ctx) => {
+      if ((ctx?.channelId ?? ctx?.channel ?? event?.channelId ?? event?.channel) === "telegram") {
+        return { handled: true, reply: { text: guidance } };
+      }
+    });
+  }
   api.on("before_tool_call", (event, ctx) => record(config, "before_tool_call", event, ctx));
   api.on("after_tool_call", (event, ctx) => {
     try {

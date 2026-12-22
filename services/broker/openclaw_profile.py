@@ -25,6 +25,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -302,6 +303,13 @@ def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") 
     )
 
 
+def install_plugin(extensions: Path) -> None:
+    plugin = extensions / "say-uncheese"
+    plugin.mkdir(parents=True)
+    for name in PLUGIN_FILES:
+        shutil.copyfile(PLUGIN / name, plugin / name)
+
+
 def _plugin_paths(directory: Path) -> dict[str, str]:
     return {
         "state_file": str(directory / "withdrawn.json"),
@@ -431,6 +439,7 @@ def check(cfg: dict) -> None:
     files = [plugin_dir / name for name in PLUGIN_FILES]
     paths = _plugin_paths(directory)
     entry = entries["say-uncheese"]
+    config = entry.get("config") if isinstance(entry, dict) else None
     if (
         not directory.is_absolute()
         or plugins.get("enabled", True) is not True
@@ -439,7 +448,9 @@ def check(cfg: dict) -> None:
         or plugins.get("load")
         or not isinstance(entry, dict)
         or entry.get("enabled") is not True
-        or entry.get("config") != paths
+        or not isinstance(config, dict)
+        or not re.fullmatch("[0-9a-f]{64}", str(config.get("session_salt")))
+        or config != paths | {"session_salt": config["session_salt"]}
         or any(Path(path).is_symlink() for path in paths.values())
         or plugin_dir.parent.is_symlink()
         or plugin_dir.is_symlink()
@@ -573,6 +584,7 @@ class HelperProfile:
     extensions: Path = EXTENSIONS
     openclaw: Path = OPENCLAW
     proxy_port: int | None = None
+    session_salt: str = field(default_factory=lambda: secrets.token_hex(32), repr=False)
     dir: Path | None = field(default=None, init=False)
     _reserved: Path | None = field(default=None, init=False)
     _stop: Event = field(default_factory=Event, init=False, repr=False)
@@ -629,6 +641,7 @@ class HelperProfile:
                 "BASE_POLICY": str(policy),
             }
         )
+        cfg["plugins"]["entries"]["say-uncheese"]["config"]["session_salt"] = self.session_salt
         provider = self.model.provider
         if self.proxy_port is not None or self.model.auth_env:
             # ModelProxy owns the upstream path, including Requesty's /v1.
@@ -640,10 +653,7 @@ class HelperProfile:
         cfg["models"] = {"providers": {self.model.provider_id: provider}}
         extensions = pdir / "extensions"
         shutil.copytree(self.extensions, extensions, symlinks=True)
-        plugin = extensions / "say-uncheese"
-        plugin.mkdir()
-        for name in PLUGIN_FILES:
-            shutil.copyfile(PLUGIN / name, plugin / name)
+        install_plugin(extensions)
         check(cfg)
         _write_state(pdir / "withdrawn.json", 0, [])
         (pdir / "openclaw.json").write_text(json.dumps(cfg, indent=2) + "\n")

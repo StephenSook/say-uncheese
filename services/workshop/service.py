@@ -32,7 +32,7 @@ from services.api.service import (
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
 from services.broker.openclaw_profile import remove_sessions
-from services.broker.takeback import current_facts, current_progress
+from services.broker.takeback import _write_private, current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
@@ -170,6 +170,8 @@ class _Workshop:
         self.failed: set[int] = set()
         self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
+        self.channel = None
+        self.telegram = None
         self.made = 0
         self.completed = False
         self.result = {}
@@ -258,6 +260,11 @@ class _Workshop:
         fence = ledger.authorize(version, ledger.revision)
         self.released[card] = ledger.send(version, fence)
 
+    def record_chat(self, fact):
+        self.telegram = fact
+        self.log.append("owner.telegram", fact)
+        _write_private(self.path.with_name("telegram.json"), json.dumps(fact).encode())
+
     def prepare(self):
         jobs = {}
         with closing(Ledger(self.path)) as ledger:
@@ -289,6 +296,7 @@ class _Workshop:
 
     def make(self, jobs):
         for job in jobs:
+            send = None
             with self.changed:
                 if not self.can_make_cards():
                     return
@@ -331,6 +339,13 @@ class _Workshop:
                         self.log.append(
                             "card.released", dict(card=fields["card"], recipient="mock-recipient")
                         )
+                        if self.channel is not None and self.telegram is None:
+                            send = partial(self.channel.send, self.released[fields["card"]])
+            # The hook must see a concurrent take-back while the CLI is running.
+            if send is not None:
+                fact = send()
+                with self.changed:
+                    self.record_chat(fact)
 
     def run(self):
         try:
@@ -483,15 +498,21 @@ class _Workshop:
                 _withdraw_origin(self.config.origin_root, self.origin_id)
 
     def close_chat(self):
-        for marker in self.path.parent.glob("chat-su.*"):
-            remove_sessions(marker)
+        # Revoke the hook's session first. Even a failed unlink must stop the poller.
+        try:
+            for marker in self.path.parent.glob("chat-su.*"):
+                remove_sessions(marker)
+        finally:
+            if self.channel is not None:
+                self.channel.close()
+                self.channel = None
 
     def try_close_chat(self):
-        # A file error must never stop withdrawal. Retirement retries any remaining marker.
+        # Withdrawal must proceed even if a file or process needs a cleanup retry.
         try:
             self.close_chat()
             return True
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             _LOG.warning("Chat cleanup failed (%s).", type(exc).__name__)
             return False
 
@@ -1039,7 +1060,9 @@ class Workshops:
                         room.require("new")
                         room.log.append("owner.model_check", check)
                         room.model_passed = check["passed"]
-                        room.env.open_chat(takeback_token)
+                        room.channel = room.env.open_chat(takeback_token)
+                        if room.channel is not None and room.channel.status is not None:
+                            room.record_chat(room.channel.status)
                 except BaseException:
                     with self._lock:
                         room.expired = True
@@ -1179,7 +1202,10 @@ class Workshops:
 
     def receipt(self, workshop_id):
         with self.activity(workshop_id) as room, room.changed:
-            return dict(room.result, sender_name=room.sender, state=room.state)
+            receipt = dict(room.result, sender_name=room.sender, state=room.state)
+            if room.telegram is not None:
+                receipt["telegram"] = room.telegram.copy()
+            return receipt
 
     def _open_count(self):
         return sum(bool(r.wid) and not r.expired for r in self._rooms.values())

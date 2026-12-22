@@ -7,7 +7,13 @@ from datetime import UTC, datetime
 from threading import Condition
 
 OWNER_EVENT_NAMES = frozenset(
-    {"owner.started", "owner.model_check", "owner.photo_accepted", "owner.photo_refused"}
+    {
+        "owner.started",
+        "owner.model_check",
+        "owner.photo_accepted",
+        "owner.photo_refused",
+        "owner.telegram",
+    }
 )
 EVENT_NAMES = frozenset(
     {

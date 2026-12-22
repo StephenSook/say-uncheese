@@ -65,6 +65,7 @@ from services.broker.takeback import (
     _grants,
     _write_private,
 )
+from services.broker.telegram import OwnerChannel
 from services.card_intake.server import IntakeApp, _QuietHandler, _ThreadedServer
 from services.evidence.collector import WORKER
 from services.guard.gen import openshell_pb2 as api
@@ -428,6 +429,8 @@ class LiveEnvironment:
         self.core_scene_background = False
         self.boundary = self.root / "no-photo.yaml"
         self.profiles: dict[str, HelperProfile] = {}
+        self.session_salt = secrets.token_hex(32)
+        self.telegram: OwnerChannel | None = None
         # Helpers whose tool record has not been copied yet. Their folders must outlive cleanup.
         self.unkept_records: dict[str, HelperProfile] = {}
         self.origin_runs: dict[str, str | None] = {}
@@ -459,10 +462,11 @@ class LiveEnvironment:
                 self.base,
                 name=helper,
                 proxy_port=self.settings.model_proxy_port,
+                session_salt=self.session_salt,
             )
         return self.profiles[helper]
 
-    def open_chat(self, token: str) -> None:
+    def open_chat(self, token: str) -> OwnerChannel:
         home = self.gateway.reserve_home()
         state = home.parent
         # A crash can precede the first upload and its teardown record. Record
@@ -472,6 +476,8 @@ class LiveEnvironment:
         for number in range(1, self.settings.helper_count + 1):
             profile = self._profile(f"helper-{number}")
             write_session(profile.directory(home), self.workshop_id, token)
+        self.telegram = OwnerChannel(self.profiles["helper-1"])
+        return self.telegram
 
     def owner_model_check(self) -> dict:
         model = self.settings.model_route.model
@@ -1051,6 +1057,8 @@ class LiveEnvironment:
             part.unlink(missing_ok=True)
 
     def teardown(self) -> dict:
+        if self.telegram is not None and not self.telegram.closed:
+            self.telegram.close()
         errors = self._stop_listeners()
         removed = []
         settings = []

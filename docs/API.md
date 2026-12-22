@@ -79,6 +79,28 @@ and a test picture digest before contacting the model. It opens no workshop.
 Find the request records and upstream counts in
 `evidence/model-payload/<stamp>/payload.json`.
 
+### Owner Telegram
+
+Only an owner workshop can send its first released picture card. Give
+`uncheese-gw` two private files (0400 or 0600, owned by `uncheese-gw`) in
+`/etc/say-uncheese/telegram/`, which provisioning creates for that user only (0700):
+`telegram-bot-token` and `telegram-owner-id` (1 to 20 digits, no newline).
+`SAY_UNCHEESE_TELEGRAM_TOKEN_FILE` and `SAY_UNCHEESE_TELEGRAM_OWNER_FILE`
+override those paths.
+
+The `owner.telegram` event and receipt field `telegram` report `channel_off` with a
+reason or `channel_busy` if another workshop holds the bot. A send records
+`transport_accepted` with `delivery_unconfirmed` set to true, `transport_queued`,
+`send_cancelled` with a reason, or `send_failed` with an error type. Do not resend.
+Use `/takeback` to stop pending work. It cannot remove a card from Telegram after the send.
+After the send hook approves the card, a take-back cannot stop that send
+and the receipt shows the card as sent.
+Taking the photo back stops the owner gateway at once and drops any send
+OpenClaw had queued.
+
+Run `deploy/run_owner_delivery.sh PATH` by hand as root with a photo you want
+to send. It checks one send and a second workshop with take-back before approval.
+
 ## Workshop steps
 
 Upload the PNG once and post to `/grant`. The service starts the helpers.

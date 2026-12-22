@@ -158,7 +158,11 @@ def test_build_installs_plugin_files_outside_workspace(tmp_path):
         assert (plugin / name).read_bytes() == (source / name).read_bytes()
     entry = cfg["plugins"]["entries"]["say-uncheese"]
     assert entry["enabled"] is True
+    salt = entry["config"]["session_salt"]
+    assert len(bytes.fromhex(salt)) == 32
+    assert "channels" not in cfg and "bindings" not in cfg
     assert entry["config"] == {
+        "session_salt": salt,
         "state_file": str(pdir / "withdrawn.json"),
         "record_file": str(pdir / "tool-calls.jsonl"),
         "session_file": str(pdir / "session.json"),

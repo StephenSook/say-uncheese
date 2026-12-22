@@ -233,6 +233,8 @@ done
 config=/etc/say-uncheese
 credentials=$config/credentials
 install -d -o root -g root -m 0700 "$credentials"
+# Telegram owner channel: the gateway user reads its bot token and owner id here.
+install -d -o "$GW_USER" -g "$GW_USER" -m 0700 "$config/telegram"
 session=$credentials/session-key
 if [ ! -e "$session" ]; then
   (
