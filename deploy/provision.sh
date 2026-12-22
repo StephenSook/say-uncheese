@@ -354,6 +354,38 @@ for kind in worker api; do
   install -o root -g root -m 0644 "$root/deploy/systemd/say-uncheese-$kind.service" /etc/systemd/system/
 done
 
+# Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
+caddyfile=/etc/caddy/Caddyfile
+cleanup_caddy() {
+  if [ "$swapping" = yes ] && [ ! -e "$work/Caddyfile" ]; then
+    if [ -e "$work/previous" ]; then
+      mv "$work/previous" "$caddyfile" || return 1
+    else
+      rm -f "$caddyfile"
+    fi
+  fi
+  rm -rf "${work:?}"
+}
+swapping=no
+work="$(mktemp -d /etc/caddy/.config.XXXXXXXX)"
+trap cleanup_caddy EXIT
+# The CI rollback test sources just this block outside the checkout.
+python3 -B -c 'import sys; sys.stdout.write(sys.stdin.read().replace("${VM_HOST}", sys.argv[1]))' \
+  "$VM_HOST" < "${root:-$GITHUB_WORKSPACE}/deploy/Caddyfile.tmpl" > "$work/Caddyfile"
+chmod 0644 "$work/Caddyfile"
+caddy validate --config "$work/Caddyfile" --adapter caddyfile
+if [ -e "$caddyfile" ]; then
+  cp -p "$caddyfile" "$work/previous"
+fi
+swapping=yes
+mv "$work/Caddyfile" "$caddyfile"
+systemctl enable --now docker caddy
+systemctl reload caddy
+swapping=no
+cleanup_caddy
+trap - EXIT
+
+# Caddy must block owner paths before the API can load the credential.
 # A missing LoadCredential source would prevent the API from starting.
 (
   umask 022
@@ -397,34 +429,4 @@ if [ -z "${SU_RELEASE_DIR:-}" ] && [ -s "$credentials/requesty-api-key" ]; then
   systemctl restart say-uncheese-api.service
 fi
 
-# Caddy: TLS on 443 for the API host. TLS-ALPN challenge only (port 80 stays closed).
-caddyfile=/etc/caddy/Caddyfile
-cleanup_caddy() {
-  if [ "$swapping" = yes ] && [ ! -e "$work/Caddyfile" ]; then
-    if [ -e "$work/previous" ]; then
-      mv "$work/previous" "$caddyfile" || return 1
-    else
-      rm -f "$caddyfile"
-    fi
-  fi
-  rm -rf "${work:?}"
-}
-swapping=no
-work="$(mktemp -d /etc/caddy/.config.XXXXXXXX)"
-trap cleanup_caddy EXIT
-# The CI rollback test sources just this block outside the checkout.
-python3 -B -c 'import sys; sys.stdout.write(sys.stdin.read().replace("${VM_HOST}", sys.argv[1]))' \
-  "$VM_HOST" < "${root:-$GITHUB_WORKSPACE}/deploy/Caddyfile.tmpl" > "$work/Caddyfile"
-chmod 0644 "$work/Caddyfile"
-caddy validate --config "$work/Caddyfile" --adapter caddyfile
-if [ -e "$caddyfile" ]; then
-  cp -p "$caddyfile" "$work/previous"
-fi
-swapping=yes
-mv "$work/Caddyfile" "$caddyfile"
-systemctl enable --now docker caddy
-systemctl reload caddy
-swapping=no
-cleanup_caddy
-trap - EXIT
 echo "provision: done for $VM_HOST"
