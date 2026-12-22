@@ -334,12 +334,20 @@ class Gateway:
         """Reserve the private profile home before grant without starting the gateway."""
         if self.state is None:
             # The Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
-            self.state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
-            # Hold the folder open until stop(). A reserved home has no process in it
-            # before grant, and sweep_stale_state keeps any folder a process holds open.
-            self._state_handle = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-            self._reserved = True
-            (self.state / "home").mkdir(mode=0o700)
+            state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
+            handle = None
+            try:
+                # Hold the folder open until stop(). A reserved home has no process in
+                # it before grant; sweep_stale_state keeps any folder a process holds open.
+                handle = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                (state / "home").mkdir(mode=0o700)
+            except BaseException:
+                # Leave no folder or handle behind, and no half-set state for a retry.
+                if handle is not None:
+                    os.close(handle)
+                _remove_tree(state)
+                raise
+            self.state, self._state_handle, self._reserved = state, handle, True
         return self.state / "home"
 
     def start(self) -> Gateway:

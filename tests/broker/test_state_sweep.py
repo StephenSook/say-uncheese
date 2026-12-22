@@ -254,6 +254,8 @@ def test_reserved_home_is_held_open_until_stop(tmp_path, monkeypatch):
     state = gw.reserve_home().parent
     handle = gw._state_handle
     assert os.path.samestat(os.fstat(handle), os.lstat(state))
+    # Gateway and sandbox children never get the handle.
+    assert not os.get_inheritable(handle)
     closed = []
     close = os.close
     monkeypatch.setattr(gateway.os, "close", lambda fd: (closed.append(fd), close(fd))[1])
@@ -262,6 +264,29 @@ def test_reserved_home_is_held_open_until_stop(tmp_path, monkeypatch):
     assert closed[-1] == handle and closed.count(handle) == 1
     assert gw._state_handle is None
     assert not state.exists()
+
+
+def test_failed_reservation_leaves_nothing_behind(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    gw = gateway.Gateway(prefix=tmp_path)
+    closed = []
+    close = os.close
+    monkeypatch.setattr(gateway.os, "close", lambda fd: (closed.append(fd), close(fd))[1])
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("no home")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway.Path, "mkdir", refuse)
+        with pytest.raises(PermissionError):
+            gw.reserve_home()
+    assert closed, "the folder handle was left open"
+    assert gw.state is None and gw._state_handle is None and not gw._reserved
+    assert not list(tmp_path.glob("su.*"))
+    # The next reservation starts clean.
+    home = gw.reserve_home()
+    assert home.is_dir() and gw._state_handle is not None
+    gw.stop()
 
 
 def test_sweep_keeps_reserved_home_on_linux(tmp_path, monkeypatch):
