@@ -67,6 +67,7 @@ test("the saved run loads separately and stays within the main bundle budget", a
   console.log("Main page JS bytes", bytes, "change", bytes - 117644);
   expect(bytes).toBeLessThanOrEqual(117644 + 2000);
   expect(entry.dynamicImports.some(name => name.includes("judge-"))).toBe(true);
+  expect(entry.dynamicImports.some(name => name.includes("evidence-"))).toBe(true);
   expect(assets.has("/index.html")).toBe(true);
 });
 
@@ -98,7 +99,7 @@ for (const width of [390, 1440]) {
 
       const gate = join(folder, sample ? "gate.json" : "GATE.json");
       const links = page.getByRole("link");
-      const expected = [site + "/"];
+      const expected = [site + "/", site + "/evidence"];
       if (existsSync(gate)) {
         const { run } = JSON.parse(readFileSync(gate, "utf8"));
         const { build } = JSON.parse(readFileSync(join(folder, run, "run.json"), "utf8"));
