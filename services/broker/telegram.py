@@ -57,7 +57,15 @@ def _profile(helper, directory, token, owner):
         "skills": {"allowBundled": []},
         "plugins": {
             "allow": ["say-uncheese", "telegram"],
-            "entries": {"say-uncheese": {"enabled": True, "config": config}},
+            # OpenClaw drops before_agent_reply from a non-bundled plugin without this.
+            # Owner profile only: our hook answers every inbound message with fixed text.
+            "entries": {
+                "say-uncheese": {
+                    "enabled": True,
+                    "hooks": {"allowConversationAccess": True},
+                    "config": config,
+                }
+            },
         },
         **json.loads(block),
     }
@@ -75,7 +83,54 @@ def _objects(value):
             yield from _objects(item)
 
 
-def _result(out, directory):
+def _plugin_sent(body, owner):
+    # Measured on OpenClaw 2026.12.14 through the owner gateway: Telegram's own message id
+    # and the owner's chat id in the payload, both returned by the Bot API send.
+    payload = body.get("payload")
+    return (
+        isinstance(payload, dict)
+        and body.get("kind", "send") == "send"
+        and body.get("action") == "send"
+        and body.get("channel") == "telegram"
+        and body.get("handledBy") == "plugin"
+        and "dryRun" in body
+        and payload.get("ok") is True
+        and payload.get("chatId") == owner
+        and isinstance(payload.get("messageId"), str)
+        and re.fullmatch(r"[0-9]{1,20}", payload["messageId"]) is not None
+        and body.get("messageId") == payload["messageId"]
+        and all("sendResult" not in obj and _clean(obj) for obj in _objects(body))
+    )
+
+
+def _clean(obj):
+    # No object anywhere in a success body may say the send failed, was held or was a dry run.
+    return (
+        obj.get("ok") is not False
+        and obj.get("error") is None
+        and obj.get("dryRun", False) is False
+        and obj.get("deliveryStatus") in (None, "sent")
+        and obj.get("status") in (None, "ok")
+        and obj.get("delivered", True) is True
+        and "hookEffect" not in obj
+        and "cancelReason" not in obj
+    )
+
+
+def _plugin_suppressed(body):
+    payload = body.get("payload")
+    return (
+        isinstance(payload, dict)
+        and body.get("kind", "send") == "send"
+        and body.get("action") == "send"
+        and body.get("channel") == "telegram"
+        and body.get("handledBy") == "plugin"
+        and "dryRun" in body
+        and payload.get("status") == "suppressed"
+    )
+
+
+def _result(out, directory, owner):
     # Suppression need not expose hookEffect to the CLI. Prefer our private reason.
     failed = dict(state="send_failed", error="UnexpectedResult")
     try:
@@ -103,6 +158,9 @@ def _result(out, directory):
         for obj in [body, *results]
     ):
         return failed
+    if _plugin_suppressed(body):
+        # Our hook writes its reason before cancelling. Without it, say only that.
+        return dict(state="send_cancelled", reason="unavailable")
     if all(obj.get("deliveryStatus") == "suppressed" for obj in results):
         result = results[0]
         effect = result.get("hookEffect")
@@ -128,8 +186,10 @@ def _result(out, directory):
         and "sendResult" in body
         and all(obj.get("deliveryStatus") == "sent" for obj in results)
         and all(obj.get("status") in (None, "ok") for obj in [body, *results])
-        and all("delivered" not in obj or obj["delivered"] is True for obj in _objects(body))
+        and all(_clean(obj) for obj in _objects(body))
     ):
+        return dict(state="transport_accepted", delivery_unconfirmed=True)
+    if _plugin_sent(body, owner):
         return dict(state="transport_accepted", delivery_unconfirmed=True)
     return failed
 
@@ -230,7 +290,8 @@ class OwnerChannel:
         proc = self._proc
         if proc is None or proc.poll() is not None or not (self._directory / "ready").is_file():
             return dict(state="send_failed", error="GatewayUnavailable")
-        card = self._directory / "media/first.png"
+        # The one local folder OpenClaw sends from when the read tool is denied.
+        card = self._directory / "media/outbound/first.png"
         _write_private(card, data)
         # HelperProfile.run retries lease refusals. This operation must never retry.
         out = subprocess.run(
@@ -255,4 +316,4 @@ class OwnerChannel:
             timeout=30,
             check=False,
         )
-        return _result(out, self._directory)
+        return _result(out, self._directory, self._owner)

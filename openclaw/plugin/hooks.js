@@ -128,14 +128,17 @@ function refusal(config, event, ctx, running) {
   }
   if (!running) return "unavailable";
   if (ctx.conversationId !== target || event.threadId !== undefined) return "wrong_target";
-  const card = join(dirname(config.record_file), "media", "first.png");
+  // With the read tool denied, OpenClaw 2026.12.14 sends local media only from its
+  // managed folder <config dir>/media/outbound.
+  const card = join(dirname(config.record_file), "media", "outbound", "first.png");
   if (!Array.isArray(urls) || urls.length !== 1 ||
       (urls[0] !== card && urls[0] !== pathToFileURL(card).href) ||
       event.content !== "Here is your card.") return "invalid_media";
   const file = lstatSync(card);
   if (!file.isFile() || file.nlink !== 1 || file.uid !== process.getuid() ||
       (file.mode & 0o7777) !== 0o600 || !file.size ||
-      realpathSync(card) !== join(realpathSync(dirname(config.record_file)), "media", "first.png")) {
+      realpathSync(card) !==
+        join(realpathSync(dirname(config.record_file)), "media", "outbound", "first.png")) {
     return "invalid_media";
   }
 

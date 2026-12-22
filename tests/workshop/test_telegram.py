@@ -109,9 +109,14 @@ def test_owner_gateway_only(server):
     ]
     plugin = config["plugins"]["entries"]["say-uncheese"]["config"]
     assert plugin["owner_id"] == OWNER
+    # OpenClaw 2026.12.14 drops before_agent_reply from non-bundled plugins without this.
+    assert config["plugins"]["entries"]["say-uncheese"]["hooks"] == {
+        "allowConversationAccess": True
+    }
     for helper in room.env.profiles.values():
         cfg = json.loads((helper.dir / "openclaw.json").read_text())
         assert "channels" not in cfg and OWNER not in str(cfg)
+        assert "hooks" not in cfg["plugins"]["entries"]["say-uncheese"]
         assert (
             cfg["plugins"]["entries"]["say-uncheese"]["config"]["session_salt"]
             == plugin["session_salt"]
@@ -322,12 +327,13 @@ def test_send_once(server, monkeypatch, payload, code, expected):
         ]
         assert args[9:] == [
             "--media",
-            str(profile / "media/first.png"),
+            str(profile / "media/outbound/first.png"),
             "--message",
             "Here is your card.",
             "--json",
         ]
-        assert (profile / "media/first.png").read_bytes() == PNG
+        assert (profile / "media/outbound/first.png").read_bytes() == PNG
+        assert not (profile / "media/first.png").exists()
         if payload is None:
             raise subprocess.TimeoutExpired(args, 1, output=OWNER)
         if payload.get("deliveryStatus") == "suppressed":
@@ -467,11 +473,20 @@ SENT = {"deliveryStatus": "sent"}
         envelope(SENT) | {"payload": {"status": "delivery_queued", "delivered": False}},
         envelope({"status": "delivery_queued"}),
         None,
+        # The core path refuses nested failure markers too (Gemini review of #153).
+        envelope(SENT) | {"deliveryStatus": "failed"},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"ok": False}}},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"error": "send failed"}}},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"dryRun": True}}},
+        envelope(SENT) | {"payload": SENT | {"receipt": {"deliveryStatus": "failed"}}},
+        envelope(SENT) | {"payload": SENT | {"receipt": {"status": "suppressed"}}},
+        envelope(SENT) | {"sendResult": SENT | {"hookEffect": {"cancelReason": "withdrawn"}}},
+        envelope(SENT) | {"sendResult": SENT | {"cancelReason": "withdrawn"}},
     ],
 )
 def test_unexpected_transport_result(tmp_path, body):
     result = subprocess.CompletedProcess([], 0, json.dumps(body))
-    assert telegram._result(result, tmp_path) == UNEXPECTED
+    assert telegram._result(result, tmp_path, OWNER) == UNEXPECTED
 
 
 @pytest.mark.parametrize("field", ["kind", "action", "channel", "handledBy", "sendResult"])
@@ -479,19 +494,119 @@ def test_missing_send_field(tmp_path, field):
     body = envelope(SENT)
     del body[field]
     result = subprocess.CompletedProcess([], 0, json.dumps(body))
-    assert telegram._result(result, tmp_path) == UNEXPECTED
+    assert telegram._result(result, tmp_path, OWNER) == UNEXPECTED
 
 
 def test_send_without_optional_fields(tmp_path):
     body = envelope(SENT)
     del body["payload"], body["dryRun"]
     result = subprocess.CompletedProcess([], 0, json.dumps(body))
-    assert telegram._result(result, tmp_path) == ACCEPTED
+    assert telegram._result(result, tmp_path, OWNER) == ACCEPTED
+
+
+# `openclaw message send --json` through the owner gateway, measured on OpenClaw
+# 2026.12.14 (su-worker, 2026-12-22). The chat id is the owner's.
+PLUGIN_SENT = dict(
+    action="send",
+    channel="telegram",
+    dryRun=False,
+    handledBy="plugin",
+    messageId="3",
+    payload=dict(ok=True, messageId="3", chatId=OWNER, receipt={}),
+)
+PLUGIN_SUPPRESSED = dict(
+    action="send",
+    channel="telegram",
+    dryRun=False,
+    handledBy="plugin",
+    payload=dict(status="suppressed", reason="cancelled_by_message_sending_hook"),
+)
+
+
+def test_send_records_measured_plugin_output(server, monkeypatch):
+    rooms, token, _, _ = server
+    room = admit(rooms)
+    profile = room.env.gateway.state / "home/.openclaw-owner"
+    (profile / "ready").write_text("ready")
+
+    def send(args, **kwargs):
+        assert args[args.index("--media") + 1] == str(profile / "media/outbound/first.png")
+        return subprocess.CompletedProcess(args, 0, json.dumps(PLUGIN_SENT), token.read_text())
+
+    monkeypatch.setattr(subprocess, "run", Mock(side_effect=send))
+    assert room.env.telegram.send(PNG) == ACCEPTED
+
+
+def test_measured_plugin_send(tmp_path):
+    result = subprocess.CompletedProcess([], 0, json.dumps(PLUGIN_SENT))
+    assert telegram._result(result, tmp_path, OWNER) == ACCEPTED
+
+
+def test_measured_plugin_suppression_without_private_reason(tmp_path):
+    result = subprocess.CompletedProcess([], 0, json.dumps(PLUGIN_SUPPRESSED))
+    assert telegram._result(result, tmp_path, OWNER) == dict(
+        state="send_cancelled", reason="unavailable"
+    )
+
+
+def test_measured_plugin_suppression_prefers_private_reason(tmp_path):
+    (tmp_path / "cancel.json").write_text('"withdrawn"')
+    result = subprocess.CompletedProcess([], 0, json.dumps(PLUGIN_SUPPRESSED))
+    assert telegram._result(result, tmp_path, OWNER) == dict(
+        state="send_cancelled", reason="withdrawn"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"chatId": CHAT}},
+        PLUGIN_SENT
+        | {"payload": {k: v for k, v in PLUGIN_SENT["payload"].items() if k != "chatId"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"ok": False}},
+        PLUGIN_SENT | {"payload": {k: v for k, v in PLUGIN_SENT["payload"].items() if k != "ok"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"messageId": "4"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"messageId": ""}},
+        PLUGIN_SENT | {"messageId": "x3", "payload": PLUGIN_SENT["payload"] | {"messageId": "x3"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"error": "Forbidden"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"status": "failed"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"delivered": False}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"partialDelivery": True}},
+        PLUGIN_SENT | {"dryRun": True},
+        {k: v for k, v in PLUGIN_SENT.items() if k != "dryRun"},
+        PLUGIN_SENT | {"channel": "discord"},
+        PLUGIN_SENT | {"action": "poll"},
+        PLUGIN_SENT | {"kind": "poll"},
+        PLUGIN_SENT | {"handledBy": "core"},
+        {k: v for k, v in PLUGIN_SENT.items() if k != "messageId"},
+        PLUGIN_SENT | {"payload": None},
+        PLUGIN_SUPPRESSED | {"channel": "discord"},
+        PLUGIN_SUPPRESSED | {"dryRun": True},
+        # A success body never carries a contradictory status anywhere inside it.
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "failed"}},
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "suppressed"}},
+        PLUGIN_SENT | {"sendResult": {"deliveryStatus": "sent"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"deliveryStatus": "partial_failed"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"ok": False}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"error": "Forbidden"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"dryRun": True}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": {"status": "failed"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"receipt": [{"ok": False}]}},
+        # Codex round 3: a nested core result, or any cancel marker, is never a plugin send.
+        PLUGIN_SENT
+        | {"payload": PLUGIN_SENT["payload"] | {"sendResult": {"deliveryStatus": "sent"}}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"cancelReason": "withdrawn"}},
+        PLUGIN_SENT | {"payload": PLUGIN_SENT["payload"] | {"hookEffect": {}}},
+    ],
+)
+def test_unexpected_plugin_result(tmp_path, body):
+    result = subprocess.CompletedProcess([], 0, json.dumps(body))
+    assert telegram._result(result, tmp_path, OWNER) == UNEXPECTED
 
 
 def test_malformed_send_output(tmp_path):
     result = subprocess.CompletedProcess([], 0, b"not json")
-    assert telegram._result(result, tmp_path) == UNEXPECTED
+    assert telegram._result(result, tmp_path, OWNER) == UNEXPECTED
 
 
 def test_failed_gateway_is_not_allowed_to_send_direct(server, monkeypatch):
