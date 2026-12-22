@@ -39,6 +39,9 @@ from services.guard.gen import gateway_interceptor_pb2 as pb
 from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 
 STATE_ROOT = Path("/tmp")
+# A new home is unheld for a moment between mkdtemp and its handle (reserve_home).
+# The start-up sweep leaves any folder changed more recently than this.
+STATE_MIN_AGE = 60.0
 GUARD_BINDINGS = 18
 GUARD_INIT_LINE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
@@ -220,13 +223,14 @@ def sweep_stale_state(
         if not stat.S_ISDIR(os.lstat(root).st_mode):
             return 0
         candidates = {}
+        settled = time.time() - STATE_MIN_AGE
         for path in root.iterdir():
             # CPython 3.12 tempfile._RandomNameSequence uses eight of these characters.
             if not re.fullmatch(r"su\.[a-z0-9_]{8}", path.name):
                 continue
             with suppress(OSError):
                 info = os.lstat(path)
-                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid and info.st_mtime <= settled:
                     candidates[path] = info
         if not candidates:
             return 0
@@ -272,6 +276,7 @@ class Gateway:
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
+        self._state_handle: int | None = None
         self._reserved = False
         self.proc: subprocess.Popen | None = None
         self._guard: subprocess.Popen | None = None
@@ -333,9 +338,26 @@ class Gateway:
         """Reserve the private profile home before grant without starting the gateway."""
         if self.state is None:
             # The Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
-            self.state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
-            self._reserved = True
-            (self.state / "home").mkdir(mode=0o700)
+            state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
+            handle = None
+            try:
+                # Hold the folder open until stop(). A reserved home has no process in
+                # it before grant; sweep_stale_state keeps any folder a process holds open.
+                handle = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                (state / "home").mkdir(mode=0o700)
+            except BaseException:
+                # Leave no folder or handle behind, and no half-set state for a retry.
+                # rmdir needs no file handle, so this works even when they ran out.
+                try:
+                    if handle is not None:
+                        os.close(handle)
+                finally:
+                    with suppress(OSError):
+                        with suppress(FileNotFoundError):
+                            os.rmdir(state / "home")
+                        os.rmdir(state)
+                raise
+            self.state, self._state_handle, self._reserved = state, handle, True
         return self.state / "home"
 
     def start(self) -> Gateway:
@@ -759,6 +781,9 @@ class Gateway:
                             raise OSError("gateway state still exists")
                         report["state_removed"] = True
                         self.state = None
+                        if self._state_handle is not None:
+                            handle, self._state_handle = self._state_handle, None
+                            os.close(handle)
                 if self.state is not None:
                     report["state_removed"] = False
                     report["state_retained"] = str(self.state)

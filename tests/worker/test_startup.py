@@ -238,8 +238,11 @@ def test_worker_sweeps_under_lock_before_ready_room(tmp_path, monkeypatch, capsy
         events.append("sweep")
         return 2
 
+    made = []
+
     def environment(wid, path, settings):
-        gateway.Gateway(prefix=tmp_path).reserve_home()
+        made.append(gateway.Gateway(prefix=tmp_path))
+        made[-1].reserve_home()
         events.append("home")
         env = Mock()
         env.boot.return_value = ["helper-1"]
@@ -257,6 +260,8 @@ def test_worker_sweeps_under_lock_before_ready_room(tmp_path, monkeypatch, capsy
         assert capsys.readouterr() == ("", "stale state removed: 2\n")
     finally:
         runtime.stop_workshops(service)
+        for gw in made:
+            gw.stop()
 
 
 def test_worker_sweep_failure_does_not_stop_startup(monkeypatch, capsys):
