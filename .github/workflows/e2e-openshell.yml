@@ -63,6 +63,11 @@ jobs:
           bridge=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
           test -n "$bridge"
           sudo tee -a /etc/hosts <<< "$bridge other.test"
+          # systemd-resolved re-reads /etc/hosts after a short recheck interval: wait for it.
+          for i in $(seq 1 10); do
+            resolvectl query --type=A other.test > /dev/null && break
+            sleep 1
+          done
           resolvectl query --type=A other.test
       - name: Boot gateways and compare sandbox and plain Docker results
         run: >-

@@ -30,3 +30,21 @@ def test_policy_job():
     assert upload["if"] == "always()"
     assert upload["with"]["path"] == "evidence/egress/"
     assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_hosts_step_waits_for_the_resolver_cache():
+    # systemd-resolved re-reads /etc/hosts only after a short recheck interval, so a
+    # query right after the write can miss the new name (main run 50990439932).
+    workflow = yaml.load(
+        Path(".github/workflows/e2e-openshell.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    steps = workflow["jobs"]["openshell-egress"]["steps"]
+    [step] = [s for s in steps if "other.test" in s.get("run", "")]
+    run = step["run"]
+    assert 'sudo tee -a /etc/hosts <<< "$bridge other.test"' in run
+    # A bounded retry, then one final query whose exit code fails the step.
+    assert "for i in $(seq 1 10); do" in run
+    assert "resolvectl query --type=A other.test > /dev/null && break" in run
+    assert "sleep 1" in run
+    assert run.rstrip().endswith("resolvectl query --type=A other.test")
+    assert "while" not in run
