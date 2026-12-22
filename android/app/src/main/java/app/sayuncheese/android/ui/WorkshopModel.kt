@@ -285,7 +285,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             attempt {
                 stream.follow(workshop, cursor).collect { entry ->
                     // Even an unknown owner event can precede grant.
-                    if (entry.name.startsWith("owner.")) {
+                    if (entry.isOwner) {
                         if (entry.event is Event.PhotoRefused && drawing == null) {
                             refusePhoto(workshop)
                             throw CancellationException()

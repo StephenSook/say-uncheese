@@ -89,7 +89,10 @@ internal fun validReplacement(original: String, version: String): Boolean {
     return new > old
 }
 
-data class Entry(val seq: Long, val name: String, val time: String, val event: Event)
+data class Entry(val seq: Long, val name: String, val time: String, val event: Event) {
+    // Every owner event, known or not, belongs to the owner branch.
+    val isOwner: Boolean get() = name.startsWith("owner.")
+}
 
 sealed interface Event {
     sealed interface Owner : Event
