@@ -15,15 +15,15 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
-import app.sayuncheese.android.design.CardArt
 import app.sayuncheese.android.design.Illustration
 import app.sayuncheese.android.design.TemplateDrawing
+import app.sayuncheese.android.design.helperArt
 import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.ui.Words.stamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal fun Tile.helperDrawing() = CardArt.helpers[draft.helper] ?: CardArt.art.getValue("helper")
+internal fun Tile.helperDrawing() = helperArt(draft.helper)
 
 internal fun Tile.sticker(still: Boolean, committed: Boolean = false) = when {
     !photo -> StickerState.None

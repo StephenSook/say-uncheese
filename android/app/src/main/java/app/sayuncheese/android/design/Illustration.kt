@@ -26,6 +26,9 @@ internal fun TemplateDrawing(template: String) {
 
 internal val wordmark = CardArt.art.getValue("wordmark")
 
+/** The helper's character; an unknown helper id draws the snowman. */
+internal fun helperArt(helper: String?) = CardArt.helpers[helper] ?: CardArt.art.getValue("helper")
+
 @Composable
 internal fun Illustration(
     layers: List<CardLayer>, modifier: Modifier, card: Boolean = false, scaleLines: Boolean = false,
