@@ -272,6 +272,7 @@ class Gateway:
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
+        self._state_handle: int | None = None
         self._reserved = False
         self.proc: subprocess.Popen | None = None
         self._guard: subprocess.Popen | None = None
@@ -334,6 +335,9 @@ class Gateway:
         if self.state is None:
             # The Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
             self.state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
+            # Hold the folder open until stop(). A reserved home has no process in it
+            # before grant, and sweep_stale_state keeps any folder a process holds open.
+            self._state_handle = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
             self._reserved = True
             (self.state / "home").mkdir(mode=0o700)
         return self.state / "home"
@@ -759,6 +763,9 @@ class Gateway:
                             raise OSError("gateway state still exists")
                         report["state_removed"] = True
                         self.state = None
+                        if self._state_handle is not None:
+                            handle, self._state_handle = self._state_handle, None
+                            os.close(handle)
                 if self.state is not None:
                     report["state_removed"] = False
                     report["state_retained"] = str(self.state)

@@ -246,6 +246,45 @@ def test_sweep_keeps_open_file_on_linux(tmp_path):
     assert not room.exists()
 
 
+def test_reserved_home_is_held_open_until_stop(tmp_path, monkeypatch):
+    # A home reserved before grant has no process inside it yet. The gateway holds
+    # the folder open, so a start-up sweep in another worker of this user keeps it.
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    gw = gateway.Gateway(prefix=tmp_path)
+    state = gw.reserve_home().parent
+    handle = gw._state_handle
+    assert os.path.samestat(os.fstat(handle), os.lstat(state))
+    closed = []
+    close = os.close
+    monkeypatch.setattr(gateway.os, "close", lambda fd: (closed.append(fd), close(fd))[1])
+    assert gw.stop()["state_removed"] is True
+    # Removing the tree opens and closes its own handles first; ours goes last.
+    assert closed[-1] == handle and closed.count(handle) == 1
+    assert gw._state_handle is None
+    assert not state.exists()
+
+
+def test_sweep_keeps_reserved_home_on_linux(tmp_path, monkeypatch):
+    if sys.platform != "linux":
+        if os.environ.get("CI"):
+            pytest.fail("The worker state check requires Linux in CI.")
+        pytest.skip("Real /proc file descriptors require Linux.")
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    view = tmp_path / "procview"
+    view.mkdir()
+    (view / str(os.getpid())).symlink_to(f"/proc/{os.getpid()}")
+    gw = gateway.Gateway(prefix=tmp_path)
+    home = gw.reserve_home()
+    (home / "session.json").write_text("{}")
+    assert gateway.sweep_stale_state(tmp_path, proc_root=view) == 0
+    assert home.is_dir()
+    # A crashed worker leaves no handle, so the same home is then stale.
+    os.close(gw._state_handle)
+    gw._state_handle = None
+    assert gateway.sweep_stale_state(tmp_path, proc_root=view) == 1
+    assert not home.parent.exists()
+
+
 def test_sweep_continues_after_error(tmp_path, proc, monkeypatch, capsys, caplog):
     rooms = [tmp_path / name for name in ("su.abcdefgh", "su.12345678")]
     for room in rooms:
