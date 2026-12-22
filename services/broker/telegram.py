@@ -185,7 +185,7 @@ def _result(out, directory, owner):
         and "sendResult" in body
         and all(obj.get("deliveryStatus") == "sent" for obj in results)
         and all(obj.get("status") in (None, "ok") for obj in [body, *results])
-        and all("delivered" not in obj or obj["delivered"] is True for obj in _objects(body))
+        and all(_clean(obj) for obj in _objects(body))
     ):
         return dict(state="transport_accepted", delivery_unconfirmed=True)
     if _plugin_sent(body, owner):

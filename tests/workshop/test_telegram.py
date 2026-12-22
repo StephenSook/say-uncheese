@@ -473,6 +473,13 @@ SENT = {"deliveryStatus": "sent"}
         envelope(SENT) | {"payload": {"status": "delivery_queued", "delivered": False}},
         envelope({"status": "delivery_queued"}),
         None,
+        # The core path refuses nested failure markers too (Gemini review of #153).
+        envelope(SENT) | {"deliveryStatus": "failed"},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"ok": False}}},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"error": "send failed"}}},
+        envelope(SENT) | {"sendResult": SENT | {"receipt": {"dryRun": True}}},
+        envelope(SENT) | {"payload": SENT | {"receipt": {"deliveryStatus": "failed"}}},
+        envelope(SENT) | {"payload": SENT | {"receipt": {"status": "suppressed"}}},
     ],
 )
 def test_unexpected_transport_result(tmp_path, body):
