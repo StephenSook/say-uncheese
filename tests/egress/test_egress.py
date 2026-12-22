@@ -1,5 +1,6 @@
 """Compare a local picture rule with plain Docker on the same Linux runner."""
 
+import hashlib
 import ssl
 import subprocess
 from contextlib import contextmanager
@@ -18,6 +19,11 @@ pytestmark = pytest.mark.live
 class Origin(BaseHTTPRequestHandler):
     # Accept even the wrong methods and paths. Only the proxy should refuse them.
     def respond(self):
+        if self.server.received is not None:
+            headers = self.headers.get_all("Authorization", [])
+            self.server.received.extend(
+                [hashlib.sha256(h.encode("latin-1")).hexdigest() for h in headers] or [None]
+            )
         redirect = (
             self.command == "GET"
             and self.path == check.PATH
@@ -42,8 +48,9 @@ class Origin(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def origin(tls=None):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+def origin(tls=None, *, address=("127.0.0.1", 0), received=None):
+    with ThreadingHTTPServer(address, Origin) as server:
+        server.received = received
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = Thread(target=server.serve_forever)

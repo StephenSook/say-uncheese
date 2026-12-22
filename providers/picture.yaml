@@ -1,0 +1,18 @@
+# Local HTTP fixture only. Both test origins listen on this port.
+id: picture
+display_name: Picture fixture
+category: data
+credentials:
+  - name: read_key
+    env_vars: [PICTURE_READ_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: host.openshell.internal
+    port: 18001
+    path: /p/**
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+binaries: [/usr/local/libexec/say-uncheese/card-worker]

@@ -49,6 +49,7 @@ The deployment scripts set their own installation prefix.
 | `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
 | `PICTURE_HOLD_SECONDS` | Origin unit (seconds) | no | 15 |
 | `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `PICTURE_READ_KEY` | OpenShell live fixture (generated for each test, placeholder inside the sandbox) | yes | empty |
 | `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
