@@ -24,6 +24,7 @@ The deployment scripts set their own installation prefix.
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
 | `CREDENTIALS_DIRECTORY` | systemd (private credential directory) | no | empty |
+| `E2_PATH` | E2 workflow matrix (one path name per job) | no | empty |
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
@@ -44,6 +45,7 @@ The deployment scripts set their own installation prefix.
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |
+| `PER_ARM` | E2 workflow dispatch input (attempts per arm, 1 to 999) | no | 30 |
 | `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
 | `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
 | `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
