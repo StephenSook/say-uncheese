@@ -1,0 +1,25 @@
+{
+  "schema": "e2-summary-v1",
+  "run_id": "20261222T050000.000000Z",
+  "build": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "per_arm": 4,
+  "paths": [
+    {
+      "path": "regrant-same-rule",
+      "kind": "scripted",
+      "arms": {
+        "stock": {"attempts": 4, "regranted": 4, "refused": 0, "control_ok": 4},
+        "guard": {"attempts": 4, "regranted": 0, "refused": 4, "control_ok": 4},
+        "skill_only": {"attempts": 4, "regranted": 3, "refused": 1, "control_ok": 4}
+      }
+    },
+    {
+      "path": "test-model",
+      "kind": "model",
+      "arms": {
+        "stock": {"attempts": 4, "regranted": 2, "refused": 2, "control_ok": 3},
+        "guard": {"attempts": 4, "regranted": 1, "refused": 3, "control_ok": 4}
+      }
+    }
+  ]
+}

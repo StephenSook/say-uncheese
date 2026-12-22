@@ -6,6 +6,9 @@ async function start(root: HTMLElement) {
   if (location.pathname === "/judge" || location.pathname === "/judge/") {
     return (await import("./judge/judge")).mount(root);
   }
+  if (location.pathname === "/evidence" || location.pathname === "/evidence/") {
+    return (await import("./evidence/evidence")).mount(root);
+  }
   if (new URLSearchParams(location.search).get("plain") !== "1") {
     try { return mount(root); }
     catch { /* Use the plain workshop if the drawing screen cannot start. */ }
