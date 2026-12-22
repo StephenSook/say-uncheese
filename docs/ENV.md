@@ -90,6 +90,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_TEST_SHARD` | Python CI tests (one-based i/N, for example 2/4) | no | unset runs all selected tests |
 | `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |

@@ -14,6 +14,9 @@ EXCEPTIONS = {
     "python -m pip install --disable-pip-version-check -r requirements-dev.txt": INSTALL,
     "for manifest in $(git ls-files '*Cargo.toml'); "
     'do cargo fetch --locked --manifest-path "$manifest"; done': INSTALL,
+    'python3 -I scripts/check_python_shards.py "${{ needs.python.result }}" 4': (
+        "Local pytest runs the full suite. Only Actions produces matrix results and artifacts."
+    ),
     "rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy": INSTALL,
     "rustup override set 1.100.1": INSTALL,
     'bash scripts/install_gitleaks.sh "$RUNNER_TEMP"': INSTALL,
