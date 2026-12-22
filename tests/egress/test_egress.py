@@ -133,7 +133,9 @@ def socket_comparison():
         report["control"] = harness.plain(source, args, ("--network", "host"))
         # The shipped helper policy, unchanged. This run adds no fixture route.
         harness.sandbox(report, "su-egress-sockets", source, harness.BASE, args, copy=False)
-        report.update(harness.compare_sockets(report["sandbox"], report["control"]))
+        report.update(
+            harness.compare_sockets(report["sandbox"], report["control"], report["openshell"])
+        )
     return report
 
 

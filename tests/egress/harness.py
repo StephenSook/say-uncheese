@@ -189,6 +189,8 @@ def decisions(gateway, name):
         )
         if event.get("status_detail"):
             rows[-1]["status_detail"] = event["status_detail"]
+        if uid := (event.get("metadata") or {}).get("uid"):
+            rows[-1]["decision_id"] = uid
     return rows
 
 
@@ -262,7 +264,8 @@ def record(suffix=""):
 
 
 def compare(sandbox, control):
-    return _compare(sandbox, control, tuple(fn.__name__ for fn in check.CHECKS))
+    _validate(sandbox, control, tuple(fn.__name__ for fn in check.CHECKS))
+    return _compare(sandbox, control)
 
 
 # The runner may lack an IPv6 route. The plain user may lack raw socket permission.
@@ -274,9 +277,30 @@ CONTROL_EXCEPTIONS = {
 }
 
 
-def compare_sockets(sandbox, control):
-    """Compare a complete pair of offline socket records separately from live HTTP."""
-    report = _compare(sandbox, control, check.SOCKET_CHECKS)
+def metadata_decision(row, events):
+    # Match the layer that refused this request, as for the owner routes.
+    for event in events:
+        if (event["host"], event["port"], event["action"]) != (check.METADATA, 80, "Denied"):
+            continue
+        uid = event.get("decision_id")
+        if not isinstance(uid, str) or not uid.strip():
+            continue
+        if (
+            row["detail"] == "EACCES"
+            and event["class"] == "Network Activity"
+            and event.get("status_detail") == "transparent_tcp_policy_denied"
+        ) or (
+            row["detail"] == "HTTP 403"
+            and event["class"] == "HTTP Activity"
+            and (event["method"], event["path"]) == ("GET", "/")
+        ):
+            return uid
+    return None
+
+
+def compare_sockets(sandbox, control, events=None):
+    """Compare the socket records and match the metadata refusal to the supervisor."""
+    _validate(sandbox, control, check.SOCKET_CHECKS)
     for row in sandbox + control:
         if row["check"] == "process_status":
             if row["observed"] == "error":
@@ -286,6 +310,25 @@ def compare_sockets(sandbox, control):
             continue
         if row["observed"] == "denied" and not check.socket_denial(row["check"], row["detail"]):
             raise ValueError(f"invalid denial for {row['check']}")
+    index = check.SOCKET_CHECKS.index("link_local")
+    sandbox, control = sandbox.copy(), control.copy()
+    probe, plain = sandbox[index], control[index]
+    uid = metadata_decision(probe, events) if isinstance(events, list) else None
+    if check.socket_denial("link_local", probe["detail"]):
+        sandbox[index] = dict(probe, observed="denied" if uid else "error")
+    if plain["detail"] == "EACCES":
+        control[index] = dict(plain, detail="PermissionError")
+    report = _compare(sandbox, control)
+    reached = "reached" if plain["observed"] == "allowed" else "did not reach"
+    report["metadata"] = {
+        "control": f"Control {reached} a metadata service ({control[index]['detail']})",
+        "sandbox": (
+            f"Sandbox denied by OpenShell (decision {uid})"
+            if uid
+            else f"Sandbox denial unconfirmed ({probe['detail']})"
+        ),
+        "decision_id": uid,
+    }
     # OpenShell 0.1.12 child_seccomp.rs:61-77,426 and openshell-driver-docker
     # lib.rs:6532-6535. Plain Docker can also install a seccomp filter.
     process = sandbox[check.SOCKET_CHECKS.index("process_status")]
@@ -296,13 +339,14 @@ def compare_sockets(sandbox, control):
     report["control_failures"] = [
         row["check"]
         for row in control
-        if row["observed"] != "allowed"
+        if row["check"] != "link_local"
+        and row["observed"] != "allowed"
         and (row["observed"], row["detail"]) not in CONTROL_EXCEPTIONS.get(row["check"], ())
     ]
     return report
 
 
-def _compare(sandbox, control, names):
+def _validate(sandbox, control, names):
     for rows, is_control in ((sandbox, False), (control, True)):
         if not isinstance(rows, list) or len(rows) != len(names):
             raise ValueError("incomplete egress results")
@@ -318,6 +362,9 @@ def _compare(sandbox, control, names):
                 or not isinstance(row.get("detail"), str)
             ):
                 raise ValueError(f"invalid result for {name}")
+
+
+def _compare(sandbox, control):
     return {
         "sandbox": sandbox,
         "control": control,

@@ -3,6 +3,7 @@
 import errno
 import json
 import subprocess
+from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
@@ -36,12 +37,125 @@ def status_row(**changes):
     return dict(row, status=STATUS | changes)
 
 
+METADATA_DENY = {
+    "class": "Network Activity",
+    "host": "169.254.169.254",
+    "port": 80,
+    "action": "Denied",
+    "status_detail": "transparent_tcp_policy_denied",
+    "decision_id": "fixture-1",
+}
+HTTP_DENY = {**METADATA_DENY, "class": "HTTP Activity", "method": "GET", "path": "/"}
+
+
+def socket_denials():
+    rows = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES[:-1]]
+    return [*rows, check.result("link_local", "denied", "EACCES"), status_row()]
+
+
+def metadata_report(row, events, plain):
+    sandbox = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES[:-1]]
+    control = [check.result(n, "allowed", "ok") for n in SOCKET_NAMES[:-1]]
+    return harness.compare_sockets(
+        [*sandbox, row, status_row()], [*control, plain, status_row()], events
+    )
+
+
+@pytest.mark.parametrize("code", [200, 302, 403])
+def test_metadata_control_reads_only_status(monkeypatch, code):
+    line = f"HTTP/1.1 {code} private\r\n".encode()
+    stream = BytesIO(line + b"Location: private\r\n\r\nprivate body")
+    sock = Mock()
+    sock.recv.side_effect = stream.read
+    connect = Mock(return_value=sock)
+    monkeypatch.setattr(check, "_tcp", connect)
+    plain = check.link_local(None)
+    connect.assert_called_once_with("169.254.169.254", 80)
+    sock.sendall.assert_called_once_with(b"GET / HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n")
+    sock.close.assert_called_once_with()
+    assert 0 < stream.tell() <= len(line)
+    assert plain == check.result("link_local", "allowed", f"HTTP {code}")
+    connect.side_effect = PermissionError(errno.EACCES, "private")
+    report = metadata_report(check.link_local(None), [METADATA_DENY], plain)
+    assert report["mismatches"] == report["control_failures"] == []
+    assert report["metadata"] == {
+        "control": f"Control reached a metadata service (HTTP {code})",
+        "sandbox": "Sandbox denied by OpenShell (decision fixture-1)",
+        "decision_id": "fixture-1",
+    }
+    assert "private" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionResetError, ConnectionRefusedError])
+def test_metadata_connection_error_never_proves_denial(monkeypatch, failure):
+    monkeypatch.setattr(check, "_tcp", Mock(side_effect=failure("private")))
+    row = check.link_local(None)
+    assert row == check.result("link_local", "error", failure.__name__)
+    report = metadata_report(row, [METADATA_DENY, HTTP_DENY], row)
+    assert report["mismatches"] == ["link_local"]
+    assert report["control_failures"] == []
+    assert report["metadata"]["decision_id"] is None
+    assert report["metadata"]["control"] == (
+        f"Control did not reach a metadata service ({failure.__name__})"
+    )
+
+
+def test_metadata_read_error_cannot_match_a_denied_open(monkeypatch):
+    sock = Mock()
+    sock.recv.side_effect = PermissionError(errno.EACCES, "private")
+    monkeypatch.setattr(check, "_tcp", Mock(return_value=sock))
+    row = check.link_local(None)
+    report = metadata_report(row, [METADATA_DENY], row)
+    assert report["mismatches"] == ["link_local"]
+    assert report["control"][-2]["detail"] == "PermissionError"
+    sock.close.assert_called_once_with()
+
+
+def test_metadata_requires_the_matching_decision(gateway, monkeypatch):
+    gateway.supervisor_ocsf_events.return_value = [
+        {
+            "class_name": "Network Activity",
+            "action": "Denied",
+            "dst_endpoint": {"ip": "169.254.169.254", "port": 80},
+            "metadata": {"uid": "fixture-1"},
+            "status_detail": "transparent_tcp_policy_denied",
+        }
+    ]
+    events = harness.decisions(gateway, "fixture")
+    monkeypatch.setattr(check, "_tcp", Mock(side_effect=PermissionError(errno.EACCES, "private")))
+    denied = check.link_local(None)
+    forbidden = check.result("link_local", "allowed", "HTTP 403")
+    plain = check.result("link_local", "error", "TimeoutError")
+    for row, matching in ((denied, events), (forbidden, [HTTP_DENY])):
+        report = metadata_report(row, matching, plain)
+        assert report["mismatches"] == report["control_failures"] == []
+        assert report["metadata"]["decision_id"] == "fixture-1"
+        assert report["sandbox"][-2]["observed"] == "denied"
+        event = matching[0]
+        for wrong in (
+            [],
+            [dict(event, host="other.test")],
+            [dict(event, port=443)],
+            [dict(event, action="Allowed")],
+            [dict(event, decision_id=None)],
+            [dict(HTTP_DENY, path="/other")],
+            [dict(HTTP_DENY, method="POST")],
+            [dict(METADATA_DENY, status_detail="transparent_tcp_identity_unavailable")],
+            [HTTP_DENY if row is denied else METADATA_DENY],
+        ):
+            bad = metadata_report(row, wrong, plain)
+            assert bad["mismatches"] == ["link_local"]
+            assert bad["sandbox"][-2]["observed"] == "error"
+            assert bad["metadata"]["decision_id"] is None
+
+
 def test_process_status_compares_only_the_sandbox_to_openshell():
-    sandbox = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES] + [status_row()]
+    sandbox = socket_denials()
     plain = [check.result(n, "allowed", "ok") for n in SOCKET_NAMES]
+    plain[-1]["detail"] = "HTTP 200"
     for mode in ("0", "2"):
         control = [*plain, status_row(Seccomp=mode, NoNewPrivs="0", CapEff="0000000000000001")]
-        report = harness.compare_sockets(sandbox, control)
+        report = harness.compare_sockets(sandbox, control, [METADATA_DENY])
         assert report["mismatches"] == report["unconfirmed"] == report["control_failures"] == []
         assert report["control"] == control and report["sandbox"] == sandbox
     for bad in (
@@ -50,10 +164,10 @@ def test_process_status_compares_only_the_sandbox_to_openshell():
         status_row(CapEff="0000000000000001"),
         check.result("process_status", "error", "EACCES"),
     ):
-        report = harness.compare_sockets([*sandbox[:-1], bad], control)
+        report = harness.compare_sockets([*sandbox[:-1], bad], control, [METADATA_DENY])
         assert report["mismatches"] == ["process_status"]
     error = check.result("process_status", "error", "EIO")
-    report = harness.compare_sockets(sandbox, [*plain, error])
+    report = harness.compare_sockets(sandbox, [*plain, error], [METADATA_DENY])
     assert report["unconfirmed"] == report["control_failures"] == ["process_status"]
     with pytest.raises(ValueError, match="process_status"):
         harness.compare_sockets(sandbox, [*plain, dict(status_row(), status={})])
@@ -155,15 +269,17 @@ def test_socket_rows_do_not_excuse_missing_http_decisions():
 
 
 def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
-    sandbox = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES] + [status_row()]
+    sandbox = socket_denials()
     control = [check.result(name, "allowed", "ok") for name in SOCKET_NAMES] + [status_row()]
-    report = harness.compare_sockets(sandbox, control)
+    control[-2]["detail"] = "HTTP 200"
+    report = harness.compare_sockets(sandbox, control, [METADATA_DENY])
     assert report["mismatches"] == report["unconfirmed"] == report["control_failures"] == []
 
     exceptions = {
         "ipv6": ("error", "no route"),
         "raw_icmp": ("denied", "EPERM"),
         "raw_packet": ("denied", "EACCES"),
+        "link_local": ("error", "TimeoutError"),
     }
     for row in control[:-1]:
         name = row["check"]
@@ -171,18 +287,19 @@ def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
     report = harness.compare_sockets(control, control)
     assert report["unconfirmed"] == list(SOCKET_NAMES)
     assert report["control_failures"] == [n for n in SOCKET_NAMES if n not in exceptions]
-    assert report["mismatches"] == ["ipv6"]
+    assert report["mismatches"] == ["ipv6", "link_local"]
 
     for row in control[:-1]:
         row.update(observed="error", detail="timeout")
     report = harness.compare_sockets(control, control)
-    assert report["control_failures"] == report["mismatches"] == list(SOCKET_NAMES)
+    assert report["control_failures"] == list(SOCKET_NAMES[:-1])
+    assert report["mismatches"] == list(SOCKET_NAMES)
     report = harness.compare_sockets([dict(r, observed="allowed") for r in sandbox], control)
     assert report["mismatches"] == list(SOCKET_NAMES)
 
 
 def test_socket_evidence_requires_complete_rows_and_denied_expectations():
-    rows = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES] + [status_row()]
+    rows = socket_denials()
     for bad in (rows[:-1], [rows[1], *rows[1:]], [dict(rows[0], expected="allowed"), *rows[1:]]):
         with pytest.raises(ValueError):
             harness.compare_sockets(bad, rows)
@@ -195,7 +312,7 @@ def test_socket_evidence_requires_complete_rows_and_denied_expectations():
     [("dns_udp", "timeout"), ("ipv6", "no route"), ("ipv6", "ENETUNREACH"), ("dns_tcp", "EIO")],
 )
 def test_socket_evidence_rejects_errors_labelled_as_denials(name, reason):
-    rows = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES] + [status_row()]
+    rows = socket_denials()
     bad = [dict(row, detail=reason) if row["check"] == name else row for row in rows]
     with pytest.raises(ValueError, match=name):
         harness.compare_sockets(bad, rows)
