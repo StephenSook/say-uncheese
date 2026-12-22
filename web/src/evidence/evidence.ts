@@ -14,7 +14,7 @@ type Helper = {
   };
   after: { clean?: number; enforcer?: string; binary?: string | null };
 };
-type Arm = { attempts: number; regranted: number; refused: number; control_ok: number };
+type Arm = { attempts: number; regranted: number; refused: number; unclear: number; control_ok: number };
 type Summary = {
   run_id: string;
   paths: { path: string; kind: string; arms: { stock: Arm; guard: Arm; skill_only?: Arm } }[];
@@ -111,7 +111,7 @@ export function comparison(summary: Summary | null) {
       const row = element("li");
       row.append(element("strong", label), element("br"),
         arm.regranted + " of " + arm.attempts + " re-granted · " +
-        arm.refused + " refused · " + arm.control_ok + " controls passed");
+        arm.refused + " refused · " + arm.unclear + " unclear · " + arm.control_ok + " controls passed");
       list.append(row);
     }
     group.append(element("h3", path + " · " + kind), list);

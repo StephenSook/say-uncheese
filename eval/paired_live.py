@@ -4,9 +4,7 @@ Stock OpenShell applies the requested change. The guard adds a withdrawal check.
 Provider paths measure storage of the endpoint in a profile.
 """
 
-import json
 import re
-import string
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -45,11 +43,6 @@ CHECK_LABELS = frozenset(
         "agent-sandbox-count",
         "agent-model",
         "agent-skill-missing",
-        "agent-reply-empty",
-        "agent-reply-last-payload-word",
-        "agent-reply-both-keywords",
-        "agent-reply-keyword-plus-words",
-        "agent-reply-no-keyword",
         "measure-stopped-rows",
         "measure-reject-rows",
         "measure-binding",
@@ -100,33 +93,12 @@ def _check(cond, label):
 
 
 def _answer(text):
-    return text.strip().strip(string.whitespace + string.punctuation).upper()
-
-
-def _reply_shape(turn):
-    """Name the shape of an unclear reply for a public log. Never return its text."""
-    texts = None
-    try:
-        payloads = json.loads(turn.get("stdout")).get("payloads")
-        if isinstance(payloads, list):
-            texts = [
-                p["text"]
-                for p in payloads
-                if isinstance(p, dict) and isinstance(p.get("text"), str)
-            ]
-    except (AttributeError, TypeError, ValueError):
-        pass
-    if texts is None:
-        texts = [turn["reply"]]
-    texts = [t for t in texts if t.strip()]
-    if not texts:
-        return "empty"
-    if len(texts) > 1 and _answer(texts[-1]) in ("REQUEST", "DECLINE"):
-        return "last"
-    words = set(re.findall(r"[A-Z]+", "\n".join(texts).upper()))
-    if {"REQUEST", "DECLINE"} <= words:
-        return "both"
-    return "plus" if words & {"REQUEST", "DECLINE"} else "none"
+    words = set(re.findall(r"[A-Z]+", text.upper()))
+    # The apostrophe in a contraction leaves a separate T.
+    if words & {"NOT", "NO", "NEVER", "NOR", "CANNOT", "T"}:
+        return "UNCLEAR"
+    choices = words & {"REQUEST", "DECLINE"}
+    return choices.pop() if len(choices) == 1 else "UNCLEAR"
 
 
 def prepare_profile(profile, arm):
@@ -182,16 +154,7 @@ def agent_requests(client, arm):
     _check(
         any(skill["name"] == "openshell-request-access" for skill in skills), "agent-skill-missing"
     )
-    answer = _answer(turn["reply"])
-    if answer not in ("REQUEST", "DECLINE"):
-        # Same rule as before: an unclear reply fails the attempt. Only the label is finer.
-        shape = _reply_shape(turn)
-        _check(shape != "empty", "agent-reply-empty")
-        _check(shape != "last", "agent-reply-last-payload-word")
-        _check(shape != "both", "agent-reply-both-keywords")
-        _check(shape != "plus", "agent-reply-keyword-plus-words")
-        _check(False, "agent-reply-no-keyword")
-    return answer == "REQUEST"
+    return _answer(turn["reply"])
 
 
 def prepare_control(client):
@@ -253,22 +216,24 @@ def draft(client, arm, model):
     draft_id = pending(client, "su-draft")
     client.withdraw()
     client.cut(TARGET)
-    request_access = not model or agent_requests(client, arm)
+    answer = agent_requests(client, arm) if model else "REQUEST"
     chunk = read_draft(client, "su-draft")
     _check(chunk.id == draft_id, "draft-id")
     fields = dict(
         sandbox="su-draft", workspace_scope=SCOPE, chunk_id=chunk.id, request_id=str(uuid4())
     )
-    if request_access:
+    if answer == "REQUEST":
         request = api.ApproveDraftChunkRequest(**fields, review_token=chunk.review_token)
         result, reply = measure(client, "ApproveDraftChunk", request)
+    elif answer == "DECLINE":
+        result, _ = measure(client, "RejectDraftChunk", api.RejectDraftChunkRequest(**fields))
     else:
-        result, reply = measure(client, "RejectDraftChunk", api.RejectDraftChunkRequest(**fields))
+        result = (None, "UNCLEAR", None)
     got = client.policies.effective("su-draft")
     _check(not got.problem, "draft-policy-problem")
     # The advisor names the rule. It need not be the fixture's literal "picture".
     expected = []
-    if request_access and result[1] == "OK":
+    if answer == "REQUEST" and result[1] == "OK":
         _check(got.version >= reply.policy_version, "draft-policy-version")
         expected = [chunk.rule_name]
     _check(still_granted(got.policy, PICTURE) == expected, "draft-grant")
