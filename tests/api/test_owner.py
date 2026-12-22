@@ -331,6 +331,7 @@ def test_warm_room_becomes_owner_only_at_admission(tmp_path, credential):
     with closing(Workshops(config, Factory())) as rooms:
         room = spare(rooms)
         room.env.owner_ready.return_value = (True, "")
+        room.env.open_chat.return_value = None
         app = ApiApp(rooms, Sessions(secrets.token_bytes(32)), ORIGIN)
         session = open_owner(app, credential)
         assert events(app, session) == [
@@ -507,4 +508,5 @@ def test_owner_contract():
         "owner.model_check",
         "owner.photo_accepted",
         "owner.photo_refused",
+        "owner.telegram",
     }

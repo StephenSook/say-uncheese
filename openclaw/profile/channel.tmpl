@@ -1,0 +1,17 @@
+{
+  "channels": {
+    "telegram": {
+      "enabled": true,
+      "tokenFile": "${TOKEN_FILE}",
+      "dmPolicy": "allowlist",
+      "allowFrom": ["${OWNER_ID}"],
+      "groupPolicy": "disabled",
+      "configWrites": false,
+      "linkPreview": false
+    }
+  },
+  "bindings": [
+    { "agentId": "main", "match": { "channel": "telegram", "accountId": "default" } }
+  ],
+  "commands": { "native": false, "ownerAllowFrom": ["telegram:${OWNER_ID}"] }
+}

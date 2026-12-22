@@ -7,6 +7,8 @@
     "additionalProperties": false,
     "required": ["state_file", "record_file"],
     "properties": {
+      "session_salt": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+      "owner_id": { "type": "string", "pattern": "^[0-9]{1,20}$" },
       "state_file": { "type": "string", "pattern": "^/[^\\u0000]+$" },
       "record_file": { "type": "string", "pattern": "^/[^\\u0000]+$" },
       "session_file": { "type": "string", "pattern": "^/[^\\u0000]+$" }

@@ -31,7 +31,7 @@ function records() {
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "tool-test-"));
-  config = { state_file: join(dir, "state"), record_file: join(dir, "record") };
+  config = { session_salt: "a".repeat(64), state_file: join(dir, "state"), record_file: join(dir, "record") };
   plugin = (await import("../index.js")).default;
   const hooks = {};
   const on = (name, handler, options) => {
@@ -70,9 +70,15 @@ it("loads a strict manifest and accepts only distinct absolute paths", () => {
   const schema = manifest.configSchema;
   expect(schema.additionalProperties).toBe(false);
   expect(schema.required.sort()).toEqual(["record_file", "state_file"]);
-  expect(Object.keys(schema.properties).sort()).toEqual(["record_file", "session_file", "state_file"]);
+  expect(Object.keys(schema.properties).sort()).toEqual([
+    "owner_id", "record_file", "session_file", "session_salt", "state_file",
+  ]);
   for (const [key, property] of Object.entries(schema.properties)) {
     expect(property.type).toBe("string");
+    if (key === "session_salt" || key === "owner_id") {
+      expect("bad").not.toMatch(new RegExp(property.pattern));
+      continue;
+    }
     expect("relative").not.toMatch(new RegExp(property.pattern));
     expect("/host/state").toMatch(new RegExp(property.pattern));
     const api = { on() {}, registerCommand() {} };
@@ -113,7 +119,7 @@ it("records canonical hashes, join fields and outcomes, never tool input or outp
     .update('{"10":true,"2":null,"z":[{"a":7,"b":"private value"}]}').digest("hex");
   const base = {
     time: expect.any(String), event: "before_tool_call", tool_name: "exec",
-    session_key: ctx.sessionKey, tool_call_id: event.toolCallId,
+    session_key: createHash("sha256").update(config.session_salt).update(ctx.sessionKey).digest("hex"), tool_call_id: event.toolCallId,
     decision: "allowed", params_sha256: digest,
   };
   const rows = records();

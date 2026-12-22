@@ -5,7 +5,16 @@ const denied = { text: "Only the workshop owner can take the picture back." };
 const closed = { text: "No workshop is open." };
 const unavailable = { text: "I could not reach the workshop." };
 
-function endpoint({ api, workshop_id, token }) {
+const usage = { text: "Use /takeback without arguments." };
+const accepted = { text: "The workshop accepted your take-back request." };
+const conflict = { text: "Take-back is already running or unavailable at this step." };
+const ended = { text: "Your workshop session has ended." };
+
+export const commandReplies = new Set(
+  [denied, closed, unavailable, usage, accepted, conflict, ended].map(reply => reply.text),
+);
+
+export function endpoint({ api, workshop_id, token }) {
   if (typeof api !== "string" || typeof workshop_id !== "string" ||
       !/^[A-Za-z0-9_-]{16,64}$/.test(workshop_id) ||
       typeof token !== "string" || !/^[A-Za-z0-9_-]+$/.test(token)) return;
@@ -24,7 +33,7 @@ function endpoint({ api, workshop_id, token }) {
 async function takeBack(ctx, path) {
   const assertOwnerCurrent = ctx?.assertOwnerCurrent;
   if (ctx?.senderIsOwner !== true || typeof assertOwnerCurrent !== "function") return denied;
-  if (ctx.args?.trim()) return { text: "Use /takeback without arguments." };
+  if (ctx.args?.trim()) return usage;
   if (!path) return closed;
 
   let session, url;
@@ -55,12 +64,12 @@ async function takeBack(ctx, path) {
       // Discarding the response cannot undo a request the workshop accepted.
     }
     // Acceptance does not establish completion. Only the receipt can do that.
-    if (response.status === 200) return { text: "The workshop accepted your take-back request." };
+    if (response.status === 200) return accepted;
     if (response.status === 409) {
-      return { text: "Take-back is already running or unavailable at this step." };
+      return conflict;
     }
     if (response.status === 401 || response.status === 403) {
-      return { text: "Your workshop session has ended." };
+      return ended;
     }
   } catch {
     // Transport errors may contain the request URL.

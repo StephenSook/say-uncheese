@@ -265,7 +265,16 @@ export interface components {
         Picture: {
             asset_id: string;
         };
+        Telegram: {
+            /** @enum {unknown} */
+            state: "channel_off" | "channel_busy" | "transport_accepted" | "transport_queued" | "send_cancelled" | "send_failed";
+            /** @constant */
+            delivery_unconfirmed?: true;
+            reason?: string;
+            error?: string;
+        };
         Receipt: {
+            telegram?: components["schemas"]["Telegram"];
             /** @description Approved picture-free recipes keyed by released replacement card ID. */
             clean_recipes?: {
                 [key: string]: {
@@ -307,14 +316,13 @@ export interface components {
         OwnerEvent: {
             seq: number;
             /** @enum {string} */
-            name: "owner.started" | "owner.model_check" | "owner.photo_accepted" | "owner.photo_refused";
+            name: "owner.started" | "owner.model_check" | "owner.photo_accepted" | "owner.photo_refused" | "owner.telegram";
             /**
              * Format: date-time
              * @description UTC event time.
              */
             time: string;
-            /** @description Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code. */
-            data: {
+            data: components["schemas"]["Telegram"] | {
                 passed?: boolean;
                 model?: string;
                 elapsed_ms?: number;

@@ -1314,9 +1314,21 @@
         ],
         "additionalProperties": false
       },
+      "Telegram": {
+        "type": "object",
+        "properties": {
+          "state": { "enum": ["channel_off", "channel_busy", "transport_accepted", "transport_queued", "send_cancelled", "send_failed"] },
+          "delivery_unconfirmed": { "const": true },
+          "reason": { "type": "string" },
+          "error": { "type": "string" }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
       "Receipt": {
         "type": "object",
         "properties": {
+          "telegram": { "$ref": "#/components/schemas/Telegram" },
           "clean_recipes": {
             "description": "Approved picture-free recipes keyed by released replacement card ID.",
             "type": "object",
@@ -1518,7 +1530,8 @@
               "owner.started",
               "owner.model_check",
               "owner.photo_accepted",
-              "owner.photo_refused"
+              "owner.photo_refused",
+              "owner.telegram"
             ]
           },
           "time": {
@@ -1528,18 +1541,23 @@
           },
           "data": {
             "type": "object",
-            "description": "Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code.",
-            "properties": {
-              "passed": { "type": "boolean" },
-              "model": { "type": "string" },
-              "elapsed_ms": { "type": "integer", "minimum": 0 },
-              "width": { "type": "integer", "minimum": 1 },
-              "height": { "type": "integer", "minimum": 1 },
-              "reason": {
-                "type": "string",
-                "enum": ["route", "record_shared", "record_failed", "record_missing", "no_chat", "model_check"]
+            "anyOf": [
+              { "$ref": "#/components/schemas/Telegram" },
+              {
+                "description": "Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code.",
+                "properties": {
+                  "passed": { "type": "boolean" },
+                  "model": { "type": "string" },
+                  "elapsed_ms": { "type": "integer", "minimum": 0 },
+                  "width": { "type": "integer", "minimum": 1 },
+                  "height": { "type": "integer", "minimum": 1 },
+                  "reason": {
+                    "type": "string",
+                    "enum": ["route", "record_shared", "record_failed", "record_missing", "no_chat", "model_check"]
+                  }
+                }
               }
-            }
+            ]
           }
         },
         "required": [
