@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +60,15 @@ it("allows only the first card for this owner, including a local file URL", () =
   event.metadata.mediaUrls = [card];
   rmSync(card);
   symlinkSync(config.session_file, card);
+  cancelled("invalid_media");
+});
+
+it.each(["caption", "permissions", "hard link"])("rejects invalid media with bad %s", defect => {
+  hooks.gateway_start();
+  expect(hooks.message_sending(event, ctx)).toBeUndefined();
+  if (defect === "caption") event.content = "Another card.";
+  if (defect === "permissions") chmodSync(card, 0o640);
+  if (defect === "hard link") linkSync(card, join(root, "copy.png"));
   cancelled("invalid_media");
 });
 

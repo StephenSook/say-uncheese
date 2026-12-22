@@ -488,16 +488,18 @@ test("show a failed room even when queued cards arrive before and after the chec
 
 test("take back the first queued card while the room is still granting", async () => {
   const { send, Api } = await stream();
-  vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
+  const room = vi.spyOn(Api.prototype, "receipt").mockResolvedValue({ state: "granting" });
   const post = vi.spyOn(Api.prototype, "takeBack").mockResolvedValue({});
   await visit();
   expect(button("Hold to take it back").disabled).toBe(false);
   await send("card.queued", queue("c1"));
   const hold = button("Hold to take it back");
   expect(hold.disabled).toBe(false);
+  room.mockClear();
   hold.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
   await vi.advanceTimersByTimeAsync(durations.holdConfirm);
   expect(post).toHaveBeenCalledOnce();
+  expect(room).toHaveBeenCalledBefore(post);
   expect(JSON.parse(sessionStorage.getItem("workshop")!).state.screen).toBe("takeback");
 });
 
@@ -637,6 +639,27 @@ test("resume at the saved cursor without replaying effects or losing a failed ti
   expect(resume.mock.calls[0]?.[0]).toBe(6);
   expect(root.querySelector("[data-card=c3]")).toBeTruthy();
   expect(root.querySelector(".rebuild-cover,.peeling,.landing")).toBeNull();
+});
+
+test("ignore a late preview after the wall requests a different card", async () => {
+  const { createCardWall } = await import("../c/card-wall");
+  let finish!: (blob: Blob) => void;
+  const current = new Blob(["current"]);
+  const load = vi.fn(async (_id: string) => current)
+    .mockReturnValueOnce(new Promise<Blob>(resolve => { finish = resolve; }));
+  const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:current");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const wall = createCardWall(root, { load, onRetry: vi.fn() });
+  const tile = { ...queue("c1"), id: "c1", photo: false, stamps: [] };
+  wall.show([{ ...tile, current: "c2", state: "rebuilt" }]);
+  wall.show([{ ...tile, current: "c3", state: "rebuilt" }]);
+  await tick();
+  expect(load.mock.calls).toEqual([["c2"], ["c3"]]);
+  expect(create).toHaveBeenCalledExactlyOnceWith(current);
+  finish(new Blob(["old"]));
+  await tick();
+  expect(create).toHaveBeenCalledOnce();
+  wall.destroy();
 });
 
 test("reduced motion keeps the scripted flow, stamp order, removal count and private links", async () => {
@@ -808,6 +831,22 @@ test("retry the same drawing after a lost reply only with proof of upload", asyn
   expect(grant).toHaveBeenCalledOnce();
 });
 
+test("cancel a pending drawing upload before creating the sticker URL", async () => {
+  const { put, grant } = await drawingSession();
+  let finish!: () => void;
+  put.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ asset_id: "drawing" });
+  }));
+  button("Make cards").click();
+  await tick();
+  expect(put).toHaveBeenCalledOnce();
+  window.dispatchEvent(new Event("pagehide"));
+  finish();
+  await tick();
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(grant).not.toHaveBeenCalled();
+});
+
 test("upload the canvas, recover from a failed grant and replay the recorded workshop", async () => {
   const { ApiError, picture, put, grant, events } = await drawingSession();
   grant.mockRejectedValueOnce(new ApiError(503, "busy", "Try again"));
@@ -836,6 +875,8 @@ test("upload the canvas, recover from a failed grant and replay the recorded wor
   }
   expect(root.querySelectorAll('[role="group"]')).toHaveLength(0);
   expect(root.querySelector(".sticker")).toBeTruthy();
+  expect(root.querySelector<HTMLElement>(".panel")!.style.getPropertyValue("--sticker-photo"))
+    .toBe('url("blob:drawing")');
   expect(button("Open receipt")).toBeTruthy();
 });
 

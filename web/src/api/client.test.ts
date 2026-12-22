@@ -24,6 +24,7 @@ test("send PNG bytes unchanged, authenticate private routes only and read card b
   expect(await calls[0]!.json()).toEqual({ sender_name: "  snow  " });
   expect(calls[1]!.headers.get("Content-Type")).toBe("image/png");
   expect([...new Uint8Array(await calls[1]!.arrayBuffer())]).toEqual([0, 255]);
+  expect(await calls[3]!.json()).toEqual({});
   expect(calls[5]!.url).toBe(api.cardUrl("one"));
   expect(calls.map(r => r.method)).toEqual(["POST","POST","POST","POST","GET","GET","GET","GET"]);
   for (const [i, request] of calls.entries()) {
