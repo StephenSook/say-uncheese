@@ -63,6 +63,8 @@ def test_one_bad_field_fails(broken, message):
         (1.9e9, "unreadable retirement date"),
         (" 1900000000", "unreadable retirement date"),
         (True, "unreadable retirement date"),
+        # A negative time is 1969, so it fails as an early retirement.
+        (-1, "retires 1969-12-31"),
     ],
 )
 def test_early_retirement_fails(retires, message):

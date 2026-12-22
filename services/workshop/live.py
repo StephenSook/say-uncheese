@@ -180,6 +180,11 @@ def _model_route() -> ModelRoute:
         return ollama_route(os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"))
     if route == "requesty":
         model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", HOSTED_MODEL) or HOSTED_MODEL
+        if len(model) > 200 or not model.isprintable() or " " in model:
+            raise ValueError(
+                "Set SAY_UNCHEESE_HOSTED_MODEL to one model ID of 1 to 200 printable "
+                "characters without spaces."
+            )
         _refuse_trial_host(model)
         return requesty_route(model)
     raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
