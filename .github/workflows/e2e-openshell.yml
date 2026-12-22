@@ -58,10 +58,17 @@ jobs:
         run: PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
       - name: OpenShell's own lint (shipped policies, a built replacement, a planted invalid one)
         run: .venv/bin/python -B scripts/openshell_lint.py --openshell "$HOME/.local/opt/openshell/bin/openshell"
+      - name: Give the second HTTP origin a local address on the disposable runner
+        run: |
+          bridge=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          test -n "$bridge"
+          sudo tee -a /etc/hosts <<< "$bridge other.test"
+          resolvectl query --type=A other.test
       - name: Boot gateways and compare sandbox and plain Docker results
         run: >-
           SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q
           tests/egress tests/live/test_landlock_control.py tests/live/test_deny_rule.py
+          tests/live/test_placeholder.py
       - name: Keep the policy checks even on failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

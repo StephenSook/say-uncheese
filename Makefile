@@ -51,6 +51,10 @@ ci-local:
 	cd web && npm run e2e
 	bash scripts/core_gate.sh
 	bash scripts/clean_seat.sh "$$(git rev-parse HEAD)" .
+	# Live Linux runners provide OpenShell, Docker and a local DNS entry for other.test.
+	@if [[ "$$SAY_UNCHEESE_LIVE" == 1 ]]; then \
+		SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q tests/egress tests/live/test_landlock_control.py tests/live/test_deny_rule.py tests/live/test_placeholder.py; \
+	fi
 
 guard-tests:
 	python -B -m pytest -q -p no:cacheprovider -m "not live" tests/guard
