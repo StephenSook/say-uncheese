@@ -1,15 +1,19 @@
-"""Check a drawing before passing its original PNG bytes to the workshop."""
+"""Keep validated drawings intact. Rebuild owner photos from oriented pixels."""
 
 import struct
 import zlib
 from io import BytesIO
 from threading import BoundedSemaphore
 
-from PIL import Image
+from PIL import Image, ImageOps
 
-from .service import Busy
+from .service import Busy, PhotoTooLarge
 
 MAX_BYTES = 2 * 1024 * 1024
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+MAX_PHOTO_SIDE = 4096
+# The post-v1 window spans x=119 to x=1381 in renderer_py/artwork.py.
+PHOTO_OUTPUT_SIDE = 1262
 MAX_PIXELS = 2048 * 2048
 _BLOCK = 64 * 1024
 _DECODE_SLOTS = BoundedSemaphore(2)
@@ -26,11 +30,12 @@ _ADAM7 = (
 )
 
 
-def _raw_size(header: bytes) -> int:
+def _raw_size(header: bytes, *, photo: bool) -> int:
     if len(header) != 13:
         raise ValueError("ihdr")
     w, h, depth, color, compression, filtering, interlace = struct.unpack(">IIBBBBB", header)
-    if not (0 < w <= 2048 and 0 < h <= 2048) or w * h > MAX_PIXELS:
+    side = MAX_PHOTO_SIDE if photo else 2048
+    if not (0 < w <= side and 0 < h <= side) or (not photo and w * h > MAX_PIXELS):
         raise ValueError("dimensions")
     depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
     if compression or filtering or interlace > 1 or depth not in depths.get(color, ()):
@@ -66,8 +71,8 @@ def _check_stream(compressed: bytearray, size: int) -> None:
         raise ValueError("deflate")
 
 
-def _inspect(data: bytes) -> None:
-    if len(data) > MAX_BYTES:
+def _inspect(data: bytes, *, photo: bool = False) -> None:
+    if len(data) > (MAX_PHOTO_BYTES if photo else MAX_BYTES):
         raise ValueError("size")
     if not data.startswith(_SIGNATURE):
         raise ValueError("signature")
@@ -78,7 +83,7 @@ def _inspect(data: bytes) -> None:
     chunks = 0
     while pos < len(data):
         chunks += 1
-        if chunks > 256:
+        if not photo and chunks > 256:
             raise ValueError("too_many_chunks")
         if pos + 12 > len(data):
             raise ValueError("truncated")
@@ -92,14 +97,14 @@ def _inspect(data: bytes) -> None:
         if kind == b"IHDR":
             if size is not None:
                 raise ValueError("duplicate_ihdr")
-            size = _raw_size(payload)
+            size = _raw_size(payload, photo=photo)
         elif size is None:
             raise ValueError("ihdr")
         elif kind in (b"PLTE", b"tRNS"):
             if kind in seen or b"IDAT" in seen or b"tRNS" in seen:
                 raise ValueError("chunk")
         elif kind == b"IDAT":
-            if not length:
+            if not length and not photo:
                 raise ValueError("empty_idat")
             compressed.extend(payload)
         elif kind == b"IEND":
@@ -113,7 +118,7 @@ def _inspect(data: bytes) -> None:
                 raise ValueError("idat")
             _check_stream(compressed, size)
             return
-        else:
+        elif not photo or not kind[:1].islower() or kind in (b"acTL", b"fcTL", b"fdAT"):
             raise ValueError("chunk")
         seen.add(kind)
         pos = end
@@ -134,3 +139,32 @@ def validate_png(data: bytes) -> bytes:
         return data
     finally:
         _DECODE_SLOTS.release()
+
+
+def photo_png(data: bytes, media: str) -> tuple[bytes, tuple[int, int]]:
+    """Decode only the advertised format. Never forward the original file."""
+    if not _DECODE_SLOTS.acquire(timeout=5):
+        raise Busy
+    try:
+        fmt = {"image/jpeg": "JPEG", "image/png": "PNG"}[media]
+        if fmt == "PNG":
+            _inspect(data, photo=True)
+        with Image.open(BytesIO(data), formats=(fmt,)) as image:
+            if max(image.size) > MAX_PHOTO_SIDE or getattr(image, "n_frames", 1) != 1:
+                raise ValueError
+            image.load()
+            ImageOps.exif_transpose(image, in_place=True)
+            with image.convert("RGB") as pixels:
+                # convert copies info, including ICC, transparency and EXIF.
+                pixels.info.clear()
+                pixels.thumbnail((PHOTO_OUTPUT_SIDE, PHOTO_OUTPUT_SIDE), Image.Resampling.LANCZOS)
+                out = BytesIO()
+                pixels.save(out, "PNG")
+                size = pixels.size
+    except Exception:
+        raise ValueError("photo") from None
+    finally:
+        _DECODE_SLOTS.release()
+    if out.tell() > MAX_BYTES:
+        raise PhotoTooLarge
+    return out.getvalue(), size

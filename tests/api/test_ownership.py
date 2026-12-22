@@ -78,13 +78,15 @@ def test_open_workshop_uses_fresh_random_ids(monkeypatch):
     assert len(sizes) == 2 and min(sizes) >= 16
 
 
-@pytest.mark.parametrize("kind", ["visitor", "owner"])
+@pytest.mark.parametrize("kind", ["visitor", "owner", "takeback"])
 def test_signed_fields(kind):
     key = secrets.token_bytes(32)
     sessions = session.Sessions(key, clock=lambda: 1.25)
     workshop, token = sessions.open_workshop()
     if kind == "owner":
         token = sessions.owner_token(workshop)
+    elif kind == "takeback":
+        token = sessions.takeback_token(workshop)
     raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
     payload, tag = raw[:-32], raw[-32:]
     fields = [kind, workshop, "1.25", "1801.25"]
@@ -174,7 +176,7 @@ def test_different_keys():
         pytest.param("visitor", id="events"),
         pytest.param("visitor", id="receipt"),
         pytest.param("visitor", id="card-download"),
-        pytest.param("visitor", id="take-back"),
+        pytest.param("takeback", id="take-back"),
         pytest.param("visitor", id="picture-upload"),
         pytest.param("visitor", id="grant"),
     ],
@@ -194,10 +196,28 @@ def test_owner_access():
     second, _ = sessions.open_workshop()
     owner = f"Bearer {sessions.owner_token(first)}"
     assert_status(sessions.check(f"Bearer {visitor}", first, need="owner"), 403)
-    for need in ["visitor", "owner"]:
+    for need in ["visitor", "owner", "takeback"]:
         verdict = sessions.check(owner, first, need)
         assert (verdict.status, verdict.kind) == (200, "owner")
         assert_status(sessions.check(owner, second, need), 403)
+
+
+def test_takeback_access_and_lifetime():
+    now = 10.0
+    sessions = session.Sessions(secrets.token_bytes(32), ttl=2.5, clock=lambda: now)
+    first, _ = sessions.open_workshop()
+    second, _ = sessions.open_workshop()
+    header = f"Bearer {sessions.takeback_token(first)}"
+    other = f"Bearer {sessions.takeback_token(second)}"
+    for need in ("visitor", "owner", "unknown"):
+        assert_status(sessions.check(header, first, need), 403)
+    assert_status(sessions.check(header, first, "takeback"), 200)
+    assert_status(sessions.check(header, second, "takeback"), 403)
+    sessions.close(first)
+    assert_status(sessions.check(header, first, "takeback"), 401)
+    assert_status(sessions.check(other, second, "takeback"), 200)
+    now += 2.5
+    assert_status(sessions.check(other, second, "takeback"), 401)
 
 
 def test_unknown_need_denied():

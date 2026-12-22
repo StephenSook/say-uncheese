@@ -62,6 +62,11 @@ def literals(path):
             continue
         if value == "text/plain" and before.endswith("type ="):
             continue
+        if path.name == "OwnerStore.kt" and (
+            (value == "AndroidKeyStore" and before.endswith("KeyStore.getInstance("))
+            or (value == "AES/GCM/NoPadding" and before.endswith("Cipher.getInstance("))
+        ):
+            continue
         if re.fullmatch(r"M[0-9][0-9A-Za-z .,-]+", value) and path.stem in {
             "WallScreen",
             "VerdictStamp",

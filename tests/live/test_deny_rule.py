@@ -1,7 +1,9 @@
 """Prove the shipped replacement and exercise the deny in the local egress fixture."""
 
+import http.client
 import json
 import subprocess
+from contextlib import closing
 
 import pytest
 import yaml
@@ -59,6 +61,22 @@ def test_prover(tmp_path):
     assert fields["path"].startswith("/p/") and fields["path"] not in (PATH, PATH + "/")
 
 
+def host_control(report, port):
+    # Use the fixture's loopback address directly, keeping the sandbox's HTTP authority.
+    # OpenShell v0.1.12 crates/openshell-driver-docker/src/tests.rs:3477-3490.
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=6)) as conn:
+            conn.request("GET", PATH, headers={"Host": f"{check.HOST}:{port}"})
+            response = conn.getresponse()
+            report["host"] = response.status
+            assert response.status == 200
+            if response.read(len(check.PICTURE) + 1) != check.PICTURE:
+                raise AssertionError("host GET did not return the fixture picture")
+    except (OSError, http.client.HTTPException) as exc:
+        report["host"] = {"error": type(exc).__name__}
+        raise
+
+
 def test_sandbox_denies_get(tmp_path):
     # This harness runs Python against a local HTTP origin on a temporary port.
     policy = yaml.safe_load(replacement(check.HOST, harness.PYTHON))
@@ -73,7 +91,9 @@ conn.request("GET", {PATH!r})
 print(json.dumps(conn.getresponse().status))
 conn.close()
 """
+        report["host"] = None
         harness.sandbox(report, "su-deny-rule", source, candidate, raw=True)
+        host_control(report, port)
         assert report["sandbox"] == 403
         (denial,) = [
             row

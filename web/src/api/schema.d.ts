@@ -34,7 +34,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Store the original drawing */
+        /**
+         * Store the original drawing
+         * @description An owner may send a drawing here if the model check failed.
+         */
         post: operations["picture"];
         delete?: never;
         /** Answer a CORS preflight */
@@ -205,6 +208,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/owner/workshops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open an owner workshop
+         * @description Use the owner token here and the returned workshop token for all later steps. Disabled or unauthorized requests return 404. All callers share a burst of 10 requests. The API adds 30 requests per minute. On busy, check again every 10 to 30 seconds. The session ends at its signed deadline. When every slot is taken, a new request can end a workshop that has been idle past the limit. Authenticated requests count as activity. An event poll counts only while the workshop is making cards or taking a photo back. An expired workshop returns 401.
+         */
+        post: operations["createOwner"];
+        delete?: never;
+        /** Answer a CORS preflight */
+        options: operations["createOwnerPreflight"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workshops/{id}/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Store an owner photo as a new RGB PNG
+         * @description Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A failed model check, disallowed provider or missing or unclean model record returns 409 with the reason in fix.
+         */
+        post: operations["photo"];
+        delete?: never;
+        /** Answer a CORS preflight */
+        options: operations["photoPreflight"];
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -220,7 +265,16 @@ export interface components {
         Picture: {
             asset_id: string;
         };
+        Telegram: {
+            /** @enum {unknown} */
+            state: "channel_off" | "channel_busy" | "transport_accepted" | "transport_queued" | "send_cancelled" | "send_failed";
+            /** @constant */
+            delivery_unconfirmed?: true;
+            reason?: string;
+            error?: string;
+        };
         Receipt: {
+            telegram?: components["schemas"]["Telegram"];
             /** @description Approved picture-free recipes keyed by released replacement card ID. */
             clean_recipes?: {
                 [key: string]: {
@@ -258,6 +312,25 @@ export interface components {
         };
         Approval: {
             request: string;
+        };
+        OwnerEvent: {
+            seq: number;
+            /** @enum {string} */
+            name: "owner.started" | "owner.model_check" | "owner.photo_accepted" | "owner.photo_refused" | "owner.telegram";
+            /**
+             * Format: date-time
+             * @description UTC event time.
+             */
+            time: string;
+            data: components["schemas"]["Telegram"] | {
+                passed?: boolean;
+                model?: string;
+                elapsed_ms?: number;
+                width?: number;
+                height?: number;
+                /** @enum {string} */
+                reason?: "route" | "record_shared" | "record_failed" | "record_missing" | "no_chat" | "model_check";
+            };
         };
     };
     responses: {
@@ -946,6 +1019,109 @@ export interface operations {
         responses: {
             204: components["responses"]["Preflight"];
             403: components["responses"]["Error403"];
+        };
+    };
+    createOwner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Send a JSON object of at most 16384 bytes or an empty body. Include Content-Length even for an empty body. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["Create"];
+            };
+        };
+        responses: {
+            /** @description Open an owner workshop. */
+            201: {
+                headers: {
+                    "Cache-Control": components["headers"]["Private"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workshop"];
+                };
+            };
+            400: components["responses"]["Error400"];
+            404: components["responses"]["Error404"];
+            405: components["responses"]["Error405"];
+            409: components["responses"]["Error409"];
+            411: components["responses"]["Error411"];
+            413: components["responses"]["Error413"];
+            415: components["responses"]["Error415"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    createOwnerPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
+        };
+    };
+    photo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. It scales the longest side down to at most 1262 pixels. The new PNG must fit 2097152 bytes and the picture store. */
+        requestBody: {
+            content: {
+                "image/png": string;
+                "image/jpeg": string;
+            };
+        };
+        responses: {
+            /** @description Store the new PNG. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["Private"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Picture"];
+                };
+            };
+            400: components["responses"]["Error400"];
+            404: components["responses"]["Error404"];
+            405: components["responses"]["Error405"];
+            409: components["responses"]["Error409"];
+            411: components["responses"]["Error411"];
+            500: components["responses"]["Error500"];
+            503: components["responses"]["Error503"];
+        };
+    };
+    photoPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: components["responses"]["Preflight"];
+            403: components["responses"]["Error403"];
+            404: components["responses"]["Error404"];
         };
     };
 }

@@ -50,6 +50,7 @@ if contender := os.environ.pop("CONTENDER", None):
     assert loser.returncode == 75
 script = sys.stdin.read().replace("/opt/say-uncheese", str(vm / "prefix"))
 script = script.replace("/tmp/su-src-", str(vm / "su-src-"))
+script = script.replace("/etc/systemd/system/", "./etc/systemd/system/")
 stubs = r"""
 set -eu
 ln() { echo "ln $*" >> events; command ln "$@"; }
@@ -63,6 +64,10 @@ chown() { echo "chown $*" >> events; }
 sha256sum() { shasum -a 256 "$@"; }
 systemctl() {
     echo "systemctl $*" >> events
+    if [ "$1" = daemon-reload ]; then
+        [ ! -e etc/systemd/system/say-uncheese-api.service.d/owner.conf ] || return 1
+        [ ! -e fail-reload ] || return 1
+    fi
     if [ "$1" = restart ] && [ "$2" = say-uncheese-picture.service ]; then
         cat prefix/app/legacy > served
     fi

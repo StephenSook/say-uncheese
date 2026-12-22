@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -14,12 +16,16 @@ from services.api.routes import ROUTES
 DEPLOY = Path(__file__).resolve().parents[1]
 HOST = "worker.invalid"
 SITES = {"pictures": ("p", 8090), "backgrounds": ("b", 8092)}
-ORIGINAL = """{
+BARE_SITE = """{
 \tauto_https disable_redirects
 }
 
 worker.invalid:443 {
 \tencode gzip
+\t@owner path_regexp owner PATTERN
+\thandle @owner {
+\t\trespond 404
+\t}
 \treverse_proxy 127.0.0.1:8080
 \theader {
 \t\t-Server
@@ -34,9 +40,27 @@ def rendered():
     return (DEPLOY / "Caddyfile.tmpl").read_text().replace("${VM_HOST}", HOST)
 
 
-def test_original_site(rendered):
-    assert rendered.startswith(ORIGINAL)
+def test_bare_site(rendered):
+    from deploy.tests import caddy_behaviour as check
+
+    body = rendered.split(f"\n{HOST}:443 {{\n")[1].split("\n}")[0]
+    matcher = re.search(r"@owner path_regexp owner (\S+)", body)
+    assert matcher, "Missing owner refusal before the bare proxy"
+    assert rendered.startswith(BARE_SITE.replace("PATTERN", matcher[1]))
     assert rendered.count("\n}") == 5
+    pattern = re.compile(matcher[1])
+    for _, path in check.OWNER_DENIED:
+        assert pattern.search(unquote(path.split("?")[0])), path
+    for _, path in check.api_cases()[0]:
+        assert not pattern.search(path.split("?")[0]), path
+
+
+def test_owner_docs_cover_all_sites():
+    docs = (DEPLOY.parent / "docs/API.md").read_text()
+    paragraph = docs.split("## Owner photos")[1].strip().split("\n\n")[0]
+    for prefix in ("", "api.", "pictures.", "backgrounds."):
+        assert f"`{prefix}${{VM_HOST}}`" in paragraph
+    assert "loopback" in paragraph and "404" in paragraph
 
 
 @pytest.mark.parametrize("site", SITES)

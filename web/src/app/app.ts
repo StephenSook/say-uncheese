@@ -10,7 +10,7 @@ import { approvals } from "../plain/approval";
 import { advance, initial, receive, type Stamp, type State } from "../plain/flow";
 import { uploader } from "../plain/upload";
 import { WorkshopApi } from "../plain/workshop";
-import { art } from "./art";
+import { art, helperArt } from "./art";
 import { cards } from "./cards";
 import { drawing } from "./draw";
 import { welcome } from "./intro";
@@ -167,7 +167,7 @@ export function mount(root: HTMLElement) {
     state = { ...state, pending: state.pending?.filter(p => p.request !== request) };
     prompts.show(state.pending);
     save();
-  }, fail);
+  }, fail, helperArt);
 
   function save() {
     if (signal.aborted) return;

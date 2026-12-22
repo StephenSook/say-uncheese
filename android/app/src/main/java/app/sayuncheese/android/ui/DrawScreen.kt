@@ -5,6 +5,7 @@ import android.graphics.Paint
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -143,7 +144,11 @@ private class Drawing {
 }
 
 @Composable
-fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray) -> Unit) {
+fun DrawScreen(
+    busy: Boolean = false, error: String? = null,
+    setup: (() -> Unit)? = null, usePhoto: (() -> Unit)? = null,
+    submit: (ByteArray) -> Unit,
+) {
     val drawing = remember { Drawing() }
     Page(top = 0) {
         Row(Modifier.widthIn(max = 512.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -151,11 +156,18 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
             if (LocalConfiguration.current.screenWidthDp > 768) {
                 BoilMarks(Mark.Star, reducedMotion(), Modifier.size(32.dp))
             }
-            Box(Modifier.weight(1f).padding(end = 8.dp).offset(y = 4.dp).rotate(-2f),
+            val title = if (busy || setup == null) Modifier else Modifier.pointerInput(setup) {
+                detectTapGestures(onLongPress = { setup() })
+            }
+            Box(title.weight(1f).padding(end = 8.dp).offset(y = 4.dp).rotate(-2f),
                 contentAlignment = Alignment.Center) {
                 Heading(Words.draw.label, 33.sp)
             }
             Studio(Modifier.width(77.dp).height(70.dp))
+        }
+        if (!busy && usePhoto != null) {
+            if (error != null) Label(error, P.textBerry)
+            Action(Words.app.usePhoto, P.blueFrost, usePhoto)
         }
         Board {
             val shape = RoundedCornerShape(10.dp, 14.dp, 7.dp, 12.dp)
@@ -205,7 +217,7 @@ fun DrawScreen(busy: Boolean = false, error: String? = null, submit: (ByteArray)
         if (busy) {
             Label(error ?: Words.loader.loading)
         } else {
-            if (error != null) Label(error, P.textBerry)
+            if (error != null && usePhoto == null) Label(error, P.textBerry)
             val gap = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)
             FlowRow(Modifier.padding(top = 16.dp), horizontalArrangement = gap,
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {

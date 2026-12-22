@@ -27,7 +27,31 @@ SITES = {
     "backgrounds.example.test": 18092,
 }
 ALLOWED = [("GET", "/health"), ("GET", "/version")]
+ROOM = "/v1/workshops/" + "a" * 16
+OWNER_DENIED = [
+    (method, path)
+    for method in ("GET", "POST")
+    for path in (
+        "/v1/owner",
+        "/v1/owner/workshops",
+        "/v1/owner/workshops/",
+        "/v1%2Fowner/workshops",
+        "/V1//OwNeR/workshops",
+        f"{ROOM}/photo",
+        f"{ROOM}/photo/",
+        f"{ROOM}//photo",
+        f"{ROOM}%2fphoto",
+        "/v1/WORKSHOPS/short/PhOtO/",
+        # Dot segments: Caddy may clean these before proxying, so refuse them outright.
+        "/v1/./owner/workshops",
+        "/v1/x/../owner/workshops",
+        "/v1/%2e/owner/workshops",
+        f"{ROOM}/./photo",
+        f"/v1/workshops/x/..{ROOM[13:]}/photo",
+    )
+]
 DENIED = [
+    *OWNER_DENIED,
     ("HEAD", "/version"),
     ("POST", "/version"),
     ("GET", "/VERSION"),
@@ -55,13 +79,13 @@ def cases(prefix, other):
 
 
 def api_cases():
-    room = "/v1/workshops/" + "a" * 16
+    room = ROOM
     allowed = [
         ("POST", "/v1/workshops"),
         *(("POST", f"{room}/{step}") for step in ("picture", "grant", "approve", "takeback")),
         ("GET", f"{room}/events?after=1&wait=0"),
         ("GET", f"{room}/receipt"),
-        ("GET", f"{room}/cards/c1"),
+        ("GET", f"{room}/cards/photo"),
         ("GET", "/health"),
         ("GET", "/status.json"),
         ("GET", "/numbers.json"),
@@ -187,6 +211,7 @@ def preflight():
 
 def exercise(process, site, requests, hits, *unexpected):
     allowed, denied = requests
+    start = len(hits)  # The bare site and api share a recorder.
     for case in allowed + denied:
         before = len(hits)
         other_before = sum(map(len, unexpected))
@@ -203,8 +228,8 @@ def exercise(process, site, requests, hits, *unexpected):
         if sum(map(len, unexpected)) != other_before:
             raise AssertionError(f"{site} {case} reached the wrong upstream")
         check_response(case, status, hits[before:], allowed)
-    if hits != allowed:
-        raise AssertionError(f"Unexpected upstream requests for {site}: {hits}")
+    if hits[start:] != allowed:
+        raise AssertionError(f"Unexpected upstream requests for {site}: {hits[start:]}")
     print(f"{site} passed {len(allowed)} allowed and {len(denied)} denied requests")
 
 
@@ -253,6 +278,8 @@ def main():
                     process, "backgrounds.example.test", cases("b", "p"), backgrounds, pictures, api
                 )
                 exercise(process, "api.example.test", api_cases(), api, pictures, backgrounds)
+                bare = (api_cases()[0], OWNER_DENIED)
+                exercise(process, "example.test", bare, api, pictures, backgrounds)
                 preflight()
             finally:
                 process.terminate()

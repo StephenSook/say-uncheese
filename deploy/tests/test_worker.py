@@ -5,6 +5,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -272,16 +273,19 @@ def test_rpc_membership_and_check_rows():
         assert expected in rows
 
 
-def test_provision_credentials_and_units(tmp_path):
+@pytest.fixture
+def provision_workshop(tmp_path):
     source = (DEPLOY / "provision.sh").read_text()
-    block = source.split("# Workshop services\n")[1].split("# Caddy: TLS")[0]
+    block = source.split("# Workshop services\n")[1]
     config = tmp_path / "etc/say-uncheese"
     (tmp_path / "etc/systemd/system").mkdir(parents=True)
+    (tmp_path / "etc/caddy").mkdir()
     (tmp_path / "state/picture/picture").mkdir(parents=True)
     config.mkdir()
     stubs = (
         r"""
 set -eu
+umask 077
 PREFIX=$PWD
 API_USER=uncheese-api
 GW_USER=uncheese-gw
@@ -291,7 +295,27 @@ app=$PREFIX/app
 sudo() { echo "$*" >> build; }
 id() { echo 123; }
 chown() { echo "$*" >> owners; }
-systemctl() { echo "$*" >> units; }
+caddy() {
+    echo "caddy $1" >> units
+    [ "$1" = validate ] && [ "$fail_caddy" != validate ]
+}
+mv() {
+    command mv "$@"
+    echo "mv $2" >> units
+}
+systemctl() {
+    echo "$*" >> units
+    if [ "$*" = "reload caddy" ] && [ "$fail_caddy" = reload ]; then return 1; fi
+    if [ "$1" = daemon-reload ]; then
+        file=./etc/systemd/system/say-uncheese-api.service.d/owner.conf
+        if [ -f "$file" ]; then cat "$file" > at-reload; else : > at-reload; fi
+    fi
+}
+stat() {
+    [[ "$1 $2" = "-c %u:%a" && "$3" = ./etc/say-uncheese/credentials/owner-token.sha256 ]]
+    python3 -I -B -c 'import os, sys
+print("%s:%o" % (sys.argv[1], os.lstat(sys.argv[2]).st_mode & 0o7777))' "$owner_uid" "$3"
+}
 setfacl() { echo "$*" >> acl; }
 openssl() {
     [[ "$1 $2" = "rand -out" && "$4" = 48 ]]
@@ -312,10 +336,32 @@ install() {
         + CURL_STUB
     )
     fixture = tmp_path / "fixture.tgz"
-    script = stubs + with_pin(block, make_tarball(fixture)).replace("/etc/", "./etc/")
-    run_env = {"root": str(DEPLOY.parent), "PATH": TEST_PATH, "FIXTURE": str(fixture)}
+    # Redirect filesystem operations, keeping the absolute LoadCredential source in the unit.
+    script = stubs + re.sub(r"(?<!:)/etc/", "./etc/", with_pin(block, make_tarball(fixture)))
+    run_env = {
+        "root": str(DEPLOY.parent),
+        "PATH": f"{Path(sys.executable).parent}:{TEST_PATH}",
+        "FIXTURE": str(fixture),
+    }
+
+    def run(uid=0, *, fail_caddy=""):
+        result = subprocess.run(
+            ["bash", "-c", script],
+            cwd=tmp_path,
+            env={**run_env, "owner_uid": str(uid), "fail_caddy": fail_caddy},
+            capture_output=True,
+            text=True,
+        )
+        assert (result.returncode != 0) == bool(fail_caddy), result.stderr
+        return result.stderr.splitlines()
+
+    return run
+
+
+def test_provision_credentials_and_units(tmp_path, provision_workshop):
+    config = tmp_path / "etc/say-uncheese"
     for _ in range(2):
-        subprocess.run(["bash", "-c", script], cwd=tmp_path, env=run_env, check=True)
+        provision_workshop()
         credentials = config / "credentials"
         assert credentials.stat().st_mode & 0o777 == 0o700
         assert not (credentials / "requesty-api-key").exists()
@@ -335,6 +381,8 @@ install() {
         assert "SAY_UNCHEESE_API_UID=123" in worker
         assert "SAY_UNCHEESE_PICTURE_HOST=pictures.worker.invalid" in worker
         assert "SAY_UNCHEESE_MODEL_ROUTE=requesty" in worker
+        routes = [s for s in worker.splitlines() if s.startswith("SAY_UNCHEESE_OWNER_ROUTES=")]
+        assert routes == ["SAY_UNCHEESE_OWNER_ROUTES=requesty"]
         assert worker.splitlines().count("SAY_UNCHEESE_READY_ROOM=1") == 1
         assert worker.splitlines().count("SAY_UNCHEESE_READY_ROOM_SECONDS=21600") == 1
         assert "REQUESTY_API_KEY" not in worker + (config / "api.env").read_text()
@@ -345,6 +393,111 @@ install() {
         assert build.startswith("-u uncheese-gw docker build -t say-uncheese-sandbox:live ")
         assert "--build-arg PICTURE_HOST=pictures.worker.invalid" in build
         assert build.endswith("/app/sandbox")
+
+
+OWNER_CONF = Path("etc/systemd/system/say-uncheese-api.service.d/owner.conf")
+OWNER_DIGEST = Path("etc/say-uncheese/credentials/owner-token.sha256")
+
+
+def test_owner_missing_digest_removes_stale_config(tmp_path, provision_workshop):
+    conf = tmp_path / OWNER_CONF
+    assert provision_workshop() == []
+    assert not conf.parent.exists()
+    assert "owner-token.sha256" not in (conf.parent.parent / "say-uncheese-api.service").read_text()
+    conf.parent.mkdir()
+    conf.write_text("old")
+    assert provision_workshop() == []
+    assert (tmp_path / "at-reload").read_bytes() == b""
+    assert not conf.parent.exists()
+
+
+@pytest.mark.parametrize("failure", ["validate", "reload"])
+def test_owner_caddy_failure(tmp_path, provision_workshop, failure):
+    digest = tmp_path / OWNER_DIGEST
+    digest.parent.mkdir()
+    digest.write_bytes(b"a" * 64)
+    digest.chmod(0o600)
+    live = tmp_path / "etc/caddy/Caddyfile"
+    live.write_text("original")
+    provision_workshop(fail_caddy=failure)
+    calls = (tmp_path / "units").read_text().splitlines()
+    assert ("caddy validate" if failure == "validate" else "reload caddy") in calls
+    assert live.read_text() == "original"
+    assert not (tmp_path / OWNER_CONF).exists()
+    assert "daemon-reload" not in calls
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o000])
+def test_owner_private_digest(tmp_path, provision_workshop, mode):
+    digest = tmp_path / OWNER_DIGEST
+    digest.parent.mkdir()
+    digest.write_bytes(b"a" * 64)
+    digest.chmod(mode)
+    conf = tmp_path / OWNER_CONF
+    expected = (
+        b"[Service]\n"
+        b"LoadCredential=owner-token.sha256:/etc/say-uncheese/credentials/owner-token.sha256\n"
+        b"Environment=SAY_UNCHEESE_OWNER_TOKEN_FILE=%d/owner-token.sha256\n"
+    )
+    for _ in range(2):
+        assert provision_workshop() == []
+        calls = (tmp_path / "units").read_text().splitlines()
+        swap = calls.index("mv ./etc/caddy/Caddyfile")
+        write = calls.index(f"mv ./{OWNER_CONF}")
+        assert calls.index("caddy validate") < swap < calls.index("reload caddy")
+        assert calls.index("reload caddy") < write < calls.index("daemon-reload")
+        assert (tmp_path / "at-reload").read_bytes() == conf.read_bytes() == expected
+        assert conf.stat().st_mode & 0o7777 == 0o644
+        assert f"root:root ./{OWNER_CONF}" in (tmp_path / "owners").read_text().splitlines()
+
+
+@pytest.mark.parametrize(
+    ("kind", "mode", "uid", "reason"),
+    [
+        ("link", 0o600, 0, "symlink"),
+        ("directory", 0o700, 0, "regular file"),
+        ("file", 0o600, 123, "root"),
+        ("file", 0o640, 0, "mode"),
+        ("file", 0o604, 0, "mode"),
+        ("file", 0o620, 0, "mode"),
+        ("file", 0o601, 0, "mode"),
+    ],
+)
+def test_owner_invalid_digest(tmp_path, provision_workshop, kind, mode, uid, reason):
+    digest = tmp_path / OWNER_DIGEST
+    digest.parent.mkdir()
+    if kind == "directory":
+        digest.mkdir()
+    elif kind == "link":
+        target = tmp_path / "target"
+        target.write_bytes(b"a" * 64)
+        digest.symlink_to(target)
+    else:
+        digest.write_bytes(b"a" * 64)
+    digest.chmod(mode)
+    conf = tmp_path / OWNER_CONF
+    conf.parent.mkdir()
+    conf.write_text("old")
+    other = conf.with_name("other.conf")
+    other.write_text("keep")
+    warnings = provision_workshop(uid)
+    assert len(warnings) == 1
+    assert digest.name in warnings[0] and reason in warnings[0]
+    assert (tmp_path / "at-reload").read_bytes() == b""
+    assert not conf.exists()
+    assert other.read_text() == "keep"
+
+
+def test_owner_provisioning_docs():
+    photos = (DEPLOY.parent / "docs/API.md").read_text().split("## Owner photos")[1]
+    step2, rest = photos.split("\n2. ", 1)[1].split("\n3. ", 1)
+    step3 = rest.split("\n4. ", 1)[0]
+    for name in ("deploy/provision.sh", "owner.conf", "owner-token.sha256"):
+        assert name in step2
+    assert "SAY_UNCHEESE_OWNER_ROUTES=requesty" in step3 and "worker.env" in step3
+    off = rest.split("To turn off owner mode", 1)[1].split("\n\n", 1)[0]
+    assert off.index("owner.conf") < off.index("systemctl daemon-reload") < off.index("before")
+    assert "owner-token.sha256" in off and "LoadCredential" in off
 
 
 @pytest.mark.parametrize("file", [".env.example", "docs/LIVE-WORKSHOP.md", "docs/ENV.md"])

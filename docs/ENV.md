@@ -24,6 +24,7 @@ The deployment scripts set their own installation prefix.
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
 | `CREDENTIALS_DIRECTORY` | systemd (private credential directory) | no | empty |
+| `E2_PATH` | E2 workflow matrix (one path name per job) | no | empty |
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
@@ -44,11 +45,13 @@ The deployment scripts set their own installation prefix.
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |
+| `PER_ARM` | E2 workflow dispatch input (attempts per arm, 1 to 999) | no | 30 |
 | `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
 | `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
 | `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
 | `PICTURE_HOLD_SECONDS` | Origin unit (seconds) | no | 15 |
 | `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `PICTURE_READ_KEY` | OpenShell live fixture (generated for each test, placeholder inside the sandbox) | yes | empty |
 | `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
@@ -78,6 +81,9 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_OWNER_DELIVERY` | Manual server tester (1 enables the real Telegram test in pytest) | no | empty |
+| `SAY_UNCHEESE_OWNER_ROUTES` | Workshop operator (comma-separated provider IDs, empty allows none) | no | ollama |
+| `SAY_UNCHEESE_OWNER_TOKEN_FILE` | API operator (path to the SHA-256 digest file, empty disables owner mode) | no | empty |
 | `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origins, comma-separated, no spaces, no trailing slash) | no | empty |
 | `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
@@ -90,6 +96,8 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_TELEGRAM_OWNER_FILE` | Worker operator (owner ID path) | no | /etc/say-uncheese/telegram/telegram-owner-id |
+| `SAY_UNCHEESE_TELEGRAM_TOKEN_FILE` | Worker operator (bot token path) | no | /etc/say-uncheese/telegram/telegram-bot-token |
 | `SAY_UNCHEESE_TEST_SHARD` | Python CI tests (one-based i/N, for example 2/4) | no | unset runs all selected tests |
 | `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |

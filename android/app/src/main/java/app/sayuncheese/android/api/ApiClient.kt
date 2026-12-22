@@ -1,5 +1,8 @@
 package app.sayuncheese.android.api
 
+import app.sayuncheese.android.owner.OwnerPhoto
+import app.sayuncheese.android.owner.OwnerToken
+import app.sayuncheese.android.ui.Words
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -16,6 +19,7 @@ class ApiClient(baseUrl: String, client: OkHttpClient = OkHttpClient()) {
     private val base = baseUrl.toHttpUrl()
     private val http = client.newBuilder().followRedirects(false)
         .readTimeout(30, TimeUnit.SECONDS).build()
+    private val ownerHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     private fun route(path: String) = Request.Builder().url(base.newBuilder().addPathSegments(path).build())
 
@@ -30,6 +34,19 @@ class ApiClient(baseUrl: String, client: OkHttpClient = OkHttpClient()) {
         post(body.toRequestBody("application/json".toMediaType()))
 
     suspend fun create() = read<Workshop>(route("v1/workshops").postJson())
+    internal suspend fun createOwner(token: OwnerToken): Workshop {
+        require(base.isHttps && base.toString() == token.origin && base.encodedPath == "/" &&
+            base.query == null && base.fragment == null && base.username.isEmpty() && base.password.isEmpty())
+        val request = route("v1/owner/workshops").postJson().header("Authorization", "Bearer " + token.value)
+        val workshop = read<Workshop>(request, owner = true)
+        require(workshop.token != token.value && workshop.workshopId != token.value)
+        require(workshop.workshopId.matches(Regex("[A-Za-z0-9_-]{16,64}")))
+        return workshop
+    }
+
+    internal suspend fun photo(w: Workshop, photo: OwnerPhoto) =
+        read<Picture>(privateRoute(w, "photo").post(photo.bytes.toRequestBody(photo.media.toMediaType())))
+
     suspend fun health() = read<Health>(route("health"))
     suspend fun status() = read<Status>(route("status.json"))
     suspend fun numbers() = read<Numbers>(route("numbers.json"))
@@ -43,10 +60,10 @@ class ApiClient(baseUrl: String, client: OkHttpClient = OkHttpClient()) {
     suspend fun receipt(w: Workshop) = read<Receipt>(privateRoute(w, "receipt"))
     suspend fun card(w: Workshop, id: String) = send(privateRoute(w, "cards", id)) { it.bytes() }
 
-    internal suspend fun events(w: Workshop, after: Long, accept: (String) -> Boolean) {
+    internal suspend fun events(w: Workshop, after: Long, wait: Int = 20, accept: (String) -> Boolean) {
         val request = privateRoute(w, "events")
         val url = request.build().url.newBuilder().addQueryParameter("after", after.toString())
-            .addQueryParameter("wait", "20").build()
+            .addQueryParameter("wait", wait.toString()).build()
         send(request.url(url)) { body ->
             val source = body.source()
             while (true) {
@@ -56,12 +73,12 @@ class ApiClient(baseUrl: String, client: OkHttpClient = OkHttpClient()) {
         }
     }
 
-    private suspend inline fun <reified T> read(request: Request.Builder) =
-        send(request) { json.decodeFromString<T>(it.string()) }
+    private suspend inline fun <reified T> read(request: Request.Builder, owner: Boolean = false) =
+        send(request, owner) { json.decodeFromString<T>(it.string()) }
 
-    private suspend fun <T> send(request: Request.Builder, read: (ResponseBody) -> T): T =
+    private suspend fun <T> send(request: Request.Builder, owner: Boolean = false, read: (ResponseBody) -> T): T =
         suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request.build())
+            val call = (if (owner) ownerHttp else http).newCall(request.build())
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
@@ -69,6 +86,9 @@ class ApiClient(baseUrl: String, client: OkHttpClient = OkHttpClient()) {
                 override fun onResponse(call: Call, response: Response) {
                     continuation.resumeWith(runCatching {
                         response.use {
+                            if (owner && it.code in 300..399) {
+                                throw ApiError(it.code, "response", Words.app.ownerError)
+                            }
                             val body = it.body ?: throw IOException()
                             if (!it.isSuccessful) {
                                 val problem = runCatching { json.decodeFromString<Problem>(body.string()) }

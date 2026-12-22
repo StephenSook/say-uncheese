@@ -38,6 +38,7 @@ from services.guard import guard, ledger_adapter
 from services.guard.gen import gateway_interceptor_pb2 as pb
 from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 
+STATE_ROOT = Path("/tmp")
 GUARD_BINDINGS = 18
 GUARD_INIT_LINE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
@@ -168,6 +169,91 @@ def _remove_tree(root: Path) -> None:
     shutil.rmtree(root)
 
 
+def _busy_state_names(root: Path, proc_root: Path, uid: int) -> set[str] | None:
+    """Read Linux's absolute link targets once, without opening any target.
+
+    None means use is unknown: no link was readable, or a process of this user
+    hid its links (a non-dumpable process can still hold a room open).
+    """
+    prefix = os.path.join(root, "")
+    busy = set()
+    seen_link = False
+    for process in proc_root.iterdir():
+        if not process.name.isdecimal():
+            continue
+        # Processes can exit or close individual files while we scan.
+        try:
+            mine = os.lstat(process).st_uid == uid
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        links = [process / "cwd", process / "root"]
+        try:
+            links.extend((process / "fd").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+        except PermissionError:
+            if mine:
+                return None
+        for link in links:
+            try:
+                target = os.readlink(link)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                if mine:
+                    return None
+                continue
+            seen_link = True
+            if target.startswith(prefix):
+                busy.add(target[len(prefix) :].partition("/")[0])
+    # Even an idle worker should see its own links on a mounted procfs.
+    return busy if seen_link else None
+
+
+def sweep_stale_state(
+    root: Path | None = None, uid: int | None = None, *, proc_root: Path = Path("/proc")
+) -> int:
+    """Remove unused gateway homes under the workshop lock, before any room starts."""
+    root = STATE_ROOT if root is None else Path(root).absolute()
+    uid = os.getuid() if uid is None else uid
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return 0
+        candidates = {}
+        for path in root.iterdir():
+            # CPython 3.12 tempfile._RandomNameSequence uses eight of these characters.
+            if not re.fullmatch(r"su\.[a-z0-9_]{8}", path.name):
+                continue
+            with suppress(OSError):
+                info = os.lstat(path)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+                    candidates[path] = info
+        if not candidates:
+            return 0
+        busy = _busy_state_names(root, proc_root, uid)
+        if busy is None:
+            return 0
+    except OSError:
+        # Without a process view (including macOS), use is unknown.
+        return 0
+
+    removed = 0
+    for path, original in candidates.items():
+        if path.name in busy:
+            continue
+        try:
+            # Do not act on a replacement that appeared during the process scan.
+            current = os.lstat(path)
+            if current.st_uid != uid or not os.path.samestat(original, current):
+                continue
+            _remove_tree(path)
+            removed += 1
+        except Exception:
+            # One broken tree must not block startup or expose a private path.
+            continue
+    return removed
+
+
 @dataclass
 class Gateway:
     port: int = 17691
@@ -186,6 +272,7 @@ class Gateway:
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
+        self._reserved = False
         self.proc: subprocess.Popen | None = None
         self._guard: subprocess.Popen | None = None
         self._decisions: tuple[Path, int] | None = None
@@ -242,8 +329,19 @@ class Gateway:
         self._save_mode(False)
 
     # -- lifecycle ---------------------------------------------------------------
+    def reserve_home(self) -> Path:
+        """Reserve the private profile home before grant without starting the gateway."""
+        if self.state is None:
+            # The Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
+            self.state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
+            self._reserved = True
+            (self.state / "home").mkdir(mode=0o700)
+        return self.state / "home"
+
     def start(self) -> Gateway:
-        if any(x is not None for x in (self.state, self.proc, self._guard, self._log)):
+        if (self.state is not None and not self._reserved) or any(
+            x is not None for x in (self.proc, self._guard, self._log)
+        ):
             raise GatewayError("gateway already owns resources")
         self._reset_mode()
         try:
@@ -310,9 +408,8 @@ class Gateway:
             if not b.exists():
                 raise GatewayError(f"missing {b}; install OpenShell (scripts/install_openshell.sh)")
         self.containers_before = set(docker_container_ids())
-        # Short path: the Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
-        self.state = Path(tempfile.mkdtemp(prefix="su.", dir="/tmp"))
-        home = self.state / "home"
+        home = self.reserve_home()
+        self._reserved = False
         tls = home / ".local/state/openshell/tls"
         tls.mkdir(parents=True)
         gen = subprocess.run(

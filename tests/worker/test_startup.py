@@ -210,9 +210,74 @@ def test_missing_credential(monkeypatch, tmp_path, blank):
         build_service()
 
 
+def test_worker_sweeps_under_lock_before_ready_room(tmp_path, monkeypatch, capsys):
+    import fcntl
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from services.broker import gateway
+    from services.worker import __main__ as worker
+    from services.worker import runtime
+    from services.workshop.config import Config
+
+    config = Config(
+        tmp_path / "origin", "pictures.example.org", tmp_path / "rooms", ready_room=True
+    )
+    settings = SimpleNamespace(config=config, helper_count=1)
+    events = []
+    flock = fcntl.flock
+
+    def lock(fd, flags):
+        flock(fd, flags)
+        events.append("lock")
+
+    def sweep():
+        with (config.evidence_root / ".worker.lock").open() as probe:
+            with pytest.raises(BlockingIOError):
+                flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        events.append("sweep")
+        return 2
+
+    def environment(wid, path, settings):
+        gateway.Gateway(prefix=tmp_path).reserve_home()
+        events.append("home")
+        env = Mock()
+        env.boot.return_value = ["helper-1"]
+        return env
+
+    monkeypatch.setattr(worker, "load_credentials", lambda: None)
+    monkeypatch.setattr(runtime.LiveSettings, "from_env", lambda: settings)
+    monkeypatch.setattr(runtime, "LiveEnvironment", environment)
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(gateway, "sweep_stale_state", sweep, raising=False)
+    monkeypatch.setattr(fcntl, "flock", lock)
+    service = worker.build_service()
+    try:
+        assert events == ["lock", "sweep", "home"]
+        assert capsys.readouterr() == ("", "stale state removed: 2\n")
+    finally:
+        runtime.stop_workshops(service)
+
+
+def test_worker_sweep_failure_does_not_stop_startup(monkeypatch, capsys):
+    from services.broker import gateway
+    from services.worker import __main__ as worker
+
+    def broken():
+        raise RuntimeError("/tmp/su.secret0")
+
+    monkeypatch.setattr(gateway, "sweep_stale_state", broken)
+    worker._sweep_state()
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", "stale state sweep failed: RuntimeError\n")
+
+
 def test_worker_only_credential(tmp_path, monkeypatch, capsys):
+    from services.broker import gateway
     from services.worker.__main__ import build_service
     from services.worker.runtime import stop_workshops
+
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
 
     for name, value in {
         "ENVIRONMENT": "live",
@@ -258,6 +323,7 @@ def test_worker_only_credential(tmp_path, monkeypatch, capsys):
     out, err = capsys.readouterr()
     if marker in out + err:
         pytest.fail("Worker printed its credential")
+    assert (out, err) == ("", "stale state removed: 0\n")
 
 
 @pytest.mark.parametrize("existing", ["stale", "symlink"])

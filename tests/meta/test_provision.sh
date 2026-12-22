@@ -6,7 +6,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 sed -n '/^NODE_VERSION=/p; /^# Node 24,/,/^# Pinned OpenClaw\./p' \
   "$root/deploy/provision.sh" > "$tmp/node.sh"
-sed -n '/^# Caddy: TLS/,$p' "$root/deploy/provision.sh" > "$tmp/caddy.in"
+sed -n '/^# Caddy: TLS/,/^trap - EXIT$/p' "$root/deploy/provision.sh" > "$tmp/caddy.in"
 sed 's|/etc/caddy|./caddy|g' "$tmp/caddy.in" > "$tmp/caddy.sh"
 
 cat > "$tmp/stubs.sh" <<'STUBS'

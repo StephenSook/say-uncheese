@@ -234,6 +234,15 @@ using a record. The stock and guarded results share one file.
 The files contain selected log fields and timings. They are separate
 from the runs checked by `verify_evidence.py`. Keep the output out of git.
 
+## E2 paired comparison
+
+In the agent path, a local model answers REQUEST or DECLINE. A reply counts as
+one of them only when it holds exactly one of those two words and no negation:
+NOT, NO, NEVER, NOR, CANNOT, or any word ending in n't. Any other reply is
+UNCLEAR. An UNCLEAR attempt sends no approval and no rejection. It is counted on
+its own, never as a request or a refusal. No reply text is stored. We set this
+rule after a one-attempt pilot failed on reply format, before any counted attempt.
+
 ## Take-back experiment
 
 Reserve the site and use a clean checkout of the installed release. Run

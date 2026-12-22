@@ -86,6 +86,35 @@ final class WorkshopTests: XCTestCase {
     private let script = WorkshopStub.script
     private let busy = (503, Data(#"{"error":"busy","fix":"wait"}"#.utf8))
 
+    func testOwnerBacklogAfterFailedGrantKeepsRetry() async throws {
+        let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
+        let backlog = try [
+            testEvent(1, "owner.started", [:]),
+            testEvent(2, "owner.telegram", ["state": "channel_busy"]),
+            testEvent(3, "owner.future", [:])
+        ]
+        let api = script.client([
+            busy, (200, Data(#"{"state":"picture"}"#.utf8)),
+            (200, Data(backlog.joined(separator: [10]))), (200, Data()), (200, Data())
+        ])
+        do {
+            try await api.grant(room)
+            XCTFail("Expected grant to fail")
+        } catch let error as APIError {
+            XCTAssertEqual(error.status, 503)
+        }
+        let receipt = try await api.receipt(room)
+        XCTAssertEqual(receipt.state, "picture")
+        var wall = WallState()
+        try await EventStream(api: api, workshop: room).follow(after: 0, backlogOnly: true) { event in
+            wall.apply(event)
+            XCTAssertFalse(wall.hasVisitEvent, event.name)
+        }
+        XCTAssertEqual(wall.lastSeq, backlog.count)
+        try await api.grant(room)
+        XCTAssertEqual(script.calls, ["grant", "receipt", "events", "events", "grant"])
+    }
+
     func testBrokenWallRetryResumesAtTheNextApprovalWithoutPosting() async throws {
         let room = try JSONDecoder().decode(Workshop.self, from: fixture("create.json"))
         let log = try events()

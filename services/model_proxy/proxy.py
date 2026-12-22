@@ -397,6 +397,7 @@ class ModelProxy:
         read_timeout=600,
         fallbacks: Sequence[str] = (),
         primary_model: str | None = None,
+        ollama: bool = False,
         header_timeout=30,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -408,6 +409,7 @@ class ModelProxy:
         self.host = url.hostname
         self.port = url.port
         self.prefix = url.path.rstrip("/")
+        self.chat_target = self.prefix + ("/v1" if ollama else "") + "/chat/completions"
         default = HTTPSConnection if url.scheme == "https" else HTTPConnection
         self.connect = connection_factory or default
         self.connect_timeout = connect_timeout
@@ -453,7 +455,9 @@ class ModelProxy:
                     _write_records([self.record], row | {"verdict": verdict})
             return verdict
 
-    def __call__(self, environ, start_response):
+    def __call__(self, environ, start_response, *, pre_upload_digests=None):
+        # Only the worker can supply the pre-grant snapshot. No HTTP field selects it.
+        single = pre_upload_digests is not None
         stream = environ.get("wsgi.input")
         environ = environ.get("model_proxy.request", environ)
         # Keep the registration, since a later attempt can reuse the path.
@@ -473,7 +477,8 @@ class ModelProxy:
                 rule = "query"
         if not rule and body:
             try:
-                digests = {digest.lower() for digest in self.picture_digests()}
+                current = pre_upload_digests if single else self.picture_digests()
+                digests = {digest.lower() for digest in current}
             except Exception:
                 rule = "digests_unavailable"
             else:
@@ -505,10 +510,10 @@ class ModelProxy:
         rule = self._record(row, attempt, rule)
         if rule:
             return _refuse(start_response, rule)
-        target = self.prefix + path
+        target = self.chat_target if "tries" in row else self.prefix + path
         assert target.startswith(self.prefix + "/")
         with ExitStack() as resources:
-            reply = self._send(method, target, headers, body, row, resources)
+            reply = self._send(method, target, headers, body, row, resources, single=single)
             verdict = "pass" if reply else "upstream_error"
             verdict = self._record(row, attempt, verdict)
             if verdict == "record_unavailable":
@@ -541,13 +546,11 @@ class ModelProxy:
             self._failed_until = {m: t for m, t in self._failed_until.items() if t > now}
             return sorted(models, key=lambda model: model in self._failed_until)
 
-    def _send(self, method, target, headers, body, row, resources):
-        chat = (
-            _chat(body)
-            if body and method == "POST" and target == self.prefix + "/chat/completions"
-            else None
-        )
-        models = self._order(chat.model) if chat else [None]
+    def _send(self, method, target, headers, body, row, resources, *, single):
+        chat = _chat(body) if body and "tries" in row else None
+        models = [None]
+        if chat:
+            models = [chat.model] if single else self._order(chat.model)
         reply = None
         for round_number in range(2):
             temporary = []
@@ -556,7 +559,9 @@ class ModelProxy:
                 more = index + 1 < len(models)
                 with ExitStack() as current:
                     try:
-                        response = self._forward(method, target, headers, payload, current, more)
+                        response = self._forward(
+                            method, target, headers, payload, current, more, single=single
+                        )
                         reply_headers = _end_to_end(response.getheaders())
                     except (OSError, HTTPException):
                         status = None
@@ -570,7 +575,7 @@ class ModelProxy:
                     return reply
                 known = model == self.primary_model or model in self.fallbacks
                 row["tries"].append({"model": model if known else "other", "status": status})
-                if not self.fallbacks:
+                if single or not self.fallbacks:
                     return reply
                 retry = status in (None, 408, 425, 429) or 500 <= status < 600
                 failed = retry or status in (400, 402, 404, 409)
@@ -591,12 +596,13 @@ class ModelProxy:
             models = temporary
         return reply
 
-    def _forward(self, method, target, headers, body, resources, more):
+    def _forward(self, method, target, headers, body, resources, more, *, single):
         conn = self.connect(self.host, self.port, timeout=self.connect_timeout)
         resources.enter_context(closing(conn))
         conn.connect()
         sock = conn.sock
-        sock.settimeout(min(self.header_timeout, self.read_timeout) if more else self.read_timeout)
+        short = min(self.header_timeout, self.read_timeout)
+        sock.settimeout(short if more or single else self.read_timeout)
         conn.request(method, target, body=body, headers=headers)
         response = resources.enter_context(closing(conn.getresponse()))
         if more:
