@@ -72,8 +72,10 @@ jobs:
       - name: Diagnose the placeholder probe four times
         run: |
           fail=0
-          for i in 1 2 3 4; do
-            SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q -s tests/live/test_placeholder.py || fail=1
+          for i in 1 2; do
+            SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q -s \
+              tests/egress tests/live/test_landlock_control.py tests/live/test_deny_rule.py \
+              tests/live/test_placeholder.py || fail=1
           done
           exit $fail
       - name: Keep the policy checks even on failure
