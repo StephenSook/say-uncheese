@@ -109,9 +109,14 @@ def test_owner_gateway_only(server):
     ]
     plugin = config["plugins"]["entries"]["say-uncheese"]["config"]
     assert plugin["owner_id"] == OWNER
+    # OpenClaw 2026.12.14 drops before_agent_reply from non-bundled plugins without this.
+    assert config["plugins"]["entries"]["say-uncheese"]["hooks"] == {
+        "allowConversationAccess": True
+    }
     for helper in room.env.profiles.values():
         cfg = json.loads((helper.dir / "openclaw.json").read_text())
         assert "channels" not in cfg and OWNER not in str(cfg)
+        assert "hooks" not in cfg["plugins"]["entries"]["say-uncheese"]
         assert (
             cfg["plugins"]["entries"]["say-uncheese"]["config"]["session_salt"]
             == plugin["session_salt"]

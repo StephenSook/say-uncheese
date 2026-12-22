@@ -57,7 +57,15 @@ def _profile(helper, directory, token, owner):
         "skills": {"allowBundled": []},
         "plugins": {
             "allow": ["say-uncheese", "telegram"],
-            "entries": {"say-uncheese": {"enabled": True, "config": config}},
+            # OpenClaw drops before_agent_reply from a non-bundled plugin without this.
+            # Owner profile only: our hook answers every inbound message with fixed text.
+            "entries": {
+                "say-uncheese": {
+                    "enabled": True,
+                    "hooks": {"allowConversationAccess": True},
+                    "config": config,
+                }
+            },
         },
         **json.loads(block),
     }
