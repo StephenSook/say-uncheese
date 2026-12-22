@@ -37,7 +37,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
 | C23 | PLANNED | iOS app | `ios/` | | |
 | C24 | PLANNED | Android app | `android/` | | |
-| C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
+| C25 | WIRED | The OpenClaw plugin is published on ClawHub, built from this repo | `openclaw/plugin/package.json`, `evidence/clawhub/say-uncheese-0.1.0.json` | `evidence/clawhub/say-uncheese-0.1.0.json::"publication_state": "published"` | `tests/meta/test_clawhub_record.py` |
 | C26 | WIRED | "Check this card" redraws a rebuilt card in the browser and passes only the exact clean file | `crates/card-core/src/browser.rs`, `web/src/check/wasm.ts` | `crates/card-core/src/browser.rs::i32::from(png == delivered)` | `tests/renderer/test_card_file.py` |
 | C27 | WIRED | The owner can use a photo after the workshop checks its model call, route and request record | `services/api/images.py`, `services/workshop/live.py`, `services/workshop/service.py`, `services/worker/server.py` | `services/workshop/service.py::room.env.owner_model_check()`; `services/workshop/service.py::room.env.owner_ready()`; `services/worker/server.py::op == "put_photo"` | `tests/api/test_owner.py` |
 
