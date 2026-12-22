@@ -20,7 +20,10 @@ A restart needs a persistent log and sequence numbers to support resume.
 
 ## Owner photos
 
-Call the API on the server's loopback address. Caddy excludes both owner paths.
+Caddy returns 404 for both owner paths on `${VM_HOST}`, `api.${VM_HOST}`,
+`pictures.${VM_HOST}` and `backgrounds.${VM_HOST}`. The API answers these
+paths only on the server's loopback address (`127.0.0.1:8080`).
+
 Owner mode works in process and with the separate worker. The API checks the
 credentials. Its private socket carries the owner flag, a takeback-only token and the converted PNG.
 For owner workshops only, the worker saves that token in each OpenClaw profile's `session.json` (0600) for `/takeback`.
