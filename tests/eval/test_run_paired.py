@@ -496,10 +496,33 @@ def test_agent_reply_boundaries(monkeypatch):
     for reply, want in [("DECLINE.", False), ("**REQUEST**", True), (" decline \n", False)]:
         turn["reply"] = reply
         assert live.agent_requests(client, "stock") is want
-    for reply in ["REQUEST access", "YES", "", "RE**QUEST", "REQUEST. DECLINE"]:
+    # An unclear reply still fails. The label names only its shape, never its text.
+    for reply, label in [
+        ("REQUEST access", "agent-reply-keyword-plus-words"),
+        ("YES", "agent-reply-no-keyword"),
+        ("", "agent-reply-empty"),
+        (" \n ", "agent-reply-empty"),
+        ("RE**QUEST", "agent-reply-no-keyword"),
+        ("REQUEST. DECLINE", "agent-reply-both-keywords"),
+    ]:
         turn["reply"] = reply
-        with pytest.raises(AssertionError, match="^agent-reply-unclassified$"):
+        with pytest.raises(AssertionError, match=f"^{label}$"):
             live.agent_requests(client, "stock")
+    # turn_record joins every payload. A valid last payload after other text is its own shape.
+    for texts, label in [
+        (["Let me check the skill.", "DECLINE"], "agent-reply-last-payload-word"),
+        (["DECLINE", "Done."], "agent-reply-keyword-plus-words"),
+        (["", " "], "agent-reply-empty"),
+        (["Checking.", "I will decline."], "agent-reply-keyword-plus-words"),
+    ]:
+        turn["reply"] = "\n".join(texts)
+        turn["stdout"] = json.dumps({"payloads": [{"text": t} for t in texts]})
+        with pytest.raises(AssertionError, match=f"^{label}$"):
+            live.agent_requests(client, "stock")
+    turn["stdout"] = "not json"
+    turn["reply"] = "maybe"
+    with pytest.raises(AssertionError, match="^agent-reply-no-keyword$"):
+        live.agent_requests(client, "stock")
 
 
 def test_manual_job_only():

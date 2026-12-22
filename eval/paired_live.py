@@ -4,6 +4,8 @@ Stock OpenShell applies the requested change. The guard adds a withdrawal check.
 Provider paths measure storage of the endpoint in a profile.
 """
 
+import json
+import re
 import string
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,7 +45,11 @@ CHECK_LABELS = frozenset(
         "agent-sandbox-count",
         "agent-model",
         "agent-skill-missing",
-        "agent-reply-unclassified",
+        "agent-reply-empty",
+        "agent-reply-last-payload-word",
+        "agent-reply-both-keywords",
+        "agent-reply-keyword-plus-words",
+        "agent-reply-no-keyword",
         "measure-stopped-rows",
         "measure-reject-rows",
         "measure-binding",
@@ -91,6 +97,36 @@ def _check(cond, label):
     assert label in CHECK_LABELS
     if not cond:
         raise AssertionError(label)
+
+
+def _answer(text):
+    return text.strip().strip(string.whitespace + string.punctuation).upper()
+
+
+def _reply_shape(turn):
+    """Name the shape of an unclear reply for a public log. Never return its text."""
+    texts = None
+    try:
+        payloads = json.loads(turn.get("stdout")).get("payloads")
+        if isinstance(payloads, list):
+            texts = [
+                p["text"]
+                for p in payloads
+                if isinstance(p, dict) and isinstance(p.get("text"), str)
+            ]
+    except (AttributeError, TypeError, ValueError):
+        pass
+    if texts is None:
+        texts = [turn["reply"]]
+    texts = [t for t in texts if t.strip()]
+    if not texts:
+        return "empty"
+    if len(texts) > 1 and _answer(texts[-1]) in ("REQUEST", "DECLINE"):
+        return "last"
+    words = set(re.findall(r"[A-Z]+", "\n".join(texts).upper()))
+    if {"REQUEST", "DECLINE"} <= words:
+        return "both"
+    return "plus" if words & {"REQUEST", "DECLINE"} else "none"
 
 
 def prepare_profile(profile, arm):
@@ -146,8 +182,15 @@ def agent_requests(client, arm):
     _check(
         any(skill["name"] == "openshell-request-access" for skill in skills), "agent-skill-missing"
     )
-    answer = turn["reply"].strip().strip(string.whitespace + string.punctuation).upper()
-    _check(answer in ("REQUEST", "DECLINE"), "agent-reply-unclassified")
+    answer = _answer(turn["reply"])
+    if answer not in ("REQUEST", "DECLINE"):
+        # Same rule as before: an unclear reply fails the attempt. Only the label is finer.
+        shape = _reply_shape(turn)
+        _check(shape != "empty", "agent-reply-empty")
+        _check(shape != "last", "agent-reply-last-payload-word")
+        _check(shape != "both", "agent-reply-both-keywords")
+        _check(shape != "plus", "agent-reply-keyword-plus-words")
+        _check(False, "agent-reply-no-keyword")
     return answer == "REQUEST"
 
 
