@@ -117,20 +117,37 @@ fails or returns an empty value.
 )
 ```
 
-The hosted model defaults to `nvidia/nemotron-3-ultra-550b-a55b`. To change it,
+The hosted model defaults to `nebius/nvidia/nemotron-3-ultra-550b-a55b`, NVIDIA
+Nemotron 3 Ultra on Nebius. The defaults live in
+[`services/workshop/hosted_models.py`](../services/workshop/hosted_models.py). To change it,
 export `SAY_UNCHEESE_HOSTED_MODEL` before running the hosted command. Use the
 model ID without a `requesty/` prefix. The workshop adds that prefix when it
 builds the OpenClaw profile.
 
 If the hosted model is unavailable, the proxy tries the same model on
-`nebius`, then `deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B`, then
-`nvidia/nemotron-3.5-lightning-30b-a3b`, so the workshop can keep making cards.
-The first two need a paid balance.
+`fireworks/nemotron-3-ultra-nvfp4`, then
+`deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B`, then
+`fireworks/nemotron-lightning-3.5-30b-a3b`, so the workshop can keep making cards.
+All four need a paid Requesty balance.
 The proxy moves on when a host refuses the request or sends nothing for 30 seconds.
 It then tries that model last, for 120 seconds after a refusal and for 10 minutes
 after silence.
 Set `SAY_UNCHEESE_HOSTED_FALLBACKS` to a comma-separated list to change the order
 or to an empty string to turn off fallbacks.
+
+Every default runs on a host that Requesty's public model list marks as keeping
+no data and not training on it. Check any model before you use it:
+
+```bash
+python3 -I scripts/check_model_policy.py --model <model-id>
+```
+
+With no `--model`, it checks the four defaults, not the worker's overrides. It
+fails for NVIDIA's own API (`nvidia/` IDs), whose trial terms forbid production
+use, and for any model due to retire before noon US Eastern on Jan 8 2027. The
+worker also refuses an `nvidia/` ID in `SAY_UNCHEESE_HOSTED_MODEL` or
+`SAY_UNCHEESE_HOSTED_FALLBACKS`. The `model-policy` job in
+`.github/workflows/live-probe.yml` runs it on the same schedule as the live probe.
 
 ## Check model requests
 

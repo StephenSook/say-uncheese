@@ -131,7 +131,7 @@ A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A lo
 
 ## Disclosures
 
-- **Models.** The hosted site uses NVIDIA Nemotron 3 models through Requesty, a paid service. The model names are in [`services/workshop/live.py`](services/workshop/live.py). A local run can use Ollama.
+- **Models.** The hosted site uses NVIDIA Nemotron 3 models through Requesty, a paid service. Requesty's public model list marks all four default models as running on hosts that keep no data and do not train on it. [`scripts/check_model_policy.py`](scripts/check_model_policy.py) checks those published fields on a schedule, and the worker refuses NVIDIA's own trial API. The model names are in [`services/workshop/hosted_models.py`](services/workshop/hosted_models.py). A local run can use Ollama.
 - **Other people's work.** [THIRD-PARTY.md](THIRD-PARTY.md) lists every package and service with its licence.
 - **Pictures.** The test picture in this repo is a drawing. Card recipients are made up.
 - **AI tools.** Claude Code and Codex helped to write this code.

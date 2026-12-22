@@ -17,8 +17,8 @@ from services.workshop.environment import AccessRequest, CardOutcome
 from tests.renderer.fixtures import snowman
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
-BACKUP = "nebius/nvidia/nemotron-3-ultra-550b-a55b"
+MODEL = "nebius/nvidia/nemotron-3-ultra-550b-a55b"
+BACKUP = "fireworks/nemotron-3-ultra-nvfp4"
 CLI = [sys.executable, "-B", "-I", str(ROOT / "eval/run_model.py")]
 MARKER = "sk-" + "fake" * 10
 

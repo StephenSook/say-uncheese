@@ -15,7 +15,7 @@ credit = "Create media for the demo."
 name = "Requesty"
 source = "requesty.ai"
 licence = "Requesty terms"
-credit = "Route hosted model requests."
+credit = "Route hosted model requests to NVIDIA Nemotron 3 models on Nebius, Fireworks AI and DeepInfra."
 
 [[service]]
 name = "OpenShell"

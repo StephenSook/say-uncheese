@@ -1088,8 +1088,8 @@ def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
     [
         (None, None, None, "ollama/granite4:small-h"),
         ("ollama", "custom", "unused", "ollama/custom"),
-        ("requesty", "unused", None, "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
-        ("requesty", "unused", "", "requesty/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", None, "requesty/nebius/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", "", "requesty/nebius/nvidia/nemotron-3-ultra-550b-a55b"),
         ("requesty", "unused", "provider/custom", "requesty/provider/custom"),
     ],
 )
@@ -1689,9 +1689,9 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
             "requesty",
             None,
             (
-                "nebius/nvidia/nemotron-3-ultra-550b-a55b",
+                "fireworks/nemotron-3-ultra-nvfp4",
                 "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
-                "nvidia/nemotron-3.5-lightning-30b-a3b",
+                "fireworks/nemotron-lightning-3.5-30b-a3b",
             ),
         ),
         ("requesty", "", ()),
@@ -1724,6 +1724,31 @@ def test_hosted_fallback_rejects_bad_id(stack, monkeypatch, value):
     monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
     monkeypatch.setenv("SAY_UNCHEESE_HOSTED_FALLBACKS", value)
     with pytest.raises(ValueError, match="SAY_UNCHEESE_HOSTED_FALLBACKS"):
+        LiveSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("SAY_UNCHEESE_HOSTED_MODEL", "nvidia/nemotron-3-ultra-550b-a55b", "trial terms"),
+        ("SAY_UNCHEESE_HOSTED_MODEL", "NVIDIA/nemotron-3-ultra-550b-a55b", "trial terms"),
+        # A space or tab must not hide the provider.
+        ("SAY_UNCHEESE_HOSTED_MODEL", " nvidia/nemotron-3-ultra-550b-a55b", "without spaces"),
+        ("SAY_UNCHEESE_HOSTED_MODEL", "\tnvidia/nemotron-3-ultra-550b-a55b", "without spaces"),
+        ("SAY_UNCHEESE_HOSTED_MODEL", "x" * 201, "without spaces"),
+        (
+            "SAY_UNCHEESE_HOSTED_FALLBACKS",
+            "fireworks/a,nvidia/nemotron-3.5-lightning-30b-a3b",
+            "trial terms",
+        ),
+    ],
+)
+def test_hosted_route_refuses_nvidia_trial_ids(stack, monkeypatch, field, value, message):
+    # NVIDIA's own API runs under trial terms that forbid production use.
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    monkeypatch.setenv(field, value)
+    with pytest.raises(ValueError, match=message):
         LiveSettings.from_env()
 
 
