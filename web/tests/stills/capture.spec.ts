@@ -28,16 +28,33 @@ test("capture the deployed build", async ({ page }) => {
       await page.evaluate(async () => {
         await document.fonts.ready;
         await Promise.all([...document.images].map(image => image.decode()));
+        // The page keeps changing height for a moment after a resize (measured: 5146 px
+        // right after desktop to phone, 4393 px about 400 ms later). Scroll only once the
+        // height has held still for three readings 100 ms apart, or a scroll lands short.
+        let last = -1;
+        for (let still = 0, tries = 0; still < 3; tries++) {
+          if (tries === 50) throw new Error("The page height never settled after the resize");
+          await new Promise(resolve => setTimeout(resolve, 100));
+          const height = document.scrollingElement!.scrollHeight;
+          still = height === last ? still + 1 : 0;
+          last = height;
+        }
         scrollTo(0, 0);
       });
       if (anchor) {
         await anchor.evaluate(el => el.scrollIntoView({ block: "center" }));
-        await expect(anchor).toBeInViewport();
+        // The whole anchor must show in the still, not a sliver of it.
+        await expect(anchor).toBeInViewport({ ratio: 1 });
       }
       await page.evaluate(() => new Promise<void>(resolve =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
       const file = screen + "-" + width + ".png";
-      const png = await page.screenshot({ path: join(out, file), scale: "device" });
+      // Capture through the same CDP session that set the pixel ratio. page.screenshot
+      // applies Playwright's own context metrics (ratio 1), so the phone still came out
+      // at 390 x 844 instead of 1170 x 2532.
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+      const png = Buffer.from(data, "base64");
+      writeFileSync(join(out, file), png);
       expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([width * scale, height * scale]);
       screens.push({ screen, width, file, sha256: createHash("sha256").update(png).digest("hex") });
     }
