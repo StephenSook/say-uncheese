@@ -348,12 +348,14 @@ class Gateway:
             except BaseException:
                 # Leave no folder or handle behind, and no half-set state for a retry.
                 # rmdir needs no file handle, so this works even when they ran out.
-                if handle is not None:
-                    os.close(handle)
-                with suppress(OSError):
-                    with suppress(FileNotFoundError):
-                        os.rmdir(state / "home")
-                    os.rmdir(state)
+                try:
+                    if handle is not None:
+                        os.close(handle)
+                finally:
+                    with suppress(OSError):
+                        with suppress(FileNotFoundError):
+                            os.rmdir(state / "home")
+                        os.rmdir(state)
                 raise
             self.state, self._state_handle, self._reserved = state, handle, True
         return self.state / "home"
