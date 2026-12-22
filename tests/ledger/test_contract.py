@@ -30,8 +30,14 @@ def test_take_back_pairs_every_stage_once(ledger):
     ledger.render(rendered, draw)
     collected = ready(ledger)
     sent = ready(ledger)
+    candidate = "SELECT state,candidate FROM versions WHERE id=?"
+    assert rows(ledger, candidate, rendered) == [("collect", draw([A]))]
+    assert rows(ledger, candidate, sent) == [("deliver", draw([A]))]
     ledger.send(sent, ledger.authorize(sent, rev))
+    assert rows(ledger, candidate, sent) == [("sent", None)]
     result = ledger.take_back(asset_id=A)
+    assert rows(ledger, candidate, rendered) == [("superseded", None)]
+    assert rows(ledger, candidate, collected) == [("superseded", None)]
     assert result.revision == rev + 1
     assert result.superseded == [queued, rendered, collected]
     assert result.replacements == [job.version for job in ledger.pending()]

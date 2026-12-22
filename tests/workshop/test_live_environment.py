@@ -606,6 +606,50 @@ def test_later_grant_does_not_move_the_withdrawal_receipt(stack, monkeypatch, st
     env.teardown()
 
 
+@pytest.mark.parametrize("defect", ["no_request", "no_allow", "wrong_hash"])
+def test_saved_card_requires_fetch_evidence_and_matching_hash(stack, monkeypatch, defect):
+    from dataclasses import replace
+
+    env = stack.env
+    env.boot()
+    try:
+        job = queue(stack)
+        make = live_module.HelperRunner.make_card
+        results = []
+        reads = []
+        read_bytes = Path.read_bytes
+
+        def record_read(path):
+            reads.append(path)
+            return read_bytes(path)
+
+        def alter(runner, *args, **kwargs):
+            result = make(runner, *args, **kwargs)
+            results.append(result)
+            monkeypatch.setattr(Path, "read_bytes", record_read)
+            if defect == "no_request":
+                return replace(result, requests_before=stack.reads)
+            if defect == "no_allow":
+                return replace(result, picture_allow_lines=0)
+            return replace(result, card_sha256=sha256(b"different").hexdigest())
+
+        monkeypatch.setattr(live_module.HelperRunner, "make_card", alter)
+        outcome = env.make_card(job, lambda _: Decision(True, "test-fixture:yes"))
+        (original,) = results
+        assert not original.errors and original.picture_allow_lines
+        assert (
+            original.origin["helpers"][HELPER]["requests"] == stack.reads > original.requests_before
+        )
+        path = Path(original.cards[-1]["path"])
+        assert (path in reads) == (defect == "wrong_hash")
+        data = read_bytes(path)
+        assert data and sha256(data).hexdigest() == original.card_sha256
+        assert outcome.fetched == (defect != "no_request")
+        assert outcome.error == "card_failed" and outcome.card_bytes is None
+    finally:
+        env.teardown()
+
+
 def test_complete_run(stack):
     env = stack.env
     helpers = env.boot()
@@ -1361,6 +1405,24 @@ def test_teardown_with_a_living_gateway_leaves_docker_alone(stack):
     stack.path.with_name("gateway.lock").touch()
     assert stack.env.teardown()["sandboxes_deleted"] == ["box-helper-1"]
     stack.sweep.assert_not_called()
+
+
+def test_changed_picture_cannot_run_a_prepared_card(stack, monkeypatch):
+    from dataclasses import replace
+
+    env = stack.env
+    env.boot()
+    try:
+        job = replace(queue(stack), asset_sha256=sha256(b"another picture").hexdigest())
+        turn = Mock()
+        monkeypatch.setattr(env.profiles[HELPER], "agent_turn", turn)
+        outcome = env.make_card(job, lambda _: pytest.fail("unexpected approval"))
+        assert outcome.error == "card_failed" and outcome.card_bytes is None
+        turn.assert_not_called()
+        summary = json.loads((Path(outcome.attempt) / "summary.json").read_text())
+        assert "workshop job or its sandbox changed" in summary["errors"][0]
+    finally:
+        env.teardown()
 
 
 def test_changed_session_cannot_run_a_prepared_card(stack):

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,15 @@ it("allows only the first card for this owner, including a local file URL", () =
   cancelled("invalid_media");
 });
 
+it.each(["caption", "permissions", "hard link"])("rejects invalid media with bad %s", defect => {
+  hooks.gateway_start();
+  expect(hooks.message_sending(event, ctx)).toBeUndefined();
+  if (defect === "caption") event.content = "Another card.";
+  if (defect === "permissions") chmodSync(card, 0o640);
+  if (defect === "hard link") linkSync(card, join(root, "copy.png"));
+  cancelled("invalid_media");
+});
+
 it("rechecks withdrawal, supersession and session closure at dispatch", () => {
   hooks.gateway_start();
   state(2, ["picture"]);
@@ -71,6 +80,9 @@ it("rechecks withdrawal, supersession and session closure at dispatch", () => {
   state(3, []);
   cancelled("superseded");
   state(0, []);
+  expect(hooks.message_sending(event, ctx)).toBeUndefined();
+  chmodSync(config.session_file, 0o644);
+  cancelled("unavailable");
   rmSync(config.session_file);
   cancelled("superseded");
 });

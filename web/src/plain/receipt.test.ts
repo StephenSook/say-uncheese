@@ -28,6 +28,7 @@ test.each([{ N: 2 }, { D: 1 }, { pending: undefined }])("warn above the counts f
   const data = { ...counts, ...bad, takeback: "complete" };
   vi.spyOn(api, "receipt").mockResolvedValue(data);
   const view = await receipt(api, [], new AbortController().signal);
+  expect(view.firstElementChild?.textContent).toBe("Take-back complete");
   const warning = view.querySelector('[role="alert"]');
   expect(warning?.textContent).toBe("Check this receipt. The counts do not match the take-back rules.");
   expect(warning?.nextElementSibling?.textContent).toBe("cards to rebuild " + data.N);
