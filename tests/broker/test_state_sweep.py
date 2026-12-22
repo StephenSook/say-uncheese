@@ -219,12 +219,30 @@ def test_sweep_keeps_open_file_on_linux(tmp_path):
         if os.environ.get("CI"):
             pytest.fail("The worker state check requires Linux in CI.")
         pytest.skip("Real /proc file descriptors require Linux.")
+    import subprocess
+
     room = tmp_path / "su.abcdefgh"
     room.mkdir()
+    # Real kernel cwd and fd links, but only for processes this test controls: a
+    # shared runner can run other processes of this user whose links are hidden,
+    # and the sweep rightly removes nothing then.
+    view = tmp_path / "procview"
+    view.mkdir()
+    (view / str(os.getpid())).symlink_to(f"/proc/{os.getpid()}")
     with (room / "first.png").open("wb"):
+        assert gateway.sweep_stale_state(tmp_path, proc_root=view) == 0
         assert gateway.sweep_stale_state(tmp_path) == 0
         assert room.is_dir()
-    assert gateway.sweep_stale_state(tmp_path) == 1
+    child = subprocess.Popen(["sleep", "60"], cwd=room)
+    try:
+        (view / str(child.pid)).symlink_to(f"/proc/{child.pid}")
+        assert gateway.sweep_stale_state(tmp_path, proc_root=view) == 0
+        assert room.is_dir()
+    finally:
+        child.kill()
+        child.wait()
+    (view / str(child.pid)).unlink()
+    assert gateway.sweep_stale_state(tmp_path, proc_root=view) == 1
     assert not room.exists()
 
 
