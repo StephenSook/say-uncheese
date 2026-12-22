@@ -81,7 +81,7 @@ class ScriptedWorkshops:
         self.approval_timeout = approval_timeout
         self.workshops: dict[str, _Workshop] = {}
 
-    def create(self, workshop_id, sender_name, *, remaining=None, owner=False):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
         work = _Workshop(sender_name, owner)
         if owner:
             work.log.append("owner.started", {})

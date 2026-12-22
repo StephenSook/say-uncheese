@@ -46,6 +46,9 @@ class RecordingEnvironment:
         self.calls.append(("create", workshop_id))
         return self
 
+    def open_chat(self, token):
+        self.calls.append(("open_chat",))
+
     def owner_model_check(self):
         self.calls.append(("owner_model_check",))
         return {"passed": True, "model": "scripted", "elapsed_ms": 0}

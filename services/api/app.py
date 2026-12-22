@@ -281,9 +281,10 @@ class ApiApp:
                 verdict = self.sessions.check(
                     env.get("HTTP_AUTHORIZATION"), match["id"], route.need
                 )
-                if route.need == "owner" and verdict.status != 200:
-                    break
                 if verdict.status != 200:
+                    # Keep the photo path hidden except from this workshop's chat.
+                    if route.need == "owner" and verdict.kind != "takeback":
+                        break
                     challenge = (("WWW-Authenticate", "Bearer"),) if verdict.status == 401 else ()
                     return _error(
                         verdict.status,
@@ -339,7 +340,13 @@ class ApiApp:
             )
         workshop_id, token, remaining = self.sessions.open_with_expiry(owner=owner)
         if owner:
-            self.service.create(workshop_id, name, remaining=remaining, owner=True)
+            self.service.create(
+                workshop_id,
+                name,
+                remaining=remaining,
+                owner=True,
+                takeback_token=self.sessions.takeback_token(workshop_id),
+            )
         else:
             self.service.create(workshop_id, name, remaining=remaining)
         return _json({"workshop_id": workshop_id, "token": token}, 201)

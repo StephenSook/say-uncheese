@@ -31,6 +31,7 @@ from services.api.service import (
 )
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
+from services.broker.openclaw_profile import remove_sessions
 from services.broker.takeback import current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
@@ -372,6 +373,8 @@ class _Workshop:
                 self.touch()
                 self.state = final
                 self.changed.notify_all()
+                if final == "failed":
+                    self.try_close_chat()
 
     def rebuild(self, ledger, revision, outcomes):
         accounting = ledger.accounting(self.digest, revision)
@@ -479,6 +482,19 @@ class _Workshop:
             if self.origin_id:
                 _withdraw_origin(self.config.origin_root, self.origin_id)
 
+    def close_chat(self):
+        for marker in self.path.parent.glob("chat-su.*"):
+            remove_sessions(marker)
+
+    def try_close_chat(self):
+        # A file error must never stop withdrawal. Retirement retries any remaining marker.
+        try:
+            self.close_chat()
+            return True
+        except (OSError, ValueError) as exc:
+            _LOG.warning("Chat cleanup failed (%s).", type(exc).__name__)
+            return False
+
     def retire(self):
         # Synchronize with put_picture on this asset only. Never wait for a
         # helper before removing the picture or saving the cleanup request.
@@ -488,7 +504,10 @@ class _Workshop:
             if self.timer:
                 self.timer.cancel()
             self.changed.notify_all()
-            self.remove_origin()
+            try:
+                self.try_close_chat()
+            finally:
+                self.remove_origin()
             self.save_teardown()
             self.retired = True
 
@@ -534,6 +553,7 @@ class _Workshop:
                 ):
                     raise Busy
             self.require("granting", "ready", "failed")
+            chat_closed = self.try_close_chat()
             midrun = self.state == "granting"
             fallback = "failed" if midrun else self.state
             self.state = "taking_back"
@@ -588,6 +608,8 @@ class _Workshop:
             raise
         finally:
             with self.changed:
+                if not chat_closed:
+                    self.try_close_chat()
                 self.changed.notify_all()
 
 
@@ -636,6 +658,11 @@ class Workshops:
 
     def _recover(self):
         config = self.config
+        for marker in config.evidence_root.glob("tmp*/chat-su.*"):
+            try:
+                remove_sessions(marker)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("Chat recovery failed (%s).", type(exc).__name__)
         # Reopen only for teardown. The record never supplies a filesystem path.
         for marker in config.evidence_root.glob("tmp*/teardown.json"):
             if marker.parent.is_symlink() or marker.is_symlink():
@@ -958,7 +985,9 @@ class Workshops:
             room.state = "new"
             self._admit(room, owner)
 
-    def create(self, workshop_id, sender_name, *, remaining=None, owner=False):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
+        if owner is not (takeback_token is not None):
+            raise ValueError("Expected a chat token only for an owner workshop.")
         if remaining is None:
             deadline = self.clock() + 1800
 
@@ -1004,10 +1033,19 @@ class Workshops:
         if owner:
             # Hold this room, never the registry lock, during the upstream request.
             with self.activity(workshop_id) as room:
-                check = room.env.owner_model_check()
-                with room.changed:
-                    room.log.append("owner.model_check", check)
-                    room.model_passed = check["passed"]
+                try:
+                    check = room.env.owner_model_check()
+                    with room.changed:
+                        room.require("new")
+                        room.log.append("owner.model_check", check)
+                        room.model_passed = check["passed"]
+                        room.env.open_chat(takeback_token)
+                except BaseException:
+                    with self._lock:
+                        room.expired = True
+                        self._wake()
+                    room.retire()
+                    raise
 
     def is_owner(self, workshop_id):
         try:
@@ -1112,6 +1150,7 @@ class Workshops:
             with room.changed:
                 room.state = "failed"
                 room.changed.notify_all()
+                room.try_close_chat()
             raise
         return {"granted": True}
 

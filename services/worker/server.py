@@ -84,6 +84,10 @@ def _dispatch(service, op, args, reader, send):
         result = None
     elif op == "create":
         owner = args.pop("owner", False)
+        if owner is True:
+            token = args.pop("takeback_token", None)
+            if not isinstance(token, str) or not token:
+                raise ValueError
         if type(owner) is not bool or args.keys() != {"sender_name", "expires_in"}:
             raise ValueError
         sender = args["sender_name"]
@@ -98,7 +102,9 @@ def _dispatch(service, op, args, reader, send):
                 return deadline - time.monotonic()
 
         if owner:
-            result = service.create(wid, sender, remaining=remaining, owner=True)
+            result = service.create(
+                wid, sender, remaining=remaining, owner=True, takeback_token=token
+            )
         else:
             result = service.create(wid, sender, remaining=remaining)
     elif op == "is_owner" and not args:

@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import plugin from "../index.js";
 
 vi.mock("openclaw/plugin-sdk/plugin-entry", () => ({ definePluginEntry: entry => entry }));
@@ -87,6 +89,25 @@ it.each([[200, accepted], [409, conflict], [401, ended], [403, ended],
     expect(text).not.toHaveBeenCalled();
   },
 );
+
+it("accepts the worker file with an API-issued owner session", async () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  execFileSync(join(root, ".venv/bin/python"), ["-B", "-c", `
+import secrets, sys
+from pathlib import Path
+from services.api.session import Sessions
+from services.broker.openclaw_profile import write_session
+wid, token, _ = Sessions(secrets.token_bytes(32)).open_with_expiry(owner=True)
+write_session(Path(sys.argv[1]), wid, token)
+`, dir], { cwd: root });
+  paths.session_file = join(dir, "session.json");
+  session = JSON.parse(readFileSync(paths.session_file, "utf8"));
+  register(paths);
+  await checkReply(owner, accepted, 1);
+  const [[url, options]] = send.mock.calls;
+  expect(String(url) === "http://127.0.0.1:8080/v1/workshops/" + session.workshop_id + "/takeback").toBe(true);
+  expect(options.headers.Authorization === "Bearer " + session.token).toBe(true);
+});
 
 it("keeps transport errors private", async () => {
   send.mockRejectedValue(new Error(session.workshop_id + session.token));

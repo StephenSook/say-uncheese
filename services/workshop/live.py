@@ -54,6 +54,7 @@ from services.broker.openclaw_profile import (
     ollama_route,
     requesty_route,
     route_key,
+    write_session,
 )
 from services.broker.origin import OriginAdmin, OriginError, OriginTimeout
 from services.broker.rebuild import rebuild_after, verified_replacement
@@ -449,6 +450,29 @@ class LiveEnvironment:
         self.failed: set[int] = set()
         self.delivered: dict[int, bytes] = {}
 
+    def _profile(self, helper):
+        if helper not in self.profiles:
+            self.profiles[helper] = HelperProfile(
+                self.gateway,
+                self.settings.model_route,
+                self.settings.image,
+                self.base,
+                name=helper,
+                proxy_port=self.settings.model_proxy_port,
+            )
+        return self.profiles[helper]
+
+    def open_chat(self, token: str) -> None:
+        home = self.gateway.reserve_home()
+        state = home.parent
+        # A crash can precede the first upload and its teardown record. Record
+        # only the gateway name and inode before publishing any bearer.
+        marker = self.root / f"chat-{state.name}.{state.stat().st_ino}"
+        marker.touch(mode=0o600, exist_ok=False)
+        for number in range(1, self.settings.helper_count + 1):
+            profile = self._profile(f"helper-{number}")
+            write_session(profile.directory(home), self.workshop_id, token)
+
     def owner_model_check(self) -> dict:
         model = self.settings.model_route.model
         start = time.monotonic()
@@ -655,16 +679,7 @@ class LiveEnvironment:
         try:
             with closing(Ledger(self.path)) as ledger:
                 step = f"profile {helper}"
-                profile = HelperProfile(
-                    self.gateway,
-                    self.settings.model_route,
-                    self.settings.image,
-                    self.base,
-                    name=helper,
-                    proxy_port=self.settings.model_proxy_port,
-                )
-                self.profiles[helper] = profile
-                profile.build()
+                self._profile(helper).build()
                 runner = self._runner(helper, ledger, None)
                 attempt = Attempt(runner.evidence_root, helper)
                 step = f"warm {helper}"

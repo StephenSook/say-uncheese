@@ -22,7 +22,8 @@ A restart needs a persistent log and sequence numbers to support resume.
 
 Call the API on the server's loopback address. Caddy excludes both owner paths.
 Owner mode works in process and with the separate worker. The API checks the
-credentials. Its private socket carries the owner flag and the converted PNG.
+credentials. Its private socket carries the owner flag, a takeback-only token and the converted PNG.
+For owner workshops only, the worker saves that token in each OpenClaw profile's `session.json` (0600) for `/takeback`.
 
 1. As root, run `deploy/owner_token.sh` to create or rotate the credential.
    It writes `owner-token` and `owner-token.sha256` in

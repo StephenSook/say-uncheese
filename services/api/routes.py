@@ -25,7 +25,7 @@ ROUTES = (
     Route("POST", _WORKSHOP + "/picture", "_picture", "visitor"),
     Route("POST", _WORKSHOP + "/grant", "_grant", "visitor"),
     Route("POST", _WORKSHOP + "/approve", "_approve", "visitor"),
-    Route("POST", _WORKSHOP + "/takeback", "_take_back", "visitor"),
+    Route("POST", _WORKSHOP + "/takeback", "_take_back", "takeback"),
     Route("GET", _WORKSHOP + "/events", "_events", "visitor"),
     Route("GET", _WORKSHOP + "/cards/{card}", "_card", "visitor"),
     Route("GET", _WORKSHOP + "/receipt", "_receipt", "visitor"),
