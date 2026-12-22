@@ -27,8 +27,9 @@ beforeEach(() => {
   writeFileSync(config.session_file, JSON.stringify({
     token: "test", api: "http://127.0.0.1:8080", workshop_id: "x".repeat(16),
   }), { mode: 0o600 });
-  mkdirSync(join(root, "media"));
-  card = join(root, "media", "first.png");
+  // OpenClaw keeps only its managed outbound media folder when the read tool is denied.
+  mkdirSync(join(root, "media", "outbound"), { recursive: true });
+  card = join(root, "media", "outbound", "first.png");
   writeFileSync(card, "test card", { mode: 0o600 });
   event = { to: owner, content: "Here is your card.",
     metadata: { channel: "telegram", accountId: "default", mediaUrls: [card] } };
@@ -49,8 +50,10 @@ it("allows only the first card for this owner, including a local file URL", () =
   cancelled("wrong_target", { ...event, to: "123" });
   cancelled("wrong_target", event, { ...ctx, channelId: "other" });
   cancelled("wrong_target", event, { ...ctx, accountId: "other" });
+  writeFileSync(join(root, "media", "first.png"), "test card", { mode: 0o600 });
   for (const urls of [[], [card, card], ["https://invalid.test/first.png"],
-    [card + ".other"], [join(root, "first.png")], [config.session_file]]) {
+    [card + ".other"], [join(root, "first.png")], [join(root, "media", "first.png")],
+    [config.session_file]]) {
     event.metadata.mediaUrls = urls;
     cancelled("invalid_media");
   }

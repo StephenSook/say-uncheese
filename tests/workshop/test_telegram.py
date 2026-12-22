@@ -322,12 +322,13 @@ def test_send_once(server, monkeypatch, payload, code, expected):
         ]
         assert args[9:] == [
             "--media",
-            str(profile / "media/first.png"),
+            str(profile / "media/outbound/first.png"),
             "--message",
             "Here is your card.",
             "--json",
         ]
-        assert (profile / "media/first.png").read_bytes() == PNG
+        assert (profile / "media/outbound/first.png").read_bytes() == PNG
+        assert not (profile / "media/first.png").exists()
         if payload is None:
             raise subprocess.TimeoutExpired(args, 1, output=OWNER)
         if payload.get("deliveryStatus") == "suppressed":

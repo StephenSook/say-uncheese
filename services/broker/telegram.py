@@ -230,7 +230,8 @@ class OwnerChannel:
         proc = self._proc
         if proc is None or proc.poll() is not None or not (self._directory / "ready").is_file():
             return dict(state="send_failed", error="GatewayUnavailable")
-        card = self._directory / "media/first.png"
+        # The one local folder OpenClaw sends from when the read tool is denied.
+        card = self._directory / "media/outbound/first.png"
         _write_private(card, data)
         # HelperProfile.run retries lease refusals. This operation must never retry.
         out = subprocess.run(
