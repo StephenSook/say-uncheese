@@ -17,7 +17,10 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
     "setting",
     [
         "SystemCallFilter=@system-service",
-        "ProcSubset=pid",
+        # OpenClaw's owner send needs /proc/sys/kernel/random/boot_id. ProtectProc stays.
+        "ProcSubset=all",
+        "ProtectProc=invisible",
+        "ProtectKernelTunables=yes",
         "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
     ],
 )
@@ -32,7 +35,7 @@ def test_worker_restrictions(setting):
     [
         ("RestrictAddressFamilies", ("AF_NETLINK", "networkInterfaces()", "ERR_SYSTEM_ERROR")),
         ("SystemCallFilter", ("availableParallelism()", "totalmem()", "docker ps", "gateway")),
-        ("ProcSubset", ("cpus()", "gateway-prewarm")),
+        ("ProcSubset", ("boot_id", "cannot verify Gateway ownership", "ProtectProc=invisible")),
     ],
 )
 def test_restriction_notes(directive, details):
