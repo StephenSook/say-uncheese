@@ -13,13 +13,17 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
-import app.sayuncheese.android.design.TemplateDrawing
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
+import app.sayuncheese.android.design.CardArt
+import app.sayuncheese.android.design.Illustration
+import app.sayuncheese.android.design.TemplateDrawing
 import app.sayuncheese.android.design.Tokens.Palette as P
 import app.sayuncheese.android.ui.Words.stamp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal fun Tile.helperDrawing() = CardArt.helpers[draft.helper] ?: CardArt.art.getValue("helper")
 
 internal fun Tile.sticker(still: Boolean, committed: Boolean = false) = when {
     !photo -> StickerState.None
@@ -171,6 +175,12 @@ private fun WallTile(
                     Spacer(Modifier.fillMaxHeight(.24f))
                     Sticker(sticker, drawing = drawing)
                 }
+            }
+            if (tile.draft.helper.isNotEmpty()) {
+                Illustration(tile.helperDrawing(), Modifier.align(Alignment.TopStart)
+                    .padding(start = 3.dp, top = 5.dp).fillMaxWidth(.16f)
+                    .wrapContentWidth(Alignment.Start).widthIn(max = 56.dp).aspectRatio(1f),
+                    scaleLines = true)
             }
             if (item == null && tile.word in listOf(Words.wall.queued, Words.wall.fetching, Words.wall.made)) {
                 val tag = RoundedCornerShape(11.dp, 8.dp, 12.dp, 7.dp)

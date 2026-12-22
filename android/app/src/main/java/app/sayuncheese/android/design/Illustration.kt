@@ -27,7 +27,9 @@ internal fun TemplateDrawing(template: String) {
 internal val wordmark = CardArt.art.getValue("wordmark")
 
 @Composable
-internal fun Illustration(layers: List<CardLayer>, modifier: Modifier, card: Boolean = false) {
+internal fun Illustration(
+    layers: List<CardLayer>, modifier: Modifier, card: Boolean = false, scaleLines: Boolean = false,
+) {
     Box(modifier.drawWithCache {
         // The caller sets the aspect ratio, including the wide, shallow table.
         val sx = size.width / CardArt.WIDTH
@@ -38,7 +40,7 @@ internal fun Illustration(layers: List<CardLayer>, modifier: Modifier, card: Boo
             layers.forEachIndexed { i, layer ->
                 layer.fill?.let { drawPath(paths[i], it) }
                 layer.line?.let {
-                    val width = if (card) layer.width * sx else layer.width.dp.toPx()
+                    val width = if (card || scaleLines) layer.width * sx else layer.width.dp.toPx()
                     drawPath(paths[i], it, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
