@@ -8,12 +8,13 @@ NVIDIA's own API runs under trial terms that forbid production use.
 This file uses no imports, so the check can read it without the app's packages.
 """
 
-# NVIDIA Nemotron 3 Ultra on Nebius.
-HOSTED_MODEL = "nebius/nvidia/nemotron-3-ultra-550b-a55b"
+# NVIDIA Nemotron 3 Ultra (NVFP4) on Fireworks AI. It finished the live core scene in
+# about 7.5 minutes on 2026-12-22, where the same model on Nebius ran past the 10-minute limit.
+HOSTED_MODEL = "fireworks/nemotron-3-ultra-nvfp4"
 
 # The same model on a second host, then a smaller one, then a small fast one.
 HOSTED_FALLBACKS = (
-    "fireworks/nemotron-3-ultra-nvfp4",
+    "nebius/nvidia/nemotron-3-ultra-550b-a55b",
     "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
     "fireworks/nemotron-lightning-3.5-30b-a3b",
 )

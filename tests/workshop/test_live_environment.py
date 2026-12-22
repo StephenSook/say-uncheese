@@ -1088,8 +1088,8 @@ def test_teardown_reports_stop_errors_after_gateway_exits(stack, tmp_path):
     [
         (None, None, None, "ollama/granite4:small-h"),
         ("ollama", "custom", "unused", "ollama/custom"),
-        ("requesty", "unused", None, "requesty/nebius/nvidia/nemotron-3-ultra-550b-a55b"),
-        ("requesty", "unused", "", "requesty/nebius/nvidia/nemotron-3-ultra-550b-a55b"),
+        ("requesty", "unused", None, "requesty/fireworks/nemotron-3-ultra-nvfp4"),
+        ("requesty", "unused", "", "requesty/fireworks/nemotron-3-ultra-nvfp4"),
         ("requesty", "unused", "provider/custom", "requesty/provider/custom"),
     ],
 )
@@ -1689,7 +1689,7 @@ def test_turn_through_written_profile(stack, tmp_path, monkeypatch, route, paths
             "requesty",
             None,
             (
-                "fireworks/nemotron-3-ultra-nvfp4",
+                "nebius/nvidia/nemotron-3-ultra-550b-a55b",
                 "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
                 "fireworks/nemotron-lightning-3.5-30b-a3b",
             ),
