@@ -179,9 +179,19 @@ def _model_route() -> ModelRoute:
     if route == "ollama":
         return ollama_route(os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"))
     if route == "requesty":
-        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", HOSTED_MODEL)
-        return requesty_route(model or HOSTED_MODEL)
+        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", HOSTED_MODEL) or HOSTED_MODEL
+        _refuse_trial_host(model)
+        return requesty_route(model)
     raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
+
+
+def _refuse_trial_host(model: str) -> None:
+    # NVIDIA's own API runs under trial terms that forbid production use.
+    if model.lower().startswith("nvidia/"):
+        raise ValueError(
+            f"{model} is NVIDIA's own API, whose trial terms forbid production use. "
+            "Pick a model from services/workshop/hosted_models.py."
+        )
 
 
 def _hosted_fallbacks() -> tuple[str, ...]:
@@ -196,6 +206,8 @@ def _hosted_fallbacks() -> tuple[str, ...]:
             "Set SAY_UNCHEESE_HOSTED_FALLBACKS to at most 5 comma-separated model IDs. "
             "Use 1 to 200 printable characters per ID without spaces."
         )
+    for model in models:
+        _refuse_trial_host(model)
     return tuple(models)
 
 

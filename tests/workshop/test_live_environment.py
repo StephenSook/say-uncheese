@@ -1727,6 +1727,23 @@ def test_hosted_fallback_rejects_bad_id(stack, monkeypatch, value):
         LiveSettings.from_env()
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("SAY_UNCHEESE_HOSTED_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
+        ("SAY_UNCHEESE_HOSTED_MODEL", "NVIDIA/nemotron-3-ultra-550b-a55b"),
+        ("SAY_UNCHEESE_HOSTED_FALLBACKS", "fireworks/a,nvidia/nemotron-3.5-lightning-30b-a3b"),
+    ],
+)
+def test_hosted_route_refuses_nvidia_trial_ids(stack, monkeypatch, field, value):
+    # NVIDIA's own API runs under trial terms that forbid production use.
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "requesty")
+    monkeypatch.setenv("REQUESTY_API_KEY", secrets.token_hex())
+    monkeypatch.setenv(field, value)
+    with pytest.raises(ValueError, match="trial terms"):
+        LiveSettings.from_env()
+
+
 @pytest.mark.parametrize("last", [402, 200, ConnectionRefusedError])
 def test_warm_journal_uses_last_request_only(stack, monkeypatch, last):
     from services.workshop.service import _failure
