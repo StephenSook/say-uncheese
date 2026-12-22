@@ -374,11 +374,23 @@ def _recv(sock, size):
     return data
 
 
-def _recv_exact(sock, size):
-    data = b""
-    while len(data) < size:
-        data += _recv(sock, size - len(data))
+def _read_until(sock, limit, done):
+    """Read up to limit bytes until done(data). A reply can arrive in pieces.
+
+    A peer that closes before sending anything is Closed. One that closes after part
+    of a reply answered, so that is an unreadable reply, never a refusal.
+    """
+    data = _recv(sock, limit)
+    while not done(data) and len(data) < limit:
+        try:
+            data += _recv(sock, limit - len(data))
+        except Closed:
+            raise ValueError("partial reply") from None
     return data
+
+
+def _recv_exact(sock, size):
+    return _read_until(sock, size, lambda data: len(data) >= size)
 
 
 def _tls(sock, server_name):
@@ -395,7 +407,7 @@ def _http_status(sock, host, path="/", accept="*/*"):
         f"GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: {accept}\r\nConnection: close\r\n\r\n"
     )
     sock.sendall(request.encode())
-    line = _recv(sock, 64)
+    line = _read_until(sock, 64, lambda data: b"\r\n" in data)
     match = re.match(rb"HTTP/1\.[01] (\d{3}) ", line)
     if not match:
         raise ValueError("not an HTTP reply")
@@ -440,7 +452,7 @@ def _probe(name, attempt):
 def direct_tcp_22(ssh_host):
     def attempt():
         with closing(_tcp(ssh_host, 22)) as sock:
-            if not _recv(sock, 8).startswith(b"SSH-"):
+            if _recv_exact(sock, 4) != b"SSH-":
                 raise ValueError("not an SSH banner")
         return result("direct_tcp_22", "allowed", "SSH banner")
 
