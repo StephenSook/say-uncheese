@@ -638,7 +638,12 @@ class Workshops:
     """One process owns the registry. Only the environment talks to the gateway."""
 
     def __init__(
-        self, config: Config, factory: Callable[[str, Path], Environment], *, helper_count: int = 3
+        self,
+        config: Config,
+        factory: Callable[[str, Path], Environment],
+        *,
+        helper_count: int = 3,
+        on_locked: Callable[[], None] | None = None,
     ):
         if type(helper_count) is not int or not 1 <= helper_count <= len(_HELPERS):
             raise ValueError("Expected one to three helpers.")
@@ -667,6 +672,9 @@ class Workshops:
                 fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError("SAY_UNCHEESE_EVIDENCE_ROOT already has a worker.") from None
+            # Both the cleanup thread and ready room can create gateway homes.
+            if on_locked is not None:
+                on_locked()
             self._recover()
             self._requested = bool(self._rooms)
             self._cleaner = Thread(target=self._cleanup, name="workshop-cleanup", daemon=True)

@@ -64,11 +64,23 @@ def load_credentials():
     os.environ["PICTURE_ADMIN_TOKEN"] = picture_admin_token()
 
 
+def _sweep_state():
+    from services.broker.gateway import sweep_stale_state
+
+    try:
+        removed = sweep_stale_state()
+    except Exception as exc:
+        # Cleanup is best effort: never block startup, and print only the type.
+        print(f"stale state sweep failed: {type(exc).__name__}", file=sys.stderr)
+        return
+    print(f"stale state removed: {removed}", file=sys.stderr)
+
+
 def build_service():
     load_credentials()
     from .runtime import live_workshops
 
-    service = live_workshops()
+    service = live_workshops(on_locked=_sweep_state)
     service.origin = SharedPictures(service.config.origin_root)
     return service
 
