@@ -16,12 +16,15 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import javax.crypto.KeyGenerator
+import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.internal.connection.RealCall
+import okhttp3.internal.http.RetryAndFollowUpInterceptor
 import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
@@ -64,6 +67,37 @@ class OwnerTest {
         val files = source.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.toList()
         assertTrue(files.any { it.contains("AndroidKeyStore") })
         assertFalse(files.any { it.contains("SharedPreferences") || it.contains("getPreferences(") })
+    }
+
+    @Test fun consecutiveSavesUseDifferentIvs() {
+        val file = File(folder.root, "private")
+        val storage = store()
+        fun saveAndReadIv(): ByteArray {
+            assertTrue(storage.save(secret))
+            assertTrue(storage.read()?.value == secret)
+            return file.readBytes().copyOfRange(0, 12)
+        }
+        val first = saveAndReadIv()
+        assertFalse(first.contentEquals(saveAndReadIv()))
+    }
+
+    @Test fun cipherFailurePreservesTheStoredTokenAndLeavesNoTempFile() {
+        val file = File(folder.root, "private")
+        assertTrue(store().save(secret))
+        // An invalid AES key length makes Cipher.init throw.
+        val broken = OwnerStore(file, origin) { SecretKeySpec(byteArrayOf(1), "AES") }
+        assertFalse(broken.save("replacement"))
+        assertTrue(store().read()?.value == secret)
+        assertEquals(listOf(file), folder.root.listFiles()?.toList())
+    }
+
+    @Test fun forgettingDeletesTheStoredFile() {
+        val file = File(folder.root, "private")
+        assertTrue(store().save(secret))
+        assertTrue(file.isFile)
+        assertTrue(store().forget())
+        assertFalse(file.exists())
+        assertNull(store().read())
     }
 
     @Test fun ownerEventsAreKnown() {
@@ -119,6 +153,42 @@ class OwnerTest {
         assertEquals("{}", Buffer().also { calls.first().body!!.writeTo(it) }.readUtf8())
         assertEquals("image/jpeg", calls[1].body!!.contentType().toString())
         assertArrayEquals(bytes, Buffer().also { calls[1].body!!.writeTo(it) }.readByteArray())
+    }
+
+    @Test fun ownerRejects307() = rejectOwnerRedirect(307)
+
+    @Test fun ownerRejects302() = rejectOwnerRedirect(302)
+
+    private fun rejectOwnerRedirect(code: Int) = runBlocking {
+        val requests = mutableListOf<Request>()
+        lateinit var policy: OkHttpClient
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            // Put OkHttp's redirect handler before the fake server so it sees the response.
+            policy = (chain.call() as RealCall).client
+            RetryAndFollowUpInterceptor(policy).intercept(chain)
+        }.addInterceptor { chain ->
+            requests.add(chain.request())
+            val response = Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("")
+            if (requests.size == 1) {
+                response.code(code).header("Location", origin + "other")
+                    .body("""{"error":"private detail","fix":"$secret"}""".toResponseBody()).build()
+            } else {
+                response.code(201).body(fixture("create.json").toResponseBody()).build()
+            }
+        }.build()
+        val failure = runCatching {
+            ApiClient(origin, client).createOwner(OwnerToken(origin, secret))
+        }.exceptionOrNull()
+        assertEquals(1, requests.size)
+        assertEquals("POST", requests.single().method)
+        assertEquals("/v1/owner/workshops", requests.single().url.encodedPath)
+        assertTrue(requests.map { it.header("Authorization") } == listOf("Bearer $secret"))
+        assertTrue(failure is ApiError)
+        assertEquals(code, (failure as ApiError).status)
+        assertFalse(failure.error.contains("private detail"))
+        assertTrue(failure.fix == Words.app.ownerError)
+        assertFalse(policy.followRedirects)
+        assertFalse(policy.followSslRedirects)
     }
 
     @Test fun neverReuseAnEchoedOwnerTokenInTheWorkshopUrl() = runBlocking {
