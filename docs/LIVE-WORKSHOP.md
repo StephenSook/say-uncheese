@@ -117,15 +117,15 @@ fails or returns an empty value.
 )
 ```
 
-The hosted model defaults to `nebius/nvidia/nemotron-3-ultra-550b-a55b`, NVIDIA
-Nemotron 3 Ultra on Nebius. The defaults live in
+The hosted model defaults to `fireworks/nemotron-3-ultra-nvfp4`, NVIDIA
+Nemotron 3 Ultra (NVFP4) on Fireworks AI. The defaults live in
 [`services/workshop/hosted_models.py`](../services/workshop/hosted_models.py). To change it,
 export `SAY_UNCHEESE_HOSTED_MODEL` before running the hosted command. Use the
 model ID without a `requesty/` prefix. The workshop adds that prefix when it
 builds the OpenClaw profile.
 
 If the hosted model is unavailable, the proxy tries the same model on
-`fireworks/nemotron-3-ultra-nvfp4`, then
+`nebius/nvidia/nemotron-3-ultra-550b-a55b`, then
 `deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B`, then
 `fireworks/nemotron-lightning-3.5-30b-a3b`, so the workshop can keep making cards.
 All four need a paid Requesty balance.

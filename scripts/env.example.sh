@@ -60,8 +60,8 @@ export SAY_UNCHEESE_HELPER_COUNT="3"
 export SAY_UNCHEESE_READY_ROOM="0"
 export SAY_UNCHEESE_READY_ROOM_SECONDS="21600"
 # Set this to an empty string to turn off hosted fallbacks.
-export SAY_UNCHEESE_HOSTED_FALLBACKS="fireworks/nemotron-3-ultra-nvfp4,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,fireworks/nemotron-lightning-3.5-30b-a3b"
-# Leave empty to use nebius/nvidia/nemotron-3-ultra-550b-a55b.
+export SAY_UNCHEESE_HOSTED_FALLBACKS="nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,fireworks/nemotron-lightning-3.5-30b-a3b"
+# Leave empty to use fireworks/nemotron-3-ultra-nvfp4.
 export SAY_UNCHEESE_HOSTED_MODEL=""
 export SAY_UNCHEESE_IDLE_SECONDS="120"
 export SAY_UNCHEESE_INTAKE_BIND="127.0.0.1:8091"

@@ -29,8 +29,8 @@ from verify_evidence import loads, require, utc  # noqa: E402
 ROOT = Path("evidence/md02")
 # The product's own defaults, in order. A test keeps them equal to the worker's.
 MODELS = (
-    "nebius/nvidia/nemotron-3-ultra-550b-a55b",
     "fireworks/nemotron-3-ultra-nvfp4",
+    "nebius/nvidia/nemotron-3-ultra-550b-a55b",
     "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
     "fireworks/nemotron-lightning-3.5-30b-a3b",
 )
