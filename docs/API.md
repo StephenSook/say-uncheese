@@ -47,6 +47,8 @@ For owner workshops only, the worker saves that token in each OpenClaw profile's
 4. Run `deploy/run_owner.sh PATH` as root on the server to open a workshop
    and upload a photo. It stops before grant and leaves the source file in place.
 
+To turn off owner mode, remove `owner.conf`, run `systemctl daemon-reload` and restart `say-uncheese-api.service` before deleting `owner-token.sha256`. A missing `LoadCredential` source prevents the API from starting.
+
 For a client, send `POST /v1/owner/workshops` with the owner bearer token
 and the same optional JSON as `POST /v1/workshops`. A 201 response gives
 the workshop ID and a fresh workshop bearer token. Use that token for
