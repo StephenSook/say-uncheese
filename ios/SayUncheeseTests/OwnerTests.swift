@@ -1,4 +1,5 @@
 import ImageIO
+import os
 import PhotosUI
 import Security
 import XCTest
@@ -295,5 +296,136 @@ final class OwnerTests: XCTestCase {
         wall.apply(try event(5, "workshop.ready", ["helpers": ["helper-1"]]))
         XCTAssertTrue(wall.hasVisitEvent)
         XCTAssertEqual(wall.helpers, ["helper-1"])
+    }
+}
+
+private final class OwnerCreationStub: URLProtocol, @unchecked Sendable {
+    static let state = OSAllocatedUnfairLock(initialState: (redirect: Int?.none, requests: [URLRequest]()))
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let redirect = Self.state.withLock { state in
+            state.requests.append(request)
+            return state.redirect
+        }
+        guard let url = request.url else { return XCTFail() }
+        if url.path == "/v1/owner/workshops", let code = redirect {
+            let target = URL(string: "/redirected", relativeTo: url)!.absoluteURL
+            let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target.absoluteString])!
+            var next = request
+            next.url = target
+            if code == 302 {
+                next.httpMethod = "GET"
+                next.httpBody = nil
+            }
+            // A plain didReceive would bypass URLSession's redirect delegate.
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            // Finish the original response if the delegate declines the redirect.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        // A followed redirect or a missed origin check would otherwise succeed.
+        let response = HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!
+        let body = #"{"workshop_id":"\#(OwnerStub.room)","token":"visit"}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private func ownerItem(_ origin: URL) -> [String: Any] {
+    [kSecClass as String: kSecClassGenericPassword,
+     kSecAttrService as String: "app.sayuncheese.ios.owner",
+     kSecAttrAccount as String: origin.absoluteString,
+     kSecAttrSynchronizable as String: kSecAttrSynchronizableAny]
+}
+
+@MainActor
+final class OwnerCreationTests: XCTestCase {
+    func testOwnerKeychainOverwritesOneDeviceOnlyItemAndRemovesItTwice() throws {
+        let origin = try XCTUnwrap(URL(string: "https://\(UUID().uuidString).invalid"))
+        let store = OwnerKeychain(origin: origin)
+        addTeardownBlock {
+            let status = SecItemDelete(ownerItem(origin) as CFDictionary)
+            XCTAssertTrue(status == errSecSuccess || status == errSecItemNotFound)
+        }
+
+        XCTAssertTrue(store.save("first"))
+        XCTAssertEqual(store.read(), "first")
+        XCTAssertTrue(store.save("second"))
+        XCTAssertEqual(store.read(), "second")
+
+        var lookup = ownerItem(origin)
+        lookup[kSecReturnAttributes as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching(lookup as CFDictionary, &result), errSecSuccess)
+        let items = try XCTUnwrap(result as? [[String: Any]])
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item[kSecAttrAccessible as String] as? String,
+                       kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        XCTAssertEqual(item[kSecAttrSynchronizable as String] as? Bool, false)
+
+        XCTAssertTrue(store.remove())
+        XCTAssertNil(store.read())
+        XCTAssertEqual(SecItemCopyMatching(ownerItem(origin) as CFDictionary, nil), errSecItemNotFound)
+        XCTAssertTrue(store.remove())
+    }
+
+    private func client(_ baseURL: URL, redirect: Int? = nil) -> APIClient {
+        OwnerCreationStub.state.withLock { $0 = (redirect, []) }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 2
+        config.protocolClasses = [OwnerCreationStub.self]
+        return APIClient(baseURL: baseURL, session: URLSession(configuration: config))
+    }
+
+    func testCreateOwnerRejectsInvalidOrMismatchedOriginsBeforeSending() async throws {
+        let valid = try XCTUnwrap(URL(string: "https://owner.invalid"))
+        for value in ["http://owner.invalid", "https://owner.invalid?query=1",
+                      "https://user@owner.invalid", "https://owner.invalid/path",
+                      "https://other.invalid"] {
+            let origin = try XCTUnwrap(URL(string: value))
+            // Only the last case should fail the equality check.
+            let api = client(origin.host == "other.invalid" ? valid : origin)
+            defer { api.session.invalidateAndCancel() }
+            do {
+                _ = try await api.createOwner(origin: origin, token: OwnerStub.key)
+                XCTFail("Accepted \(value)")
+            } catch {
+                XCTAssertEqual((error as? URLError)?.code, .badURL, value)
+            }
+            XCTAssertEqual(OwnerCreationStub.state.withLock { $0.requests.count }, 0, value)
+        }
+    }
+
+    func testCreateOwnerRefusesSameOriginRedirectsWithoutResendingAuthorization() async throws {
+        let origin = try XCTUnwrap(URL(string: "https://owner.invalid"))
+        for code in [307, 302] {
+            let api = client(origin, redirect: code)
+            defer { api.session.invalidateAndCancel() }
+            do {
+                _ = try await api.createOwner(origin: origin, token: OwnerStub.key)
+                XCTFail("Followed \(code)")
+            } catch {
+                XCTAssertEqual((error as? APIError)?.status, code)
+            }
+            let requests = OwnerCreationStub.state.withLock { $0.requests }
+            XCTAssertEqual(requests.count, 1, "Redirect \(code)")
+            let first = try XCTUnwrap(requests.first)
+            XCTAssertEqual(first.httpMethod, "POST")
+            XCTAssertEqual(first.url, origin.appending(path: "v1/owner/workshops"))
+            XCTAssertTrue(first.value(forHTTPHeaderField: "Authorization") == "Bearer " + OwnerStub.key)
+            for next in requests.dropFirst() {
+                XCTAssertTrue(next.value(forHTTPHeaderField: "Authorization") == nil, "Forwarded Authorization")
+            }
+        }
     }
 }
