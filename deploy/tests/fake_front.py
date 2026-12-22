@@ -69,8 +69,11 @@ def page(data):
     row = {"state": "ready", "context": "production", "created_at": now.isoformat()}
     if CASE not in {"cap", "page-error", "prior-month"}:
         return []
+    cap = int((ROOT / "cap").read_text())
+    assert 1 < cap < 100
     if data.get("page", 1) == 1:
-        rows = [row] * 11 + [dict(row, context="preview")] * 89
+        # A full page holds one deploy fewer than the cap; the second page reaches it.
+        rows = [row] * (cap - 1) + [dict(row, context="preview")] * (101 - cap)
         if CASE == "prior-month":
             rows[-1] = dict(
                 row,

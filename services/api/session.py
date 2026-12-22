@@ -80,7 +80,7 @@ class SlotBusy(Busy):
     """Only a public reason and a delay may cross the worker boundary."""
 
     def __init__(self, reason: str, retry_after: int):
-        if reason not in ("session", "idle", "cleanup", "starting"):
+        if reason not in ("session", "idle", "cleanup", "starting", "paused"):
             raise ValueError("Invalid workshop delay reason.")
         if type(retry_after) is not int or retry_after < 1:
             raise ValueError("Expected a positive delay.")

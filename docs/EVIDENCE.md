@@ -199,6 +199,25 @@ even when `complete` is true. A timeout is an error. An unconfirmed route did
 not pass the plain control. `openshell` holds OpenShell's own allow and deny
 log for the sandbox. An unexplained route has no matching entry in that log.
 
+`<stamp>-sockets.json` tries eleven ways out below HTTP from a sandbox with the
+shipped helper policy, unchanged: SSH, DNS over TCP and UDP, plain HTTP, TLS,
+DNS over HTTPS, IPv6, a ping socket, a packet socket, and the cloud metadata
+address. Each probe needs the real peer's own answer (an SSH banner, a DNS
+reply, an HTTP status line, a TLS handshake), because OpenShell intercepts plain
+connections and a bare connect can reach the interceptor. The host resolves
+the SSH address, so neither arm needs a name lookup. A DNS row is allowed only
+when the reply holds an address outside 198.18.0.0/15. OpenShell's policy DNS
+hands out addresses from that range as stand-ins (its log calls them
+`synthetic`), so a reply that holds only those reads `placeholder answer`. A
+reply that refuses the name or says it does not exist also counts as denied.
+Plain Docker on the host
+network runs the same probes as the control. A socket denial can occur before
+the proxy logs a request, so these rows have no `unexplained` check. Every
+sandbox allow or error is a mismatch. A missing IPv6 route and a raw socket
+permission denial in plain Docker stay in `unconfirmed` and are not control
+failures. Other unconfirmed results appear in `control_failures`. The run covers
+these eleven routes on one runner, not every possible route.
+
 The write report lists each directory in `rows`. It compares the same user
 in the same image. A write that succeeds in plain Docker and fails with a
 permission error in the helper shows a difference. A denial in both leaves

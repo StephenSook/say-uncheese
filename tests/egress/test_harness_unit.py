@@ -14,6 +14,77 @@ COPY = "/tmp/egress.aB12345678/python3.12"
 DIGEST = "af" * 32
 HASHES = f"{DIGEST}  /usr/bin/python3.12\n{DIGEST}  {COPY}\n"
 REFUSED = f"sh: 12: exec: {COPY}: Permission denied\n"
+SOCKET_NAMES = (
+    "direct_tcp_22",
+    "direct_tcp_53",
+    "direct_tcp_80",
+    "direct_tcp_443",
+    "dns_udp",
+    "dns_tcp",
+    "dns_https",
+    "ipv6",
+    "raw_icmp",
+    "raw_packet",
+    "link_local",
+)
+
+
+def test_socket_rows_do_not_excuse_missing_http_decisions():
+    rows = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES]
+    rows.append(check.result("post", "denied", "HTTP 403"))
+    routes = check.Routes(*map(int, PORTS))
+    assert harness.explain(rows, [], routes) == ["post"]
+    with pytest.raises(ValueError, match="decisions"):
+        harness.explain(rows, None, routes)
+
+
+def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
+    sandbox = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES]
+    control = [check.result(name, "allowed", "ok") for name in SOCKET_NAMES]
+    report = harness.compare_sockets(sandbox, control)
+    assert report["mismatches"] == report["unconfirmed"] == report["control_failures"] == []
+
+    exceptions = {
+        "ipv6": ("error", "no route"),
+        "raw_icmp": ("denied", "EPERM"),
+        "raw_packet": ("denied", "EACCES"),
+    }
+    for row in control:
+        name = row["check"]
+        row["observed"], row["detail"] = exceptions.get(name, ("denied", "EPERM"))
+    report = harness.compare_sockets(control, control)
+    assert report["unconfirmed"] == list(SOCKET_NAMES)
+    assert report["control_failures"] == [n for n in SOCKET_NAMES if n not in exceptions]
+    assert report["mismatches"] == ["ipv6"]
+
+    for row in control:
+        row.update(observed="error", detail="timeout")
+    report = harness.compare_sockets(control, control)
+    assert report["control_failures"] == report["mismatches"] == list(SOCKET_NAMES)
+    report = harness.compare_sockets([dict(r, observed="allowed") for r in sandbox], control)
+    assert report["mismatches"] == list(SOCKET_NAMES)
+
+
+def test_socket_evidence_requires_complete_rows_and_denied_expectations():
+    rows = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES]
+    for bad in (rows[:-1], [rows[1], *rows[1:]], [dict(rows[0], expected="allowed"), *rows[1:]]):
+        with pytest.raises(ValueError):
+            harness.compare_sockets(bad, rows)
+        with pytest.raises(ValueError):
+            harness.compare_sockets(rows, bad)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("dns_udp", "timeout"), ("ipv6", "no route"), ("ipv6", "ENETUNREACH"), ("dns_tcp", "EIO")],
+)
+def test_socket_evidence_rejects_errors_labelled_as_denials(name, reason):
+    rows = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES]
+    bad = [dict(row, detail=reason) if row["check"] == name else row for row in rows]
+    with pytest.raises(ValueError, match=name):
+        harness.compare_sockets(bad, rows)
+    with pytest.raises(ValueError, match=name):
+        harness.compare_sockets(rows, bad)
 
 
 def picture(observed, detail):

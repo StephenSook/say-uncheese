@@ -56,6 +56,8 @@ jobs:
           .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
       - name: Install pinned OpenShell (SHA-256 checked)
         run: PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+      - name: OpenShell's own lint (shipped policies, a built replacement, a planted invalid one)
+        run: .venv/bin/python -B scripts/openshell_lint.py --openshell "$HOME/.local/opt/openshell/bin/openshell"
       - name: Boot gateways and compare sandbox and plain Docker results
         run: >-
           SAY_UNCHEESE_LIVE=1 .venv/bin/python -B -m pytest -m live -q

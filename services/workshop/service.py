@@ -611,7 +611,8 @@ class Workshops:
 
         self._closed = False
         root = config.evidence_root
-        self._switch = root / "ready-room.off"
+        self._switch = root / "workshops.off"
+        self._spare_switch = root / "ready-room.off"
         self._retry_at = 0
         self._backoff = 60
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -693,6 +694,9 @@ class Workshops:
                 room.boot_result.set_result(helpers)
                 self._wake()
 
+    def _warmup_paused(self):
+        return self._spare_switch.exists() or self._switch.exists()
+
     def _start_spare(self):
         # Only recovery and the cleanup thread call this, under the registry lock.
         if (
@@ -701,7 +705,7 @@ class Workshops:
             or self._rooms
             or self._creating
             or self.clock() < self._retry_at
-            or self._switch.exists()
+            or self._warmup_paused()
         ):
             return
         room = None
@@ -713,7 +717,7 @@ class Workshops:
             self._rooms[""] = room
             room.save_teardown()
             # The recorder can pause us while we write the marker.
-            if self._switch.exists():
+            if self._warmup_paused():
                 room.expired = True
                 self._wake()
                 return
@@ -767,7 +771,7 @@ class Workshops:
     def _expire(self):
         with self._lock:
             for room in self._rooms.values():
-                paused = not room.wid and self._switch.exists()
+                paused = not room.wid and self._warmup_paused()
                 if room.expired or room.remaining() <= 0 or paused:
                     room.expired = True
                     self._wake()
@@ -848,7 +852,7 @@ class Workshops:
                 spare = self._rooms.get("")
                 if spare and spare.boot_result is not None:
                     late = not spare.boot_result.done() and self.clock() >= spare.start_by
-                    if late or self._switch.exists() or spare.remaining() <= 0:
+                    if late or self._warmup_paused() or spare.remaining() <= 0:
                         spare.expired = True
                 self._requested = False
                 rooms = [room for room in self._rooms.values() if room.expired]
@@ -882,6 +886,8 @@ class Workshops:
             raise ExceptionGroup("Workshop retirement failed", errors)
 
     def _busy(self):
+        if self._switch.exists():
+            return SlotBusy("paused", 60)
         # Setup and teardown can take longer. These are retry estimates only.
         waits = [(10, "starting")] if self._creating else []
         for room in self._rooms.values():
@@ -911,6 +917,11 @@ class Workshops:
             room.model_passed = None
             room.log.append("owner.started", {})
         self._rooms[room.wid] = room
+        # The operator can pause admission while creation runs outside the lock.
+        if self._switch.exists():
+            room.expired = True
+            self._wake()
+            raise self._busy()
         self._deadline(room)
         if self._closed:
             raise self._busy()
@@ -929,7 +940,7 @@ class Workshops:
             try:
                 if not healthy:
                     raise WrongState
-                if room.remaining() <= 0 or self._switch.exists():
+                if room.remaining() <= 0 or self._warmup_paused():
                     raise WrongState
                 room.env.adopt(wid)
                 room.wid = wid
@@ -958,6 +969,7 @@ class Workshops:
             self._expire()
             if (
                 self._closed
+                or self._switch.exists()
                 or not workshop_id
                 or workshop_id in self._rooms
                 or workshop_id in self._creating

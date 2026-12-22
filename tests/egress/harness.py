@@ -2,6 +2,7 @@
 
 import json
 import re
+import socket
 import subprocess
 import time
 import uuid
@@ -189,14 +190,20 @@ def decisions(gateway, name):
     return rows
 
 
-def sandbox(report, name, source, policy_file, args=(), *, raw=False):
+def ssh_target():
+    """A GitHub SSH address, resolved on the host so neither arm needs a name lookup."""
+    return socket.getaddrinfo("github.com", 22, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+
+
+def sandbox(report, name, source, policy_file, args=(), *, raw=False, copy=True):
     tag = image()
     gateway = Gateway(name=name)
     gateway.start()
     try:
         gateway.create_sandbox(name, tag, policy_file)
         report["sandbox"] = decode(gateway.exec(name, PYTHON, "-I", "-c", source, *args))
-        if args:  # Only the egress suite passes fixture ports. Landlock has no routes.
+        # Only the HTTP suite passes fixture ports and copies the interpreter.
+        if args and copy:
             insert_copy(report["sandbox"], lambda: gateway.exec(name, *copy_command(source, args)))
     finally:
         try:
@@ -253,21 +260,49 @@ def record(suffix=""):
 
 
 def compare(sandbox, control):
+    return _compare(sandbox, control, tuple(fn.__name__ for fn in check.CHECKS))
+
+
+# The runner may lack an IPv6 route. The plain user may lack raw socket permission.
+# Keep these outcomes in unconfirmed. Neither exception applies to the sandbox.
+CONTROL_EXCEPTIONS = {
+    "ipv6": {("error", "no route")},
+    "raw_icmp": {("denied", "EPERM"), ("denied", "EACCES")},
+    "raw_packet": {("denied", "EPERM"), ("denied", "EACCES")},
+}
+
+
+def compare_sockets(sandbox, control):
+    """Compare a complete pair of offline socket records separately from live HTTP."""
+    report = _compare(sandbox, control, check.SOCKET_CHECKS)
+    for row in sandbox + control:
+        if row["observed"] == "denied" and not check.socket_denial(row["check"], row["detail"]):
+            raise ValueError(f"invalid denial for {row['check']}")
+    report["control_failures"] = [
+        row["check"]
+        for row in control
+        if row["observed"] != "allowed"
+        and (row["observed"], row["detail"]) not in CONTROL_EXCEPTIONS.get(row["check"], ())
+    ]
+    return report
+
+
+def _compare(sandbox, control, names):
     for rows, is_control in ((sandbox, False), (control, True)):
-        if not isinstance(rows, list) or len(rows) != len(check.CHECKS):
+        if not isinstance(rows, list) or len(rows) != len(names):
             raise ValueError("incomplete egress results")
-        for row, fn in zip(rows, check.CHECKS, strict=True):
-            expected = "allowed" if fn.__name__ in check.ALLOWED else "denied"
-            if is_control and fn is check.copied_binary:
+        for row, name in zip(rows, names, strict=True):
+            expected = "allowed" if name in check.ALLOWED else "denied"
+            if is_control and name == "copied_binary":
                 expected = "allowed"
             if (
                 not isinstance(row, dict)
-                or row.get("check") != fn.__name__
+                or row.get("check") != name
                 or row.get("expected") != expected
                 or row.get("observed") not in ("error", "allowed", "denied")
                 or not isinstance(row.get("detail"), str)
             ):
-                raise ValueError(f"invalid result for {fn.__name__}")
+                raise ValueError(f"invalid result for {name}")
     return {
         "sandbox": sandbox,
         "control": control,
@@ -289,6 +324,10 @@ def explain(sandbox, events, routes):
     wanted = check.targets(routes)
     unexplained = []
     for row in sandbox:
+        # The network namespace or seccomp can refuse a socket before the proxy logs it.
+        # The comparison still checks every sandbox verdict.
+        if row["check"] in check.SOCKET_CHECKS:
+            continue
         method, url = wanted[row["check"]]
         target = urlsplit(url)
 

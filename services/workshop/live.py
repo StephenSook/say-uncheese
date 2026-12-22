@@ -73,6 +73,7 @@ from services.model_proxy import ModelProxy, proxy
 from services.picture.server import PictureApp
 from services.renderer_py.greetings import check
 from services.renderer_py.render import CARDS, approved_recipe, render
+from services.workshop.hosted_models import HOSTED_FALLBACKS, HOSTED_MODEL
 
 from .config import Config
 from .environment import (
@@ -179,20 +180,28 @@ def _model_route() -> ModelRoute:
     if route == "ollama":
         return ollama_route(os.environ.get("SAY_UNCHEESE_LOCAL_MODEL", "granite4:small-h"))
     if route == "requesty":
-        default = "nvidia/nemotron-3-ultra-550b-a55b"
-        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", default)
-        return requesty_route(model or default)
+        model = os.environ.get("SAY_UNCHEESE_HOSTED_MODEL", HOSTED_MODEL) or HOSTED_MODEL
+        if len(model) > 200 or not model.isprintable() or " " in model:
+            raise ValueError(
+                "Set SAY_UNCHEESE_HOSTED_MODEL to one model ID of 1 to 200 printable "
+                "characters without spaces."
+            )
+        _refuse_trial_host(model)
+        return requesty_route(model)
     raise ValueError("Set SAY_UNCHEESE_MODEL_ROUTE to ollama or requesty.")
 
 
+def _refuse_trial_host(model: str) -> None:
+    # NVIDIA's own API runs under trial terms that forbid production use.
+    if model.lower().startswith("nvidia/"):
+        raise ValueError(
+            f"{model} is NVIDIA's own API, whose trial terms forbid production use. "
+            "Pick a model from services/workshop/hosted_models.py."
+        )
+
+
 def _hosted_fallbacks() -> tuple[str, ...]:
-    # The same model on a second host, then a smaller one that is quick, then a free one.
-    default = (
-        "nebius/nvidia/nemotron-3-ultra-550b-a55b,"
-        "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,"
-        "nvidia/nemotron-3.5-lightning-30b-a3b"
-    )
-    value = os.environ.get("SAY_UNCHEESE_HOSTED_FALLBACKS", default)
+    value = os.environ.get("SAY_UNCHEESE_HOSTED_FALLBACKS", ",".join(HOSTED_FALLBACKS))
     if not value:
         return ()
     models = value.split(",")
@@ -203,6 +212,8 @@ def _hosted_fallbacks() -> tuple[str, ...]:
             "Set SAY_UNCHEESE_HOSTED_FALLBACKS to at most 5 comma-separated model IDs. "
             "Use 1 to 200 printable characters per ID without spaces."
         )
+    for model in models:
+        _refuse_trial_host(model)
     return tuple(models)
 
 
