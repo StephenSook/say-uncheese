@@ -1,11 +1,21 @@
 """Exercise startup cleanup in a private tree, without a gateway."""
 
+import errno
 import os
 import sys
+import time
 
 import pytest
 
 from services.broker import gateway
+
+DEFAULT_MIN_AGE = gateway.STATE_MIN_AGE
+
+
+@pytest.fixture(autouse=True)
+def no_age_limit(monkeypatch):
+    # Folders made by a test are seconds old; the age limit has its own test below.
+    monkeypatch.setattr(gateway, "STATE_MIN_AGE", 0.0)
 
 
 @pytest.fixture
@@ -269,24 +279,64 @@ def test_reserved_home_is_held_open_until_stop(tmp_path, monkeypatch):
 def test_failed_reservation_leaves_nothing_behind(tmp_path, monkeypatch):
     monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
     gw = gateway.Gateway(prefix=tmp_path)
-    closed = []
-    close = os.close
-    monkeypatch.setattr(gateway.os, "close", lambda fd: (closed.append(fd), close(fd))[1])
+    opened, closed = [], []
+    real_open, real_close = os.open, os.close
 
     def refuse(self, *args, **kwargs):
         raise PermissionError("no home")
 
+    def record_open(*args, **kwargs):
+        opened.append(real_open(*args, **kwargs))
+        return opened[-1]
+
+    def record_close(fd):
+        closed.append(fd)
+        real_close(fd)
+
     with monkeypatch.context() as patch:
+        patch.setattr(gateway.os, "open", record_open)
+        patch.setattr(gateway.os, "close", record_close)
         patch.setattr(gateway.Path, "mkdir", refuse)
         with pytest.raises(PermissionError):
             gw.reserve_home()
-    assert closed, "the folder handle was left open"
+    assert len(opened) == 1 and closed == opened, "the reservation's handle was left open"
     assert gw.state is None and gw._state_handle is None and not gw._reserved
     assert not list(tmp_path.glob("su.*"))
     # The next reservation starts clean.
     home = gw.reserve_home()
     assert home.is_dir() and gw._state_handle is not None
     gw.stop()
+
+
+def test_failed_reservation_without_free_handles(tmp_path, monkeypatch):
+    # With no file handle left, the rollback must still remove the new empty folder.
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    gw = gateway.Gateway(prefix=tmp_path)
+
+    def exhausted(*args, **kwargs):
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway.os, "open", exhausted)
+        with pytest.raises(OSError):
+            gw.reserve_home()
+    assert not list(tmp_path.glob("su.*"))
+    assert gw.state is None and gw._state_handle is None and not gw._reserved
+
+
+def test_sweep_keeps_a_folder_changed_in_the_last_minute(tmp_path, proc, monkeypatch):
+    # A new home is briefly unheld between mkdtemp and its handle. Another worker's
+    # sweep leaves any folder changed within the limit to a later start-up.
+    assert DEFAULT_MIN_AGE >= 60
+    monkeypatch.setattr(gateway, "STATE_MIN_AGE", DEFAULT_MIN_AGE)
+    room = tmp_path / "su.abcdefgh"
+    room.mkdir()
+    assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 0
+    assert room.is_dir()
+    old = time.time() - DEFAULT_MIN_AGE - 1
+    os.utime(room, (old, old))
+    assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 1
+    assert not room.exists()
 
 
 def test_sweep_keeps_reserved_home_on_linux(tmp_path, monkeypatch):

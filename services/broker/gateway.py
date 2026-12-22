@@ -39,6 +39,9 @@ from services.guard.gen import gateway_interceptor_pb2 as pb
 from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 
 STATE_ROOT = Path("/tmp")
+# A new home is unheld for a moment between mkdtemp and its handle (reserve_home).
+# The start-up sweep leaves any folder changed more recently than this.
+STATE_MIN_AGE = 60.0
 GUARD_BINDINGS = 18
 GUARD_INIT_LINE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
@@ -220,13 +223,14 @@ def sweep_stale_state(
         if not stat.S_ISDIR(os.lstat(root).st_mode):
             return 0
         candidates = {}
+        settled = time.time() - STATE_MIN_AGE
         for path in root.iterdir():
             # CPython 3.12 tempfile._RandomNameSequence uses eight of these characters.
             if not re.fullmatch(r"su\.[a-z0-9_]{8}", path.name):
                 continue
             with suppress(OSError):
                 info = os.lstat(path)
-                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid and info.st_mtime <= settled:
                     candidates[path] = info
         if not candidates:
             return 0
@@ -343,9 +347,13 @@ class Gateway:
                 (state / "home").mkdir(mode=0o700)
             except BaseException:
                 # Leave no folder or handle behind, and no half-set state for a retry.
+                # rmdir needs no file handle, so this works even when they ran out.
                 if handle is not None:
                     os.close(handle)
-                _remove_tree(state)
+                with suppress(OSError):
+                    with suppress(FileNotFoundError):
+                        os.rmdir(state / "home")
+                    os.rmdir(state)
                 raise
             self.state, self._state_handle, self._reserved = state, handle, True
         return self.state / "home"

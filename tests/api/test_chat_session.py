@@ -58,9 +58,11 @@ def profiles(tmp_path, monkeypatch):
         return HelperProfile(*args, **kwargs, extensions=extensions, openclaw=binary)
 
     monkeypatch.setattr(live, "HelperProfile", profile)
+    made = []
 
     def factory(wid, path):
         env = live.LiveEnvironment(wid, path, settings)
+        made.append(env)
         env.base.write_text("version: 1\n")
         env.owner_model_check = Mock(return_value=dict(passed=True, model="test", elapsed_ms=0))
         env.owner_ready = Mock(return_value=(True, ""))
@@ -81,7 +83,12 @@ def profiles(tmp_path, monkeypatch):
         env.boot = boot
         return env
 
-    return config, factory
+    yield config, factory
+    # teardown is mocked above to keep the folders, so close the reservation handles.
+    for env in made:
+        handle, env.gateway._state_handle = env.gateway._state_handle, None
+        if handle is not None:
+            os.close(handle)
 
 
 def paths(env):
