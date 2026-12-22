@@ -34,7 +34,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C19 | WIRED | Third-party code and services are credited | `THIRD-PARTY.md`, `scripts/check_third_party.py` | `THIRD-PARTY.md::How we credit it` | `tests/meta/test_third_party.py` |
 | C20 | WIRED | Tool versions are pinned | `versions.lock`, `scripts/preflight.sh` | `versions.lock::openshell=0.1.12` | `tests/meta/test_ci_mirror.py` |
 | C21 | WIRED | Landlock blocks the helper's writes outside `/sandbox` and `/tmp`, checked beside a plain container run as the same user | `policy/helper.base.yaml`, `tests/live/test_landlock_control.py`, `tests/live/probes/landlock.py` | `policy/helper.base.yaml::compatibility: hard_requirement`; `tests/live/test_landlock_control.py::no write refused only by Landlock` | `tests/live/test_landlock_control.py` |
-| C22 | PLANNED | The `/takeback` command in OpenClaw | `openclaw/plugin/` | | |
+| C22 | WIRED | A `/takeback` command registered in OpenClaw asks the open workshop to take the picture back | `openclaw/plugin/command.js`, `services/broker/openclaw_profile.py`, `services/workshop/live.py` | `openclaw/plugin/command.js::name: "takeback"`; `services/workshop/live.py::write_session(profile.directory(home), self.workshop_id, token)` | `openclaw/plugin/test/command.test.js` |
 | C23 | PLANNED | iOS app | `ios/` | | |
 | C24 | PLANNED | Android app | `android/` | | |
 | C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
