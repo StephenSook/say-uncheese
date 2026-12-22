@@ -101,6 +101,16 @@ def test_popen_failure_closes_log_and_removes_directory(gateway):
     assert not os.path.exists(os.path.dirname(log.name))
 
 
+def test_owner_can_reserve_the_same_home_before_start(gateway):
+    home = gateway.reserve_home()
+    try:
+        with gateway:
+            assert Path(gateway.env()["HOME"]) == home
+    finally:
+        gateway.stop()
+    assert not home.exists()
+
+
 def test_second_start_keeps_first_gateway(gateway):
     gateway.start()
     state, proc, log = gateway.state, gateway.proc, gateway._log

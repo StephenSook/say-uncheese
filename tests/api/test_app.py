@@ -149,7 +149,8 @@ def test_routes():
         ("GET", "/numbers.json", None),
     }
     for method, suffix in PRIVATE:
-        expected.add((method, ROOT + "/{id}" + suffix.replace("/one", "/{card}"), "visitor"))
+        need = "takeback" if suffix == "/takeback" else "visitor"
+        expected.add((method, ROOT + "/{id}" + suffix.replace("/one", "/{card}"), need))
     assert len(API_ROUTES) == len(expected)
     assert {(r.method, r.path, r.need) for r in API_ROUTES} == expected
 

@@ -111,11 +111,15 @@ class RemoteWorkshops:
                     sock.shutdown(socket.SHUT_WR)
                     read_line(reader)
 
-    def create(self, workshop_id, sender_name, *, remaining=None, owner=False):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
         expires = remaining() if remaining is not None else None
         args = dict(workshop_id=workshop_id, sender_name=sender_name, expires_in=expires)
         if owner is not False:
             args["owner"] = owner
+        if takeback_token is not None:
+            if owner is not True:
+                raise ValueError("Only owner workshops have a chat session.")
+            args["takeback_token"] = takeback_token
         return self._call("create", **args)
 
     def is_owner(self, workshop_id):

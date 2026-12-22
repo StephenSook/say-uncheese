@@ -24,6 +24,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -37,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 
+from services.broker import gateway
 from services.broker.gateway import Gateway, child_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -308,6 +310,60 @@ def _plugin_paths(directory: Path) -> dict[str, str]:
     }
 
 
+_SESSION_PART = ".session.json.part"
+
+
+def write_session(directory: Path, workshop_id: str, token: str) -> None:
+    """Publish only the workshop bearer, outside the helper's workspace."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", workshop_id) or not re.fullmatch(
+        r"[A-Za-z0-9_-]+", token
+    ):
+        raise ProfileError("Invalid workshop session.")
+    path = Path(_plugin_paths(directory)["session_file"])
+    data = dict(api="http://127.0.0.1:8080", workshop_id=workshop_id, token=token)
+    part = directory / _SESSION_PART
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as tmp:
+            os.fchmod(fd, 0o600)
+            json.dump(data, tmp)
+            tmp.flush()
+            os.fsync(fd)
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def remove_sessions(marker: Path) -> None:
+    """Use only a recorded private gateway directory, never a path from a session."""
+    match = re.fullmatch(r"chat-(su\.[a-z0-9_]+)\.(\d+)", marker.name)
+    if not match or marker.parent.is_symlink() or marker.is_symlink():
+        raise ValueError("Invalid chat recovery marker.")
+    state = gateway.STATE_ROOT / match[1]
+    try:
+        info = state.lstat()
+    except FileNotFoundError:
+        pass  # The gateway already stopped and removed its home.
+    else:
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_ino != int(match[2])
+        ):
+            raise ValueError("Expected the original private gateway directory.")
+        home = state / "home"
+        if home.is_symlink():
+            raise ValueError("Unexpected gateway home link.")
+        for number in range(1, 4):
+            directory = home / f".openclaw-helper-{number}"
+            if directory.is_symlink():
+                raise ValueError("Unexpected profile link.")
+            Path(_plugin_paths(directory)["session_file"]).unlink(missing_ok=True)
+            (directory / _SESSION_PART).unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+
+
 def render(values: dict[str, str]) -> dict:
     """Parse the template, then replace whole-string `${NAME}` values."""
     missing = [k for k in PLACEHOLDERS if k not in values]
@@ -518,11 +574,22 @@ class HelperProfile:
     openclaw: Path = OPENCLAW
     proxy_port: int | None = None
     dir: Path | None = field(default=None, init=False)
+    _reserved: Path | None = field(default=None, init=False)
     _stop: Event = field(default_factory=Event, init=False, repr=False)
 
     def env(self) -> dict[str, str]:
         route_key(self.model)
         return self.gateway.env()
+
+    def directory(self, home: Path) -> Path:
+        """A cold owner needs the profile directory before the gateway starts."""
+        path = home / f".openclaw-{self.name}"
+        if self.dir is None and self._reserved is None:
+            path.mkdir(mode=0o700)
+            self._reserved = path
+        if path != (self.dir or self._reserved) or path.is_symlink():
+            raise ProfileError("Unexpected helper profile directory.")
+        return path
 
     def build(self) -> Path:
         if self.dir is not None:
@@ -534,8 +601,7 @@ class HelperProfile:
         env = self.env()
         home = Path(env["HOME"])
 
-        pdir = home / f".openclaw-{self.name}"
-        pdir.mkdir(mode=0o700)
+        pdir = self.directory(home)
         wrap = pdir / "openshell-wrap.sh"
         wrap.write_text(
             "#!/bin/sh\n"

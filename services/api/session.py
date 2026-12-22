@@ -19,6 +19,11 @@ from .service import Busy
 NO_STORE_HEADERS = (("Cache-Control", "private, no-store"),)
 _DOMAIN = "say-uncheese/session/v1"
 _TAG_SIZE = hashlib.sha256().digest_size
+_ALLOWED_NEEDS = {
+    "visitor": ("visitor", "takeback"),
+    "owner": ("visitor", "owner", "takeback"),
+    "takeback": ("takeback",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +155,10 @@ class Sessions:
         token, _ = self._issue("owner", workshop_id)
         return token
 
+    def takeback_token(self, workshop_id: str) -> str:
+        token, _ = self._issue("takeback", workshop_id)
+        return token
+
     def close(self, workshop_id: str) -> None:
         with self._lock:
             now = self._prune()
@@ -165,7 +174,7 @@ class Sessions:
             if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
                 return _INVALID
             kind, bound, issued, expires = fields
-            if kind not in ("visitor", "owner") or payload != _payload(fields):
+            if kind not in _ALLOWED_NEEDS or payload != _payload(fields):
                 return _INVALID
             if not hmac.compare_digest(tag, self._tag(fields)):
                 return _INVALID
@@ -176,6 +185,8 @@ class Sessions:
             now = self._prune()
             if bound in self._closed or not start <= now < end:
                 return _INVALID
-        if bound != workshop_id or need not in ("visitor", kind):
+        if bound != workshop_id:
             return Verdict(403, "Access denied", None)
+        if need not in _ALLOWED_NEEDS[kind]:
+            return Verdict(403, "Access denied", kind)
         return Verdict(200, "Allowed", kind)

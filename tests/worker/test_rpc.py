@@ -109,11 +109,31 @@ def raw(server, request):
             return stream.read()
 
 
+def test_create_keeps_takeback_token_out_of_errors(rpc, capsys):
+    remote, service, _ = rpc
+    token = os.urandom(32).hex()
+    service.create.side_effect = RuntimeError(token)
+    with pytest.raises(RuntimeError, match="Internal"):
+        remote.create("a" * 22, None, owner=True, takeback_token=token)
+    log = capsys.readouterr()
+    assert "create RuntimeError" in log.err
+    if token in log.err + log.out:
+        pytest.fail("Takeback token in worker log.")
+    service.create.reset_mock()
+    with pytest.raises(ValueError):
+        remote.create("a" * 22, None, takeback_token=token)
+    service.create.assert_not_called()
+
+
 def test_owner_round_trip(rpc):
     remote, service, _ = rpc
     assert isinstance(remote, OwnerWorkshops)
-    remote.create("room", None, owner=True)
-    service.create.assert_called_once_with("room", None, remaining=None, owner=True)
+    wid = "a" * 22
+    token = os.urandom(32).hex()
+    remote.create(wid, None, owner=True, takeback_token=token)
+    service.create.assert_called_once_with(
+        wid, None, remaining=None, owner=True, takeback_token=token
+    )
     for owner in (True, False):
         service.is_owner.return_value = owner
         assert remote.is_owner("room") is owner
@@ -167,6 +187,8 @@ def test_unknown_photo_reason_stays_private(rpc):
     ("op", "args"),
     [
         ("create", dict(sender_name=None, expires_in=None, owner=True, extra=1)),
+        ("create", dict(sender_name=None, expires_in=None, owner=True)),
+        ("create", dict(sender_name=None, expires_in=None, takeback_token="visitor")),
         ("create", dict(sender_name=None, expires_in=None, owner=1)),
         ("create", dict(sender_name=None, expires_in=None, owner=None)),
         ("is_owner", dict(extra=True)),
