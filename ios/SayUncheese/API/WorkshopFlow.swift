@@ -2,10 +2,23 @@ import Foundation
 
 extension APIClient {
     @MainActor
-    func startDrawing(_ png: Data,
-                      opened: (Workshop) -> Void = { _ in },
+    func startDrawing(_ png: Data, reusing fallback: Workshop? = nil,
+                      opened: (Workshop?) -> Void = { _ in },
                       sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                       notice: (String?) -> Void, announce: (String) -> Void) async throws -> Workshop {
+        if let fallback {
+            try Task.checkCancellation()
+            opened(fallback)
+            do {
+                _ = try await picture(png, in: fallback)
+                try Task.checkCancellation()
+                return fallback
+            } catch let error as APIError where error.status == 404 {
+                // Only model-check failures allow /picture in the owner workshop.
+                // Stop checking in there before waiting for a new slot.
+                opened(nil)
+            }
+        }
         let room = try await openWorkshop(sleep: sleep, notice: notice, announce: announce)
         try Task.checkCancellation()
         opened(room)
