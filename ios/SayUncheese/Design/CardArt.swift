@@ -15,6 +15,11 @@ enum CardArt {
         "foil": foil,
         "post": post,
     ]
+    static let helpers: [String: [CardLayer]] = [
+        "helper-1": helper,
+        "helper-2": penguin,
+        "helper-3": reindeer,
+    ]
 
     static let globe: [CardLayer] = [
         CardLayer(fill: Tokens.Palette.nightSpruce, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
@@ -533,6 +538,188 @@ enum CardArt {
             p.addQuadCurve(to: CGPoint(x: 85, y: 66), control: CGPoint(x: 74, y: 64))
             p.addQuadCurve(to: CGPoint(x: 87, y: 84), control: CGPoint(x: 98, y: 69))
             p.closeSubpath()
+        }),
+    ]
+
+    static let penguin: [CardLayer] = [
+        CardLayer(fill: Tokens.Palette.goldTinsel, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 44, y: 82))
+            p.addQuadCurve(to: CGPoint(x: 18, y: 93), control: CGPoint(x: 22, y: 81))
+            p.addQuadCurve(to: CGPoint(x: 46, y: 95), control: CGPoint(x: 18, y: 99))
+            p.addLine(to: CGPoint(x: 48, y: 86))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 55, y: 83))
+            p.addQuadCurve(to: CGPoint(x: 83, y: 91), control: CGPoint(x: 78, y: 78))
+            p.addQuadCurve(to: CGPoint(x: 55, y: 96), control: CGPoint(x: 84, y: 97))
+            p.addLine(to: CGPoint(x: 52, y: 87))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.inkChimney, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 26, y: 48))
+            p.addQuadCurve(to: CGPoint(x: 8, y: 80), control: CGPoint(x: 4, y: 62))
+            p.addQuadCurve(to: CGPoint(x: 29, y: 66), control: CGPoint(x: 13, y: 85))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 70, y: 48))
+            p.addQuadCurve(to: CGPoint(x: 91, y: 30), control: CGPoint(x: 84, y: 45))
+            p.addQuadCurve(to: CGPoint(x: 94, y: 49), control: CGPoint(x: 98, y: 28))
+            p.addQuadCurve(to: CGPoint(x: 72, y: 66), control: CGPoint(x: 91, y: 62))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.inkChimney, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 19, y: 39))
+            p.addQuadCurve(to: CGPoint(x: 48, y: 5), control: CGPoint(x: 18, y: 6))
+            p.addQuadCurve(to: CGPoint(x: 80, y: 40), control: CGPoint(x: 80, y: 3))
+            p.addLine(to: CGPoint(x: 82, y: 63))
+            p.addQuadCurve(to: CGPoint(x: 51, y: 91), control: CGPoint(x: 84, y: 90))
+            p.addQuadCurve(to: CGPoint(x: 17, y: 65), control: CGPoint(x: 16, y: 94))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.cardSnow, line: nil, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 26, y: 68))
+            p.addQuadCurve(to: CGPoint(x: 49, y: 48), control: CGPoint(x: 27, y: 49))
+            p.addQuadCurve(to: CGPoint(x: 74, y: 67), control: CGPoint(x: 72, y: 46))
+            p.addQuadCurve(to: CGPoint(x: 51, y: 87), control: CGPoint(x: 75, y: 87))
+            p.addQuadCurve(to: CGPoint(x: 26, y: 68), control: CGPoint(x: 26, y: 88))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.cardSnow, line: nil, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 49, y: 26))
+            p.addCurve(to: CGPoint(x: 25, y: 40), control1: CGPoint(x: 35, y: 7), control2: CGPoint(x: 22, y: 24))
+            p.addQuadCurve(to: CGPoint(x: 50, y: 55), control: CGPoint(x: 27, y: 56))
+            p.addQuadCurve(to: CGPoint(x: 74, y: 34), control: CGPoint(x: 76, y: 54))
+            p.addCurve(to: CGPoint(x: 49, y: 26), control1: CGPoint(x: 72, y: 18), control2: CGPoint(x: 60, y: 8))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 37, y: 34))
+            p.addLine(to: CGPoint(x: 37, y: 38))
+            p.move(to: CGPoint(x: 61, y: 32))
+            p.addLine(to: CGPoint(x: 61, y: 36))
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.pinkCandy, width: 5, path: Path { p in
+            p.move(to: CGPoint(x: 30, y: 43))
+            p.addLine(to: CGPoint(x: 35, y: 42))
+            p.move(to: CGPoint(x: 64, y: 40))
+            p.addLine(to: CGPoint(x: 69, y: 39))
+        }),
+        CardLayer(fill: Tokens.Palette.goldTinsel, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 41, y: 41))
+            p.addQuadCurve(to: CGPoint(x: 57, y: 40), control: CGPoint(x: 48, y: 34))
+            p.addQuadCurve(to: CGPoint(x: 41, y: 41), control: CGPoint(x: 51, y: 53))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.greenPine, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 33, y: 57))
+            p.addLine(to: CGPoint(x: 25, y: 78))
+            p.addLine(to: CGPoint(x: 39, y: 82))
+            p.addLine(to: CGPoint(x: 46, y: 58))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.cardSnow, width: 4, path: Path { p in
+            p.move(to: CGPoint(x: 30, y: 72))
+            p.addLine(to: CGPoint(x: 39, y: 75))
+        }),
+        CardLayer(fill: Tokens.Palette.greenPine, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 20, y: 47))
+            p.addQuadCurve(to: CGPoint(x: 79, y: 44), control: CGPoint(x: 50, y: 58))
+            p.addQuadCurve(to: CGPoint(x: 82, y: 57), control: CGPoint(x: 86, y: 47))
+            p.addQuadCurve(to: CGPoint(x: 19, y: 60), control: CGPoint(x: 52, y: 71))
+            p.addQuadCurve(to: CGPoint(x: 20, y: 47), control: CGPoint(x: 14, y: 55))
+            p.closeSubpath()
+        }),
+    ]
+
+    static let reindeer: [CardLayer] = [
+        CardLayer(fill: Tokens.Palette.goldTinsel, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 23, y: 96))
+            p.addQuadCurve(to: CGPoint(x: 49, y: 64), control: CGPoint(x: 24, y: 65))
+            p.addQuadCurve(to: CGPoint(x: 78, y: 96), control: CGPoint(x: 76, y: 63))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.cardSnow, line: nil, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 37, y: 94))
+            p.addQuadCurve(to: CGPoint(x: 50, y: 78), control: CGPoint(x: 38, y: 78))
+            p.addQuadCurve(to: CGPoint(x: 65, y: 94), control: CGPoint(x: 62, y: 78))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.inkChimney, width: 6, path: Path { p in
+            p.move(to: CGPoint(x: 38, y: 32))
+            p.addQuadCurve(to: CGPoint(x: 24, y: 5), control: CGPoint(x: 20, y: 19))
+            p.move(to: CGPoint(x: 25, y: 18))
+            p.addQuadCurve(to: CGPoint(x: 11, y: 12), control: CGPoint(x: 16, y: 19))
+            p.move(to: CGPoint(x: 32, y: 25))
+            p.addLine(to: CGPoint(x: 36, y: 12))
+            p.move(to: CGPoint(x: 62, y: 31))
+            p.addQuadCurve(to: CGPoint(x: 76, y: 4), control: CGPoint(x: 80, y: 18))
+            p.move(to: CGPoint(x: 75, y: 17))
+            p.addQuadCurve(to: CGPoint(x: 89, y: 10), control: CGPoint(x: 86, y: 18))
+            p.move(to: CGPoint(x: 68, y: 24))
+            p.addLine(to: CGPoint(x: 64, y: 11))
+        }),
+        CardLayer(fill: Tokens.Palette.goldTinsel, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 28, y: 41))
+            p.addQuadCurve(to: CGPoint(x: 4, y: 31), control: CGPoint(x: 17, y: 26))
+            p.addQuadCurve(to: CGPoint(x: 26, y: 51), control: CGPoint(x: 7, y: 52))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 72, y: 39))
+            p.addQuadCurve(to: CGPoint(x: 96, y: 29), control: CGPoint(x: 83, y: 24))
+            p.addQuadCurve(to: CGPoint(x: 74, y: 49), control: CGPoint(x: 93, y: 50))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.pinkCandy, width: 5, path: Path { p in
+            p.move(to: CGPoint(x: 13, y: 38))
+            p.addLine(to: CGPoint(x: 21, y: 44))
+            p.move(to: CGPoint(x: 79, y: 42))
+            p.addLine(to: CGPoint(x: 87, y: 36))
+        }),
+        CardLayer(fill: Tokens.Palette.blueFrost, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 24, y: 62))
+            p.addQuadCurve(to: CGPoint(x: 75, y: 60), control: CGPoint(x: 47, y: 70))
+            p.addLine(to: CGPoint(x: 77, y: 73))
+            p.addQuadCurve(to: CGPoint(x: 23, y: 76), control: CGPoint(x: 53, y: 86))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: Tokens.Palette.goldTinsel, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 22, y: 49))
+            p.addQuadCurve(to: CGPoint(x: 49, y: 24), control: CGPoint(x: 23, y: 25))
+            p.addQuadCurve(to: CGPoint(x: 79, y: 49), control: CGPoint(x: 78, y: 23))
+            p.addQuadCurve(to: CGPoint(x: 51, y: 74), control: CGPoint(x: 81, y: 73))
+            p.addQuadCurve(to: CGPoint(x: 22, y: 49), control: CGPoint(x: 19, y: 76))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 37, y: 43))
+            p.addLine(to: CGPoint(x: 37, y: 47))
+            p.move(to: CGPoint(x: 62, y: 41))
+            p.addLine(to: CGPoint(x: 62, y: 45))
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.pinkCandy, width: 5, path: Path { p in
+            p.move(to: CGPoint(x: 28, y: 54))
+            p.addLine(to: CGPoint(x: 33, y: 53))
+            p.move(to: CGPoint(x: 67, y: 51))
+            p.addLine(to: CGPoint(x: 72, y: 50))
+        }),
+        CardLayer(fill: Tokens.Palette.cardSnow, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 34, y: 63))
+            p.addQuadCurve(to: CGPoint(x: 50, y: 52), control: CGPoint(x: 34, y: 52))
+            p.addQuadCurve(to: CGPoint(x: 67, y: 62), control: CGPoint(x: 67, y: 51))
+            p.addQuadCurve(to: CGPoint(x: 51, y: 74), control: CGPoint(x: 67, y: 74))
+            p.addQuadCurve(to: CGPoint(x: 34, y: 63), control: CGPoint(x: 35, y: 75))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 44, y: 64))
+            p.addQuadCurve(to: CGPoint(x: 58, y: 63), control: CGPoint(x: 51, y: 71))
+        }),
+        CardLayer(fill: Tokens.Palette.redHolly, line: Tokens.Palette.inkChimney, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 40, y: 53))
+            p.addCurve(to: CGPoint(x: 61, y: 52), control1: CGPoint(x: 39, y: 43), control2: CGPoint(x: 60, y: 41))
+            p.addCurve(to: CGPoint(x: 40, y: 53), control1: CGPoint(x: 62, y: 63), control2: CGPoint(x: 41, y: 64))
+            p.closeSubpath()
+        }),
+        CardLayer(fill: nil, line: Tokens.Palette.cardSnow, width: 3, path: Path { p in
+            p.move(to: CGPoint(x: 46, y: 51))
+            p.addLine(to: CGPoint(x: 49, y: 50))
         }),
     ]
 
