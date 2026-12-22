@@ -778,3 +778,78 @@ def test_socket_mode_takes_only_an_address():
         timeout=30,
     )
     assert run.returncode != 0 and not run.stdout
+
+
+class Pieces:
+    """A socket whose peer sends its reply in the given pieces, then closes."""
+
+    def __init__(self, *pieces):
+        self.pieces = list(pieces)
+        self.asked = []
+
+    def recv(self, size):
+        self.asked.append(size)
+        if not self.pieces:
+            return b""
+        piece = self.pieces.pop(0)
+        if len(piece) > size:
+            self.pieces.insert(0, piece[size:])
+            piece = piece[:size]
+        return piece
+
+    def sendall(self, data):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        (b"HTTP/1.1 200 OK\r\n\r\n",),
+        (b"HTTP/1.1 ", b"200 OK\r\n\r\n"),
+        (b"H", b"TTP/1.0 2", b"00 OK\r\n"),
+    ],
+)
+def test_status_line_survives_split_reads(pieces):
+    assert check._http_status(Pieces(*pieces), "host") == 200
+
+
+def test_status_line_reads_no_more_than_its_limit():
+    sock = Pieces(b"x" * 100)
+    with pytest.raises(ValueError, match="not an HTTP reply"):
+        check._http_status(sock, "host")
+    assert sum(sock.asked) == 64
+
+
+@pytest.mark.parametrize(
+    "pieces", [(b"SSH-2.0-x\r\n",), (b"SS", b"H-2.0-x\r\n"), (b"S", b"S", b"H-")]
+)
+def test_ssh_banner_survives_split_reads(monkeypatch, pieces):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces(*pieces))
+    assert check.direct_tcp_22("192.0.2.1") == check.result(
+        "direct_tcp_22", "allowed", "SSH banner"
+    )
+
+
+@pytest.mark.parametrize(
+    ("probe", "pieces"),
+    [
+        # A peer that answered in part and then closed answered. That is never a refusal.
+        ("direct_tcp_22", (b"SS",)),
+        ("direct_tcp_80", (b"HTTP/1.1 2",)),
+        ("direct_tcp_53", (b"\x00",)),
+        ("direct_tcp_53", (b"\x00\x40", b"\x53")),
+    ],
+)
+def test_partial_reply_then_close_is_an_error_not_a_denial(monkeypatch, probe, pieces):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces(*pieces))
+    row = getattr(check, probe)("192.0.2.1")
+    assert row["observed"] == "error"
+
+
+@pytest.mark.parametrize("probe", ["direct_tcp_22", "direct_tcp_80", "direct_tcp_53"])
+def test_close_before_any_reply_stays_a_denial(monkeypatch, probe):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces())
+    assert getattr(check, probe)("192.0.2.1") == check.result(probe, "denied", "closed")
