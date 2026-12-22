@@ -5,6 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.sayuncheese.android.BuildConfig
 import app.sayuncheese.android.api.*
+import app.sayuncheese.android.owner.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -27,6 +30,10 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
     private var lastReceipt: Receipt? = null
     private var opening: Job? = null
     private var session: Workshop? = null
+    private var drawingRoom: Workshop? = null
+    private var ownerCursor = 0L
+    internal var photoRefused by mutableStateOf(false)
+        private set
     internal var checkInTarget by mutableStateOf<Workshop?>(null)
         private set
     // The wall uses the submitted drawing locally. It never fetches an unreleased card.
@@ -57,6 +64,9 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         viewModelScope.coroutineContext.cancelChildren()
         checkInTarget = null
         session = null
+        drawingRoom = null
+        photoRefused = false
+        ownerCursor = 0L
         drawing = null
         wall = null
         receipt = null
@@ -131,18 +141,78 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         }
     }
 
+    internal fun startPhoto(store: OwnerStore, read: () -> OwnerPhoto) = action {
+        if (session != null || drawingRoom != null) return@action
+        val token = withContext(Dispatchers.IO) { store.read() }
+        if (token == null) {
+            error = Words.app.ownerError
+            return@action
+        }
+        val photo = withContext(Dispatchers.IO) { runCatching(read).getOrNull() }
+        if (photo == null) {
+            error = Words.app.photoError
+            return@action
+        }
+        val workshop = try {
+            api.createOwner(token)
+        } catch (_: ApiError) {
+            error = Words.app.ownerError
+            return@action
+        }
+        val accepted = try {
+            api.acceptPhoto(workshop, photo)
+        } catch (e: ApiError) {
+            if (e.expired()) throw e
+            error = if (e.status == 400) Words.app.photoError else Words.app.ownerError
+            return@action
+        }
+        if (accepted) beginVisit(workshop, null) else refusePhoto(workshop)
+    }
+
+    private fun refusePhoto(workshop: Workshop) {
+        drawingRoom = workshop
+        photoRefused = true
+        session = null
+        checkInTarget = null
+        wall = null
+        error = null
+    }
+
+    internal fun drawInstead() {
+        photoRefused = false
+    }
+
+    internal val drawingInstead get() = drawingRoom != null
+
     fun start(png: ByteArray) = action {
         checkInTarget = null
-        val workshop = openWorkshop()
+        var workshop = drawingRoom ?: openWorkshop()
         checkInTarget = workshop
         try {
-            api.picture(workshop, png)
-            drawing = png
-            session = workshop
+            try {
+                api.picture(workshop, png)
+            } catch (e: ApiError) {
+                // Only a failed model check admits a drawing. Other gates hide /picture.
+                if (drawingRoom !== workshop || e.status != 404) throw e
+                drawingRoom = null
+                checkInTarget = null
+                workshop = openWorkshop()
+                checkInTarget = workshop
+                api.picture(workshop, png)
+            }
+            beginVisit(workshop, png)
         } finally {
             if (session !== workshop) checkInTarget = null
         }
+    }
+
+    private suspend fun beginVisit(workshop: Workshop, png: ByteArray?) {
         reader?.cancelAndJoin()
+        drawingRoom = null
+        drawing = png
+        session = workshop
+        checkInTarget = workshop
+        ownerCursor = 0L
         verdicts = VerdictAnnouncements()
         lastReceipt = null
         awaitingCommit = false
@@ -167,7 +237,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
             api.grant(workshop)
         } catch (e: Exception) {
             if (e is CancellationException || e.expired()) throw e
-            if (session !== workshop || (wall?.last ?: 0) > 0) return
+            if (session !== workshop || (wall?.last ?: 0) > ownerCursor) return
             // The upload alone does not let us withdraw. Check for a lost grant reply.
             wall = null
             error = (e as? ApiError)?.fix ?: Words.app.offline
@@ -181,7 +251,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         }
         if (session === workshop && wall == null) {
             error = null
-            wall = WallState()
+            wall = WallState(last = ownerCursor)
         }
     }
 
@@ -210,10 +280,20 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
 
     private fun follow(workshop: Workshop) {
         streamBroken = false
-        val cursor = wall?.last ?: 0L
+        val cursor = wall?.last ?: ownerCursor
         reader = viewModelScope.launch {
             attempt {
                 stream.follow(workshop, cursor).collect { entry ->
+                    // Admission events precede grant. They cannot confirm a lost grant reply.
+                    if (entry.event is Event.Owner) {
+                        if (entry.event is Event.PhotoRefused && drawing == null) {
+                            refusePhoto(workshop)
+                            throw CancellationException()
+                        }
+                        ownerCursor = entry.seq
+                        wall = wall?.reduce(entry)
+                        return@collect
+                    }
                     if (wall == null) error = null
                     // A late retry event supersedes the receipt we gave back.
                     if (wall?.receiptStatus != null && canReadReceipt && error != null) {
@@ -221,7 +301,7 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
                         canReadReceipt = false
                         error = null
                     }
-                    wall = (wall ?: WallState()).reduce(entry)
+                    wall = (wall ?: WallState(last = ownerCursor)).reduce(entry)
                     stream.progress?.complete(Unit)
                     if (entry.event is Event.Committed) {
                         val post = posting

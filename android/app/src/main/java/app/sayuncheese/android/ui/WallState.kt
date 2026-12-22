@@ -146,7 +146,7 @@ data class WallState(
         is Event.NotRebuilt -> replace(event.replaces, event.card, stamp.not_rebuilt, event.reason)
         is Event.ReceiptReady -> copy(receiptStatus = event.status, requests = emptyMap(),
             complete = complete || event.status.isComplete())
-        is Event.Ready, is Event.Unknown -> this
+        is Event.Owner, is Event.Ready, is Event.Unknown -> this
     }
 
     private fun update(tile: Tile) = copy(tiles = tiles + (tile.draft.card to tile))
