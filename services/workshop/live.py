@@ -391,10 +391,18 @@ def _check_ready(proxy, model, digests):
     finally:
         if hasattr(reply, "close"):
             reply.close()
-    result = json.loads(data, object_pairs_hook=_unique_fields)
-    match result:
-        case {"choices": [{"message": {"tool_calls": [{"function": {"name": "ready"}}]}}]}:
-            return True
+    try:
+        result = json.loads(data, object_pairs_hook=_unique_fields)
+        match result:
+            case {"choices": [{"message": {"tool_calls": [{"function": function} as call]}}]}:
+                if call.get("type", "function") != "function":
+                    return False
+                match function:
+                    case {"name": "ready", "arguments": str() as arguments}:
+                        return json.loads(arguments, object_pairs_hook=_unique_fields) == {}
+    except (ValueError, RecursionError):
+        # Parser errors can contain private model output.
+        return False
     return False
 
 
