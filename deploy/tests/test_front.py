@@ -1,7 +1,9 @@
 """Check both hosting policies and the offline command paths."""
 
 import hashlib
+import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -67,7 +69,7 @@ def test_same_policy_except_for_the_embed():
         "default-src 'self'",
         f"connect-src 'self' {api}",
         f"img-src 'self' data: blob: {api}",
-        "script-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval'",
         "style-src 'self'",
         "object-src 'none'",
         "base-uri 'none'",
@@ -227,3 +229,29 @@ def test_deploy_guide_matches_the_hosts():
     # Releases use the CLIs already signed in on the owner's machine. No deploy token exists.
     for name in ("NETLIFY_AUTH_TOKEN", "VERCEL_TOKEN"):
         assert name not in guide
+
+
+def front_settings(tmp_path, monkeypatch, cap):
+    """The config loader, reading a copy of deploy/front.toml with another cap."""
+    spec = importlib.util.spec_from_file_location("gen_front_config", "scripts/gen_front_config.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    text = Path("deploy/front.toml").read_text()
+    changed = re.sub(r"(?m)^monthly_cap = \d+$", f"monthly_cap = {cap}", text)
+    assert changed != text or f"monthly_cap = {cap}" in text
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy/front.toml").write_text(changed)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    return module.settings
+
+
+@pytest.mark.parametrize(("cap", "allowed"), [(1, True), (30, True), (0, False), (31, False)])
+def test_mirror_cap_stays_bounded(tmp_path, monkeypatch, cap, allowed):
+    # The mirror spends Netlify credits on every production deploy. The cap still stops a
+    # release loop, with room for the deploys left before judging ends.
+    settings = front_settings(tmp_path, monkeypatch, cap)
+    if allowed:
+        assert settings()["monthly_cap"] == cap
+    else:
+        with pytest.raises(ValueError, match="monthly limit"):
+            settings()

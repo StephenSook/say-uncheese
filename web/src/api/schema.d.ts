@@ -221,6 +221,19 @@ export interface components {
             asset_id: string;
         };
         Receipt: {
+            /** @description Approved picture-free recipes keyed by released replacement card ID. */
+            clean_recipes?: {
+                [key: string]: {
+                    template: string;
+                    greeting: string;
+                    fallback: string;
+                    layout: {
+                        offset: number;
+                        text_size: number;
+                    };
+                    assets: Record<string, never>;
+                };
+            };
             /** @description The original sender name, if supplied. */
             sender_name?: string | null;
         };

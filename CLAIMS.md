@@ -21,7 +21,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C06 | WIRED | OpenShell closed the open download when the rule was removed, while the sandbox kept running | `services/broker/takeback.py`, `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `eval/run_cut_pair.py::withhold`; `evidence/os04/20261218T195350Z/pair.json::"status": "cut"` | `tests/live/test_inflight_cut.py` |
 | C07 | WIRED | With the policy push withheld, the same download finished | `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `evidence/os04/20261218T195350Z/pair.json::"status": "not_cut"` | `tests/live/test_inflight_cut.py` |
 | C08 | WIRED | Each refusal is read from OpenShell's own OCSF log line | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf` | `tests/evidence/test_collector.py` |
-| C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def _verified` | `tests/broker/test_rebuild.py` |
+| C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def verified_replacement` | `tests/broker/test_rebuild.py` |
 | C10 | WIRED | The card worker inside each sandbox is a small static Rust binary | `sandbox/card-worker/Cargo.toml`, `sandbox/Dockerfile` | `sandbox/Dockerfile::COPY card-worker/src ./src` | `cargo test --manifest-path sandbox/card-worker/Cargo.toml` |
 | C11 | WIRED | After the take-back, a new request for the picture from the same sandbox was denied by OpenShell. The app makes this request, not the helper | `services/workshop/live_facts.py`, `eval/core_scene.py`, `evidence/core-scene/20261220T183704.521677Z/records.json` | `evidence/core-scene/20261220T183704.521677Z/records.json::Transparent TCP denied before relay` | `python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z` |
 | C12 | WIRED | The guard refused every re-grant path we tested live | `services/guard/guard.py`, `services/guard/matching.py`, `tests/live/test_guard_matrix.py` | `services/guard/guard.py::decision = "deny" if reason else "allow"` | `tests/live/test_guard_matrix.py` |
@@ -38,7 +38,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C23 | PLANNED | iOS app | `ios/` | | |
 | C24 | PLANNED | Android app | `android/` | | |
 | C25 | PLANNED | ClawHub plugin | `openclaw/plugin/` | | |
-| C26 | PLANNED | "Check this card" in the browser | `web/src/check/` | | |
+| C26 | WIRED | "Check this card" redraws a rebuilt card in the browser and passes only the exact clean file | `crates/card-core/src/browser.rs`, `web/src/check/wasm.ts` | `crates/card-core/src/browser.rs::i32::from(png == delivered)` | `tests/renderer/test_card_file.py` |
 
 ## Terms
 

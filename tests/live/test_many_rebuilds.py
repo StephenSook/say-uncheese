@@ -67,7 +67,8 @@ def test_many_rebuilds(tmp_path):
             with closing(Ledger(client.gw.guard_ledger)) as db:
                 start.wait()
                 record("rebuild", sandbox=name, version=job.version)
-                rebuild._rebuild(db, job, ASSET, render, receipt.revision)
+                # This test draws with the Pillow renderer (see `expected` below).
+                rebuild._rebuild(db, job, ASSET, render, receipt.revision, use_core=False)
                 client.read(name)
                 assert db.manifest(job.version) == ()
                 record(

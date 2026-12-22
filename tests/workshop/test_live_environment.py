@@ -12,6 +12,7 @@ import sys
 import time
 from contextlib import closing, nullcontext
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from unittest.mock import MagicMock, Mock
 
 import grpc
 import pytest
+from PIL import Image
 
 from services.broker import openclaw_profile, settle
 from services.broker.gateway import Gateway, GatewayError
@@ -642,7 +644,11 @@ def test_complete_run(stack):
     )
     assert not stack.app._path(ASSET).exists()
     (rebuilt,) = env.rebuild(DIGEST, out.revision)
-    assert rebuilt.card_bytes == render(approved_recipe("foil-v1"))
+    vectors = json.loads(Path("crates/card-core/tests/vectors/cases.json").read_text())
+    [foil] = [v for v in vectors if v["name"] == "bundle-foil-v1"]
+    with Image.open(BytesIO(rebuilt.card_bytes)) as image:
+        assert sha256(image.tobytes()).hexdigest() == foil["sha256"]
+    env.delivered.clear()
     assert env.rebuild(DIGEST, out.revision) == [rebuilt]
     with closing(Ledger(stack.path)) as ledger:
         assert len(ledger.releases()) == 2

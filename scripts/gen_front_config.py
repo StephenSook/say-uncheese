@@ -18,8 +18,10 @@ def settings():
             raise ValueError("Expected an HTTPS origin without a path")
     if config["embed_parents"] != ["https://dev.to"]:
         raise ValueError("Only DEV may embed the mirror")
-    if type(config["monthly_cap"]) is not int or not 1 <= config["monthly_cap"] <= 12:
-        raise ValueError("Expected a monthly limit from 1 to 12")
+    # Each production deploy of the mirror costs Netlify credits. The ceiling stops a
+    # release loop from spending the team's credits; docs/DEPLOY.md gives the numbers.
+    if type(config["monthly_cap"]) is not int or not 1 <= config["monthly_cap"] <= 30:
+        raise ValueError("Expected a monthly limit from 1 to 30")
     if config["netlify_url"] != f"https://{config['netlify_site']}.netlify.app":
         raise ValueError("Check the mirror name and URL")
     return config
@@ -32,8 +34,8 @@ def headers(config, mirror=False):
         parents.extend(config["embed_parents"])
     csp = (
         f"default-src 'self'; connect-src 'self' {api}; img-src 'self' data: blob: {api}; "
-        "script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; "
-        "form-action 'self'; frame-ancestors " + " ".join(parents)
+        "script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; object-src 'none'; "
+        "base-uri 'none'; form-action 'self'; frame-ancestors " + " ".join(parents)
     )
     return {
         "/*": {
