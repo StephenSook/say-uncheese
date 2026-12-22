@@ -4,7 +4,6 @@ name: live-probe
 on:
   schedule:
     - cron: "7,37 * * * *"
-    - cron: "41 13 * * *"
   workflow_dispatch:
     inputs:
       wrong_url:
@@ -44,11 +43,32 @@ jobs:
         run: |
           python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1]))["result"]; print("active=" + {"PASS": "true", "retired": "false"}[r])' "$RUNNER_TEMP/probe.json" >> "$GITHUB_OUTPUT"
 
+  visit-due:
+    name: visit-due (was a visit tried in the last 22 hours)
+    # GitHub dropped the visit's own daily cron, so every probe run asks the run history.
+    needs: probe
+    if: needs.probe.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read when the last visit was tried
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/visit_due.py --window-hours 22 --output "$GITHUB_OUTPUT"
+
   visit:
     name: live-visit (one whole visit, once a day)
     # A retired watch makes no visit.
-    if: needs.probe.outputs.active == 'true' && (github.event.schedule == '41 13 * * *' || inputs.visit == 'yes')
-    needs: probe
+    if: needs.probe.outputs.active == 'true' && (needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes')
+    needs: [probe, visit-due]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
