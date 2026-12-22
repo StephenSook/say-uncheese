@@ -47,8 +47,8 @@ RestrictNamespaces=yes
 LockPersonality=yes
 RestrictSUIDSGID=yes
 ProtectProc=invisible
-# With all three limits, Node 24 os.cpus() returned [] (control returned 4 CPUs). In OpenClaw it appears only in a darwin x64 check and a try block in dist/gateway-prewarm.js that accepts an empty list.
-ProcSubset=pid
+# OpenClaw 2026.12.14 reads /proc/sys/kernel/random/boot_id to prove its Gateway lock holder runs on this host. With ProcSubset=pid the owner "message send" failed on su-worker with "cannot verify Gateway ownership" (holder "at unknown host"); with ProcSubset=all it sent. ProtectProc=invisible still hides other users' processes, and ProtectKernelTunables keeps /proc/sys read-only.
+ProcSubset=all
 RestrictRealtime=yes
 # The worker shares memory with the OpenShell gateway and three OpenClaw helpers.
 # Measured on su-worker: a helper peaks at 1.1 to 1.4 GB, a visit at 3.1 to 4.0 GB, and one
