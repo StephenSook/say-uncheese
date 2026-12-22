@@ -7,7 +7,7 @@ from contextlib import contextmanager, suppress
 
 from services.worker.protocol import ERRORS, MAX_CARD_BYTES, encode, frame, read_frame, read_line
 
-from .service import Busy
+from .service import Busy, PhotoRefused
 from .session import SlotBusy
 
 
@@ -34,6 +34,8 @@ def decode_reply(line):
             kind = error.get("type")
             if kind == "Busy" and "retry_after" in error:
                 raise SlotBusy(error.get("reason"), error["retry_after"])
+            if kind == "PhotoRefused" and error.keys() == {"type", "reason"}:
+                raise PhotoRefused(error["reason"])
             if kind == "Internal":
                 raise RuntimeError("Internal")
             if isinstance(kind, str) and kind in ERRORS:
@@ -109,13 +111,29 @@ class RemoteWorkshops:
                     sock.shutdown(socket.SHUT_WR)
                     read_line(reader)
 
-    def create(self, workshop_id, sender_name, *, remaining=None):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
         expires = remaining() if remaining is not None else None
-        return self._call(
-            "create", workshop_id=workshop_id, sender_name=sender_name, expires_in=expires
-        )
+        args = dict(workshop_id=workshop_id, sender_name=sender_name, expires_in=expires)
+        if owner is not False:
+            args["owner"] = owner
+        if takeback_token is not None:
+            if owner is not True:
+                raise ValueError("Only owner workshops have a chat session.")
+            args["takeback_token"] = takeback_token
+        return self._call("create", **args)
 
-    def put_picture(self, workshop_id, png):
+    def is_owner(self, workshop_id):
+        result = self._call("is_owner", workshop_id=workshop_id)
+        if type(result) is not bool:
+            raise ValueError("Expected an owner flag.")
+        return result
+
+    def put_picture(self, workshop_id, png, *, photo_size=None):
+        if photo_size is not None:
+            width, height = photo_size
+            return self._call(
+                "put_photo", workshop_id=workshop_id, width=width, height=height, data=png
+            )
         return self._call("put_picture", workshop_id=workshop_id, data=png)
 
     def grant(self, workshop_id):

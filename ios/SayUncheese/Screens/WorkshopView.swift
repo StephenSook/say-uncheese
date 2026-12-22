@@ -2,6 +2,8 @@ import SwiftUI
 
 struct WorkshopView: View {
     let api: APIClient
+    @StateObject private var owner: OwnerFlow
+    @ViewState private var configuringKey = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
     @ViewState private var loading = true
@@ -14,6 +16,11 @@ struct WorkshopView: View {
     @ViewState private var notice: String?
     @ViewState private var expired = false
     @ViewState private var roomState: String?
+
+    init(api: APIClient) {
+        self.api = api
+        _owner = StateObject(wrappedValue: OwnerFlow(origin: api.baseURL))
+    }
 
     var body: some View {
         let checkIn = WorkshopCheckIn(openRoom, foreground: phase == .active, receiptVisible: receipt != nil)
@@ -44,6 +51,9 @@ struct WorkshopView: View {
             }
         }
         .transaction { if reduced { $0.disablesAnimations = true } }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { owner.refresh() }
+        }
         .task(id: checkIn.id) {
             guard checkIn.id != nil else { return }
             await checkIn.run(api: api, expire: sessionExpired, update: { roomState = $0 })
@@ -62,6 +72,7 @@ struct WorkshopView: View {
     }
 
     private func sessionExpired() {
+        owner.cancel()
         openRoom = nil
         workshop = nil
         photo = nil
@@ -74,15 +85,32 @@ struct WorkshopView: View {
     @ViewState private var started = false
 
     private var drawing: some View {
-        DrawView(notice: notice) { png in
+        let usePhoto: (() -> Void)? = owner.available && openRoom == nil ? { owner.begin() } : nil
+        let showingOwner = Binding<Bool>(get: { owner.stage != .idle }, set: { if !$0 { owner.cancel() } })
+        return DrawView(notice: notice, usePhoto: usePhoto, configureKey: { configuringKey = true }) { png in
             defer { if workshop == nil { openRoom = nil } }
-            let room = try await visitAPI.startDrawing(png, opened: { openRoom = $0 }, notice: { notice = $0 }) {
+            let room = try await visitAPI.startDrawing(png, reusing: openRoom, opened: {
+                openRoom = $0
+                roomState = nil
+            }, notice: { notice = $0 }) {
                 AccessibilityNotification.Announcement($0).post()
             }
             if !expired {
                 photo = UIImage(data: png)
                 workshop = room
             }
+        }
+        .sheet(isPresented: $configuringKey) {
+            OwnerKeyView(flow: owner)
+        }
+        .sheet(isPresented: showingOwner) {
+            OwnerView(flow: owner, api: visitAPI, draw: {
+                openRoom = owner.drawInstead()
+            }, accepted: { room, data in
+                openRoom = room
+                photo = UIImage(data: data)
+                workshop = room
+            })
         }
     }
 }

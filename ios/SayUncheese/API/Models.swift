@@ -93,8 +93,18 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     struct Result: Codable, Equatable { let status: String }
     struct Helpers: Codable, Equatable { let helpers: [String] }
     struct Helper: Codable, Equatable { let helper: String }
+    struct OwnerStart: Codable, Equatable {}
+    struct ModelCheck: Codable, Equatable {
+        let passed: Bool
+        let model: String
+        let elapsed_ms: Int
+    }
+    struct PhotoRefusal: Codable, Equatable { let reason: String }
+    struct PhotoSize: Codable, Equatable { let width, height: Int }
 
     enum Payload: Equatable, Sendable {
+        case ownerStarted(OwnerStart), ownerModelCheck(ModelCheck)
+        case ownerPhotoRefused(PhotoRefusal), ownerPhotoAccepted(PhotoSize)
         case ready(Helpers), requested(AccessRequest), granted(Grant), queued(Queue)
         case fetching(Progress), made(Progress), failed(Progress), released(Release), committed(Revision)
         case fact(HelperFact, Helper), rebuilt(Replacement), notRebuilt(Failure), receipt(Result)
@@ -105,6 +115,7 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     let time: String
     let name: String
     let data: Payload
+    var isOwnerEvent: Bool { name.hasPrefix("owner.") }
 
     enum CodingKeys: CodingKey { case seq, time, name, data }
 
@@ -138,6 +149,10 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
     private static func payload(_ name: String, _ row: KeyedDecodingContainer<CodingKeys>) throws -> Payload {
         func body<T: Decodable>() throws -> T { try row.decode(T.self, forKey: .data) }
         switch name {
+        case "owner.started": return .ownerStarted(try body())
+        case "owner.model_check": return .ownerModelCheck(try body())
+        case "owner.photo_refused": return .ownerPhotoRefused(try body())
+        case "owner.photo_accepted": return .ownerPhotoAccepted(try body())
         case "workshop.ready": return .ready(try body())
         case "access.requested": return .requested(try body())
         case "grant.loaded": return .granted(try body())
@@ -162,6 +177,10 @@ struct WorkshopEvent: Codable, Equatable, Sendable {
         try row.encode(time, forKey: .time)
         try row.encode(name, forKey: .name)
         let value: any Encodable = switch data {
+        case .ownerStarted(let v): v
+        case .ownerModelCheck(let v): v
+        case .ownerPhotoRefused(let v): v
+        case .ownerPhotoAccepted(let v): v
         case .ready(let v): v
         case .requested(let v): v
         case .granted(let v): v

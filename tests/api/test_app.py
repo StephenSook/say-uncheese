@@ -138,18 +138,21 @@ def workshop(app, **fields):
 
 
 def test_routes():
-    from services.api.routes import ROUTES
+    from services.api.routes import API_ROUTES
 
     expected = {
         ("POST", ROOT, None),
+        ("POST", "/v1/owner/workshops", "owner_token"),
+        ("POST", ROOT + "/{id}/photo", "owner"),
         ("GET", "/health", None),
         ("GET", "/status.json", None),
         ("GET", "/numbers.json", None),
     }
     for method, suffix in PRIVATE:
-        expected.add((method, ROOT + "/{id}" + suffix.replace("/one", "/{card}"), "visitor"))
-    assert len(ROUTES) == len(expected)
-    assert {(r.method, r.path, r.need) for r in ROUTES} == expected
+        need = "takeback" if suffix == "/takeback" else "visitor"
+        expected.add((method, ROOT + "/{id}" + suffix.replace("/one", "/{card}"), need))
+    assert len(API_ROUTES) == len(expected)
+    assert {(r.method, r.path, r.need) for r in API_ROUTES} == expected
 
 
 def test_public(app):
@@ -388,13 +391,16 @@ def test_page_origin_list_is_exact(app, page):
 
 
 def test_preflight_contract(app):
-    from services.api.routes import ROUTES
+    from services.api.routes import API_ROUTES
 
     components = contract()["components"]
     preflight = components["responses"]["Preflight"]
     assert "content" not in preflight
-    for route in ROUTES:
+    for route in API_ROUTES:
         path = route.path.format(id="x" * 16, card="one")
+        if route.need in ("owner", "owner_token"):
+            call(app, "OPTIONS", path, 404, HTTP_ORIGIN=ORIGIN)
+            continue
         headers, _ = call(app, "OPTIONS", path, 204, HTTP_ORIGIN=ORIGIN)
         assert preflight["headers"].keys() == headers.keys()
         dynamic = {
@@ -453,7 +459,7 @@ def test_event_stream_contract(app):
     spec = contract()
     response = spec["paths"][ROOT + "/{id}/events"]["get"]["responses"]["200"]
     schema = response["content"][headers["Content-Type"]]["schema"]
-    assert schema["x-item-schema"]["$ref"] == "#/components/schemas/Event"
+    assert {"$ref": "#/components/schemas/Event"} in schema["x-item-schema"]["oneOf"]
     event = spec["components"]["schemas"]["Event"]
     assert event["additionalProperties"] is False
     for seq, line in enumerate(lines, start=1):

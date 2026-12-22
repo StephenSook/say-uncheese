@@ -13,10 +13,19 @@ from threading import BoundedSemaphore, Lock
 from urllib.parse import parse_qs, urlsplit
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
-from .images import MAX_BYTES, validate_png
-from .routes import ROUTES
-from .service import Busy, UnknownCard, UnknownRequest, WorkshopService, WrongState
-from .session import NO_STORE_HEADERS, Sessions, SlotBusy
+from .images import MAX_BYTES, MAX_PHOTO_BYTES, photo_png, validate_png
+from .routes import API_ROUTES
+from .service import (
+    Busy,
+    OwnerWorkshops,
+    PhotoRefused,
+    PhotoTooLarge,
+    UnknownCard,
+    UnknownRequest,
+    WorkshopService,
+    WrongState,
+)
+from .session import NO_STORE_HEADERS, Sessions, SlotBusy, owner_authorized, owner_digest
 
 _JSON_LIMIT = 16 * 1024
 _CREATE_BURST = 10
@@ -112,7 +121,7 @@ def _reject_large_body(env, body):
     # Send the error first. Closing with unread data can reset an active upload.
     yield body
     length = env["CONTENT_LENGTH"].lstrip("0")
-    cap = 4 * 1024 * 1024
+    cap = 2 * MAX_PHOTO_BYTES if env.get("api.oversize") else 4 * 1024 * 1024
     left = cap if len(length) > len(str(cap)) else min(int(length), cap)
     deadline = time.monotonic() + 1
     try:
@@ -235,16 +244,25 @@ class ApiApp:
             if isinstance(result.body, bytes):
                 headers.append(("Content-Length", str(len(result.body))))
         start_response(f"{result.status} {HTTPStatus(result.status).phrase}", headers)
-        if result.status == 413 and "api.connection" in environ:
+        if (result.status == 413 or environ.get("api.oversize")) and "api.connection" in environ:
             return _reject_large_body(environ, result.body)
         return [result.body] if isinstance(result.body, bytes) else result.body
 
     def _dispatch(self, env, allowed, request):
         method = env["REQUEST_METHOD"]
-        for route in ROUTES:
+        for route in API_ROUTES:
             match = route.match(env["PATH_INFO"])
             if not match:
                 continue
+            if route.need in ("owner_token", "owner"):
+                digest = owner_digest()
+                if digest is None or not isinstance(self.service, OwnerWorkshops):
+                    break
+                if route.need == "owner" and not self.service.is_owner(match["id"]):
+                    break
+                if route.need == "owner_token" and method == "POST":
+                    if not owner_authorized(env.get("HTTP_AUTHORIZATION"), digest):
+                        break
             if method == "OPTIONS":
                 if not allowed:
                     return _error(403, "origin", "Use the workshop page.")
@@ -259,11 +277,14 @@ class ApiApp:
                 )
             if method != route.method:
                 return _error(405, "method", f"Use {route.method}.", (("Allow", route.method),))
-            if route.need:
+            if route.need and route.need != "owner_token":
                 verdict = self.sessions.check(
                     env.get("HTTP_AUTHORIZATION"), match["id"], route.need
                 )
                 if verdict.status != 200:
+                    # Keep the photo path hidden except from this workshop's chat.
+                    if route.need == "owner" and verdict.kind != "takeback":
+                        break
                     challenge = (("WWW-Authenticate", "Bearer"),) if verdict.status == 401 else ()
                     return _error(
                         verdict.status,
@@ -283,10 +304,19 @@ class ApiApp:
                             "This workshop ended. Start over.",
                             (("WWW-Authenticate", "Bearer"),),
                         )
+                if route.handler == "_picture" and verdict.kind == "owner":
+                    # Only a failed model check admits a drawing in an owner room.
+                    try:
+                        return self._picture(env, match["id"])
+                    except WrongState:
+                        break
             return getattr(self, route.handler)(env, *match.groups())
         return _error(404, "path", "Use a listed API path.")
 
-    def _create(self, env):
+    def _create_owner(self, env):
+        return self._create(env, owner=True)
+
+    def _create(self, env, *, owner=False):
         # All callers share the same budget, including requests through a proxy.
         with self._create_lock:
             now = self.clock()
@@ -308,9 +338,43 @@ class ApiApp:
                 "sender_name",
                 "Use up to 80 printable characters, with 1 to 40 after trimming spaces.",
             )
-        workshop_id, token, remaining = self.sessions.open_with_expiry()
-        self.service.create(workshop_id, name, remaining=remaining)
+        workshop_id, token, remaining = self.sessions.open_with_expiry(owner=owner)
+        if owner:
+            self.service.create(
+                workshop_id,
+                name,
+                remaining=remaining,
+                owner=True,
+                takeback_token=self.sessions.takeback_token(workshop_id),
+            )
+        else:
+            self.service.create(workshop_id, name, remaining=remaining)
         return _json({"workshop_id": workshop_id, "token": token}, 201)
+
+    def _photo(self, env, workshop_id):
+        media = env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower()
+        if media not in ("image/jpeg", "image/png"):
+            raise _BadRequest("Content-Type", "Use image/jpeg or image/png.")
+        try:
+            body = _body(env, media, MAX_PHOTO_BYTES)
+        except _BadRequest as exc:
+            if exc.response.status != 413:
+                raise
+            env["api.oversize"] = True
+            raise _BadRequest("photo", "Send a photo of at most 8 MiB.") from None
+        try:
+            try:
+                png, size = photo_png(body, media)
+            except ValueError:
+                raise _BadRequest(
+                    "photo", "Send one complete JPEG or PNG up to 4096 pixels per side."
+                ) from None
+            asset = self.service.put_picture(workshop_id, png, photo_size=size)
+        except PhotoRefused as exc:
+            return _error(409, "owner_gate", str(exc))
+        except PhotoTooLarge:
+            raise _BadRequest("photo", "The new PNG is too large. Reduce the photo size.") from None
+        return _json({"asset_id": asset})
 
     def _picture(self, env, workshop_id):
         body = _body(env, "image/png", MAX_BYTES)

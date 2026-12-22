@@ -20,7 +20,8 @@ struct WallView: View {
 
     private var startFailed: Bool { roomState == "failed" }
     private var started: Bool {
-        grant == .sent || wall.lastSeq > 0 || roomState == "granting" || roomState == "ready" || startFailed
+        grant == .sent || wall.lastSeq > 0 && wall.hasVisitEvent
+            || roomState == "granting" || roomState == "ready" || startFailed
     }
 
     var body: some View {

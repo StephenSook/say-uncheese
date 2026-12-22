@@ -24,6 +24,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -37,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 
+from services.broker import gateway
 from services.broker.gateway import Gateway, child_env
 
 REPO = Path(__file__).resolve().parents[2]
@@ -300,12 +303,73 @@ def requesty_route(model: str, base_url: str = "https://router.requesty.ai/v1") 
     )
 
 
+def install_plugin(extensions: Path) -> None:
+    plugin = extensions / "say-uncheese"
+    plugin.mkdir(parents=True)
+    for name in PLUGIN_FILES:
+        shutil.copyfile(PLUGIN / name, plugin / name)
+
+
 def _plugin_paths(directory: Path) -> dict[str, str]:
     return {
         "state_file": str(directory / "withdrawn.json"),
         "record_file": str(directory / "tool-calls.jsonl"),
         "session_file": str(directory / "session.json"),
     }
+
+
+_SESSION_PART = ".session.json.part"
+
+
+def write_session(directory: Path, workshop_id: str, token: str) -> None:
+    """Publish only the workshop bearer, outside the helper's workspace."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", workshop_id) or not re.fullmatch(
+        r"[A-Za-z0-9_-]+", token
+    ):
+        raise ProfileError("Invalid workshop session.")
+    path = Path(_plugin_paths(directory)["session_file"])
+    data = dict(api="http://127.0.0.1:8080", workshop_id=workshop_id, token=token)
+    part = directory / _SESSION_PART
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w") as tmp:
+            os.fchmod(fd, 0o600)
+            json.dump(data, tmp)
+            tmp.flush()
+            os.fsync(fd)
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def remove_sessions(marker: Path) -> None:
+    """Use only a recorded private gateway directory, never a path from a session."""
+    match = re.fullmatch(r"chat-(su\.[a-z0-9_]+)\.(\d+)", marker.name)
+    if not match or marker.parent.is_symlink() or marker.is_symlink():
+        raise ValueError("Invalid chat recovery marker.")
+    state = gateway.STATE_ROOT / match[1]
+    try:
+        info = state.lstat()
+    except FileNotFoundError:
+        pass  # The gateway already stopped and removed its home.
+    else:
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_ino != int(match[2])
+        ):
+            raise ValueError("Expected the original private gateway directory.")
+        home = state / "home"
+        if home.is_symlink():
+            raise ValueError("Unexpected gateway home link.")
+        for number in range(1, 4):
+            directory = home / f".openclaw-helper-{number}"
+            if directory.is_symlink():
+                raise ValueError("Unexpected profile link.")
+            Path(_plugin_paths(directory)["session_file"]).unlink(missing_ok=True)
+            (directory / _SESSION_PART).unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
 
 
 def render(values: dict[str, str]) -> dict:
@@ -375,6 +439,7 @@ def check(cfg: dict) -> None:
     files = [plugin_dir / name for name in PLUGIN_FILES]
     paths = _plugin_paths(directory)
     entry = entries["say-uncheese"]
+    config = entry.get("config") if isinstance(entry, dict) else None
     if (
         not directory.is_absolute()
         or plugins.get("enabled", True) is not True
@@ -383,7 +448,9 @@ def check(cfg: dict) -> None:
         or plugins.get("load")
         or not isinstance(entry, dict)
         or entry.get("enabled") is not True
-        or entry.get("config") != paths
+        or not isinstance(config, dict)
+        or not re.fullmatch("[0-9a-f]{64}", str(config.get("session_salt")))
+        or config != paths | {"session_salt": config["session_salt"]}
         or any(Path(path).is_symlink() for path in paths.values())
         or plugin_dir.parent.is_symlink()
         or plugin_dir.is_symlink()
@@ -517,12 +584,24 @@ class HelperProfile:
     extensions: Path = EXTENSIONS
     openclaw: Path = OPENCLAW
     proxy_port: int | None = None
+    session_salt: str = field(default_factory=lambda: secrets.token_hex(32), repr=False)
     dir: Path | None = field(default=None, init=False)
+    _reserved: Path | None = field(default=None, init=False)
     _stop: Event = field(default_factory=Event, init=False, repr=False)
 
     def env(self) -> dict[str, str]:
         route_key(self.model)
         return self.gateway.env()
+
+    def directory(self, home: Path) -> Path:
+        """A cold owner needs the profile directory before the gateway starts."""
+        path = home / f".openclaw-{self.name}"
+        if self.dir is None and self._reserved is None:
+            path.mkdir(mode=0o700)
+            self._reserved = path
+        if path != (self.dir or self._reserved) or path.is_symlink():
+            raise ProfileError("Unexpected helper profile directory.")
+        return path
 
     def build(self) -> Path:
         if self.dir is not None:
@@ -534,8 +613,7 @@ class HelperProfile:
         env = self.env()
         home = Path(env["HOME"])
 
-        pdir = home / f".openclaw-{self.name}"
-        pdir.mkdir(mode=0o700)
+        pdir = self.directory(home)
         wrap = pdir / "openshell-wrap.sh"
         wrap.write_text(
             "#!/bin/sh\n"
@@ -563,6 +641,7 @@ class HelperProfile:
                 "BASE_POLICY": str(policy),
             }
         )
+        cfg["plugins"]["entries"]["say-uncheese"]["config"]["session_salt"] = self.session_salt
         provider = self.model.provider
         if self.proxy_port is not None or self.model.auth_env:
             # ModelProxy owns the upstream path, including Requesty's /v1.
@@ -574,10 +653,7 @@ class HelperProfile:
         cfg["models"] = {"providers": {self.model.provider_id: provider}}
         extensions = pdir / "extensions"
         shutil.copytree(self.extensions, extensions, symlinks=True)
-        plugin = extensions / "say-uncheese"
-        plugin.mkdir()
-        for name in PLUGIN_FILES:
-            shutil.copyfile(PLUGIN / name, plugin / name)
+        install_plugin(extensions)
         check(cfg)
         _write_state(pdir / "withdrawn.json", 0, [])
         (pdir / "openclaw.json").write_text(json.dumps(cfg, indent=2) + "\n")

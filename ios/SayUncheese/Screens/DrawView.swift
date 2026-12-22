@@ -80,6 +80,8 @@ struct Drawing {
 
 struct DrawView: View {
     var notice: String? = nil
+    var usePhoto: (() -> Void)? = nil
+    var configureKey: (() -> Void)? = nil
     let submit: @MainActor (Data) async throws -> Void
     @ViewState private var drawing = Drawing()
     @ViewState private var active = false
@@ -149,6 +151,10 @@ struct DrawView: View {
                 }
                 Button(Words.native.doodle) { active = false; drawing = .doodle }
                     .padding(.top, 6)
+                if let usePhoto {
+                    Button(Words.native.usePhoto, action: usePhoto)
+                        .buttonStyle(SnowButton(fill: Ink.blueFrost))
+                }
                 if let notice { Text(notice) }
                 if failed { Text(Words.native.startFailed) }
             }
@@ -156,6 +162,10 @@ struct DrawView: View {
             .padding(.horizontal, 20).padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
+        // Seven taps on the drawing screen's brand open the local paste control.
+        .simultaneousGesture(SpatialTapGesture(count: 7).onEnded { tap in
+            if !busy && tap.location.y < 65 { configureKey?() }
+        })
         .task(id: busy) {
             guard busy else { return }
             defer { busy = false }

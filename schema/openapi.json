@@ -89,6 +89,7 @@
       "post": {
         "operationId": "picture",
         "summary": "Store the original drawing",
+        "description": "An owner may send a drawing here if the model check failed.",
         "security": [
           {
             "bearer": []
@@ -610,9 +611,16 @@
               "application/x-ndjson": {
                 "schema": {
                   "type": "string",
-                  "description": "The stream contains one Event JSON object per line.",
+                  "description": "The stream contains one Event JSON object per line. Owner workshops also include OwnerEvent rows.",
                   "x-item-schema": {
-                    "$ref": "#/components/schemas/Event"
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Event"
+                      },
+                      {
+                        "$ref": "#/components/schemas/OwnerEvent"
+                      }
+                    ]
                   }
                 }
               }
@@ -1037,6 +1045,205 @@
           }
         }
       }
+    },
+    "/v1/owner/workshops": {
+      "post": {
+        "operationId": "createOwner",
+        "summary": "Open an owner workshop",
+        "description": "Use the owner token here and the returned workshop token for all later steps. Disabled or unauthorized requests return 404. All callers share a burst of 10 requests. The API adds 30 requests per minute. On busy, check again every 10 to 30 seconds. The session ends at its signed deadline. When every slot is taken, a new request can end a workshop that has been idle past the limit. Authenticated requests count as activity. An event poll counts only while the workshop is making cards or taking a photo back. An expired workshop returns 401.",
+        "security": [
+          {
+            "ownerToken": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Send a JSON object of at most 16384 bytes or an empty body. Include Content-Length even for an empty body.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Create"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Open an owner workshop.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Private"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/NoSniff"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workshop"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "411": {
+            "$ref": "#/components/responses/Error411"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "415": {
+            "$ref": "#/components/responses/Error415"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "options": {
+        "operationId": "createOwnerPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          }
+        }
+      }
+    },
+    "/v1/workshops/{id}/photo": {
+      "post": {
+        "operationId": "photo",
+        "summary": "Store an owner photo as a new RGB PNG",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "One JPEG or PNG up to 8388608 bytes and 4096 pixels per side. The API keeps oriented RGB pixels only. It scales the longest side down to at most 1262 pixels. The new PNG must fit 2097152 bytes and the picture store.",
+          "content": {
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Store the new PNG.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/Private"
+              },
+              "X-Content-Type-Options": {
+                "$ref": "#/components/headers/NoSniff"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Picture"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "411": {
+            "$ref": "#/components/responses/Error411"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "description": "Use the bearer token of this owner workshop. Disabled or unauthorized requests return 404. A failed model check, disallowed provider or missing or unclean model record returns 409 with the reason in fix."
+      },
+      "options": {
+        "operationId": "photoPreflight",
+        "summary": "Answer a CORS preflight",
+        "security": [],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]{16,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/components/responses/Preflight"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1044,6 +1251,11 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "ownerToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Owner credential for opening a workshop only."
       }
     },
     "headers": {
@@ -1102,9 +1314,21 @@
         ],
         "additionalProperties": false
       },
+      "Telegram": {
+        "type": "object",
+        "properties": {
+          "state": { "enum": ["channel_off", "channel_busy", "transport_accepted", "transport_queued", "send_cancelled", "send_failed"] },
+          "delivery_unconfirmed": { "const": true },
+          "reason": { "type": "string" },
+          "error": { "type": "string" }
+        },
+        "required": ["state"],
+        "additionalProperties": false
+      },
       "Receipt": {
         "type": "object",
         "properties": {
+          "telegram": { "$ref": "#/components/schemas/Telegram" },
           "clean_recipes": {
             "description": "Approved picture-free recipes keyed by released replacement card ID.",
             "type": "object",
@@ -1292,6 +1516,88 @@
           "request"
         ],
         "additionalProperties": false
+      },
+      "OwnerEvent": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "enum": [
+              "owner.started",
+              "owner.model_check",
+              "owner.photo_accepted",
+              "owner.photo_refused",
+              "owner.telegram"
+            ]
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "UTC event time."
+          },
+          "data": {
+            "type": "object",
+            "anyOf": [
+              { "$ref": "#/components/schemas/Telegram" },
+              {
+                "description": "Empty at start. A model check reports passed, model and elapsed_ms. An accepted photo has width and height in pixels. A gate refusal has a reason code.",
+                "properties": {
+                  "passed": { "type": "boolean" },
+                  "model": { "type": "string" },
+                  "elapsed_ms": { "type": "integer", "minimum": 0 },
+                  "width": { "type": "integer", "minimum": 1 },
+                  "height": { "type": "integer", "minimum": 1 },
+                  "reason": {
+                    "type": "string",
+                    "enum": ["route", "record_shared", "record_failed", "record_missing", "no_chat", "model_check"]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "name",
+          "time",
+          "data"
+        ],
+        "additionalProperties": false,
+        "else": {
+          "if": {
+            "properties": {
+              "name": {
+                "enum": [
+                  "download.not_cut",
+                  "fetch.not_denied",
+                  "fetch.could_not_check",
+                  "regrant.allowed",
+                  "regrant.could_not_check"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "properties": {
+                  "helper": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "helper"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
       }
     },
     "responses": {

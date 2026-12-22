@@ -8,7 +8,7 @@ from threading import Lock, Thread
 
 from services.api.app import ApiApp
 from services.api.events import EventLog
-from services.api.service import UnknownRequest, WrongState
+from services.api.service import PhotoRefused, UnknownRequest, WrongState
 from services.api.session import Sessions
 from services.renderer_py.card_core import render_core
 from services.renderer_py.render import approved_recipe, digest, grant, render
@@ -45,6 +45,8 @@ def _draw(template, picture=None):
 @dataclass
 class _Workshop:
     sender: str | None
+    owner: bool = False
+    model_passed: bool = False
     log: EventLog = field(default_factory=EventLog)
     lock: Lock = field(default_factory=Lock)
     pending: dict[str, str] = field(default_factory=dict)
@@ -79,14 +81,41 @@ class ScriptedWorkshops:
         self.approval_timeout = approval_timeout
         self.workshops: dict[str, _Workshop] = {}
 
-    def create(self, workshop_id, sender_name, *, remaining=None):
-        self.workshops[workshop_id] = _Workshop(sender_name)
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
+        work = _Workshop(sender_name, owner)
+        if owner:
+            work.log.append("owner.started", {})
+            check = self.owner_model_check()
+            work.model_passed = check["passed"]
+            work.log.append("owner.model_check", check)
+        self.workshops[workshop_id] = work
 
-    def put_picture(self, workshop_id, png):
+    def is_owner(self, workshop_id):
+        return workshop_id in self.workshops and self.workshops[workshop_id].owner
+
+    def owner_model_check(self):
+        return {"passed": True, "model": "scripted", "elapsed_ms": 0}
+
+    def owner_ready(self, workshop_id):
+        return self.workshops[workshop_id].model_passed, "model_check"
+
+    def put_picture(self, workshop_id, png, *, photo_size=None):
         work = self.workshops[workshop_id]
         with work.lock:
+            if photo_size is None and work.owner and work.model_passed:
+                raise WrongState
+            if photo_size is not None:
+                if not work.owner:
+                    raise WrongState
+                ready, reason = self.owner_ready(workshop_id)
+                if not ready:
+                    work.log.append("owner.photo_refused", {"reason": reason})
+                    raise PhotoRefused(reason)
             work.move("new", after="picture")
             work.picture = png
+            if photo_size is not None:
+                width, height = photo_size
+                work.log.append("owner.photo_accepted", {"width": width, "height": height})
         return "drawing"
 
     def grant(self, workshop_id):

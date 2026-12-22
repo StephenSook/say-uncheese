@@ -4,12 +4,15 @@ import json
 import struct
 
 from services.api.images import MAX_BYTES
-from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.service import Busy, PhotoTooLarge, UnknownCard, UnknownRequest, WrongState
 from services.renderer_py.verify import MAX_FILE
 
 MAX_CARD_BYTES = MAX_FILE
 MAX_LINE = 64 * 1024
-ERRORS = {cls.__name__: cls for cls in (Busy, UnknownCard, UnknownRequest, WrongState, ValueError)}
+ERRORS = {
+    cls.__name__: cls
+    for cls in (Busy, PhotoTooLarge, UnknownCard, UnknownRequest, WrongState, ValueError)
+}
 
 
 def encode(data):

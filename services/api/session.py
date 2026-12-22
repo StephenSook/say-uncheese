@@ -5,7 +5,9 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +19,11 @@ from .service import Busy
 NO_STORE_HEADERS = (("Cache-Control", "private, no-store"),)
 _DOMAIN = "say-uncheese/session/v1"
 _TAG_SIZE = hashlib.sha256().digest_size
+_ALLOWED_NEEDS = {
+    "visitor": ("visitor", "takeback"),
+    "owner": ("visitor", "owner", "takeback"),
+    "takeback": ("takeback",),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +34,34 @@ class Verdict:
 
 
 _INVALID = Verdict(401, "Invalid session", None)
+
+
+def owner_digest() -> bytes | None:
+    """Read on each owner request so removing the credential disables both paths."""
+    path = os.environ.get("SAY_UNCHEESE_OWNER_TOKEN_FILE")
+    if not path:
+        return None
+    # Only the one file the operator wrote counts: never a link to another file,
+    # and never a file that a second name could change.
+    flags = os.O_NONBLOCK | os.O_NOFOLLOW
+    try:
+        with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+            digest = source.read(65)
+    except OSError:
+        return None
+    return digest if re.fullmatch(rb"[a-f0-9]{64}", digest) else None
+
+
+def owner_authorized(authorization: str | None, digest: bytes) -> bool:
+    if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
+        return False
+    token = authorization[7:]
+    if not token or not token.isascii() or not token.isprintable() or " " in token:
+        return False
+    return hmac.compare_digest(hashlib.sha256(token.encode()).hexdigest().encode(), digest)
 
 
 def with_no_store(headers: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -106,10 +141,10 @@ class Sessions:
         raw = _payload(fields) + self._tag(fields)
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="), expires
 
-    def open_with_expiry(self) -> tuple[str, str, Callable[[], float]]:
+    def open_with_expiry(self, *, owner=False) -> tuple[str, str, Callable[[], float]]:
         """Share the signed deadline and clock with cleanup without sharing the token."""
         workshop_id = secrets.token_urlsafe(16)
-        token, expires = self._issue("visitor", workshop_id)
+        token, expires = self._issue("owner" if owner else "visitor", workshop_id)
         return workshop_id, token, lambda: expires - self._clock()
 
     def open_workshop(self) -> tuple[str, str]:
@@ -118,6 +153,10 @@ class Sessions:
 
     def owner_token(self, workshop_id: str) -> str:
         token, _ = self._issue("owner", workshop_id)
+        return token
+
+    def takeback_token(self, workshop_id: str) -> str:
+        token, _ = self._issue("takeback", workshop_id)
         return token
 
     def close(self, workshop_id: str) -> None:
@@ -135,7 +174,7 @@ class Sessions:
             if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
                 return _INVALID
             kind, bound, issued, expires = fields
-            if kind not in ("visitor", "owner") or payload != _payload(fields):
+            if kind not in _ALLOWED_NEEDS or payload != _payload(fields):
                 return _INVALID
             if not hmac.compare_digest(tag, self._tag(fields)):
                 return _INVALID
@@ -146,6 +185,8 @@ class Sessions:
             now = self._prune()
             if bound in self._closed or not start <= now < end:
                 return _INVALID
-        if bound != workshop_id or need not in ("visitor", kind):
+        if bound != workshop_id:
             return Verdict(403, "Access denied", None)
+        if need not in _ALLOWED_NEEDS[kind]:
+            return Verdict(403, "Access denied", kind)
         return Verdict(200, "Allowed", kind)

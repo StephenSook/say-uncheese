@@ -19,16 +19,22 @@ class Route:
 
 
 _WORKSHOP = "/v1/workshops/{id}"
+# Caddy publishes only this list. Owner calls go directly to the local API.
 ROUTES = (
     Route("POST", "/v1/workshops", "_create"),
     Route("POST", _WORKSHOP + "/picture", "_picture", "visitor"),
     Route("POST", _WORKSHOP + "/grant", "_grant", "visitor"),
     Route("POST", _WORKSHOP + "/approve", "_approve", "visitor"),
-    Route("POST", _WORKSHOP + "/takeback", "_take_back", "visitor"),
+    Route("POST", _WORKSHOP + "/takeback", "_take_back", "takeback"),
     Route("GET", _WORKSHOP + "/events", "_events", "visitor"),
     Route("GET", _WORKSHOP + "/cards/{card}", "_card", "visitor"),
     Route("GET", _WORKSHOP + "/receipt", "_receipt", "visitor"),
     Route("GET", "/health", "_health"),
     Route("GET", "/status.json", "_status"),
     Route("GET", "/numbers.json", "_numbers"),
+)
+API_ROUTES = (
+    *ROUTES,
+    Route("POST", "/v1/owner/workshops", "_create_owner", "owner_token"),
+    Route("POST", _WORKSHOP + "/photo", "_photo", "owner"),
 )

@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import app.sayuncheese.android.design.Tokens
+import app.sayuncheese.android.owner.VisitStart
 import app.sayuncheese.android.ui.*
 
 class MainActivity : ComponentActivity() {
@@ -70,8 +71,8 @@ fun Shell(model: WorkshopModel = remember { WorkshopModel() }) {
         }
         wall == null && dive -> WindowDive(cover = {
             WorkshopWindow(Modifier.fillMaxSize())
-        }) { DrawScreen(model.busy, model.error, model::start) }
-        wall == null -> DrawScreen(model.busy, model.error, model::start)
+        }) { VisitStart(model) }
+        wall == null -> VisitStart(model)
         receipt != null -> {
             BackHandler { if (!model.busy) model.closeReceipt() }
             ReceiptScreen(receipt, model.busy, model.error, model::retry, model::closeReceipt, wall)

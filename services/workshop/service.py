@@ -21,10 +21,18 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from threading import Condition, Thread, Timer
 
 from services.api.events import EventLog
-from services.api.service import Busy, UnknownCard, UnknownRequest, WrongState
+from services.api.service import (
+    Busy,
+    PhotoRefused,
+    PhotoTooLarge,
+    UnknownCard,
+    UnknownRequest,
+    WrongState,
+)
 from services.api.session import SlotBusy
 from services.broker.helpers import ASSET, Decision
-from services.broker.takeback import current_facts, current_progress
+from services.broker.openclaw_profile import remove_sessions
+from services.broker.takeback import _write_private, current_facts, current_progress
 from services.ledger import Ledger
 from services.ledger.withdrawn_rules import concrete_binary
 from services.picture.server import PictureApp
@@ -162,6 +170,8 @@ class _Workshop:
         self.failed: set[int] = set()
         self.in_flight: dict[int, str] = {}
         self.released: dict[str, bytes] = {}
+        self.channel = None
+        self.telegram = None
         self.made = 0
         self.completed = False
         self.result = {}
@@ -250,6 +260,11 @@ class _Workshop:
         fence = ledger.authorize(version, ledger.revision)
         self.released[card] = ledger.send(version, fence)
 
+    def record_chat(self, fact):
+        self.telegram = fact
+        self.log.append("owner.telegram", fact)
+        _write_private(self.path.with_name("telegram.json"), json.dumps(fact).encode())
+
     def prepare(self):
         jobs = {}
         with closing(Ledger(self.path)) as ledger:
@@ -281,6 +296,7 @@ class _Workshop:
 
     def make(self, jobs):
         for job in jobs:
+            send = None
             with self.changed:
                 if not self.can_make_cards():
                     return
@@ -323,6 +339,13 @@ class _Workshop:
                         self.log.append(
                             "card.released", dict(card=fields["card"], recipient="mock-recipient")
                         )
+                        if self.channel is not None and self.telegram is None:
+                            send = partial(self.channel.send, self.released[fields["card"]])
+            # The hook must see a concurrent take-back while the CLI is running.
+            if send is not None:
+                fact = send()
+                with self.changed:
+                    self.record_chat(fact)
 
     def run(self):
         try:
@@ -365,6 +388,8 @@ class _Workshop:
                 self.touch()
                 self.state = final
                 self.changed.notify_all()
+                if final == "failed":
+                    self.try_close_chat()
 
     def rebuild(self, ledger, revision, outcomes):
         accounting = ledger.accounting(self.digest, revision)
@@ -472,6 +497,25 @@ class _Workshop:
             if self.origin_id:
                 _withdraw_origin(self.config.origin_root, self.origin_id)
 
+    def close_chat(self):
+        # Revoke the hook's session first. Even a failed unlink must stop the poller.
+        try:
+            for marker in self.path.parent.glob("chat-su.*"):
+                remove_sessions(marker)
+        finally:
+            if self.channel is not None:
+                self.channel.close()
+                self.channel = None
+
+    def try_close_chat(self):
+        # Withdrawal must proceed even if a file or process needs a cleanup retry.
+        try:
+            self.close_chat()
+            return True
+        except Exception as exc:
+            _LOG.warning("Chat cleanup failed (%s).", type(exc).__name__)
+            return False
+
     def retire(self):
         # Synchronize with put_picture on this asset only. Never wait for a
         # helper before removing the picture or saving the cleanup request.
@@ -481,7 +525,10 @@ class _Workshop:
             if self.timer:
                 self.timer.cancel()
             self.changed.notify_all()
-            self.remove_origin()
+            try:
+                self.try_close_chat()
+            finally:
+                self.remove_origin()
             self.save_teardown()
             self.retired = True
 
@@ -527,6 +574,7 @@ class _Workshop:
                 ):
                     raise Busy
             self.require("granting", "ready", "failed")
+            chat_closed = self.try_close_chat()
             midrun = self.state == "granting"
             fallback = "failed" if midrun else self.state
             self.state = "taking_back"
@@ -581,6 +629,8 @@ class _Workshop:
             raise
         finally:
             with self.changed:
+                if not chat_closed:
+                    self.try_close_chat()
                 self.changed.notify_all()
 
 
@@ -629,6 +679,11 @@ class Workshops:
 
     def _recover(self):
         config = self.config
+        for marker in config.evidence_root.glob("tmp*/chat-su.*"):
+            try:
+                remove_sessions(marker)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("Chat recovery failed (%s).", type(exc).__name__)
         # Reopen only for teardown. The record never supplies a filesystem path.
         for marker in config.evidence_root.glob("tmp*/teardown.json"):
             if marker.parent.is_symlink() or marker.is_symlink():
@@ -901,10 +956,14 @@ class Workshops:
         seconds, reason = min(waits, default=default)
         return SlotBusy(reason, max(1, math.ceil(seconds)))
 
-    def _admit(self, room):
+    def _admit(self, room, owner):
         room.touch = partial(self._touch, room)
         room.touch()
         room.log = _RoomLog(partial(self.activity, room.wid))
+        room.owner = owner
+        if owner:
+            room.model_passed = None
+            room.log.append("owner.started", {})
         self._rooms[room.wid] = room
         # The operator can pause admission while creation runs outside the lock.
         if self._switch.exists():
@@ -915,7 +974,7 @@ class Workshops:
         if self._closed:
             raise self._busy()
 
-    def _adopt(self, room, wid, sender, remaining):
+    def _adopt(self, room, wid, sender, remaining, owner):
         # The caller claimed this room under the lock. The gateway check is slow, so it
         # runs without the lock. Nobody else can claim the room meanwhile.
         try:
@@ -945,9 +1004,11 @@ class Workshops:
             room.sender = sender
             room.remaining = remaining
             room.state = "new"
-            self._admit(room)
+            self._admit(room, owner)
 
-    def create(self, workshop_id, sender_name, *, remaining=None):
+    def create(self, workshop_id, sender_name, *, remaining=None, owner=False, takeback_token=None):
+        if owner is not (takeback_token is not None):
+            raise ValueError("Expected a chat token only for an owner workshop.")
         if remaining is None:
             deadline = self.clock() + 1800
 
@@ -978,17 +1039,42 @@ class Workshops:
             else:
                 self._creating.add(workshop_id)
         if spare is not None:
-            return self._adopt(spare, workshop_id, sender_name, remaining)
-        try:
-            room = self._new_room(workshop_id, sender_name, remaining)
-        except BaseException:
+            self._adopt(spare, workshop_id, sender_name, remaining, owner)
+        else:
+            try:
+                room = self._new_room(workshop_id, sender_name, remaining)
+            except BaseException:
+                with self._lock:
+                    self._creating.remove(workshop_id)
+                    self._wake()
+                raise
             with self._lock:
                 self._creating.remove(workshop_id)
-                self._wake()
-            raise
-        with self._lock:
-            self._creating.remove(workshop_id)
-            self._admit(room)
+                self._admit(room, owner)
+        if owner:
+            # Hold this room, never the registry lock, during the upstream request.
+            with self.activity(workshop_id) as room:
+                try:
+                    check = room.env.owner_model_check()
+                    with room.changed:
+                        room.require("new")
+                        room.log.append("owner.model_check", check)
+                        room.model_passed = check["passed"]
+                        room.channel = room.env.open_chat(takeback_token)
+                        if room.channel is not None and room.channel.status is not None:
+                            room.record_chat(room.channel.status)
+                except BaseException:
+                    with self._lock:
+                        room.expired = True
+                        self._wake()
+                    room.retire()
+                    raise
+
+    def is_owner(self, workshop_id):
+        try:
+            return self._room(workshop_id).owner
+        except WrongState:
+            return False
 
     def _room(self, wid):
         self._expire()
@@ -1016,9 +1102,23 @@ class Workshops:
                     room.active -= 1
                     self._touch(room)
 
-    def put_picture(self, workshop_id, png):
+    def put_picture(self, workshop_id, png, *, photo_size=None):
         with self.activity(workshop_id) as room, room.changed:
             room.require("new")
+            if photo_size is None and room.owner and room.model_passed is not False:
+                raise WrongState
+            if photo_size is not None:
+                if not room.owner:
+                    raise WrongState
+                ready, reason = (
+                    room.env.owner_ready() if room.model_passed is True else (False, "model_check")
+                )
+                if not ready:
+                    refused = PhotoRefused(reason)
+                    room.log.append("owner.photo_refused", {"reason": refused.reason})
+                    raise refused
+                if len(png) > self.origin.max_bytes:
+                    raise PhotoTooLarge
             # CardJob and the approver both require an alphanumeric first character.
             asset = secrets.token_urlsafe(24)
             while not ASSET.fullmatch(asset):
@@ -1044,6 +1144,9 @@ class Workshops:
                 raise
             room.digest = digest
             room.state = "picture"
+            if photo_size is not None:
+                width, height = photo_size
+                room.log.append("owner.photo_accepted", {"width": width, "height": height})
             return asset
 
     def grant(self, workshop_id):
@@ -1070,6 +1173,7 @@ class Workshops:
             with room.changed:
                 room.state = "failed"
                 room.changed.notify_all()
+                room.try_close_chat()
             raise
         return {"granted": True}
 
@@ -1098,7 +1202,10 @@ class Workshops:
 
     def receipt(self, workshop_id):
         with self.activity(workshop_id) as room, room.changed:
-            return dict(room.result, sender_name=room.sender, state=room.state)
+            receipt = dict(room.result, sender_name=room.sender, state=room.state)
+            if room.telegram is not None:
+                receipt["telegram"] = room.telegram.copy()
+            return receipt
 
     def _open_count(self):
         return sum(bool(r.wid) and not r.expired for r in self._rooms.values())

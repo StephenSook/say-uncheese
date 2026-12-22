@@ -38,6 +38,7 @@ from services.guard import guard, ledger_adapter
 from services.guard.gen import gateway_interceptor_pb2 as pb
 from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 
+STATE_ROOT = Path("/tmp")
 GUARD_BINDINGS = 18
 GUARD_INIT_LINE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z  INFO "
@@ -186,6 +187,7 @@ class Gateway:
         self.cli = self.prefix / "bin/openshell"
         self.gw_bin = self.prefix / "bin/openshell-gateway"
         self.state: Path | None = None
+        self._reserved = False
         self.proc: subprocess.Popen | None = None
         self._guard: subprocess.Popen | None = None
         self._decisions: tuple[Path, int] | None = None
@@ -242,8 +244,19 @@ class Gateway:
         self._save_mode(False)
 
     # -- lifecycle ---------------------------------------------------------------
+    def reserve_home(self) -> Path:
+        """Reserve the private profile home before grant without starting the gateway."""
+        if self.state is None:
+            # The Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
+            self.state = Path(tempfile.mkdtemp(prefix="su.", dir=STATE_ROOT))
+            self._reserved = True
+            (self.state / "home").mkdir(mode=0o700)
+        return self.state / "home"
+
     def start(self) -> Gateway:
-        if any(x is not None for x in (self.state, self.proc, self._guard, self._log)):
+        if (self.state is not None and not self._reserved) or any(
+            x is not None for x in (self.proc, self._guard, self._log)
+        ):
             raise GatewayError("gateway already owns resources")
         self._reset_mode()
         try:
@@ -310,9 +323,8 @@ class Gateway:
             if not b.exists():
                 raise GatewayError(f"missing {b}; install OpenShell (scripts/install_openshell.sh)")
         self.containers_before = set(docker_container_ids())
-        # Short path: the Docker driver binds a Unix socket under HOME (macOS SUN_LEN).
-        self.state = Path(tempfile.mkdtemp(prefix="su.", dir="/tmp"))
-        home = self.state / "home"
+        home = self.reserve_home()
+        self._reserved = False
         tls = home / ".local/state/openshell/tls"
         tls.mkdir(parents=True)
         gen = subprocess.run(

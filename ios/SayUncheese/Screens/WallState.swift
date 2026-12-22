@@ -31,6 +31,7 @@ struct WallState: Equatable {
     }
 
     private(set) var lastSeq = 0
+    private(set) var hasVisitEvent = false
     private(set) var helpers = [String]()
     private(set) var requests = [AccessRequest]()
     private(set) var tiles = [Tile]()
@@ -57,6 +58,8 @@ struct WallState: Equatable {
     mutating func apply(_ event: WorkshopEvent) {
         guard event.seq == lastSeq + 1 else { return }
         lastSeq = event.seq
+        // Owner admission runs before grant, including on a drawing retry.
+        if !event.isOwnerEvent { hasVisitEvent = true }
         switch event.data {
         case .ready(let ready):
             guard helpers.isEmpty else { return }
@@ -131,7 +134,7 @@ struct WallState: Equatable {
             checking = false
             receiptStatus = result.status
             failure = nil
-        case .unknown:
+        case .ownerStarted, .ownerModelCheck, .ownerPhotoAccepted, .ownerPhotoRefused, .unknown:
             break
         }
     }

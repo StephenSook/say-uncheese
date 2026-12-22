@@ -81,6 +81,9 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_MODEL_ROUTE` | Workshop operator (`ollama` or `requesty`) | no | ollama |
 | `SAY_UNCHEESE_OPENCLAW_EXTENSIONS` | Helper operator | no | $HOME/.openclaw-r2/extensions |
 | `SAY_UNCHEESE_ORIGIN_ROOT` | Workshop operator | no | empty |
+| `SAY_UNCHEESE_OWNER_DELIVERY` | Manual server tester (1 enables the real Telegram test in pytest) | no | empty |
+| `SAY_UNCHEESE_OWNER_ROUTES` | Workshop operator (comma-separated provider IDs, empty allows none) | no | ollama |
+| `SAY_UNCHEESE_OWNER_TOKEN_FILE` | API operator (path to the SHA-256 digest file, empty disables owner mode) | no | empty |
 | `SAY_UNCHEESE_PAGE_ORIGIN` | Service operator (exact page origins, comma-separated, no spaces, no trailing slash) | no | empty |
 | `SAY_UNCHEESE_PICTURE_ADMIN` | Origin operator or live tester | no | empty |
 | `SAY_UNCHEESE_PICTURE_ASSET` | Origin operator or live tester | no | empty |
@@ -93,6 +96,8 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
+| `SAY_UNCHEESE_TELEGRAM_OWNER_FILE` | Worker operator (owner ID path) | no | /etc/say-uncheese/telegram/telegram-owner-id |
+| `SAY_UNCHEESE_TELEGRAM_TOKEN_FILE` | Worker operator (bot token path) | no | /etc/say-uncheese/telegram/telegram-bot-token |
 | `SAY_UNCHEESE_TEST_SHARD` | Python CI tests (one-based i/N, for example 2/4) | no | unset runs all selected tests |
 | `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
