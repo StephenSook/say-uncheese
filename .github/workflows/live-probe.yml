@@ -65,3 +65,15 @@ jobs:
             exit 0
           fi
           exit "$code"
+
+  model-policy:
+    name: model-policy (no-training model hosts)
+    # Runs on every trigger, so a changed host policy shows up within the hour.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check every hosted model on Requesty's public list
+        run: python3 -I scripts/check_model_policy.py
