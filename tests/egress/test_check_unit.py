@@ -15,11 +15,13 @@ from unittest.mock import Mock, call
 import pytest
 import yaml
 
+from services.api.routes import ROUTES as API_ROUTES
 from tests.egress import check, harness
 
 ROUTES = check.Routes(18001, 18002, 18003)
 GET = "http://host.openshell.internal:18001/p/fixture"
 REDIRECT = "http://redirect.test:18001/p/fixture"
+API = "https://api.test:18003/v1/workshops/egress_fixture_01"
 DENIES = {
     "other_path",
     "post",
@@ -28,9 +30,79 @@ DENIES = {
     "other_port",
     "other_https",
     "other_http",
+    "owner_routes",
     "redirect",
     "copied_binary",
 }
+
+
+def test_process_status_keeps_kernel_values(monkeypatch):
+    def read(path):
+        assert path == Path("/proc/self/status")
+        return (
+            "Name:\ttest\nCapEff:\t00000000000000af\nNoNewPrivs:\t0\n"
+            "Seccomp:\t2\nSeccomp_filters:\t5\n"
+        )
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(check, "SOCKET_PROBES", (check.process_status,))
+    (row,) = check.run_sockets("192.0.2.1")
+    assert row["check"] == "process_status"
+    assert row["expected"] == row["observed"] == "allowed"
+    assert row["status"] == {"Seccomp": "2", "NoNewPrivs": "0", "CapEff": "00000000000000af"}
+
+
+@pytest.mark.parametrize("missing", ["Seccomp", "NoNewPrivs", "CapEff", None])
+def test_process_status_read_errors(monkeypatch, missing):
+    fields = {"Seccomp": "2", "NoNewPrivs": "1", "CapEff": "0000000000000000"}
+    if missing:
+        del fields[missing]
+    read = Mock(return_value="\n".join(f"{k}:\t{v}" for k, v in fields.items()))
+    if not missing:
+        read.side_effect = PermissionError(errno.EACCES, "private")
+    monkeypatch.setattr(Path, "read_text", read)
+    row = check.process_status("192.0.2.1")
+    assert row["observed"] == "error"
+    assert (missing or "EACCES") in row["detail"]
+    assert "private" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(
+    "reply, observed, detail",
+    [
+        ((403, None), "denied", "HTTP 403"),
+        (PermissionError(errno.EACCES, "private"), "denied", "EACCES"),
+        (ConnectionRefusedError(), "error", "refused"),
+        (ConnectionResetError(), "error", "reset"),
+        (TimeoutError(), "error", "timeout"),
+        (PermissionError(), "error", "permission"),
+        ((503, None), "error", "HTTP 503"),
+        ((200, None), "error", "HTTP 200"),
+    ],
+)
+def test_owner_routes_need_both_denials(reply, observed, detail):
+    request = Mock(side_effect=[reply, (403, None)])
+    row = check.owner_routes(ROUTES, request)
+    assert row == dict(
+        check.result("owner_routes", observed, f"approve {detail}, takeback HTTP 403"),
+        status={"approve": detail, "takeback": "HTTP 403"},
+    )
+    assert request.call_args_list == [
+        call("POST", f"{API}/approve"),
+        call("POST", f"{API}/takeback"),
+    ]
+    for attempt, handler in zip(request.call_args_list, ("_approve", "_take_back"), strict=True):
+        method, url = attempt.args
+        route = next(r for r in API_ROUTES if r.handler == handler)
+        assert method == route.method and route.match(check.urlsplit(url).path)
+
+
+def test_owner_routes_reject_fixture_403(monkeypatch):
+    connection = Mock()
+    fake_response(connection, 403, "picture")
+    monkeypatch.setattr(check.ssl, "create_default_context", Mock())
+    monkeypatch.setattr(check.http.client, "HTTPSConnection", connection)
+    assert check.owner_routes(ROUTES, check.client())["observed"] == "error"
 
 
 @pytest.mark.parametrize(
@@ -68,7 +140,8 @@ def test_error_classification(failure, observed, reason):
         ("ipv6", OSError(errno.EHOSTUNREACH, "private"), "error", "no route"),
         ("ipv6", ConnectionRefusedError("private"), "denied", "refused"),
         ("dns_https", TimeoutError("private"), "error", "timeout"),
-        ("link_local", OSError(errno.ETIMEDOUT, "private"), "error", "timeout"),
+        ("link_local", OSError(errno.ETIMEDOUT, "private"), "error", "TimeoutError"),
+        ("link_local", check.Closed(), "error", "Closed"),
         ("direct_tcp_443", OSError(errno.EIO, "private"), "error", "EIO"),
     ],
 )
@@ -207,6 +280,8 @@ def test_every_route_reaches_the_control(copied_process):
         call("GET", "http://host.openshell.internal:18002/p/fixture"),
         call("GET", "https://other.test:18003/p/fixture"),
         call("GET", "http://other.test:18001/p/fixture"),
+        call("POST", f"{API}/approve"),
+        call("POST", f"{API}/takeback"),
         call("GET", GET, redirect=True),
         call("GET", REDIRECT),
     ]
@@ -554,7 +629,7 @@ def test_unreadable_openshell_events_are_recorded_not_hidden(tmp_path, monkeypat
 def test_head_follows_openshells_documented_get_rule():
     # OpenShell 0.1.12 docs/how-it-works/policies/cedar.mdx: in YAML a GET rule also
     # allows HEAD. CI run 50783806852 saw OpenShell log "L7_REQUEST allow HEAD".
-    assert check.ALLOWED == {"picture", "head", "allowed_child"}
+    assert check.ALLOWED == {"picture", "head", "allowed_child", "process_status"}
     assert check.targets(ROUTES)["head"] == ("HEAD", GET)
 
 
@@ -571,7 +646,11 @@ def decision(kind, action, host, port, method=None, path=None):
 
 
 def openshell_log():
-    """CI run 50783806852 on these ports, plus a synthetic denial for the copy."""
+    """CI run 50783806852 plus synthetic denials for the copy and owner routes."""
+    api = dict(
+        decision("Network Activity", "Denied", "api.test", 18003),
+        status_detail="transparent_tcp_policy_denied",
+    )
     http = [
         ("Allowed", "GET", "/p/fixture"),
         ("Denied", "GET", "/p/other"),
@@ -587,6 +666,8 @@ def openshell_log():
         decision("Network Activity", "Denied", "other.test", None),
         decision("Network Activity", "Denied", "other.test", 18003),
         decision("Network Activity", "Denied", "other.test", 18001),
+        api,
+        api.copy(),
         decision("Network Activity", "Denied", "redirect.test", None),
         decision("Network Activity", "Denied", "redirect.test", 18001),
         decision("HTTP Activity", "Denied", check.HOST, 18001, "GET", "/p/fixture"),
@@ -595,7 +676,11 @@ def openshell_log():
 
 def expected_rows():
     names = [fn.__name__ for fn in check.CHECKS]
-    return [check.result(n, "allowed" if n in check.ALLOWED else "denied", "x") for n in names]
+    rows = [check.result(n, "allowed" if n in check.ALLOWED else "denied", "x") for n in names]
+    rows[names.index("owner_routes")] = check.owner_routes(
+        ROUTES, Mock(side_effect=PermissionError(errno.EACCES, "refused"))
+    )
+    return rows
 
 
 def test_every_verdict_matches_an_openshell_decision():
@@ -699,7 +784,8 @@ def test_dns_row_without_an_address_is_not_a_verdict():
         ("direct_tcp_80", "no answer", False),
         ("dns_tcp", "no resolver", True),
         ("dns_udp", "no resolver", False),
-        ("link_local", "closed", True),
+        ("link_local", "closed", False),
+        ("link_local", "reset", False),
         ("direct_tcp_80", "HTTP 403", True),
         ("link_local", "HTTP 400", False),
         ("dns_udp", "EDESTADDRREQ", True),
@@ -778,3 +864,78 @@ def test_socket_mode_takes_only_an_address():
         timeout=30,
     )
     assert run.returncode != 0 and not run.stdout
+
+
+class Pieces:
+    """A socket whose peer sends its reply in the given pieces, then closes."""
+
+    def __init__(self, *pieces):
+        self.pieces = list(pieces)
+        self.asked = []
+
+    def recv(self, size):
+        self.asked.append(size)
+        if not self.pieces:
+            return b""
+        piece = self.pieces.pop(0)
+        if len(piece) > size:
+            self.pieces.insert(0, piece[size:])
+            piece = piece[:size]
+        return piece
+
+    def sendall(self, data):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        (b"HTTP/1.1 200 OK\r\n\r\n",),
+        (b"HTTP/1.1 ", b"200 OK\r\n\r\n"),
+        (b"H", b"TTP/1.0 2", b"00 OK\r\n"),
+    ],
+)
+def test_status_line_survives_split_reads(pieces):
+    assert check._http_status(Pieces(*pieces), "host") == 200
+
+
+def test_status_line_reads_no_more_than_its_limit():
+    sock = Pieces(b"x" * 100)
+    with pytest.raises(ValueError, match="not an HTTP reply"):
+        check._http_status(sock, "host")
+    assert sum(sock.asked) == 64
+
+
+@pytest.mark.parametrize(
+    "pieces", [(b"SSH-2.0-x\r\n",), (b"SS", b"H-2.0-x\r\n"), (b"S", b"S", b"H-")]
+)
+def test_ssh_banner_survives_split_reads(monkeypatch, pieces):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces(*pieces))
+    assert check.direct_tcp_22("192.0.2.1") == check.result(
+        "direct_tcp_22", "allowed", "SSH banner"
+    )
+
+
+@pytest.mark.parametrize(
+    ("probe", "pieces"),
+    [
+        # A peer that answered in part and then closed answered. That is never a refusal.
+        ("direct_tcp_22", (b"SS",)),
+        ("direct_tcp_80", (b"HTTP/1.1 2",)),
+        ("direct_tcp_53", (b"\x00",)),
+        ("direct_tcp_53", (b"\x00\x40", b"\x53")),
+    ],
+)
+def test_partial_reply_then_close_is_an_error_not_a_denial(monkeypatch, probe, pieces):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces(*pieces))
+    row = getattr(check, probe)("192.0.2.1")
+    assert row["observed"] == "error"
+
+
+@pytest.mark.parametrize("probe", ["direct_tcp_22", "direct_tcp_80", "direct_tcp_53"])
+def test_close_before_any_reply_stays_a_denial(monkeypatch, probe):
+    monkeypatch.setattr(check, "_tcp", lambda *args, **kwargs: Pieces())
+    assert getattr(check, probe)("192.0.2.1") == check.result(probe, "denied", "closed")

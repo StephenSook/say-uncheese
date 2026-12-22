@@ -13,6 +13,15 @@ extension WallAnnouncements {
 }
 
 final class CardWallTests: XCTestCase {
+    func testTileUsesItsHelpersDrawing() {
+        for (id, drawing) in [("helper-1", CardArt.helper), ("helper-2", CardArt.penguin),
+                              ("helper-3", CardArt.reindeer), ("unknown", CardArt.helper)] {
+            let queue = WorkshopEvent.Queue(card: "c1", helper: id, template: "foil-v1", picture: true)
+            let tile = WallState.Tile(queue: queue, number: 1, version: queue.card)
+            XCTAssertEqual(tile.helperDrawing.map(\.path), drawing.map(\.path))
+        }
+    }
+
     @MainActor
     func testInterruptedSpeechRetriesOnReturn() throws {
         var wall = WallState()

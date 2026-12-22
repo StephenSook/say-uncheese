@@ -24,6 +24,7 @@ The deployment scripts set their own installation prefix.
 | `CONTENDER` | Deployment tests | no | empty |
 | `CORRUPT` | Deployment tests | no | empty |
 | `CREDENTIALS_DIRECTORY` | systemd (private credential directory) | no | empty |
+| `E2_PATH` | E2 workflow matrix (one path name per job) | no | empty |
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
@@ -44,11 +45,13 @@ The deployment scripts set their own installation prefix.
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |
+| `PER_ARM` | E2 workflow dispatch input (attempts per arm, 1 to 999) | no | 30 |
 | `PICTURE_ADMIN_TOKEN` | Origin operator | yes | empty |
 | `PICTURE_CHUNK_SIZE` | Origin unit (bytes) | no | 2048 |
 | `PICTURE_DELAY` | Origin unit (seconds) | no | 0.5 |
 | `PICTURE_HOLD_SECONDS` | Origin unit (seconds) | no | 15 |
 | `PICTURE_MAX_TRANSFER_SECONDS` | Origin unit (seconds) | no | 20 |
+| `PICTURE_READ_KEY` | OpenShell live fixture (generated for each test, placeholder inside the sandbox) | yes | empty |
 | `PREFIX` | OpenShell installer | no | $HOME/.local/opt/openshell |
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
@@ -67,8 +70,8 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_GATEWAY_CLI` | Workshop operator (absolute path to the openshell CLI) | no | $OPENSHELL_PREFIX/bin/openshell |
 | `SAY_UNCHEESE_GATEWAY_ENDPOINT` | Workshop operator (loopback gateway URL) | no | https://127.0.0.1:17691 |
 | `SAY_UNCHEESE_HELPER_COUNT` | Workshop operator (1, 2 or 3) | no | 3 |
-| `SAY_UNCHEESE_HOSTED_FALLBACKS` | Workshop operator (hosted route only, up to 5 comma-separated IDs, 1 to 200 printable characters each without spaces, empty disables fallback) | no | fireworks/nemotron-3-ultra-nvfp4,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,fireworks/nemotron-lightning-3.5-30b-a3b |
-| `SAY_UNCHEESE_HOSTED_MODEL` | Workshop operator (empty uses the default) | no | nebius/nvidia/nemotron-3-ultra-550b-a55b |
+| `SAY_UNCHEESE_HOSTED_FALLBACKS` | Workshop operator (hosted route only, up to 5 comma-separated IDs, 1 to 200 printable characters each without spaces, empty disables fallback) | no | nebius/nvidia/nemotron-3-ultra-550b-a55b,deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B,fireworks/nemotron-lightning-3.5-30b-a3b |
+| `SAY_UNCHEESE_HOSTED_MODEL` | Workshop operator (empty uses the default) | no | fireworks/nemotron-3-ultra-nvfp4 |
 | `SAY_UNCHEESE_IDLE_SECONDS` | Workshop operator (whole seconds from 60 to 1800, longer than the page's 45 second check-in. A workshop with no request for this long gives up its slot when another visitor asks for one) | no | 120 |
 | `SAY_UNCHEESE_INTAKE_BIND` | Workshop operator (loopback intake address) | no | 127.0.0.1:8091 |
 | `SAY_UNCHEESE_LIVE` | Live test job | no | empty |
@@ -95,8 +98,10 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
 | `SAY_UNCHEESE_TELEGRAM_OWNER_FILE` | Worker operator (owner ID path) | no | /etc/say-uncheese/telegram/telegram-owner-id |
 | `SAY_UNCHEESE_TELEGRAM_TOKEN_FILE` | Worker operator (bot token path) | no | /etc/say-uncheese/telegram/telegram-bot-token |
+| `SAY_UNCHEESE_TEST_SHARD` | Python CI tests (one-based i/N, for example 2/4) | no | unset runs all selected tests |
 | `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
+| `SKILLSPECTOR_PYTHON` | Plugin package check caller (Python that installs SkillSpector) | no | python3 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
 | `STILLS_ORIGIN` | Stills script (page origin) | no | empty |

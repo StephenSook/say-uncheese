@@ -1,0 +1,8 @@
+{
+  "about": "Every SkillSpector finding left after a SAFE scan, with why it stays. scripts/plugin_package_check.sh fails on any finding missing here and on any entry the scan no longer reports.",
+  "findings": {
+    "skills/make-card:LP3:SKILL.md:1": "OpenClaw skills have no tool-scope field. The helper profile allows only exec, read, write and ls in the sandbox (openclaw/profile/config.json5.tmpl), and OpenShell lets only the card worker binary reach the picture host.",
+    "skills/make-card:AST4:make_card.py:59": "subprocess.run gets an argument list with no shell: a constant worker path, a job id checked by a regex and a recipe from a fixed list.",
+    "skills/openshell-request-access:LP3:SKILL.md:1": "OpenClaw skills have no tool-scope field. The helper profile allows only exec, read, write and ls in the sandbox (openclaw/profile/config.json5.tmpl), and the request it files is a draft that only a person approving in OpenShell can turn into a rule."
+  }
+}

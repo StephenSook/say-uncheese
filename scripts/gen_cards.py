@@ -43,6 +43,12 @@ def steps(path):
 def validate(data, palette):
     if data["size"] != [100, 140] or not data["cards"] or not data["art"]:
         raise ValueError("expected cards of 100 by 140, and the other art")
+    helpers = data["helpers"]
+    if not isinstance(helpers, dict) or not helpers:
+        raise ValueError("expected a drawing for each helper")
+    for helper, name in helpers.items():
+        if not re.fullmatch(r"helper-[1-9][0-9]*", helper) or name not in data["art"]:
+            raise ValueError(f"invalid helper drawing for {helper}")
     for group, width, height, edge in (("cards", 100, 140, 0), ("art", 100, 100, 10)):
         for name, layers in data[group].items():
             if not re.fullmatch(r"[a-z]+", name) or not layers:
@@ -87,6 +93,9 @@ def typescript(data):
     web_layers(lines, data["cards"])
     lines.append("export const sceneArt = {")
     web_layers(lines, data["art"])
+    lines.append("export const helpers = new Map<string, keyof typeof sceneArt>([")
+    lines.extend(f'  ["{key}", "{name}"],' for key, name in data["helpers"].items())
+    lines.append("]);")
     return "\n".join([*lines, ""])
 
 
@@ -119,6 +128,8 @@ def swift(data):
         "    static let cards: [String: [CardLayer]] = [",
     ]
     lines.extend(f'        "{name}": {name},' for name in data["cards"])
+    lines.extend(["    ]", "    static let helpers: [String: [CardLayer]] = ["])
+    lines.extend(f'        "{key}": {name},' for key, name in data["helpers"].items())
     lines.append("    ]")
     for name, layers in (data["cards"] | data["art"]).items():
         lines.extend(["", f"    static let {name}: [CardLayer] = ["])
@@ -171,6 +182,10 @@ def kotlin(data):
     kotlin_layers(lines, data["cards"])
     lines.append("    val art = mapOf(")
     kotlin_layers(lines, data["art"])
+    lines.append("    val helpers = mapOf(")
+    for key, name in data["helpers"].items():
+        lines.append(f'        "{key}" to art.getValue("{name}"),')
+    lines.append("    )")
     return "\n".join([*lines, "}", ""])
 
 

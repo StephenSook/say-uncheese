@@ -2,14 +2,100 @@
 
 import json
 from contextlib import closing
+from unittest.mock import Mock, patch
 
+import grpc
 import pytest
 
 from services.guard import guard, ledger_adapter
+from services.guard.gen import sandbox_pb2 as sb
 from services.ledger import Ledger
 from tests.guard.conftest import Context, MemoryChannel
 from tests.guard.test_guard import evaluate
 from tests.live import gateway_fixture as live
+
+
+def test_host_control_checks_the_same_get_and_picture():
+    from tests.live import test_deny_rule as deny
+
+    report = {"sandbox": 403}
+    with patch("http.client.HTTPConnection") as connection:
+        conn = connection.return_value
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.read.return_value = deny.check.PICTURE
+        deny.host_control(report, 8765)
+        connection.assert_called_once_with("127.0.0.1", 8765, timeout=6)
+        conn.request.assert_called_once_with(
+            "GET", deny.PATH, headers={"Host": f"{deny.check.HOST}:8765"}
+        )
+        assert report == {"sandbox": 403, "host": 200}
+        response.status = 403
+        with pytest.raises(AssertionError):
+            deny.host_control(report, 8765)
+        assert report["host"] == 403
+        response.status = 200
+        response.read.return_value = b"wrong origin"
+        with pytest.raises(AssertionError):
+            deny.host_control(report, 8765)
+        conn.request.side_effect = TimeoutError("private")
+        with pytest.raises(TimeoutError):
+            deny.host_control(report, 8765)
+        assert report["host"] == {"error": "TimeoutError"}
+
+
+def test_main_process_stat_uses_field_22_after_the_command():
+    from tests.live import test_stock_vs_guard as comparison
+
+    prefix = "1 (a name ) here) S " + " ".join(map(str, range(4, 22)))
+    assert comparison.main_identity(prefix + " 8675309 23\n") == (1, 8675309)
+    for bad in (prefix, prefix + " junk", prefix + " 0", "2" + prefix[1:] + " 123"):
+        with pytest.raises(ValueError):
+            comparison.main_identity(bad)
+
+
+def test_policy_hash_orders_maps_and_keeps_non_network_fields():
+    from tests.live import test_stock_vs_guard as comparison
+
+    a, b = sb.SandboxPolicy(version=1), sb.SandboxPolicy(version=1)
+    for policy, names in ((a, ("a", "b")), (b, ("b", "a"))):
+        for name in names:
+            policy.network_policies[name].name = name
+    assert comparison.policy_hash(a) == comparison.policy_hash(b)
+    b.process.run_as_user = "1000"
+    assert comparison.policy_hash(a) != comparison.policy_hash(b)
+
+
+@pytest.mark.parametrize("fault", [None, "restart", "unchanged", "drift"])
+def test_take_back_control_requires_same_process_and_restored_policy(fault):
+    from tests.live import test_stock_vs_guard as comparison
+
+    client = Mock()
+    client.write.return_value = grpc.StatusCode.OK
+    base = sb.SandboxPolicy(version=1)
+    granted = sb.SandboxPolicy(version=1)
+    picture = live.grant("su-compare").merge_operations[0].add_rule.rule
+    granted.network_policies["picture"].CopyFrom(picture)
+    policies = [
+        base,
+        base if fault == "unchanged" else granted,
+        sb.SandboxPolicy(version=2) if fault == "drift" else base,
+    ]
+    client.read.side_effect = [Mock(policy=p) for p in [*policies, granted]]
+    ticks = [77, 77, 78 if fault == "restart" else 77]
+    client.gw.exec.side_effect = [
+        Mock(returncode=0, stdout="1 (main) S " + "0 " * 18 + str(t)) for t in ticks
+    ]
+    if fault:
+        with pytest.raises(AssertionError):
+            comparison.run(client, "stock")
+        client.write.assert_not_called()
+    else:
+        assert comparison.run(client, "stock") == grpc.StatusCode.OK
+    rows = [c.kwargs for c in client.record.call_args_list if c.args == ("snapshot",)]
+    assert [row["phase"] for row in rows] == ["before_grant", "after_grant", "after_take_back"]
+    assert [(row["pid"], row["start_ticks"]) for row in rows] == [(1, t) for t in ticks]
+    assert [row["policy_sha256"] for row in rows] == [comparison.policy_hash(p) for p in policies]
 
 
 def test_scripted_grant_matches_the_real_withdrawal(tmp_path):

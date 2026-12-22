@@ -1,5 +1,6 @@
 """Compare a local picture rule with plain Docker on the same Linux runner."""
 
+import hashlib
 import ssl
 import subprocess
 from contextlib import contextmanager
@@ -18,6 +19,11 @@ pytestmark = pytest.mark.live
 class Origin(BaseHTTPRequestHandler):
     # Accept even the wrong methods and paths. Only the proxy should refuse them.
     def respond(self):
+        if self.server.received is not None:
+            headers = self.headers.get_all("Authorization", [])
+            self.server.received.extend(
+                [hashlib.sha256(h.encode("latin-1")).hexdigest() for h in headers] or [None]
+            )
         redirect = (
             self.command == "GET"
             and self.path == check.PATH
@@ -42,8 +48,9 @@ class Origin(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def origin(tls=None):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+def origin(tls=None, *, address=("127.0.0.1", 0), received=None):
+    with ThreadingHTTPServer(address, Origin) as server:
+        server.received = received
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = Thread(target=server.serve_forever)
@@ -75,7 +82,7 @@ def control_tls(cert):
                 "-subj",
                 "/CN=other.test",
                 "-addext",
-                "subjectAltName=DNS:other.test",
+                f"subjectAltName=DNS:other.test,DNS:{check.API_HOST}",
                 "-keyout",
                 key,
                 "-out",
@@ -112,6 +119,8 @@ def comparison(tmp_path_factory):
                     "--add-host",
                     "other.test:127.0.0.1",
                     "--add-host",
+                    f"{check.API_HOST}:127.0.0.1",
+                    "--add-host",
                     "redirect.test:127.0.0.1",
                     "-v",
                     f"{cert}:/fixture.crt:ro",
@@ -131,7 +140,9 @@ def socket_comparison():
         report["control"] = harness.plain(source, args, ("--network", "host"))
         # The shipped helper policy, unchanged. This run adds no fixture route.
         harness.sandbox(report, "su-egress-sockets", source, harness.BASE, args, copy=False)
-        report.update(harness.compare_sockets(report["sandbox"], report["control"]))
+        report.update(
+            harness.compare_sockets(report["sandbox"], report["control"], report["openshell"])
+        )
     return report
 
 

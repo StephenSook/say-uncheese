@@ -187,6 +187,7 @@ export function mount(root: HTMLElement, saved: Run | null = run) {
   const receipt = saved ? results(page, saved) : undefined;
   if (!saved) page.append(link(copy.check, files + "docs/EVIDENCE.md"));
   const visit = element("footer");
+  visit.append(link("Evidence", "/evidence"), element("br"));
   visit.append(link(copy.visit, "/"), element("p", copy.busy));
   page.append(visit);
   root.replaceChildren(page);

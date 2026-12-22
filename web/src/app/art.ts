@@ -1,4 +1,4 @@
-import { cardArt, sceneArt } from "../c/cards.gen";
+import { cardArt, helpers, sceneArt } from "../c/cards.gen";
 
 // Vite lists the files at build time. Public assets are served from /art/.
 const paths = new Set(Object.keys(import.meta.glob("/public/art/*.{webp,png,svg}")));
@@ -22,6 +22,12 @@ export function art(slot: Slot) {
     image.onload = () => frame.replaceChildren(image);
     image.src = url;
   }
+  return frame;
+}
+
+export function helperArt(id: string) {
+  const frame = art(helpers.get(id) ?? "helper");
+  frame.className = "helper-art";
   return frame;
 }
 

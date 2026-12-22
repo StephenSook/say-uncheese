@@ -32,7 +32,16 @@ def expected_job_names():
         if "\n  push:" not in text.split("\njobs:\n", 1)[0]:
             continue
         jobs = text.split("\njobs:\n", 1)[1]
-        names += [n.strip() for n in re.findall(r"^    name: (.+)$", jobs, flags=re.M)]
+        for name in re.findall(r"^    name: (.+)$", jobs, flags=re.M):
+            name = name.strip()
+            if "${{ matrix.shard }}" not in name:
+                names.append(name)
+                continue
+            # The Python matrix uses an inline list of integers. Keep this CLI stdlib-only.
+            shards = re.findall(r"^        shard: (\[.*\])$", jobs, flags=re.M)
+            if len(shards) != 1 or not (indices := json.loads(shards[0])):
+                raise SystemExit(f"ci_verdict: cannot expand shard names in {wf}")
+            names.extend(name.replace("${{ matrix.shard }}", str(i)) for i in indices)
     if not names:
         raise SystemExit("ci_verdict: found no job names in the push workflows")
     return names
