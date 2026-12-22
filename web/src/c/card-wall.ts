@@ -172,6 +172,7 @@ export function wallState(events: readonly WallEvent[], receipt?: Receipt) {
 type Options = {
   onRetry(): void;
   art?(template: string, item?: PlainItem): Element;
+  helperArt?(helper: string): Element;
   /** Download a released card. The server refuses every other one. */
   load?(card: string): Promise<Blob>;
   receipt?(): Promise<Receipt>;
@@ -238,13 +239,14 @@ function createReleasedCard(load: Options["load"], label: string, onReady: () =>
   };
 }
 
-function makeTile(model: WallTile, { onRetry, art, load, receipt }: Options, index: number) {
+function makeTile(model: WallTile, { onRetry, art, helperArt, load, receipt }: Options, index: number) {
   const item = document.createElement("li");
   const face = document.createElement("div");
   face.className = "card-face";
   const version = document.createElement("strong");
   const stage = document.createElement("div");
   face.append(version, stage);
+  if (helperArt && model.helper) face.append(helperArt(model.helper));
   const sticker = createStickerLayer(face);
   const row = document.createElement("div");
   row.className = "card-stamps";
@@ -398,7 +400,7 @@ export function createCardWall(root: HTMLElement, options: Options) {
       view.show(tile, !event, done);
       if ((receipt || lateQueue) && tile.state === "rebuilt") view.swap(tile.current);
       for (const kind of tile.stamps) {
-        const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper]);
+        const key = JSON.stringify([kind, kind === tile.state ? tile.id : tile.helper || tile.id]);
         current.add(key);
         if (announced.has(key)) continue;
         const message = document.createElement("div");

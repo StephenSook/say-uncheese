@@ -2,7 +2,7 @@ import { ApiError, type Api } from "../api/client";
 import type { State } from "./flow";
 
 export function approvals(api: Api, dismiss: (request: string, expired?: boolean) => void,
-  fail: (error: unknown) => void) {
+  fail: (error: unknown) => void, helperArt?: (helper: string) => Element) {
   const list = document.createElement("div");
   const groups = new Map<string, { group: HTMLElement; timer: number }>();
 
@@ -22,6 +22,7 @@ export function approvals(api: Api, dismiss: (request: string, expired?: boolean
       const ask = document.createElement("span");
       ask.textContent = helper + " wants to fetch your picture";
       group.setAttribute("aria-label", ask.textContent);
+      if (helperArt) ask.prepend(helperArt(helper));
       const allow = document.createElement("button");
       allow.textContent = "Allow";
       const decline = document.createElement("button");
