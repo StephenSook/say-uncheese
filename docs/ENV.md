@@ -92,6 +92,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
 | `SAY_UNCHEESE_WORKER_SOCKET` | VM units (Unix socket path) | no | empty |
 | `SAY_UNCHEESE_WORKSHOPS_MAX` | Workshop operator | no | 1 |
+| `SKILLSPECTOR_PYTHON` | Plugin package check caller (Python that installs SkillSpector) | no | python3 |
 | `SMOKE_OUT` | Smoke test caller | no | .run/smoke |
 | `SMOKE_PORT` | Smoke test caller | no | 17690 |
 | `STILLS_ORIGIN` | Stills script (page origin) | no | empty |
