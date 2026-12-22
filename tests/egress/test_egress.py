@@ -123,6 +123,26 @@ def comparison(tmp_path_factory):
     return report
 
 
+@pytest.fixture(scope="module")
+def socket_comparison():
+    source = Path(check.__file__).read_text()
+    args = ["--sockets", harness.ssh_target()]
+    with harness.record("-sockets") as report:
+        report["control"] = harness.plain(source, args, ("--network", "host"))
+        # The shipped helper policy, unchanged. This run adds no fixture route.
+        harness.sandbox(report, "su-egress-sockets", source, harness.BASE, args, copy=False)
+        report.update(harness.compare_sockets(report["sandbox"], report["control"]))
+    return report
+
+
+def test_sandbox_refuses_every_socket_route(socket_comparison):
+    assert not socket_comparison["mismatches"], socket_comparison["mismatches"]
+
+
+def test_plain_image_reaches_each_socket_route(socket_comparison):
+    assert not socket_comparison["control_failures"], socket_comparison["control_failures"]
+
+
 def test_helper_routes(comparison):
     assert not comparison["mismatches"], comparison["mismatches"]
 
