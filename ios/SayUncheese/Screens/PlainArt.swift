@@ -4,6 +4,7 @@ struct LayerArt: View {
     let layers: [CardLayer]
     var card = false
     var stretch = false
+    var scaleLines = false
 
     var body: some View {
         Canvas { context, size in
@@ -18,7 +19,7 @@ struct LayerArt: View {
                 let path = layer.path.applying(fit)
                 if let fill = layer.fill { context.fill(path, with: .color(fill)) }
                 if let line = layer.line {
-                    let width = card ? layer.width * scale : layer.width
+                    let width = card || scaleLines ? layer.width * scale : layer.width
                     context.stroke(path, with: .color(line),
                                    style: .init(lineWidth: width, lineCap: .round, lineJoin: .round))
                 }

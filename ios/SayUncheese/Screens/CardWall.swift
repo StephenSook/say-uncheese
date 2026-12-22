@@ -97,6 +97,10 @@ extension WallState.Tile {
         return version
     }
 
+    var helperDrawing: [CardLayer] {
+        CardArt.helpers[queue.helper] ?? CardArt.helper
+    }
+
     var drawing: [CardLayer] {
         switch queue.template {
         case "globe-v1", "foil-v1", "post-v1":
@@ -225,6 +229,15 @@ struct CardTile: View {
                         }
                     }
                     .frame(width: side, height: side)
+                    .overlay(alignment: .topLeading) {
+                        if !tile.queue.helper.isEmpty {
+                            let size = min(side * 0.16, 56)
+                            LayerArt(layers: tile.helperDrawing, scaleLines: true)
+                                .frame(width: size, height: size)
+                                .padding(.leading, side * 0.01)
+                                .padding(.top, side * 0.02)
+                        }
+                    }
                     .overlay(alignment: .bottomTrailing) {
                         if let stage {
                             Text(stage).bold().padding(.horizontal, 11).padding(.vertical, 4)
