@@ -259,6 +259,19 @@ def test_worker_sweeps_under_lock_before_ready_room(tmp_path, monkeypatch, capsy
         runtime.stop_workshops(service)
 
 
+def test_worker_sweep_failure_does_not_stop_startup(monkeypatch, capsys):
+    from services.broker import gateway
+    from services.worker import __main__ as worker
+
+    def broken():
+        raise RuntimeError("/tmp/su.secret0")
+
+    monkeypatch.setattr(gateway, "sweep_stale_state", broken)
+    worker._sweep_state()
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", "stale state sweep failed: RuntimeError\n")
+
+
 def test_worker_only_credential(tmp_path, monkeypatch, capsys):
     from services.broker import gateway
     from services.worker.__main__ import build_service

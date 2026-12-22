@@ -97,8 +97,55 @@ def test_sweep_skips_inaccessible_process_links(tmp_path, proc, monkeypatch):
         return readlink(path, **kwargs)
 
     monkeypatch.setattr(os, "readlink", deny)
+    # Process 42 runs as this user. Hidden links mean its use is unknown: keep every room.
+    assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 0
+    assert room.is_dir()
+
+
+@pytest.mark.parametrize("hidden", ["root", "fd"])
+def test_sweep_ignores_hidden_links_of_another_user(tmp_path, proc, monkeypatch, hidden):
+    room = tmp_path / "su.abcdefgh"
+    room.mkdir()
+    (proc / "43/fd").mkdir(parents=True)
+    (proc / "43/cwd").symlink_to(tmp_path)
+    readlink, lstat, iterdir = os.readlink, os.lstat, type(proc).iterdir
+
+    def other(path, *args, **kwargs):
+        info = lstat(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(proc / "43"):
+            return os.stat_result((info.st_mode, 0, 0, 0, os.getuid() + 1, 0, 0, 0, 0, 0))
+        return info
+
+    def deny(path, **kwargs):
+        if hidden == "root" and path == proc / "43/root":
+            raise PermissionError
+        return readlink(path, **kwargs)
+
+    def listing(self):
+        if hidden == "fd" and self == proc / "43/fd":
+            raise PermissionError
+        return iterdir(self)
+
+    monkeypatch.setattr(os, "lstat", other)
+    monkeypatch.setattr(os, "readlink", deny)
+    monkeypatch.setattr(type(proc), "iterdir", listing)
     assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 1
     assert not room.exists()
+
+
+def test_sweep_keeps_state_when_own_fd_list_is_hidden(tmp_path, proc, monkeypatch):
+    room = tmp_path / "su.abcdefgh"
+    room.mkdir()
+    iterdir = type(proc).iterdir
+
+    def listing(self):
+        if self == proc / "42/fd":
+            raise PermissionError
+        return iterdir(self)
+
+    monkeypatch.setattr(type(proc), "iterdir", listing)
+    assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 0
+    assert room.is_dir()
 
 
 def test_sweep_keeps_replacement_during_proc_scan(tmp_path, proc, monkeypatch):

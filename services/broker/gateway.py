@@ -169,24 +169,43 @@ def _remove_tree(root: Path) -> None:
     shutil.rmtree(root)
 
 
-def _busy_state_names(root: Path, proc_root: Path) -> set[str] | None:
-    """Read Linux's absolute link targets once, without opening any target."""
+def _busy_state_names(root: Path, proc_root: Path, uid: int) -> set[str] | None:
+    """Read Linux's absolute link targets once, without opening any target.
+
+    None means use is unknown: no link was readable, or a process of this user
+    hid its links (a non-dumpable process can still hold a room open).
+    """
     prefix = os.path.join(root, "")
     busy = set()
     seen_link = False
     for process in proc_root.iterdir():
         if not process.name.isdecimal():
             continue
-        links = [process / "cwd", process / "root"]
         # Processes can exit or close individual files while we scan.
-        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+        try:
+            mine = os.lstat(process).st_uid == uid
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        links = [process / "cwd", process / "root"]
+        try:
             links.extend((process / "fd").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+        except PermissionError:
+            if mine:
+                return None
         for link in links:
-            with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            try:
                 target = os.readlink(link)
-                seen_link = True
-                if target.startswith(prefix):
-                    busy.add(target[len(prefix) :].partition("/")[0])
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                if mine:
+                    return None
+                continue
+            seen_link = True
+            if target.startswith(prefix):
+                busy.add(target[len(prefix) :].partition("/")[0])
     # Even an idle worker should see its own links on a mounted procfs.
     return busy if seen_link else None
 
@@ -211,7 +230,7 @@ def sweep_stale_state(
                     candidates[path] = info
         if not candidates:
             return 0
-        busy = _busy_state_names(root, proc_root)
+        busy = _busy_state_names(root, proc_root, uid)
         if busy is None:
             return 0
     except OSError:

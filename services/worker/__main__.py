@@ -67,7 +67,13 @@ def load_credentials():
 def _sweep_state():
     from services.broker.gateway import sweep_stale_state
 
-    print(f"stale state removed: {sweep_stale_state()}", file=sys.stderr)
+    try:
+        removed = sweep_stale_state()
+    except Exception as exc:
+        # Cleanup is best effort: never block startup, and print only the type.
+        print(f"stale state sweep failed: {type(exc).__name__}", file=sys.stderr)
+        return
+    print(f"stale state removed: {removed}", file=sys.stderr)
 
 
 def build_service():
