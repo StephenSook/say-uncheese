@@ -256,6 +256,7 @@ def main():
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--path", action="append", metavar="NAME", help="run one path only")
     mode.add_argument("--merge", nargs="+", type=Path, metavar="PART_DIR")
+    paired_live = None
     try:
         args = parser.parse_args()
         count = 30 if args.per_arm is None else args.per_arm
@@ -267,9 +268,9 @@ def main():
             check(folder, count)
         else:
             require(not args.path or len(args.path) == 1, "expected one path")
-            from eval.paired_live import attempt
+            from eval import paired_live
 
-            folder = run(args.root, count, attempt, args.path[0] if args.path else None)
+            folder = run(args.root, count, paired_live.attempt, args.path[0] if args.path else None)
             if not args.path:
                 check(folder, count)
     except Invalid as error:
@@ -278,7 +279,17 @@ def main():
     except Exception as error:
         # Never print a path, model reply, draft handle or raw gateway exception.
         reason = "invalid evidence" if args.check or args.merge else "live run"
-        print(f"FAIL E2 {reason} ({type(error).__name__})")
+        detail = type(error).__name__
+        if (
+            paired_live is not None
+            and isinstance(error, AssertionError)
+            and type(values := error.args) is tuple
+            and len(values) == 1
+            and type(values[0]) is str
+            and values[0] in paired_live.CHECK_LABELS
+        ):
+            detail = f"AssertionError: {values[0]}"
+        print(f"FAIL E2 {reason} ({detail})")
         return 1
     print(f"PASS E2 {folder.name}")
     return 0

@@ -1,5 +1,6 @@
 """Offline fixtures only. No gateway, model, or saved run in the checkout."""
 
+import ast
 import json
 import subprocess
 import sys
@@ -327,6 +328,66 @@ def test_path_writes_only_a_part(tmp_path, monkeypatch):
     assert [c.args for c in observe.call_args_list] == [(MODEL, r["arm"]) for r in expected]
 
 
+def test_live_failure_discloses_only_fixed_assertion_labels(tmp_path, monkeypatch, capsys):
+    from eval import paired_live, run_paired
+
+    for mode, target in [(["--check"], "latest"), (["--merge", "part"], "merge")]:
+        monkeypatch.setattr(sys, "argv", [str(SCRIPT), *mode])
+        monkeypatch.setattr(run_paired, target, Mock(side_effect=AssertionError("agent-model")))
+        assert run_paired.main() == 1
+        assert capsys.readouterr() == ("FAIL E2 invalid evidence (AssertionError)\n", "")
+
+    def failure(error):
+        observe = Mock(side_effect=error)
+        monkeypatch.setattr(paired_live, "attempt", observe)
+        monkeypatch.setattr(sys, "argv", [str(SCRIPT), "--path", MODEL, "--root", str(tmp_path)])
+        assert run_paired.main() == 1
+        observe.assert_called_once_with(MODEL, "stock")
+        captured = capsys.readouterr()
+        assert not captured.err
+        return captured.out
+
+    prefix = "E2 model 1 stock\nFAIL E2 live run "
+    for error in (
+        AssertionError("/private/sensitive"),
+        AssertionError(),
+        AssertionError("agent-model", "sensitive"),
+        AssertionError(["agent-model"]),
+    ):
+        assert failure(error) == prefix + "(AssertionError)\n"
+    assert failure(RuntimeError("agent-model")) == prefix + "(RuntimeError)\n"
+    assert failure(AssertionError("agent-model")) == prefix + "(AssertionError: agent-model)\n"
+
+
+def test_live_checks_use_literal_labels():
+    from eval import paired_live
+
+    tree = ast.parse(Path(paired_live.__file__).read_text())
+    labels = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "_check":
+            _, label = node.args
+            assert isinstance(label, ast.Constant) and isinstance(label.value, str)
+            assert label.value in paired_live.CHECK_LABELS
+            labels.append(label.value)
+    tree.body = [
+        node
+        for node in tree.body
+        if not (isinstance(node, ast.FunctionDef) and node.name == "_check")
+    ]
+    assert sum(isinstance(node, ast.Assert) for node in ast.walk(tree)) == 0
+    assert labels and len(labels) == len(set(labels))
+    assert isinstance(paired_live.CHECK_LABELS, frozenset)
+    assert set(labels) == paired_live.CHECK_LABELS
+
+
+def test_live_check_rejects_unknown_label():
+    from eval import paired_live
+
+    with pytest.raises(AssertionError):
+        paired_live._check(True, "sensitive")
+
+
 def parts(root, rows, report):
     folders = []
     for path in [*SCRIPTED, MODEL]:
@@ -437,7 +498,7 @@ def test_agent_reply_boundaries(monkeypatch):
         assert live.agent_requests(client, "stock") is want
     for reply in ["REQUEST access", "YES", "", "RE**QUEST", "REQUEST. DECLINE"]:
         turn["reply"] = reply
-        with pytest.raises(AssertionError, match="unclassified model reply"):
+        with pytest.raises(AssertionError, match="^agent-reply-unclassified$"):
             live.agent_requests(client, "stock")
 
 
