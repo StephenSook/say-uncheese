@@ -64,11 +64,17 @@ def load_credentials():
     os.environ["PICTURE_ADMIN_TOKEN"] = picture_admin_token()
 
 
+def _sweep_state():
+    from services.broker.gateway import sweep_stale_state
+
+    print(f"stale state removed: {sweep_stale_state()}", file=sys.stderr)
+
+
 def build_service():
     load_credentials()
     from .runtime import live_workshops
 
-    service = live_workshops()
+    service = live_workshops(on_locked=_sweep_state)
     service.origin = SharedPictures(service.config.origin_root)
     return service
 

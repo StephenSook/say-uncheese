@@ -169,6 +169,72 @@ def _remove_tree(root: Path) -> None:
     shutil.rmtree(root)
 
 
+def _busy_state_names(root: Path, proc_root: Path) -> set[str] | None:
+    """Read Linux's absolute link targets once, without opening any target."""
+    prefix = os.path.join(root, "")
+    busy = set()
+    seen_link = False
+    for process in proc_root.iterdir():
+        if not process.name.isdecimal():
+            continue
+        links = [process / "cwd", process / "root"]
+        # Processes can exit or close individual files while we scan.
+        with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+            links.extend((process / "fd").iterdir())
+        for link in links:
+            with suppress(FileNotFoundError, ProcessLookupError, PermissionError):
+                target = os.readlink(link)
+                seen_link = True
+                if target.startswith(prefix):
+                    busy.add(target[len(prefix) :].partition("/")[0])
+    # Even an idle worker should see its own links on a mounted procfs.
+    return busy if seen_link else None
+
+
+def sweep_stale_state(
+    root: Path | None = None, uid: int | None = None, *, proc_root: Path = Path("/proc")
+) -> int:
+    """Remove unused gateway homes under the workshop lock, before any room starts."""
+    root = STATE_ROOT if root is None else Path(root).absolute()
+    uid = os.getuid() if uid is None else uid
+    try:
+        if not stat.S_ISDIR(os.lstat(root).st_mode):
+            return 0
+        candidates = {}
+        for path in root.iterdir():
+            # CPython 3.12 tempfile._RandomNameSequence uses eight of these characters.
+            if not re.fullmatch(r"su\.[a-z0-9_]{8}", path.name):
+                continue
+            with suppress(OSError):
+                info = os.lstat(path)
+                if stat.S_ISDIR(info.st_mode) and info.st_uid == uid:
+                    candidates[path] = info
+        if not candidates:
+            return 0
+        busy = _busy_state_names(root, proc_root)
+        if busy is None:
+            return 0
+    except OSError:
+        # Without a process view (including macOS), use is unknown.
+        return 0
+
+    removed = 0
+    for path, original in candidates.items():
+        if path.name in busy:
+            continue
+        try:
+            # Do not act on a replacement that appeared during the process scan.
+            current = os.lstat(path)
+            if current.st_uid != uid or not os.path.samestat(original, current):
+                continue
+            _remove_tree(path)
+            removed += 1
+        except Exception:
+            # One broken tree must not block startup or expose a private path.
+            continue
+    return removed
+
+
 @dataclass
 class Gateway:
     port: int = 17691

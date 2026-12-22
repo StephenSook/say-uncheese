@@ -4,12 +4,13 @@ from services.workshop.live import LiveEnvironment, LiveSettings
 from services.workshop.service import Workshops
 
 
-def live_workshops():
+def live_workshops(*, on_locked=None):
     settings = LiveSettings.from_env()
     return Workshops(
         settings.config,
         lambda wid, path: LiveEnvironment(wid, path, settings),
         helper_count=settings.helper_count,
+        on_locked=on_locked,
     )
 
 
