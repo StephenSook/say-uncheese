@@ -1,0 +1,84 @@
+name: live-takeback
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 7 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  live-takeback:
+    runs-on: ubuntu-24.04
+    # Allow 25 minutes for the cards, plus setup, withdrawal and shutdown.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Set up the live fixture
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+      - name: Install the worker's pinned OpenClaw and OpenShell plugin
+        run: |
+          set -eu
+          pin() { sed -n "s/^$1=\"\(.*\)\"$/\1/p" deploy/provision.sh; }
+          host="$HOME/.local/opt/openclaw"
+          version="$(pin OPENCLAW_VERSION)"
+          plugin="$(pin OPENSHELL_PLUGIN_VERSION)"
+          test -n "$version" && test -n "$plugin" || exit 1
+          npm install -g --prefix "$host" "openclaw@$version"
+          folder="$HOME/.openclaw-r2/extensions/openshell"
+          mkdir -p "$folder"
+          archive="$RUNNER_TEMP/openshell-plugin.tgz"
+          curl -fsSL --proto '=https' -o "$archive" \
+            "https://registry.npmjs.org/@openclaw/openshell-sandbox/-/openshell-sandbox-$plugin.tgz"
+          test "$(python3 -I deploy/plugin_tree.py sri "$archive")" = "$(pin OPENSHELL_PLUGIN_INTEGRITY)"
+          tar -xzf "$archive" -C "$folder" --strip-components=1 --no-same-owner
+          mkdir -p "$folder/node_modules"
+          ln -s "$host/lib/node_modules/openclaw" "$folder/node_modules/openclaw"
+      - name: Load the local model
+        run: |
+          docker run -d --name e2-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.13.5
+          curl --fail --retry 5 --retry-connrefused http://127.0.0.1:11434/api/version
+          docker exec e2-ollama ollama pull granite4:micro
+      - name: Give the test picture a public HTTPS address
+        id: picture
+        run: |
+          # Our config refuses a picture host without public DNS (services/workshop/live.py:245),
+          # as in production. Only the GET /p/** listener of the synthetic test picture is forwarded.
+          docker run -d --name picture-https --network host cloudflare/cloudflared:2025.8.1 \
+            tunnel --no-autoupdate --url http://127.0.0.1:8094
+          url="$(grep -m1 -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' \
+            < <(timeout 90s docker logs --follow picture-https 2>&1))"
+          [[ "$url" =~ ^https://[a-z0-9-]+\.trycloudflare\.com$ ]] || exit 1
+          host="${url#https://}"
+          docker build --build-arg "PICTURE_HOST=$host" -t say-uncheese-sandbox:live sandbox
+          echo "host=$host" >> "$GITHUB_OUTPUT"
+      - name: Approve the helpers and take back the picture through the API
+        env:
+          SAY_UNCHEESE_LIVE: "1"
+          SAY_UNCHEESE_MODEL_ROUTE: ollama
+          SAY_UNCHEESE_LOCAL_MODEL: granite4:micro
+          SAY_UNCHEESE_PICTURE_HOST: ${{ steps.picture.outputs.host }}
+        run: .venv/bin/python -B -m pytest -q -m live tests/live/test_live_workshop.py
+      - name: Stop the picture tunnel and local model
+        if: always()
+        run: docker rm -f picture-https e2-ollama
+      - name: Keep the visit evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-takeback
+          path: evidence/openshell-live/*/test_live_workshop.json
+          if-no-files-found: error
