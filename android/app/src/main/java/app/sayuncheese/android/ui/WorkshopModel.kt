@@ -284,8 +284,8 @@ class WorkshopModel(private val api: ApiClient = ApiClient(BuildConfig.API_BASE_
         reader = viewModelScope.launch {
             attempt {
                 stream.follow(workshop, cursor).collect { entry ->
-                    // Admission events precede grant. They cannot confirm a lost grant reply.
-                    if (entry.event is Event.Owner) {
+                    // Even an unknown owner event can precede grant.
+                    if (entry.name.startsWith("owner.")) {
                         if (entry.event is Event.PhotoRefused && drawing == null) {
                             refusePhoto(workshop)
                             throw CancellationException()
