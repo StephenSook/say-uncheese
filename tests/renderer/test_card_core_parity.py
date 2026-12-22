@@ -96,6 +96,9 @@ def test_cli(card, tmp_path):
     image.putpixel((0, 0), (1, 2, 3))
     image.save(out)
     assert run(card, *args, code=1) == "pixels"
+    with out.open("ab") as candidate:
+        candidate.truncate(16 * 1024 * 1024 + 1)  # png::MAX_FILE + 1
+    assert run(card, *args, code=1) == "container:signature-or-size"
     run(card, "verify", code=2)
     bad = tmp_path / "bad.json"
     bad.write_text("{}", encoding="utf-8")

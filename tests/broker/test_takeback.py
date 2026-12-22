@@ -187,6 +187,13 @@ def test_seven_steps_run_in_causal_order(tmp_path, ledger):
     assert sorted(policies.pushes) == [(h.sandbox, "helper.base.yaml") for h in hs]
     saved = [json.loads(x) for x in (tmp_path / "takeback/events.jsonl").read_text().splitlines()]
     assert [e["event"] for e in saved] == ev
+    assert all(e["asset"] == ASSET and e["revision"] == report.revision for e in saved)
+    pairs = {h.helper_id: h.sandbox for h in hs}
+    assert saved[0]["bindings"] == pairs
+    (path,) = (tmp_path / "takeback/bindings").glob("*.json")
+    kept = json.loads(path.read_text())
+    assert (kept["asset"], kept["revision"]) == (ASSET, report.revision)
+    assert kept["bindings"] == [[helper, sandbox] for helper, sandbox in sorted(pairs.items())]
 
 
 def test_each_step_is_reported_once_it_is_saved_and_a_bad_listener_stops_nothing(tmp_path, ledger):
@@ -822,6 +829,16 @@ def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
     hs = helpers(tmp_path, 1)
     run, log, _ = make(tmp_path, ledger, hs)
 
+    saved = run._saved
+    reads = []
+
+    def read(revision):
+        assert log == [("origin.takeback", ORIGIN)]
+        reads.append(revision)
+        return saved(revision)
+
+    run._saved = read
+
     def broken(name, **fields):
         raise OSError("disk full")
 
@@ -829,6 +846,7 @@ def test_a_failed_record_write_still_closes_the_origin(tmp_path, ledger):
     with pytest.raises(OSError):
         run.run(ASSET, ORIGIN, RULE, hs)
     assert log == [("origin.takeback", ORIGIN)]
+    assert reads == [ledger.revision]
 
 
 @pytest.mark.parametrize(
@@ -1492,6 +1510,16 @@ def test_a_one_shot_iterable_of_helpers_is_read_once(tmp_path, ledger):
     (receipt,) = [e for e in report.events if e["event"] == "receipt.ready"]
     assert sorted(receipt["helpers"]) == ["helper-0", "helper-1"]
     assert len(policies.pushes) == 2
+
+
+def test_duplicate_helper_in_distinct_sandboxes_is_refused(tmp_path, ledger):
+    first, second = helpers(tmp_path)
+    hs = [first, rebind(second, helper_id=first.helper_id)]
+    run, log, _ = make(tmp_path, ledger, hs)
+    before = ledger.revision
+    with pytest.raises(ValueError, match="each helper once"):
+        run.run(ASSET, ORIGIN, RULE, hs)
+    assert ledger.revision == before and log == []
 
 
 def test_two_helpers_in_one_sandbox_are_refused(tmp_path, ledger):

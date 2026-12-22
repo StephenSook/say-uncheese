@@ -1,9 +1,11 @@
 """Exercise picture metadata exits locally. No listener or client is needed."""
 
+import os
 import sys
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
 import yaml
 
 from services.picture.cli import main
@@ -26,6 +28,19 @@ def test_local_import(tmp_path, monkeypatch, capsys):
     saved = PictureApp(tmp_path)._path(asset)
     assert saved.read_bytes() == data
     assert saved.stat().st_mode & 0o777 == 0o600
+
+
+def test_refuse_nonregular_file(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "pipe"
+    os.mkfifo(source)
+    monkeypatch.setattr(
+        sys, "argv", ["picture", "put", "--root", str(tmp_path), "--file", str(source)]
+    )
+    with pytest.raises(SystemExit) as error:
+        main(PictureApp, 8090)
+    assert error.value.code != 0
+    assert "Use a regular file." in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [source]
 
 
 def test_head_stops_at_withdrawal(tmp_path, monkeypatch):

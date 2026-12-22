@@ -59,6 +59,20 @@ def test_recheck_manifest_even_if_stage_is_wrong(ledger):
     assert not rows(ledger, "SELECT seq FROM events WHERE kind='authorize'")
 
 
+def test_send_rechecks_each_grant_after_authorization(ledger):
+    revision = ledger.grant(B)
+    card = ready(ledger, [A, B])
+    fence = ledger.authorize(card, revision)
+    changed = ledger.db.execute(
+        "UPDATE dependencies SET grant_revision=grant_revision+1 WHERE version=? AND asset=?",
+        (card, B),
+    )
+    assert changed.rowcount == 1 and ledger.revision == fence.revision
+    with pytest.raises(Denied, match="invalid grant"):
+        ledger.send(card, fence)
+    assert not ledger.sent_versions(A)
+
+
 def test_fence_requires_record_and_current_revision(ledger):
     card = ready(ledger)
     rev = ledger.revision

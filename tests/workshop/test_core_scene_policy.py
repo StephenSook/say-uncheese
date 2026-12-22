@@ -32,6 +32,15 @@ def ordinary_policy(source, settings):
     return yaml.safe_dump(policy, sort_keys=False).encode()
 
 
+def test_ordinary_policies_use_the_configured_intake_port(stack):
+    settings = replace(stack.settings, intake_port=18091)
+    env = LiveEnvironment("room", stack.path, settings)
+    env._policies()
+    for path in (env.base, env.boundary):
+        rules = yaml.safe_load(path.read_bytes())["network_policies"]
+        assert rules["card_intake"]["endpoints"][0]["port"] == settings.intake_port
+
+
 def test_only_the_opted_in_room_keeps_the_rule_at_boot_and_withdrawal(stack, tmp_path):
     env = stack.env
     settings = stack.settings
