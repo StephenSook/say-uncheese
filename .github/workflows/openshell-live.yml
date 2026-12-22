@@ -4,12 +4,20 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      per_arm:
+        description: Attempts per arm (1 to 999)
+        type: string
+        default: "30"
+        required: true
 
 permissions:
   contents: read
 
 jobs:
   openshell-live:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -63,4 +71,118 @@ jobs:
         with:
           name: openshell-live
           path: evidence/openshell-live/
+          if-no-files-found: error
+
+  paired:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 9
+      matrix:
+        path:
+          - regrant-same-rule
+          - regrant-recreated-sandbox
+          - approve-pending-draft
+          - remove-picture-deny
+          - guard-stopped
+          - guard-restarted
+          - import-provider-profile
+          - update-provider-profile
+          - agent-draft-request
+    env:
+      PER_ARM: ${{ inputs.per_arm }}
+    steps:
+      - name: Validate attempts per arm
+        run: |
+          [[ "$PER_ARM" =~ ^[1-9][0-9]{0,2}$ ]] || exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.path == 'agent-draft-request'
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+      - name: Set up the live fixture
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
+          PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
+          docker build --build-arg PICTURE_HOST=pictures.example.org -t say-uncheese-sandbox:live sandbox
+      - name: Install the worker's pinned OpenClaw and OpenShell plugin
+        if: matrix.path == 'agent-draft-request'
+        run: |
+          set -eu
+          pin() { sed -n "s/^$1=\"\(.*\)\"$/\1/p" deploy/provision.sh; }
+          host="$HOME/.local/opt/openclaw"
+          version="$(pin OPENCLAW_VERSION)"
+          plugin="$(pin OPENSHELL_PLUGIN_VERSION)"
+          test -n "$version" && test -n "$plugin" || exit 1
+          npm install -g --prefix "$host" "openclaw@$version"
+          folder="$HOME/.openclaw-r2/extensions/openshell"
+          mkdir -p "$folder"
+          archive="$RUNNER_TEMP/openshell-plugin.tgz"
+          curl -fsSL --proto '=https' -o "$archive" \
+            "https://registry.npmjs.org/@openclaw/openshell-sandbox/-/openshell-sandbox-$plugin.tgz"
+          test "$(python3 -I deploy/plugin_tree.py sri "$archive")" = "$(pin OPENSHELL_PLUGIN_INTEGRITY)"
+          tar -xzf "$archive" -C "$folder" --strip-components=1 --no-same-owner
+          mkdir -p "$folder/node_modules"
+          ln -s "$host/lib/node_modules/openclaw" "$folder/node_modules/openclaw"
+      - name: Load the local model
+        if: matrix.path == 'agent-draft-request'
+        run: |
+          docker run -d --name e2-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.13.5
+          curl --fail --retry 5 --retry-connrefused http://127.0.0.1:11434/api/version
+          docker exec e2-ollama ollama pull granite4:micro
+      - name: Compare requests for one path
+        env:
+          SAY_UNCHEESE_LIVE: "1"
+          E2_PATH: ${{ matrix.path }}
+        run: |
+          source .venv/bin/activate
+          python3 -I eval/run_paired.py --per-arm "$PER_ARM" --path "$E2_PATH" --root "$RUNNER_TEMP/evidence/e2"
+      - name: Keep the stamped E2 records even on failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-e2-part-${{ matrix.path }}
+          path: ${{ runner.temp }}/evidence/e2/
+          if-no-files-found: error
+
+  aggregate:
+    needs: paired
+    if: always() && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PER_ARM: ${{ inputs.per_arm }}
+    steps:
+      - name: Validate attempts per arm
+        run: |
+          [[ "$PER_ARM" =~ ^[1-9][0-9]{0,2}$ ]] || exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: paired-e2-part-*
+          path: ${{ runner.temp }}/parts
+          merge-multiple: false
+      - name: Merge and verify the stamped parts
+        run: |
+          python3 -I eval/run_paired.py --merge "$RUNNER_TEMP"/parts/paired-e2-part-*/* --root "$RUNNER_TEMP/evidence/e2"
+          python3 -I eval/run_paired.py --per-arm "$PER_ARM" --check --root "$RUNNER_TEMP/evidence/e2"
+      - name: Keep the verified run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-e2
+          path: ${{ runner.temp }}/evidence/e2/
           if-no-files-found: error
