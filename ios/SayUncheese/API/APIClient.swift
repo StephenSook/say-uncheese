@@ -62,15 +62,15 @@ struct APIClient: Sendable {
         return bytes
     }
 
-    private func request(_ path: String, _ workshop: Workshop) -> URLRequest {
+    func request(_ path: String, _ workshop: Workshop) -> URLRequest {
         let url = baseURL.appending(path: "v1/workshops").appending(component: workshop.workshop_id)
         var request = URLRequest(url: url.appending(path: path), cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer " + workshop.token, forHTTPHeaderField: "Authorization")
         return request
     }
 
-    private func post(_ request: URLRequest, _ body: Data = Data("{}".utf8),
-                      type: String = "application/json") -> URLRequest {
+    func post(_ request: URLRequest, _ body: Data = Data("{}".utf8),
+              type: String = "application/json") -> URLRequest {
         var call = request
         call.httpMethod = "POST"
         call.httpBody = body
@@ -86,8 +86,8 @@ struct APIClient: Sendable {
         return error
     }
 
-    private func send(_ request: URLRequest) async throws -> Data {
-        let (body, response) = try await session.data(for: request)
+    func send(_ request: URLRequest, delegate: URLSessionTaskDelegate? = nil) async throws -> Data {
+        let (body, response) = try await session.data(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else { throw await failure(http.statusCode, body) }
         return body
