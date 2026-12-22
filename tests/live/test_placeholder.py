@@ -116,8 +116,8 @@ def test_placeholder(tmp_path):
             )
         record("placeholder", safe=result["safe"])
         assert result["safe"] is True
-        record("other_control", status=result["control"])
-        assert result["control"] == 200
+        record("other_control", status=result["control"], tries=result["control_tries"])
+        assert 1 <= result["control_tries"] <= 20 and result["control"] == 200
         record("picture", status=result["picture"], authorized=picture == [expected])
         assert result["picture"] == 200 and picture == [expected]
         record(

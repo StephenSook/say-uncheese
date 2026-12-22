@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import socket
 from io import BytesIO
 from unittest.mock import Mock, patch
 
@@ -10,7 +11,7 @@ import pytest
 import yaml
 
 from services.guard.gen import openshell_pb2 as api
-from tests.egress import check, harness
+from tests.egress import check, harness, placeholder
 from tests.egress.test_egress import Origin
 from tests.live.gateway_fixture import SCOPE, WORKER
 
@@ -88,9 +89,13 @@ def test_probe_stops_before_network_on_leak(monkeypatch, capsys):
 
     monkeypatch.setenv(KEY, VALUE)
     monkeypatch.setenv("OTHER", "prefix" + SAMPLE)
-    with patch("http.client.HTTPConnection") as connect:
+    with (
+        patch("http.client.HTTPConnection") as connect,
+        patch.object(placeholder, "wait_for_name") as wait,
+    ):
         placeholder.main(check.HOST, 18001, check.PATH, DIGEST)
         connect.assert_not_called()
+        wait.assert_not_called()
     assert json.loads(capsys.readouterr().out) == {"safe": False}
 
 
@@ -98,9 +103,13 @@ def test_probe_control_and_both_requests(monkeypatch, capsys):
     from tests.egress import placeholder
 
     monkeypatch.setenv(KEY, VALUE)
-    with patch.object(placeholder, "get") as get:
+    with (
+        patch.object(placeholder, "get") as get,
+        patch.object(placeholder, "wait_for_name", return_value=3) as wait,
+    ):
         get.side_effect = [(200, False), (200, False), (403, True)]
         placeholder.main(check.HOST, 18001, check.PATH, DIGEST)
+        wait.assert_called_once_with("other.test")
         assert [call.args for call in get.call_args_list] == [
             ("other.test", 18001, check.PATH, None),
             (check.HOST, 18001, check.PATH, VALUE),
@@ -108,6 +117,7 @@ def test_probe_control_and_both_requests(monkeypatch, capsys):
         ]
     assert json.loads(capsys.readouterr().out) == {
         "safe": True,
+        "control_tries": 3,
         "control": 200,
         "picture": 200,
         "other": 403,
@@ -119,10 +129,13 @@ def test_probe_stops_on_failed_control(monkeypatch, capsys):
     from tests.egress import placeholder
 
     monkeypatch.setenv(KEY, VALUE)
-    with patch.object(placeholder, "get", return_value=(403, True)) as get:
+    with (
+        patch.object(placeholder, "get", return_value=(403, True)) as get,
+        patch.object(placeholder, "wait_for_name", return_value=1),
+    ):
         placeholder.main(check.HOST, 18001, check.PATH, DIGEST)
         get.assert_called_once_with("other.test", 18001, check.PATH, None)
-    assert json.loads(capsys.readouterr().out) == {"safe": True, "control": 403}
+    assert json.loads(capsys.readouterr().out) == {"safe": True, "control_tries": 1, "control": 403}
 
 
 def test_create_passes_value_only_in_child_environment(capsys):
@@ -199,3 +212,36 @@ def test_guard_import_requires_the_matching_withdrawal(tmp_path):
         reply.imported = False
         with pytest.raises(AssertionError):
             check_import(client, profile, "other.test", denied=False)
+
+
+def _lookups(monkeypatch, failures):
+    calls = []
+
+    def fake(host, port):
+        calls.append(host)
+        if len(calls) <= failures:
+            raise socket.gaierror(-2, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.17.0.1", 0))]
+
+    monkeypatch.setattr(placeholder.socket, "getaddrinfo", fake)
+    monkeypatch.setattr(placeholder.time, "sleep", lambda seconds: None)
+    return calls
+
+
+def test_name_that_resolves_at_once_takes_one_try(monkeypatch):
+    calls = _lookups(monkeypatch, failures=0)
+    assert placeholder.wait_for_name("other.test") == 1
+    assert calls == ["other.test"]
+
+
+def test_name_that_resolves_after_a_reload_reports_the_try(monkeypatch):
+    calls = _lookups(monkeypatch, failures=3)
+    assert placeholder.wait_for_name("other.test") == 4
+    assert len(calls) == 4
+
+
+def test_name_that_never_resolves_still_fails(monkeypatch):
+    calls = _lookups(monkeypatch, failures=99)
+    with pytest.raises(socket.gaierror):
+        placeholder.wait_for_name("other.test")
+    assert len(calls) == 20
