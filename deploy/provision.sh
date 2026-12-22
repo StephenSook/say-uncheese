@@ -260,7 +260,7 @@ chown uncheese-picture:uncheese-picture "$pictures"
 
 if [ -z "${SU_RELEASE_DIR:-}" ]; then
   # Standalone provisioning also needs the live runtime and its templates.
-  (cd "$root" && tar --exclude=__pycache__ -cf - services policy openclaw sandbox) |
+  (cd "$root" && tar --exclude=__pycache__ -cf - services policy openclaw sandbox web/public/card-core.wasm) |
     tar --no-same-owner -xf - -C "$app"
   chmod -R a=rX "$app"
 fi
