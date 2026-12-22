@@ -57,7 +57,7 @@ def image():
     return tag
 
 
-def policy(tmp_path, routes):
+def policy(tmp_path, routes, *, hosts=(check.HOST,)):
     """The shipped base plus an exact, local GET for the test interpreter only."""
     base = yaml.safe_load(BASE.read_text())
     if set(base["network_policies"]) != {"card_intake"}:
@@ -67,12 +67,13 @@ def policy(tmp_path, routes):
         "binaries": [{"path": PYTHON}],
         "endpoints": [
             {
-                "host": check.HOST,
+                "host": host,
                 "port": routes.port,
                 "protocol": "rest",
                 "enforcement": "enforce",
                 "rules": [{"allow": {"method": "GET", "path": check.PATH}}],
             }
+            for host in hosts
         ],
     }
     out = tmp_path / "fixture.yaml"
