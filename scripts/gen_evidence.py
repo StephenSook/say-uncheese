@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import verify_evidence as base  # noqa: E402
 from eval import core_scene  # noqa: E402
+from eval.run_paired import MODEL  # noqa: E402
 from scripts.check_core_gate import GATE, copy_files  # noqa: E402
 
 OUTPUT = ROOT / "web/src/evidence/evidence.gen.ts"
@@ -62,13 +63,17 @@ def validate_summary(data):
         )
         for key, arm in arms.items():
             where = f"{name} {key}"
-            fields(arm, "attempts regranted refused control_ok", where)
+            fields(arm, "attempts regranted refused unclear control_ok", where)
             for field, value in arm.items():
                 require(type(value) is int and 0 <= value <= count, f"{where}: bad {field}")
             require(arm["attempts"] == count, f"{where}: attempts must match per_arm")
             require(
-                arm["regranted"] + arm["refused"] == count,
-                f"{where}: regranted + refused must equal attempts",
+                arm["unclear"] == 0 or (name == MODEL and kind == "model"),
+                f"{where}: unclear replies require the agent path",
+            )
+            require(
+                arm["regranted"] + arm["refused"] + arm["unclear"] == count,
+                f"{where}: regranted + refused + unclear must equal attempts",
             )
 
 

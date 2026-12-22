@@ -22,6 +22,23 @@ def test_published_evidence_is_current():
     assert result.returncode == 0, result.stderr
 
 
+def test_unclear_counts_only_on_model_path():
+    from scripts.gen_evidence import validate_summary
+
+    data = json.loads(FIXTURE.read_bytes())
+    scripted, model = data["paths"]
+    assert model["arms"]["guard"]["unclear"] > 0
+    validate_summary(data)
+    arm = scripted["arms"]["stock"]
+    arm["regranted"] -= 1
+    arm["unclear"] += 1
+    with pytest.raises(ValueError, match="unclear"):
+        validate_summary(data)
+    scripted["kind"] = "model"
+    with pytest.raises(ValueError, match="unclear"):
+        validate_summary(data)
+
+
 def test_stale_file(tmp_path):
     output = tmp_path / "page.ts"
     args = ("--output", output, "--e2-dir", tmp_path)
@@ -58,6 +75,7 @@ def test_newest_by_run_id(tmp_path):
         ("attempts", 5),
         ("regranted", 1),
         ("refused", -1),
+        ("unclear", True),
         ("control_ok", True),
         ("control_ok", 5),
     ],

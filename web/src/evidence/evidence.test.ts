@@ -58,9 +58,10 @@ test("the comparison keeps the recorded counts and the unmeasured state separate
     expect(group.textContent).toContain("our gateway guard");
     const counts = Array.from(group.querySelectorAll("li"), item => item.textContent);
     expect(counts).toHaveLength(Object.keys(path.arms).length);
-    for (const key of Object.keys(path.arms)) {
+    for (const [i, key] of Object.keys(path.arms).entries()) {
       const arm = path.arms[key];
-      expect(counts).toContainEqual(expect.stringContaining(arm.regranted + " of " + arm.attempts));
+      expect(counts[i]).toContain(arm.regranted + " of " + arm.attempts);
+      expect(counts[i]).toContain(arm.refused + " refused · " + arm.unclear + " unclear");
     }
   }
   expect(comparison(null).textContent).toContain("Not measured yet");
