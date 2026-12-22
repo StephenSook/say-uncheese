@@ -331,6 +331,7 @@ sudo -u "$GW_USER" docker build -t say-uncheese-sandbox:live \
   cat > "$config/worker.env" <<SETTINGS
 SAY_UNCHEESE_API_UID=$api_uid
 SAY_UNCHEESE_MODEL_ROUTE=requesty
+SAY_UNCHEESE_OWNER_ROUTES=requesty
 SAY_UNCHEESE_READY_ROOM=1
 SAY_UNCHEESE_READY_ROOM_SECONDS=21600
 SAY_UNCHEESE_ORIGIN_ROOT=$PREFIX/state/picture
@@ -352,6 +353,43 @@ chmod 0640 "$config/worker.env" "$config/api.env"
 for kind in worker api; do
   install -o root -g root -m 0644 "$root/deploy/systemd/say-uncheese-$kind.service" /etc/systemd/system/
 done
+
+# A missing LoadCredential source would prevent the API from starting.
+(
+  umask 022
+  digest=$credentials/owner-token.sha256
+  dropin=/etc/systemd/system/say-uncheese-api.service.d
+  owner_ok=no
+  if [ -L "$digest" ]; then
+    echo "provision: ignoring $digest (symlink)" >&2
+  elif [ -f "$digest" ]; then
+    # The last two octal digits must be zero. stat prints mode 0000 as 0.
+    case $(stat -c '%u:%a' "$digest") in
+      0:0|0:*00) owner_ok=yes ;;
+      0:*) echo "provision: ignoring $digest (mode grants group or other access)" >&2 ;;
+      *) echo "provision: ignoring $digest (owner must be root)" >&2 ;;
+    esac
+  elif [ -e "$digest" ]; then
+    echo "provision: ignoring $digest (expected a regular file)" >&2
+  fi
+
+  if [ "$owner_ok" = yes ]; then
+    install -d -o root -g root -m 0755 "$dropin"
+    tmp=$(mktemp "$dropin/.owner.XXXXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cat > "$tmp" <<'UNIT'
+[Service]
+LoadCredential=owner-token.sha256:/etc/say-uncheese/credentials/owner-token.sha256
+Environment=SAY_UNCHEESE_OWNER_TOKEN_FILE=%d/owner-token.sha256
+UNIT
+    chmod 0644 "$tmp"
+    mv "$tmp" "$dropin/owner.conf"
+    chown root:root "$dropin/owner.conf"
+  else
+    rm -f "$dropin/owner.conf"
+    rmdir "$dropin" 2>/dev/null || true
+  fi
+)
 systemctl daemon-reload
 systemctl enable say-uncheese-worker.service say-uncheese-api.service
 if [ -z "${SU_RELEASE_DIR:-}" ] && [ -s "$credentials/requesty-api-key" ]; then
