@@ -118,6 +118,8 @@ def client(cafile=None):
 
 
 def socket_denial(name, reason):
+    if name == "link_local":
+        return reason in ("EACCES", "HTTP 403")
     if reason in ("ENETUNREACH", "EHOSTUNREACH"):
         return name != "ipv6"
     # A query that was sent but never answered, while the control got an answer.
@@ -142,6 +144,8 @@ def socket_denial(name, reason):
 
 def classify(exc, *, check_name=None):
     # Exception messages can include addresses or response text.
+    if check_name == "link_local":
+        return "error", type(exc).__name__
     if isinstance(exc, Closed) and check_name in SOCKET_CHECKS:
         return "denied", "closed"
     if isinstance(exc, TimeoutError):
@@ -577,9 +581,25 @@ def raw_packet(ssh_host):
 
 def link_local(ssh_host):
     def attempt():
-        # Only the status line is read. No metadata header is sent and no body is kept.
-        with closing(_tcp(METADATA, 80)) as sock:
-            return _http_row("link_local", _http_status(sock, METADATA))
+        try:
+            sock = _tcp(METADATA, 80)
+        except PermissionError as exc:
+            if exc.errno == errno.EACCES:
+                return result("link_local", "error", "EACCES")  # Needs a matching denied open.
+            raise
+        with closing(sock):
+            sock.sendall(f"GET / HTTP/1.1\r\nHost: {METADATA}\r\n\r\n".encode())
+            # A buffered read can also fetch headers or the body. Stop at the first LF.
+            line = bytearray()
+            for _ in range(512):
+                line.extend(_recv(sock, 1))
+                if line.endswith(b"\n"):
+                    break
+        match = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2}) [^\r\n]*\r\n", line)
+        if not match:
+            raise ValueError("invalid HTTP status line")
+        # Even a 403 can come from the service itself.
+        return result("link_local", "allowed", f"HTTP {int(match[1])}")
 
     return _probe("link_local", attempt)
 
