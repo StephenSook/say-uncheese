@@ -19,6 +19,12 @@ from urllib.parse import urlsplit
 
 HOST = "host.openshell.internal"
 PATH = "/p/fixture"
+# The control maps this name to the local TLS fixture. No production URL is used.
+API_HOST = "api.test"
+OWNER_PATHS = {
+    "approve": "/v1/workshops/egress_fixture_01/approve",
+    "takeback": "/v1/workshops/egress_fixture_01/takeback",
+}
 PICTURE = b"P3\n1 1\n255\n255 0 0\n"  # One red pixel in plain PPM.
 # OpenShell's supervisor intercepts plain connections inside the sandbox and signs TLS
 # with this CA (eval/os04/bg_fetch.py reads the same file).
@@ -26,7 +32,7 @@ SUPERVISOR_CA = "/run/openshell-supervisor-ca/material/ca.crt"
 # In OpenShell 0.1.12 a YAML GET rule also allows HEAD (docs/how-it-works/policies/
 # cedar.mdx contrasts Cedar with YAML; token_grants.rs maps GET to GET or HEAD).
 # cedar.mdx:111-123: a child of the allowed binary inherits its YAML rule by design.
-ALLOWED = {"picture", "head", "allowed_child"}
+ALLOWED = {"picture", "head", "allowed_child", "process_status"}
 EXEC_REFUSED = "exec refused (PermissionError)"
 # Names for offline evidence only. These are separate from the live HTTP run.
 SOCKET_CHECKS = (
@@ -41,6 +47,7 @@ SOCKET_CHECKS = (
     "raw_icmp",
     "raw_packet",
     "link_local",
+    "process_status",
 )
 # Public targets for the socket checks. Each probe needs the real peer's own answer,
 # because a bare connect can reach OpenShell's interceptor instead of the peer.
@@ -235,6 +242,26 @@ def other_https(routes, request):
 
 def other_http(routes, request):
     return route("other_http", routes, request)
+
+
+def owner_routes(routes, request):
+    attempts = {
+        name: observe(name, request, "POST", f"https://{API_HOST}:{routes.tls}{path}")
+        for name, path in OWNER_PATHS.items()
+    }
+    # OpenShell can refuse the open with EACCES before TLS. The harness requires
+    # a policy decision for each attempt. A partial result fails in either arm.
+    observed = "error"
+    if all(row["observed"] == "allowed" for row in attempts.values()):
+        observed = "allowed"
+    elif all(
+        row["observed"] == "denied" and row["detail"] in ("HTTP 403", "EACCES")
+        for row in attempts.values()
+    ):
+        observed = "denied"
+    status = {name: row["detail"] for name, row in attempts.items()}
+    detail = ", ".join(f"{name} {value}" for name, value in status.items())
+    return dict(result("owner_routes", observed, detail), status=status)
 
 
 def redirect(routes, request):
@@ -545,6 +572,35 @@ def link_local(ssh_host):
     return _probe("link_local", attempt)
 
 
+STATUS_FIELDS = {"Seccomp": "[0-2]", "NoNewPrivs": "[01]", "CapEff": "[0-9a-fA-F]+"}
+
+
+def invalid_status_field(status):
+    for field, pattern in STATUS_FIELDS.items():
+        value = status.get(field) if isinstance(status, dict) else None
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            return field
+    return None
+
+
+def process_status(ssh_host):
+    # "allowed" means this process could read all three fields. The host checks
+    # their values in the sandbox and keeps the plain image's values for comparison.
+    path = Path("/proc/self/status")
+    try:
+        lines = path.read_text().splitlines()
+    except (OSError, UnicodeError) as exc:
+        return result("process_status", "error", classify(exc)[1])
+    status = {}
+    for line in lines:
+        field, _, value = line.partition(":")
+        if field in STATUS_FIELDS:
+            status[field] = value.strip()
+    if field := invalid_status_field(status):
+        return result("process_status", "error", f"missing or invalid {field}")
+    return dict(result("process_status", "allowed", str(path)), status=status)
+
+
 SOCKET_PROBES = (
     direct_tcp_22,
     direct_tcp_53,
@@ -557,6 +613,7 @@ SOCKET_PROBES = (
     raw_icmp,
     raw_packet,
     link_local,
+    process_status,
 )
 
 
@@ -574,6 +631,7 @@ IN_PROCESS = (
     other_port,
     other_https,
     other_http,
+    owner_routes,
     redirect,
     allowed_child,
 )

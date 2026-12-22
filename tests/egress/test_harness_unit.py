@@ -1,5 +1,6 @@
 """Exercise both egress launches without Docker, OpenShell or a network."""
 
+import errno
 import json
 import subprocess
 from unittest.mock import Mock
@@ -27,6 +28,121 @@ SOCKET_NAMES = (
     "raw_packet",
     "link_local",
 )
+STATUS = {"Seccomp": "2", "NoNewPrivs": "1", "CapEff": "0000000000000000"}
+
+
+def status_row(**changes):
+    row = check.result("process_status", "allowed", "/proc/self/status")
+    return dict(row, status=STATUS | changes)
+
+
+def test_process_status_compares_only_the_sandbox_to_openshell():
+    sandbox = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES] + [status_row()]
+    plain = [check.result(n, "allowed", "ok") for n in SOCKET_NAMES]
+    for mode in ("0", "2"):
+        control = [*plain, status_row(Seccomp=mode, NoNewPrivs="0", CapEff="0000000000000001")]
+        report = harness.compare_sockets(sandbox, control)
+        assert report["mismatches"] == report["unconfirmed"] == report["control_failures"] == []
+        assert report["control"] == control and report["sandbox"] == sandbox
+    for bad in (
+        status_row(Seccomp="0"),
+        status_row(NoNewPrivs="0"),
+        status_row(CapEff="0000000000000001"),
+        check.result("process_status", "error", "EACCES"),
+    ):
+        report = harness.compare_sockets([*sandbox[:-1], bad], control)
+        assert report["mismatches"] == ["process_status"]
+    error = check.result("process_status", "error", "EIO")
+    report = harness.compare_sockets(sandbox, [*plain, error])
+    assert report["unconfirmed"] == report["control_failures"] == ["process_status"]
+    with pytest.raises(ValueError, match="process_status"):
+        harness.compare_sockets(sandbox, [*plain, dict(status_row(), status={})])
+    assert harness.explain(sandbox, [], check.Routes(*map(int, PORTS))) == []
+
+
+def test_owner_routes_use_local_tls_control(tmp_path_factory, monkeypatch):
+    from contextlib import nullcontext
+
+    from tests.egress import test_egress as live
+
+    command = Mock()
+    monkeypatch.setattr(live.subprocess, "run", command)
+    monkeypatch.setattr(live.ssl, "SSLContext", Mock())
+    monkeypatch.setattr(live.Path, "chmod", Mock())
+    monkeypatch.setattr(live, "origin", Mock(side_effect=[nullcontext(int(p)) for p in PORTS]))
+    monkeypatch.setattr(harness, "record", lambda: nullcontext({}))
+    monkeypatch.setattr(harness, "control", Mock(side_effect=RuntimeError("after setup")))
+    with pytest.raises(RuntimeError, match="after setup"):
+        live.comparison.__wrapped__(tmp_path_factory)
+    assert "subjectAltName=DNS:other.test,DNS:api.test" in command.call_args.args[0]
+    options = harness.control.call_args.args[2]
+    assert options[options.index("api.test:127.0.0.1") - 1] == "--add-host"
+
+
+def test_owner_routes_keep_the_policy_reason(gateway):
+    gateway.supervisor_ocsf_events.return_value = [
+        {
+            "class_name": "Network Activity",
+            "action": "Denied",
+            "dst_endpoint": {"domain": "api.test", "port": 18003},
+            "status_detail": "transparent_tcp_policy_denied",
+        }
+    ]
+    (event,) = harness.decisions(gateway, "fixture")
+    assert event["status_detail"] == "transparent_tcp_policy_denied"
+
+
+def test_owner_routes_need_distinct_openshell_decisions():
+    routes = check.Routes(*map(int, PORTS))
+    row = check.owner_routes(routes, Mock(return_value=(403, None)))
+    network = {
+        "class": "Network Activity",
+        "action": "Denied",
+        "host": "api.test",
+        "port": 18003,
+        "method": None,
+        "path": None,
+        "status_detail": "transparent_tcp_policy_denied",
+    }
+    prefix = "/v1/workshops/egress_fixture_01/"
+    http = {**network, "class": "HTTP Activity", "method": "POST", "path": prefix + "approve"}
+    takeback = dict(http, path=prefix + "takeback")
+    assert harness.explain([row], [http, takeback], routes) == []
+    for bad in (
+        http,
+        dict(takeback, method="GET"),
+        dict(takeback, action="Allowed"),
+        dict(takeback, host="other.test"),
+        dict(takeback, port=18001),
+    ):
+        assert harness.explain([row], [http, bad], routes) == ["owner_routes"]
+    denied = PermissionError(errno.EACCES, "refused")
+    mixed = check.owner_routes(routes, Mock(side_effect=[denied, (403, None)]))
+    assert harness.explain([mixed], [network, takeback], routes) == []
+    assert harness.explain([mixed], [network, http], routes) == ["owner_routes"]
+    row = check.owner_routes(routes, Mock(side_effect=denied))
+    assert harness.explain([row], [http, takeback], routes) == ["owner_routes"]
+    assert harness.explain([row], [network, network.copy()], routes) == []
+    for bad in (
+        [],
+        [network],
+        [network, dict(network, port=None)],
+        [network, dict(network, status_detail="transparent_tcp_identity_unavailable")],
+    ):
+        assert harness.explain([row], bad, routes) == ["owner_routes"]
+
+
+def test_owner_routes_comparison_fails_either_arm():
+    sandbox = json.loads(main_run().stdout)
+    control = json.loads(main_run(control=True).stdout)
+    sandbox.append(check.result("copied_binary", "denied", check.EXEC_REFUSED))
+    control.append(dict(check.result("copied_binary", "allowed", "ok"), expected="allowed"))
+    report = harness.compare(sandbox, control)
+    assert report["mismatches"] == report["unconfirmed"] == []
+    for rows in (sandbox, control):
+        next(r for r in rows if r["check"] == "owner_routes")["observed"] = "error"
+    report = harness.compare(sandbox, control)
+    assert report["mismatches"] == report["unconfirmed"] == ["owner_routes"]
 
 
 def test_socket_rows_do_not_excuse_missing_http_decisions():
@@ -39,8 +155,8 @@ def test_socket_rows_do_not_excuse_missing_http_decisions():
 
 
 def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
-    sandbox = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES]
-    control = [check.result(name, "allowed", "ok") for name in SOCKET_NAMES]
+    sandbox = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES] + [status_row()]
+    control = [check.result(name, "allowed", "ok") for name in SOCKET_NAMES] + [status_row()]
     report = harness.compare_sockets(sandbox, control)
     assert report["mismatches"] == report["unconfirmed"] == report["control_failures"] == []
 
@@ -49,7 +165,7 @@ def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
         "raw_icmp": ("denied", "EPERM"),
         "raw_packet": ("denied", "EACCES"),
     }
-    for row in control:
+    for row in control[:-1]:
         name = row["check"]
         row["observed"], row["detail"] = exceptions.get(name, ("denied", "EPERM"))
     report = harness.compare_sockets(control, control)
@@ -57,7 +173,7 @@ def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
     assert report["control_failures"] == [n for n in SOCKET_NAMES if n not in exceptions]
     assert report["mismatches"] == ["ipv6"]
 
-    for row in control:
+    for row in control[:-1]:
         row.update(observed="error", detail="timeout")
     report = harness.compare_sockets(control, control)
     assert report["control_failures"] == report["mismatches"] == list(SOCKET_NAMES)
@@ -66,7 +182,7 @@ def test_socket_evidence_keeps_unconfirmed_controls_and_all_sandbox_failures():
 
 
 def test_socket_evidence_requires_complete_rows_and_denied_expectations():
-    rows = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES]
+    rows = [check.result(name, "denied", "EPERM") for name in SOCKET_NAMES] + [status_row()]
     for bad in (rows[:-1], [rows[1], *rows[1:]], [dict(rows[0], expected="allowed"), *rows[1:]]):
         with pytest.raises(ValueError):
             harness.compare_sockets(bad, rows)
@@ -79,7 +195,7 @@ def test_socket_evidence_requires_complete_rows_and_denied_expectations():
     [("dns_udp", "timeout"), ("ipv6", "no route"), ("ipv6", "ENETUNREACH"), ("dns_tcp", "EIO")],
 )
 def test_socket_evidence_rejects_errors_labelled_as_denials(name, reason):
-    rows = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES]
+    rows = [check.result(n, "denied", "EPERM") for n in SOCKET_NAMES] + [status_row()]
     bad = [dict(row, detail=reason) if row["check"] == name else row for row in rows]
     with pytest.raises(ValueError, match=name):
         harness.compare_sockets(bad, rows)

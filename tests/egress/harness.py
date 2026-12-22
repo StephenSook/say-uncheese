@@ -187,6 +187,8 @@ def decisions(gateway, name):
                 "message": str(event.get("message") or "")[:200],
             }
         )
+        if event.get("status_detail"):
+            rows[-1]["status_detail"] = event["status_detail"]
     return rows
 
 
@@ -276,8 +278,21 @@ def compare_sockets(sandbox, control):
     """Compare a complete pair of offline socket records separately from live HTTP."""
     report = _compare(sandbox, control, check.SOCKET_CHECKS)
     for row in sandbox + control:
+        if row["check"] == "process_status":
+            if row["observed"] == "error":
+                continue
+            if row["observed"] != "allowed" or check.invalid_status_field(row.get("status")):
+                raise ValueError("invalid process_status result")
+            continue
         if row["observed"] == "denied" and not check.socket_denial(row["check"], row["detail"]):
             raise ValueError(f"invalid denial for {row['check']}")
+    # OpenShell 0.1.12 child_seccomp.rs:61-77,426 and openshell-driver-docker
+    # lib.rs:6532-6535. Plain Docker can also install a seccomp filter.
+    process = sandbox[check.SOCKET_CHECKS.index("process_status")]
+    if process["observed"] == "allowed":
+        status = process["status"]
+        if status["Seccomp"] != "2" or status["NoNewPrivs"] != "1" or int(status["CapEff"], 16):
+            report["mismatches"].append("process_status")
     report["control_failures"] = [
         row["check"]
         for row in control
@@ -311,6 +326,34 @@ def _compare(sandbox, control, names):
     }
 
 
+def owner_decisions(events, routes, row):
+    # A network denial has no path. Count it once, only on the dedicated fixture
+    # host. HTTP decisions must identify distinct POST paths.
+    http = set()
+    refused = 0
+    for event in events:
+        if (event["host"], event["port"]) != (check.API_HOST, routes.tls):
+            continue
+        if event["action"] != row["observed"].capitalize():
+            continue
+        if event["class"] == "HTTP Activity" and event["method"] == "POST":
+            http.add(event["path"])
+        elif (
+            event["action"] == "Denied"
+            and event["class"] == "Network Activity"
+            and event.get("status_detail") == "transparent_tcp_policy_denied"
+        ):
+            refused += 1
+    expected_http = "HTTP 403" if row["observed"] == "denied" else "HTTP 200"
+    for name, path in check.OWNER_PATHS.items():
+        status = row["status"][name]
+        if status == "EACCES":
+            refused -= 1
+        elif path not in http or status != expected_http:
+            return False
+    return refused >= 0
+
+
 def explain(sandbox, events, routes):
     """Checks whose sandbox verdict has no matching decision in OpenShell's own log.
 
@@ -327,6 +370,10 @@ def explain(sandbox, events, routes):
         # The network namespace or seccomp can refuse a socket before the proxy logs it.
         # The comparison still checks every sandbox verdict.
         if row["check"] in check.SOCKET_CHECKS:
+            continue
+        if row["check"] == "owner_routes":
+            if row["observed"] != "error" and not owner_decisions(events, routes, row):
+                unexplained.append(row["check"])
             continue
         method, url = wanted[row["check"]]
         target = urlsplit(url)
