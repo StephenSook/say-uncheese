@@ -84,7 +84,7 @@ def test_both_origins(monkeypatch, misroute):
     from deploy.tests import caddy_behaviour as check
 
     stubs = {}
-    requests = {18081: [], 18090: [], 18092: []}
+    requests = {port: [] for port in check.SITES.values()}
 
     def server(address, handler):
         stub = MagicMock()
@@ -93,7 +93,7 @@ def test_both_origins(monkeypatch, misroute):
 
     def connect(host, port, timeout):
         client = MagicMock()
-        prefix, upstream = {18081: ("api", 8080), 18090: ("p", 8090), 18092: ("b", 8092)}[port]
+        prefix, upstream = {18090: ("p", 8090), 18092: ("b", 8092)}.get(port, ("api", 8080))
 
         def send(method, path, **kwargs):
             if method == "OPTIONS":
@@ -105,7 +105,7 @@ def test_both_origins(monkeypatch, misroute):
             allowed = (method == "GET" and path in ("/health", "/version")) or (
                 method in ("GET", "HEAD") and path == f"/{prefix}/x"
             )
-            if port == 18081:
+            if upstream == 8080:
                 allowed = (method, path) in check.api_cases()[0]
             if allowed:
                 stubs[8090 if misroute else upstream].hits.append((method, path))
@@ -128,6 +128,19 @@ def test_both_origins(monkeypatch, misroute):
         return
     check.main()
     assert set(stubs) == {8080, 8090, 8092}
+    assert ("GET", "/status.json") in requests[18080]
+    room = "/v1/workshops/" + "a" * 16
+    for sent in requests.values():
+        for method in ("GET", "POST"):
+            for path in (
+                "/v1/owner/workshops",
+                "/v1/owner/workshops/",
+                "/v1%2Fowner/workshops",
+                f"{room}/photo",
+                f"{room}/photo/",
+                f"{room}//photo",
+            ):
+                assert (method, path) in sent
     allowed, denied = check.api_cases()
     assert requests[18081] == allowed + denied
     assert ("POST", "/v1/workshops") in allowed

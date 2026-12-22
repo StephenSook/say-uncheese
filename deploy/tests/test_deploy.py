@@ -18,6 +18,7 @@ from services.picture.server import PictureApp
 from tests.picture.wsgi import request
 
 DEPLOY = Path(__file__).resolve().parents[1]
+OWNER_CONF = Path("etc/systemd/system/say-uncheese-api.service.d/owner.conf")
 
 
 @pytest.mark.parametrize("origin", [PictureApp, BackgroundApp])
@@ -179,13 +180,19 @@ def test_deploy_and_rollback(worker):
     assert w.run(w.second).returncode == 0
     assert previous.readlink() == first
 
+    conf = w.vm / OWNER_CONF
+    conf.parent.mkdir(parents=True)
+    conf.write_text("old")
     before = len(w.events())
     result = w.run(script="rollback.sh", VM_HOST="")
     assert result.returncode == 0, result.stderr
+    assert not conf.parent.exists()
     assert app.readlink() == first
     actions = w.events()[before:]
     assert actions[:2] == [f"ln -sfn {first} {temp}", f"mv -T {temp} {app}"]
-    assert actions[2:9] == [
+    assert actions[2:11] == [
+        "systemctl stop say-uncheese-api.service",
+        "systemctl daemon-reload",
         "provision first worker.invalid",
         "systemctl restart say-uncheese-worker.service",
         "socket /run/say-uncheese/worker.sock",
@@ -200,6 +207,25 @@ def test_deploy_and_rollback(worker):
         assert "--tunnel-through-iap" in args
         assert args[args.index("--project") + 1] == "say-uncheese-2026"
         assert args[args.index("--zone") + 1] == "us-east1-b"
+
+
+@pytest.mark.parametrize("failure", ["remove", "reload"])
+def test_owner_cleanup_failure_stops_activation(worker, failure):
+    conf = worker.vm / OWNER_CONF
+    conf.parent.mkdir(parents=True)
+    if failure == "remove":
+        conf.mkdir()  # rm -f must fail even as root.
+    else:
+        conf.write_text("old")
+        (worker.vm / "fail-reload").touch()
+    result = worker.run(worker.first)
+    assert result.returncode != 0
+    assert not any(event.startswith("provision ") for event in worker.events())
+    if failure == "remove":
+        assert "owner.conf" in result.stderr
+    else:
+        assert "systemctl daemon-reload" in worker.events()
+        assert not conf.exists()
 
 
 def test_archive_from_subdirectory(worker):

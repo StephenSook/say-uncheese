@@ -4,6 +4,10 @@
 
 ${VM_HOST}:443 {
 	encode gzip
+	@owner path_regexp owner (?i)^/+v1/+workshops/+[^/]+/+photo/*$|/owner(/|$)|(^|/)\.{1,2}(/|$)
+	handle @owner {
+		respond 404
+	}
 	reverse_proxy 127.0.0.1:8080
 	header {
 		-Server

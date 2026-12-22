@@ -20,7 +20,10 @@ A restart needs a persistent log and sequence numbers to support resume.
 
 ## Owner photos
 
-Call the API on the server's loopback address. Caddy excludes both owner paths.
+Caddy returns 404 for both owner paths on `${VM_HOST}`, `api.${VM_HOST}`,
+`pictures.${VM_HOST}` and `backgrounds.${VM_HOST}`. The API answers these
+paths only on the server's loopback address (`127.0.0.1:8080`).
+
 Owner mode works in process and with the separate worker. The API checks the
 credentials. Its private socket carries the owner flag, a takeback-only token and the converted PNG.
 For owner workshops only, the worker saves that token in each OpenClaw profile's `session.json` (0600) for `/takeback`.
@@ -28,19 +31,23 @@ For owner workshops only, the worker saves that token in each OpenClaw profile's
 1. As root, run `deploy/owner_token.sh` to create or rotate the credential.
    It writes `owner-token` and `owner-token.sha256` in
    `/etc/say-uncheese/credentials/`. Keep both files root-only.
-2. Give the API only the digest through a systemd credential. In a split
-   deployment, add these settings to the API unit's service section.
-   Use `LoadCredential=owner-token.sha256:/etc/say-uncheese/credentials/owner-token.sha256`
-   and `Environment=SAY_UNCHEESE_OWNER_TOKEN_FILE=%d/owner-token.sha256`.
-   Restart the service after rotation. The digest must contain exactly 64
-   lowercase hex digits without a newline. A missing or invalid file hides both paths.
-3. Set the allowed providers on the worker. The default
-   provider list contains only `ollama`. Record any hosted provider approval
-   at deployment before adding its ID to `SAY_UNCHEESE_OWNER_ROUTES`.
+2. Deploy after creating or rotating the token. On each release, `deploy/provision.sh`
+   writes the API drop-in `say-uncheese-api.service.d/owner.conf` only when
+   `owner-token.sha256` exists as a regular file owned by root with no group
+   or other permissions. It rejects symlinks and removes the drop-in if the
+   file is missing or fails these checks. Systemd gives the API only the
+   digest through `SAY_UNCHEESE_OWNER_TOKEN_FILE` when the service restarts.
+   Both owner paths return 404 unless the API reads exactly 64 lowercase
+   hex digits without a newline.
+3. In production, provisioning sets `SAY_UNCHEESE_OWNER_ROUTES=requesty` in
+   `worker.env`. The worker defaults to `ollama` when the setting is absent.
+   Record approval before adding another hosted provider.
    The native Ollama chat path `/api/chat` alone does not meet the
    `/chat/completions` requirement. The API refuses that record.
 4. Run `deploy/run_owner.sh PATH` as root on the server to open a workshop
    and upload a photo. It stops before grant and leaves the source file in place.
+
+To turn off owner mode, remove `owner.conf`, run `systemctl daemon-reload` and restart `say-uncheese-api.service` before deleting `owner-token.sha256`. A missing `LoadCredential` source prevents the API from starting.
 
 For a client, send `POST /v1/owner/workshops` with the owner bearer token
 and the same optional JSON as `POST /v1/workshops`. A 201 response gives

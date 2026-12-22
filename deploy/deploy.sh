@@ -93,7 +93,17 @@ restart_workshop() {
 
 activate() {
   local target=$1 sha=${1##*/} port url attempt served
+  local dropin=/etc/systemd/system/say-uncheese-api.service.d
   swap "$target" app || return 1
+  # Older provisioners restore a catch-all proxy. A running API keeps its credential.
+  if [ -f "$dropin/owner.conf" ]; then
+    systemctl stop say-uncheese-api.service || return 1
+  fi
+  rm -f "$dropin/owner.conf" || return 1
+  if [ -d "$dropin" ] && [ -z "$(ls -A "$dropin")" ]; then
+    rmdir "$dropin" || return 1
+  fi
+  systemctl daemon-reload || return 1
   VM_HOST="$2" SU_RELEASE_DIR="$target" bash "$target/deploy/provision.sh" </dev/null || return 1
 
   if [ -f "$target/deploy/systemd/say-uncheese-worker.service" ]; then
