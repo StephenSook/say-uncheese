@@ -58,6 +58,11 @@ def test_one_bad_field_fails(broken, message):
     [
         (int(datetime(2027, 1, 7, tzinfo=UTC).timestamp()), "retires 2027-01-07"),
         ("soon", "unreadable retirement date"),
+        # Only whole seconds count. Anything int() would bend into a number does not.
+        ("1_900_000_000", "unreadable retirement date"),
+        (1.9e9, "unreadable retirement date"),
+        (" 1900000000", "unreadable retirement date"),
+        (True, "unreadable retirement date"),
     ],
 )
 def test_early_retirement_fails(retires, message):
@@ -67,9 +72,17 @@ def test_early_retirement_fails(retires, message):
     assert message in lines[0]
 
 
-def test_late_retirement_passes():
-    later = str(int(datetime(2027, 6, 1, tzinfo=UTC).timestamp()))
-    rows = [{**row(HOSTED_MODEL), "retires": later}, *map(row, HOSTED_FALLBACKS)]
+@pytest.mark.parametrize("text", [True, False])
+def test_late_retirement_passes(text):
+    later = int(datetime(2027, 6, 1, tzinfo=UTC).timestamp())
+    rows = [{**row(HOSTED_MODEL), "retires": str(later) if text else later}]
+    rows += map(row, HOSTED_FALLBACKS)
+    assert policy.verdict(listing(*rows), DEFAULTS)[0]
+
+
+def test_no_retirement_date_means_none_is_planned():
+    # The real list gives null for models with no planned retirement.
+    rows = [{**row(HOSTED_MODEL), "retires": None}, *map(row, HOSTED_FALLBACKS)]
     assert policy.verdict(listing(*rows), DEFAULTS)[0]
 
 
@@ -79,12 +92,33 @@ def test_missing_model_fails():
     assert lines[0] == f"FAIL {HOSTED_MODEL}: not in the model list"
 
 
-def test_nvidia_trial_host_fails_even_when_listed_clean():
+@pytest.mark.parametrize(
+    "model", ["nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA/nemotron-3-ultra-550b-a55b"]
+)
+def test_nvidia_trial_host_fails_even_when_listed_clean(model):
     # NVIDIA's own API runs under trial terms that forbid production use.
-    model = "nvidia/nemotron-3-ultra-550b-a55b"
     ok, lines = policy.verdict(listing(row(model)), (model,))
     assert not ok
     assert "trial terms" in lines[0]
+
+
+def test_rows_without_an_id_do_not_count_toward_the_floor():
+    data = listing(*map(row, DEFAULTS), padding=0)
+    data["data"] += [{} for _ in range(policy.FLOOR)]
+    ok, lines = policy.verdict(data, DEFAULTS)
+    assert not ok
+    assert lines == [f"FAIL model list has {len(DEFAULTS)} rows, expected at least {policy.FLOOR}"]
+
+
+def test_repeated_json_key_is_unreadable():
+    # json.loads keeps the last value, so a row could say both true and false.
+    body = b'{"data": [{"id": "a", "data_retention": true, "data_retention": false}]}'
+    with pytest.raises(ValueError, match="repeated key"):
+        policy.parse(body)
+
+
+def test_parse_reads_a_clean_body():
+    assert policy.parse(b'{"data": [{"id": "a"}]}') == {"data": [{"id": "a"}]}
 
 
 def test_repeated_model_fails():
