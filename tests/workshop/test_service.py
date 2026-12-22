@@ -104,6 +104,12 @@ def test_full_workshop(service, env, tmp_path):
     assert post("/approve", 404, request="unknown1")["error"] == "request"
     for request in requests:
         assert post("/approve", request=request) == {"approved": True}
+        if request == requests[0]:
+            events = service.events(wid).stream(0, service.config.approval_timeout / 2)
+            assert any(
+                row["name"] == "grant.loaded" and row["data"]["request"] == request
+                for row in map(json.loads, events)
+            )
         assert post("/approve", request=request) == {"approved": True}
     service.wait_for_jobs(wid, 3)
     assert env.decisions == dict.fromkeys(HELPERS, Decision(True, "person:visitor:" + wid))

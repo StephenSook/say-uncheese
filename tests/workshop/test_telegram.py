@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
@@ -356,6 +357,13 @@ def test_send_once(server, monkeypatch, payload, code, expected):
 
 def test_first_picture_after_commit_only(service, env, monkeypatch):
     seen = []
+    make_card = env.make_card
+
+    def distinct_card(job, on_request):
+        outcome = make_card(job, on_request)
+        return replace(outcome, card_bytes=f"c{job.version}".encode())
+
+    monkeypatch.setattr(env, "make_card", distinct_card)
 
     def send(data):
         with closing(Ledger(env.path)) as ledger:
@@ -372,7 +380,7 @@ def test_first_picture_after_commit_only(service, env, monkeypatch):
     for request in test_service.drafts(service.events(wid)):
         service.approve(wid, request)
     service.wait_for_jobs(wid, 5)
-    assert len(seen) == 1 and seen[0][1] == env.picture
+    [(version, data)] = seen
     service.take_back(wid)
     channel.close.assert_called_once()
     assert service.receipt(wid)["telegram"] == ACCEPTED
@@ -380,6 +388,9 @@ def test_first_picture_after_commit_only(service, env, monkeypatch):
     assert result.stat().st_mode & 0o777 == 0o600
     assert json.loads(result.read_text()) == ACCEPTED
     rows = [json.loads(line) for line in room.log.stream(0, 0)]
+    first = next(row["data"]["card"] for row in rows if row["name"] == "card.made")
+    assert first == f"c{version}"
+    assert data == first.encode()
     assert [r["data"] for r in rows if r["name"] == "owner.telegram"] == [ACCEPTED]
 
 

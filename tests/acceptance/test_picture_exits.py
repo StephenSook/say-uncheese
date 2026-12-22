@@ -75,6 +75,9 @@ def test_policy_limits():
     assert base["filesystem_policy"]["read_write"] == ["/sandbox", "/tmp", "/dev/null"]
     assert set(intake) == {"card_intake"}
     background = ceiling.pop("backgrounds")
+    (origin,) = background["endpoints"]
+    assert origin["host"] == "backgrounds.34-139-149-224.sslip.io"
+    assert origin["port"] == 443
     assert ceiling == intake
     for policy, binary, routes in (
         (

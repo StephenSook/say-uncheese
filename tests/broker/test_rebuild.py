@@ -301,15 +301,18 @@ def test_renderer_errors_do_not_hide_missing_or_successful_jobs(ledger, error):
 
 
 @pytest.mark.parametrize("collected", [True, False])
-def test_recheck_staged_bytes_on_restart(ledger, collected):
-    old, new, rev = withdraw(ledger)
-    ledger.render(new, lambda _: b"unchecked")
-    if collected:
-        ledger.collect(new)
-    result = rebuild_after(ledger, A, rev)
-    receipt(ledger, rev, result, 0, 1)
-    assert result.reasons[old].startswith("container:")
-    assert not rows(ledger, "SELECT version FROM events WHERE kind='send'")
+def test_recheck_staged_bytes_on_restart(tmp_path, collected):
+    path = tmp_path / "work.sqlite"
+    with closing(Ledger(path)) as ledger:
+        old, new, rev = withdraw(ledger)
+        ledger.render(new, lambda _: b"unchecked")
+        if collected:
+            ledger.collect(new)
+    with closing(Ledger(path)) as restarted:
+        result = rebuild_after(restarted, A, rev)
+        receipt(restarted, rev, result, 0, 1)
+        assert result.reasons[old].startswith("container:")
+        assert not rows(restarted, "SELECT version FROM events WHERE kind='send'")
 
 
 @pytest.mark.parametrize("stage", ["collect", "deliver"])
