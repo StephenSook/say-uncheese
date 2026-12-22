@@ -14,6 +14,8 @@ Hashes cannot show who wrote the files. Someone can rewrite the whole folder
 and recompute the hashes. The checks cannot detect events or attempts omitted
 before recording, or prove that a reported control ran.
 
+Run `.venv/bin/python -I services/evidence/attribution.py <dir> --check` to count OpenShell lines by helper and flag missing or ambiguous matches. Run one proof action at a time.
+
 ## Choose runs
 
 With no paths, the script checks each entry in `evidence/runs/` beside the
