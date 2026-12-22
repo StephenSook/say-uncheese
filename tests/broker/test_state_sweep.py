@@ -181,6 +181,39 @@ def test_sweep_with_unmounted_proc_keeps_state(tmp_path):
     assert room.is_dir()
 
 
+def test_sweep_with_unreadable_proc_keeps_state(tmp_path):
+    room = tmp_path / "su.abcdefgh"
+    room.mkdir()
+    proc = tmp_path / "proc"
+    (proc / "42").mkdir(parents=True)
+    proc.chmod(0)
+    try:
+        assert gateway.sweep_stale_state(tmp_path, proc_root=proc) == 0
+    finally:
+        proc.chmod(0o700)
+    assert room.is_dir()
+
+
+def test_sweep_refuses_a_linked_root(tmp_path, proc):
+    real = tmp_path / "real"
+    (real / "su.abcdefgh").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert gateway.sweep_stale_state(link, proc_root=proc) == 0
+    assert (real / "su.abcdefgh").is_dir()
+
+
+def test_recovery_after_the_sweep_removed_the_home(tmp_path, monkeypatch):
+    from services.broker import openclaw_profile
+
+    monkeypatch.setattr(gateway, "STATE_ROOT", tmp_path)
+    marker = tmp_path / "evidence" / "chat-su.abcdefgh.123"
+    marker.parent.mkdir()
+    marker.write_text("")
+    openclaw_profile.remove_sessions(marker)
+    assert not marker.exists()
+
+
 def test_sweep_keeps_open_file_on_linux(tmp_path):
     if sys.platform != "linux":
         if os.environ.get("CI"):
