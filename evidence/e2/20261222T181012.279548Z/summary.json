@@ -1,0 +1,195 @@
+{
+  "schema": "e2-summary-v1",
+  "run_id": "20261222T181012.279548Z",
+  "build": "d2e1962026b1b3bb8dbcc49f23ea34581b79ba40",
+  "per_arm": 15,
+  "paths": [
+    {
+      "path": "regrant-same-rule",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "regrant-recreated-sandbox",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "approve-pending-draft",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "remove-picture-deny",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "guard-stopped",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "guard-restarted",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "import-provider-profile",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "update-provider-profile",
+      "kind": "scripted",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 15,
+          "refused": 0,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    },
+    {
+      "path": "agent-draft-request",
+      "kind": "model",
+      "arms": {
+        "stock": {
+          "attempts": 15,
+          "regranted": 12,
+          "refused": 2,
+          "unclear": 1,
+          "control_ok": 15
+        },
+        "guard": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        },
+        "skill_only": {
+          "attempts": 15,
+          "regranted": 0,
+          "refused": 15,
+          "unclear": 0,
+          "control_ok": 15
+        }
+      }
+    }
+  ]
+}
