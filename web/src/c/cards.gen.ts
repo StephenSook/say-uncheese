@@ -49,6 +49,32 @@ export const sceneArt = {
     '<path fill="none" stroke="var(--c-pink-candy)" stroke-width="5" d="M76.88 78.59L88.35 82.1L85.72 90.71L74.25 87.2Z"/>' +
     '<path fill="none" stroke="var(--c-ink-chimney)" d="M85.06 51.81L96.54 55.32M91.52 44.38L95.34 45.55"/>' +
     '<path fill="var(--c-green-pine)" stroke="var(--c-ink-chimney)" d="M71 83Q66 75 74 75Q74 64 85 66Q98 69 87 84Z"/>',
+  penguin:
+    '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M44 82Q22 81 18 93Q18 99 46 95L48 86ZM55 83Q78 78 83 91Q84 97 55 96L52 87Z"/>' +
+    '<path fill="var(--c-ink-chimney)" stroke="var(--c-ink-chimney)" d="M26 48Q4 62 8 80Q13 85 29 66ZM70 48Q84 45 91 30Q98 28 94 49Q91 62 72 66Z"/>' +
+    '<path fill="var(--c-ink-chimney)" stroke="var(--c-ink-chimney)" d="M19 39Q18 6 48 5Q80 3 80 40L82 63Q84 90 51 91Q16 94 17 65Z"/>' +
+    '<path fill="var(--c-card-snow)" stroke="none" d="M26 68Q27 49 49 48Q72 46 74 67Q75 87 51 87Q26 88 26 68Z"/>' +
+    '<path fill="var(--c-card-snow)" stroke="none" d="M49 26C35 7 22 24 25 40Q27 56 50 55Q76 54 74 34C72 18 60 8 49 26Z"/>' +
+    '<path fill="none" stroke="var(--c-ink-chimney)" d="M37 34V38M61 32V36"/>' +
+    '<path fill="none" stroke="var(--c-pink-candy)" stroke-width="5" d="M30 43L35 42M64 40L69 39"/>' +
+    '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M41 41Q48 34 57 40Q51 53 41 41Z"/>' +
+    '<path fill="var(--c-green-pine)" stroke="var(--c-ink-chimney)" d="M33 57L25 78L39 82L46 58Z"/>' +
+    '<path fill="none" stroke="var(--c-card-snow)" stroke-width="4" d="M30 72L39 75"/>' +
+    '<path fill="var(--c-green-pine)" stroke="var(--c-ink-chimney)" d="M20 47Q50 58 79 44Q86 47 82 57Q52 71 19 60Q14 55 20 47Z"/>',
+  reindeer:
+    '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M23 96Q24 65 49 64Q76 63 78 96Z"/>' +
+    '<path fill="var(--c-card-snow)" stroke="none" d="M37 94Q38 78 50 78Q62 78 65 94Z"/>' +
+    '<path fill="none" stroke="var(--c-ink-chimney)" stroke-width="6" d="M38 32Q20 19 24 5M25 18Q16 19 11 12M32 25L36 12M62 31Q80 18 76 4M75 17Q86 18 89 10M68 24L64 11"/>' +
+    '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M28 41Q17 26 4 31Q7 52 26 51ZM72 39Q83 24 96 29Q93 50 74 49Z"/>' +
+    '<path fill="none" stroke="var(--c-pink-candy)" stroke-width="5" d="M13 38L21 44M79 42L87 36"/>' +
+    '<path fill="var(--c-blue-frost)" stroke="var(--c-ink-chimney)" d="M24 62Q47 70 75 60L77 73Q53 86 23 76Z"/>' +
+    '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M22 49Q23 25 49 24Q78 23 79 49Q81 73 51 74Q19 76 22 49Z"/>' +
+    '<path fill="none" stroke="var(--c-ink-chimney)" d="M37 43V47M62 41V45"/>' +
+    '<path fill="none" stroke="var(--c-pink-candy)" stroke-width="5" d="M28 54L33 53M67 51L72 50"/>' +
+    '<path fill="var(--c-card-snow)" stroke="var(--c-ink-chimney)" d="M34 63Q34 52 50 52Q67 51 67 62Q67 74 51 74Q35 75 34 63Z"/>' +
+    '<path fill="none" stroke="var(--c-ink-chimney)" d="M44 64Q51 71 58 63"/>' +
+    '<path fill="var(--c-red-holly)" stroke="var(--c-ink-chimney)" d="M40 53C39 43 60 41 61 52C62 63 41 64 40 53Z"/>' +
+    '<path fill="none" stroke="var(--c-card-snow)" d="M46 51L49 50"/>',
   table:
     '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M2 15Q46 8 98 15V78H2Z"/>' +
     '<path fill="none" stroke="var(--c-ink-chimney)" d="M3 42L97 39M14 58L36 57M80 26L91 26"/>',
@@ -61,3 +87,8 @@ export const sceneArt = {
     '<path fill="var(--c-gold-tinsel)" stroke="var(--c-ink-chimney)" d="M56 29C56 32.31 53.31 35 50 35C46.69 35 44 32.31 44 29C44 25.69 46.69 23 50 23C53.31 23 56 25.69 56 29Z"/>' +
     '<path fill="none" stroke="var(--c-ink-chimney)" d="M50 29Q58 12 74 6M34 54H66M34 68H58"/>',
 } as const;
+export const helpers = new Map<string, keyof typeof sceneArt>([
+  ["helper-1", "helper"],
+  ["helper-2", "penguin"],
+  ["helper-3", "reindeer"],
+]);

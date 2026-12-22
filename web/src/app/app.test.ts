@@ -218,6 +218,35 @@ async function stream(state = cards) {
 
 const queue = (card: string, picture = true, helper = "helper-1") => ({ card, picture, helper, template: "foil-v1" });
 
+test.each([
+  ["helper-2", "penguin"],
+  ["helper-99", "helper"],
+])("show the character for %s on its made card", async (helper, character) => {
+  const { send } = await stream();
+  await visit();
+  await send("card.queued", queue("c1", true, helper));
+  await send("card.made", { card: "c1", helper });
+  const face = root.querySelector("[data-card=c1] .card-face")!;
+  expect(face.querySelector('[data-art="' + character + '"][aria-hidden=true] svg path')).toBeTruthy();
+});
+
+test("show the reindeer beside helper-3's access request", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("access.requested", { helper: "helper-3", request: "draft-helper-3" });
+  const group = root.querySelector('[role=group][aria-label="helper-3 wants to fetch your picture"]')!;
+  expect(group.querySelector("[data-art=reindeer][aria-hidden=true] svg path")).toBeTruthy();
+});
+
+test("leave a card without a helper unmarked", async () => {
+  const { send } = await stream();
+  await visit();
+  await send("card.made", { card: "c1" });
+  const face = root.querySelector("[data-card=c1] .card-face")!;
+  expect(face.querySelector(".card-art")).toBeTruthy();
+  expect(face.querySelector("[data-art]:not(.card-art)")).toBeNull();
+});
+
 test("check in every 45 seconds only while visible and stop on pagehide", async () => {
   const { Api } = await stream();
   const receipt = vi.spyOn(Api.prototype, "receipt").mockRejectedValue(new Error("offline"));

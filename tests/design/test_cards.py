@@ -37,6 +37,36 @@ def test_each_picture_card_has_one_drawing_in_every_app():
     assert {name + "-v1" for name in drawn} == set(CARDS)
 
 
+def test_helpers_have_shared_drawings():
+    data = json.loads((ROOT / "design/cards.json").read_text())
+    assert data["helpers"] == {"helper-1": "helper", "helper-2": "penguin", "helper-3": "reindeer"}
+    for name in data["helpers"].values():
+        assert 10 <= len(data["art"][name]) <= 16
+    result = check(ROOT, "--check")
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("helpers", [{"bad": "helper"}, {"helper-1": "missing"}, {}])
+def test_refuse_bad_helper_mapping(copy, helpers):
+    source = copy / "design/cards.json"
+    data = json.loads(source.read_text())
+    data["helpers"] = helpers
+    source.write_text(json.dumps(data))
+    result = check(copy)
+    assert result.returncode == 1 and "helper" in result.stderr
+
+
+def test_changing_only_the_helper_mapping_changes_all_three_apps(copy):
+    source = copy / "design/cards.json"
+    data = json.loads(source.read_text())
+    data["helpers"] = {"helper-1": "wordmark"}
+    source.write_text(json.dumps(data))
+    result = check(copy, "--check")
+    assert result.returncode == 1
+    for output in OUTPUTS:
+        assert f"stale: {output}" in result.stderr
+
+
 @pytest.mark.parametrize("output", OUTPUTS)
 def test_a_changed_output_is_stale(copy, output):
     assert check(copy, "--check").returncode == 0

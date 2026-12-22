@@ -6,7 +6,7 @@ import { reducedMotion } from "../c/motion";
 import { stickerPlan } from "../c/sticker";
 import { words } from "../c/words";
 import type { State } from "../plain/flow";
-import { art, cardDrawing } from "./art";
+import { art, cardDrawing, helperArt } from "./art";
 
 function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
   const { tiles, helpers } = wallState(events);
@@ -24,7 +24,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     if (stamps.includes(words.wall.not_made) || (state.committed && waiting && !released)) {
       const stopped = checks.includes("cut") || checks.includes("not_cut");
       return {
-        id, current, helper: helper ?? id, template: version?.template ?? "", state: stopped ? "queued" : "not_made",
+        id, current, helper: helper ?? "", template: version?.template ?? "", state: stopped ? "queued" : "not_made",
         picture: false, photo: false, sticker: "none", stamps: checks,
       };
     }
@@ -47,7 +47,7 @@ function tilesFor(state: State, events: WorkshopEvent[]): WallTile[] {
     if (failed) labels.push("not_rebuilt");
     return {
       id, current,
-      helper: helper ?? id, template: "", picture: original?.picture ?? picture, photo, sticker, stamps: labels,
+      helper: helper ?? "", template: "", picture: original?.picture ?? picture, photo, sticker, stamps: labels,
       reason: typeof reason === "string" ? reason.replaceAll("_", " ") : undefined,
       state: released ? "sent" : rebuilt ? "rebuilt" : failed ? "not_rebuilt" :
         stamps.includes(words.wall.photo) ? "made" : fetching ? "fetching" : "queued",
@@ -63,6 +63,7 @@ type Actions = {
 export function cards(panel: HTMLElement, actions: Actions) {
   const wall = createCardWall(panel, {
     art: (template, item) => item ? art(item) : cardDrawing(template),
+    helperArt,
     load: actions.load, receipt: actions.receipt, onRetry: actions.retry,
   });
   const row = document.createElement("div");

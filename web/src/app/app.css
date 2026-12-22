@@ -54,7 +54,14 @@ main:has(.workshop) { max-width: 70rem; }
   border: var(--edge);
   border-radius: 1rem .8rem 1.1rem .7rem;
 }
-.workshop [role="group"] span { flex: 1 1 18rem; font-weight: 650; }
+.workshop [role="group"] > span {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex: 1 1 18rem;
+  font-weight: 650;
+}
+.workshop [role="group"] .helper-art { flex: none; width: 3rem; height: 3rem; }
 .workshop [role="group"] button:last-child { background: var(--c-card-snow); }
 .workshop .actions {
   display: flex;
@@ -103,7 +110,7 @@ main:has(.workshop) { max-width: 70rem; }
 }
 .card-art svg { stroke-width: 3px; }
 [data-art]:not(.card-art) svg { stroke-width: 3px; }
-[data-art]:not(.card-art) svg * { vector-effect: non-scaling-stroke; }
+[data-art]:not(.card-art, .helper-art) svg * { vector-effect: non-scaling-stroke; }
 [data-art="wordmark"] { width: 2.6rem; height: 2.6rem; rotate: -8deg; }
 
 /* The canvas stays square. Only the paper underneath it tilts. */
@@ -191,7 +198,7 @@ main:has(.workshop) { max-width: 70rem; }
 }
 .studio > svg { display: block; width: 100%; }
 .studio [data-art], .workshop-window [data-art] { position: absolute; }
-[data-art="helper"] { left: 20%; bottom: 9%; width: 60%; height: 91%; }
+[data-art="helper"]:not(.helper-art) { left: 20%; bottom: 9%; width: 60%; height: 91%; }
 [data-art="table"] { left: 9%; bottom: 0; width: 82%; height: 17%; }
 
 .workshop[data-screen="cards"] h1 { margin-block: 1rem; font-size: clamp(2.4rem, 5vw, 3.75rem); }
@@ -205,6 +212,13 @@ main:has(.workshop) { max-width: 70rem; }
 .workshop .card-wall li:nth-child(3n) .card-face { background: var(--c-gold-tinsel); }
 .workshop .card-face { aspect-ratio: 1; min-height: 0; padding: 0; }
 .workshop .card-face::after { display: none; }
+.workshop .card-face .helper-art {
+  position: absolute;
+  top: 2%;
+  left: 1%;
+  width: min(16%, 3.5rem);
+  aspect-ratio: 1;
+}
 /* The drawing and the real card stand in the same place, so the swap changes only the card. */
 .workshop .card-face strong {
   position: absolute;
