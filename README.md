@@ -126,6 +126,10 @@ python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.52
 
 It prints one `ok` line for each of its ten checks and exits with 0. If a file it hashes was changed, it prints `FAIL` with the reason and exits with 1. `run.json` holds those hashes and is not hashed itself (see [docs/EVIDENCE.md](docs/EVIDENCE.md)), so an edit to its other fields, such as `finished_at`, does not fail the check.
 
+To see it fail, copy the folder, change one character inside a string in the copy's `receipt.json`, and run the same command on the copy. It prints `FAIL folder hash` and exits with 1. Someone who rewrites the whole folder can also recompute the hashes, so this check shows that the files match their manifest, not who wrote them.
+
+Where this was run: the `clean-seat` job in CI runs both blocks above from a shallow and a full clone on Ubuntu 24.04 with Python 3.12. I ran the saved-run check and the one-character change by hand on macOS 27 with Python 3.12.5 on December 23, 2026.
+
 `check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
 
 ### What CI checks on every pull request and every push to main
