@@ -2,7 +2,7 @@
 
 **I said cheese for the Christmas card, then took my photo back, and every card that had not gone out came back without me.**
 
-[Try it](https://say-uncheese-web.vercel.app/) · [See a saved run](https://say-uncheese-web.vercel.app/judge) · [Mirror](https://say-uncheese.netlify.app/) · [Check it yourself](#check-it-yourself) · No account and no key
+[Try it](https://say-uncheese-web.vercel.app/) · [Watch the film](https://www.youtube.com/watch?v=x0Yr8jOUaeA) · [See a saved run](https://say-uncheese-web.vercel.app/judge) · [Mirror](https://say-uncheese.netlify.app/) · [Check it yourself](#check-it-yourself) · No account and no key
 
 ![Three real screens from the live site: three helpers ask for my picture, I hold one button, and the cards come back rebuilt](docs/images/writeup/moment.png)
 
