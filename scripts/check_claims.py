@@ -2,8 +2,8 @@
 
 Two directions:
 - claims to code: every WIRED row in CLAIMS.md names files that exist, an evidence string
-  found inside them, and a proof (a test file or a command). A WIRED row that fails is an
-  orphan and exits 1.
+  found inside them, and a proof (a test file or a command whose paths all exist). A WIRED
+  row that fails is an orphan and exits 1.
 - surfaces to claims (--all-surfaces, --surface FILE): every term from the Terms table that
   a public surface names must map to at least one WIRED row, and no surface may use a phrase
   from the Never claimed table.
@@ -112,8 +112,10 @@ def check_claims(root: Path) -> tuple[list[str], dict]:
         proof = proof.strip().strip("`")
         if not proof:
             problems.append(f"{cid}: a WIRED claim needs a proof")
-        elif "/" in proof.split()[0] and not (root / proof.split()[0]).exists():
-            problems.append(f"{cid}: proof {proof.split()[0]} does not exist")
+        # A proof is a test file or a command. Every path it names must exist, not only the first.
+        for token in proof.split():
+            if "/" in token and "=" not in token and not (root / token).exists():
+                problems.append(f"{cid}: proof {token} does not exist")
     terms = {}
     for row in table(text, "Terms"):
         if len(row) != 2:
