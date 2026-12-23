@@ -1,6 +1,7 @@
 """ci_verdict goes red on every false-green shape and green only on a complete run."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -321,3 +322,58 @@ def test_check_runs_take_the_event_of_their_workflow_run():
     orphan = [{"name": "c", "app": actions, "check_suite": {"id": 3}}]
     with pytest.raises(SystemExit, match="no workflow run found for check-run c"):
         ci_verdict.with_events(orphan, flows)
+
+
+def test_allow_no_push_judges_a_pull_request_head(tmp_path, monkeypatch):
+    jobs = fixture_jobs(tmp_path, monkeypatch)
+    pr_head = [
+        check(job.name, "skipped" if job.skipped_on("pull_request") else "success", "pull_request")
+        for job in jobs.values()
+        if job.paths is None
+    ]
+    names = [job.name for job in jobs.values() if job.paths is None]
+    assert ci_verdict.verdict(pr_head, 0, list(jobs.values()), [], allow_no_push=True) == []
+    # Without the flag the same SHA is not a push to main.
+    got = ci_verdict.verdict(pr_head, 0, list(jobs.values()), [])
+    assert got == ["no push-event run exists for this SHA"] + [f"missing job: {n}" for n in names]
+    # A manual run never stands in, even with the flag.
+    manual = [dict(r, event="workflow_dispatch") for r in pr_head]
+    got = ci_verdict.verdict(manual, 0, list(jobs.values()), [], allow_no_push=True)
+    assert [p for p in got if p.startswith("missing job")] == [f"missing job: {n}" for n in names]
+
+
+def test_pr_head_range_is_the_three_dot_diff_against_main(monkeypatch):
+    calls = []
+
+    def gh(args):
+        calls.append(args[1])
+        assert args[1] == f"repos/o/r/compare/main...{SHA}", args
+        return reply
+
+    monkeypatch.setattr(ci_verdict, "gh_json", gh)
+    files = [{"filename": "android/app/Main.kt"}, {"filename": "README.md"}]
+    for status in ("ahead", "diverged"):
+        reply = {"status": status, "files": files}
+        assert ci_verdict.changed(SHA, "o/r", pr_head=True) == ["android/app/Main.kt", "README.md"]
+    for reply in ({"status": "identical", "files": []}, {"status": "behind", "files": files}):
+        assert ci_verdict.changed(SHA, "o/r", pr_head=True) is None, reply["status"]
+    reply = {"status": "ahead", "files": [{"filename": f"f{i}"} for i in range(300)]}
+    assert ci_verdict.changed(SHA, "o/r", pr_head=True) is None
+    # A pull request head is never looked up in main's push records.
+    assert all("/activity" not in c for c in calls)
+
+
+def test_pull_request_paths_match_push_paths():
+    # changed(pr_head=True) judges pull_request runs by the push filter, so they must agree.
+    walked = 0
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        head = wf.read_text().partition("\njobs:\n")[0] + "\n"
+        blocks = {}
+        for event in ("push", "pull_request"):
+            found = re.search(rf"^  {event}:[ \t]*\n((?:(?:    .*)?\n)*)", head, flags=re.M)
+            if found:
+                blocks[event] = ci_verdict.push_paths(found.group(1), wf)
+        if blocks.get("push") is not None and "pull_request" in blocks:
+            walked += 1
+            assert blocks["pull_request"] == blocks["push"], wf.name
+    assert walked >= 2  # android.yml and ios.yml

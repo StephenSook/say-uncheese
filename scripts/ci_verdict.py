@@ -4,7 +4,8 @@ A green verdict needs all of these:
 - a push-event run exists for the SHA (unless --allow-no-push);
 - every check-run GitHub holds for the SHA was read (no unread page);
 - at least one check-run from a push-event run for every job of every workflow that
-  runs on push to main. A workflow with a paths filter on push is required only when
+  runs on push to main (with --allow-no-push, a pull-request run also counts; a manual
+  run never does). A workflow with a paths filter on push is required only when
   the push changed a file its filter matches. GitHub applies that filter to the whole
   pushed range (before...after), so the range comes from the push's own activity
   record. When the range or its files cannot be read, the workflow is required;
@@ -151,13 +152,32 @@ def gh_json(args):
     return json.loads(out.stdout)
 
 
-def changed(sha, repo):
+def range_files(diff):
+    """Every path a compare touched, or None when GitHub may have cut the list short."""
+    items = diff.get("files", [])
+    if len(items) >= FILE_LIMIT:
+        return None
+    files = []
+    for item in items:
+        # A renamed file changed both paths, so a filter on either one matches.
+        files.extend(p for p in (item.get("previous_filename"), item["filename"]) if p)
+    return files
+
+
+def changed(sha, repo, pr_head=False):
     """Files the push that put this SHA on main changed, or None when not fully known.
 
     GitHub filters push paths over the whole pushed range, before...after, so a range
     that ends in a docs-only commit can still need a filtered job. The range comes from
     the push's own entry in the last 100 activity records of main.
+
+    For a pull request head (pr_head), GitHub filters pull_request paths on the head's
+    three-dot diff against main, so that is the range. The workflows keep their
+    pull_request paths equal to their push paths (a test holds them equal).
     """
+    if pr_head:
+        diff = gh_json(["api", f"repos/{repo}/compare/main...{sha}"])
+        return range_files(diff) if diff.get("status") in ("ahead", "diverged") else None
     activity = gh_json(["api", f"repos/{repo}/activity?ref=refs/heads/main&per_page=100"])
     hits = [entry for entry in activity if entry.get("after") == sha]
     if len(hits) != 1 or hits[0].get("activity_type") not in PUSH_TYPES:
@@ -166,13 +186,7 @@ def changed(sha, repo):
     if not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
         return None
     diff = gh_json(["api", f"repos/{repo}/compare/{before}...{sha}"])
-    if diff.get("status") != "ahead":
-        return None
-    files = []
-    for item in diff.get("files", []):
-        # A renamed file changed both paths, so a filter on either one matches.
-        files.extend(p for p in (item.get("previous_filename"), item["filename"]) if p)
-    return None if len(diff.get("files", [])) >= FILE_LIMIT else files
+    return range_files(diff) if diff.get("status") == "ahead" else None
 
 
 def with_events(check_runs, workflow_runs):
@@ -189,7 +203,7 @@ def with_events(check_runs, workflow_runs):
     return check_runs
 
 
-def load(sha, repo):
+def load(sha, repo, pr_head=False):
     fixture = os.environ.get("CI_VERDICT_FIXTURE")
     if fixture:
         data = json.loads(Path(fixture).read_text())
@@ -201,7 +215,7 @@ def load(sha, repo):
         raise SystemExit(f"ci_verdict: read only {len(flows['workflow_runs'])} workflow runs")
     checks = with_events(page["check_runs"], flows["workflow_runs"])
     pushes = sum(run["event"] == "push" for run in flows["workflow_runs"])
-    return checks, page["total_count"], pushes, changed(sha, repo)
+    return checks, page["total_count"], pushes, changed(sha, repo, pr_head)
 
 
 def verdict(check_runs, push_runs, jobs, changed_files=None, allow_no_push=False, total=None):
@@ -213,10 +227,12 @@ def verdict(check_runs, push_runs, jobs, changed_files=None, allow_no_push=False
     by_name = {}
     for run in check_runs:
         by_name.setdefault(run["name"], []).append(run)
+    # A manual run of the same SHA never stands in for its CI run. A pull-request run
+    # counts only when the caller judges a pull request head (--allow-no-push).
+    home = ("push", "pull_request") if allow_no_push else ("push",)
     for job in jobs:
         runs = by_name.get(job.name, [])
-        # A manual or pull-request run of the same SHA never stands in for the push run.
-        pushed = any(run.get("event", "push") == "push" for run in runs)
+        pushed = any(run.get("event", "push") in home for run in runs)
         if not pushed and needed(job, changed_files):
             problems.append(f"missing job: {job.name}")
         for run in runs:
@@ -236,7 +252,7 @@ def main(argv=None):
     parser.add_argument("--allow-no-push", action="store_true")
     args = parser.parse_args(argv)
     jobs = push_jobs()
-    check_runs, total, push_runs, changed_files = load(args.sha, args.repo)
+    check_runs, total, push_runs, changed_files = load(args.sha, args.repo, args.allow_no_push)
     problems = verdict(check_runs, push_runs, jobs, changed_files, args.allow_no_push, total)
     if problems:
         print(f"ci_verdict: RED for {args.sha[:12]}", file=sys.stderr)
