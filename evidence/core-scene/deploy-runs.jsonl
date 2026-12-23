@@ -1,0 +1,50 @@
+{"run_id": "20261220T212559.680483Z", "scenario": "core-scene", "started_at": "2026-12-20T21:26:49.620363+00:00", "build": "a0c402ab5be4c6f64f452c80bc709e62ffe91f9d", "outcome": "pass"}
+{"run_id": "20261220T222017.249644Z", "scenario": "core-scene", "started_at": "2026-12-20T22:21:12.044430+00:00", "build": "205b98ef7d15094d0d044912c6e6c4c0f87e2e55", "outcome": "pass"}
+{"run_id": "20261220T231500.480428Z", "scenario": "core-scene", "started_at": "2026-12-20T23:15:55.244977+00:00", "build": "77690db4e468d6c9150e10c4976c3f2ea4049d0a", "outcome": "pass"}
+{"run_id": "20261221T002215.420048Z", "scenario": "core-scene", "started_at": "2026-12-21T00:23:12.680691+00:00", "build": "ce232a91f1b5cf4bc2f2fbfe10900789b657e886", "outcome": "pass"}
+{"run_id": "20261221T014408.399320Z", "scenario": "core-scene", "started_at": "2026-12-21T01:45:03.041099+00:00", "build": "6573a4f23984db84387323e531be6adee7957a12", "outcome": "pass"}
+{"run_id": "20261221T024221.230585Z", "scenario": "core-scene", "started_at": "2026-12-21T02:43:16.725438+00:00", "build": "9f88e5ba266ba1109884f3d1a6b54c7b179d9c61", "outcome": "pass"}
+{"run_id": "20261221T034735.175019Z", "scenario": "core-scene", "started_at": "2026-12-21T03:48:29.659002+00:00", "build": "88d40e89667835f7b8d04117e80a7f1d3e6b8a8b", "outcome": "pass"}
+{"run_id": "20261221T045034.299969Z", "scenario": "core-scene", "started_at": "2026-12-21T04:51:27.459619+00:00", "build": "80f16fb5d58fdda7c71f4cb149ad213fac46f33a", "outcome": "pass"}
+{"run_id": "20261221T053837.564834Z", "scenario": "core-scene", "started_at": "2026-12-21T05:39:34.045915+00:00", "build": "1fb6dcefafcd1785301c9ebcc426b78c40a57ea5", "outcome": "pass"}
+{"run_id": "20261221T062303.261887Z", "scenario": "core-scene", "started_at": "2026-12-21T06:24:00.193684+00:00", "build": "35f19ce7e86fae1e6599f043b660c5957751f462", "outcome": "fail", "phase": "push", "error": "Refused"}
+{"run_id": "20261221T065549.093060Z", "scenario": "core-scene", "started_at": "2026-12-21T06:56:54.198794+00:00", "build": "ff92226253206eec085fb02b5ea6620242750433", "outcome": "pass"}
+{"run_id": "20261221T073525.039116Z", "scenario": "core-scene", "started_at": "2026-12-21T07:36:20.001342+00:00", "build": "7117950d18ff2c770793e8d5b2b35ec8a7ad3864", "outcome": "fail", "phase": "finish", "error": "Refused"}
+{"run_id": "20261221T080719.155082Z", "scenario": "core-scene", "started_at": "2026-12-21T08:08:14.126547+00:00", "build": "9e232e2ee62ba1b2510b78e67d244840f34d2a06", "outcome": "pass"}
+{"run_id": "20261221T083029.035236Z", "scenario": "core-scene", "started_at": "2026-12-21T08:31:21.239391+00:00", "build": "f0b09242ca5964908cc3c0bbb9aa8f447dbb3968", "outcome": "pass"}
+{"run_id": "20261221T085802.695119Z", "scenario": "core-scene", "started_at": "2026-12-21T08:58:54.571483+00:00", "build": "f7804fa415a1f338d86d7c9305f4830d10113a19", "outcome": "pass"}
+{"run_id": "20261221T095217.878798Z", "scenario": "core-scene", "started_at": "2026-12-21T09:53:10.420253+00:00", "build": "218cd196572b56124e67f1eb0b01489d86c2a66a", "outcome": "fail", "phase": "finish", "error": "Refused"}
+{"run_id": "20261221T100101.564976Z", "scenario": "core-scene", "started_at": "2026-12-21T10:02:08.821574+00:00", "build": "218cd196572b56124e67f1eb0b01489d86c2a66a", "outcome": "pass"}
+{"run_id": "20261221T111041.278217Z", "scenario": "core-scene", "started_at": "2026-12-21T11:11:33.778118+00:00", "build": "69e5f9919e3513fc17872680698e00be51a2ec83", "outcome": "pass"}
+{"run_id": "20261221T114758.904533Z", "scenario": "core-scene", "started_at": "2026-12-21T11:48:52.453289+00:00", "build": "dd5843f782ce1deffa1388bfc84bf2ce0e8d843d", "outcome": "fail", "phase": "push", "error": "Refused", "detail": {"requests": 2, "open": 1, "bytes_sent": 1053646, "size": 996302, "min_bytes": 4096, "after_open_ms": 1033}}
+{"run_id": "20261221T124947.481158Z", "scenario": "core-scene", "started_at": "2026-12-21T12:50:39.964417+00:00", "build": "45b037a115bf983026015e592e2199c311b1f29a", "outcome": "pass"}
+{"run_id": "20261221T133400.783127Z", "scenario": "core-scene", "started_at": "2026-12-21T13:34:55.459529+00:00", "build": "e0029730897ec702c477e60ccc504d7472089d6a", "outcome": "pass"}
+{"run_id": "20261221T141552.747439Z", "scenario": "core-scene", "started_at": "2026-12-21T14:16:46.354491+00:00", "build": "664d10896777f90faa802207e94bcf0fe0b67f77", "outcome": "pass"}
+{"run_id": "20261221T145832.665034Z", "scenario": "core-scene", "started_at": "2026-12-21T14:59:27.130146+00:00", "build": "50b37f96080e7aa66392a0b3a2d4a77869065ebf", "outcome": "pass"}
+{"run_id": "20261221T155157.623046Z", "scenario": "core-scene", "started_at": "2026-12-21T15:52:52.522092+00:00", "build": "cfacab3d7a55f9c79f54927ff3cc6e0aaf09dc7a", "outcome": "fail", "phase": "push", "error": "Refused"}
+{"run_id": "20261221T164749.578494Z", "scenario": "core-scene", "started_at": "2026-12-21T16:48:43.684400+00:00", "build": "e7e4af3c82452990834601d9a06660061ee946b7", "outcome": "pass"}
+{"run_id": "20261221T180140.737979Z", "scenario": "core-scene", "started_at": "2026-12-21T18:02:36.004018+00:00", "build": "c3d9fbbaed2427b56c26eb6314cb14553e315820", "outcome": "pass"}
+{"run_id": "20261221T191118.157195Z", "scenario": "core-scene", "started_at": "2026-12-21T19:12:10.829579+00:00", "build": "4cadb4545d0ab887005d31e6752df26e4b96f881", "outcome": "pass"}
+{"run_id": "20261221T204636.042616Z", "scenario": "core-scene", "started_at": "2026-12-21T20:47:29.988149+00:00", "build": "31a3b1c8b0a2fbc98c4ae2b83b542187dccaef19", "outcome": "pass"}
+{"run_id": "20261221T223402.784343Z", "scenario": "core-scene", "started_at": "2026-12-21T22:35:09.172686+00:00", "build": "05aa5b100154fee7ff763ad226884742d3d40c61", "outcome": "fail", "phase": "push", "error": "Refused"}
+{"run_id": "20261222T000543.851898Z", "scenario": "core-scene", "started_at": "2026-12-22T00:06:42.611055+00:00", "build": "dc520b24fc59a19fa38aa4d0c2db23d6d5f25ffb", "outcome": "pass"}
+{"run_id": "20261222T005058.155760Z", "scenario": "core-scene", "started_at": "2026-12-22T00:51:46.958487+00:00", "build": "41227eb4bda0117421d1301d7cb7158065f5a69f", "outcome": "pass"}
+{"run_id": "20261222T013744.759040Z", "scenario": "core-scene", "started_at": "2026-12-22T01:38:39.016778+00:00", "build": "fed4fba1882cdb81bff2d81ef4722c35b8e1ce6f", "outcome": "pass"}
+{"run_id": "20261222T020227.934014Z", "scenario": "core-scene", "started_at": "2026-12-22T02:03:21.170364+00:00", "build": "284ddaf8e9076a3b12e73da778d0f01ecb278298", "outcome": "pass"}
+{"run_id": "20261222T022749.797114Z", "scenario": "core-scene", "started_at": "2026-12-22T02:28:41.940289+00:00", "build": "40917808ad91e2f3e2784c5ce096e09c3e74385e", "outcome": "pass"}
+{"run_id": "20261222T030854.381053Z", "scenario": "core-scene", "started_at": "2026-12-22T03:09:47.615066+00:00", "build": "3df373687d89811ae0d23f5ac053c74aa6630bb5", "outcome": "timeout", "phase": "push", "error": "CutError", "waiting_for": "all helper approvals"}
+{"run_id": "20261222T034359.056578Z", "scenario": "core-scene", "started_at": "2026-12-22T03:44:53.358618+00:00", "build": "3df373687d89811ae0d23f5ac053c74aa6630bb5", "outcome": "pass"}
+{"run_id": "20261222T054842.360764Z", "scenario": "core-scene", "started_at": "2026-12-22T05:49:36.918895+00:00", "build": "bedffa08ce6233fe7818298cf6a7e4602e8268a6", "outcome": "pass"}
+{"run_id": "20261222T082557.075994Z", "scenario": "core-scene", "started_at": "2026-12-22T08:26:49.021155+00:00", "build": "d22d87257689cba24d4f6152db045f6e1533268b", "outcome": "pass"}
+{"run_id": "20261222T091059.963315Z", "scenario": "core-scene", "started_at": "2026-12-22T09:11:52.983665+00:00", "build": "4604828d2e85f1d9597977dec5113a71481ae26a", "outcome": "pass"}
+{"run_id": "20261222T102017.168357Z", "scenario": "core-scene", "started_at": "2026-12-22T10:21:10.108774+00:00", "build": "a3f282e8bed20baa2fbe6897619fa9d21e334777", "outcome": "pass"}
+{"run_id": "20261222T131057.822364Z", "scenario": "core-scene", "started_at": "2026-12-22T13:11:53.054144+00:00", "build": "ef6605e41366b2596edcefe9134562b439f764a7", "outcome": "fail", "phase": "push", "error": "Refused"}
+{"run_id": "20261222T131846.674637Z", "scenario": "core-scene", "started_at": "2026-12-22T13:18:51.987054+00:00", "build": "ef6605e41366b2596edcefe9134562b439f764a7", "outcome": "fail", "phase": "push", "error": "HTTPError"}
+{"run_id": "20261222T132617.364550Z", "scenario": "core-scene", "started_at": "2026-12-22T13:27:11.220142+00:00", "build": "ef6605e41366b2596edcefe9134562b439f764a7", "outcome": "pass"}
+{"run_id": "20261222T134827.611731Z", "scenario": "core-scene", "started_at": "2026-12-22T13:49:52.370632+00:00", "build": "d2e1962026b1b3bb8dbcc49f23ea34581b79ba40", "outcome": "pass"}
+{"run_id": "20261222T144704.097525Z", "scenario": "core-scene", "started_at": "2026-12-22T14:47:58.228246+00:00", "build": "e9703012f5ccddae5932d8eccc77ff780ef4ba2e", "outcome": "pass"}
+{"run_id": "20261222T151050.676241Z", "scenario": "core-scene", "started_at": "2026-12-22T15:11:44.961550+00:00", "build": "50169e88743bc5e13fd3347798ed0b14702c180f", "outcome": "pass"}
+{"run_id": "20261222T184018.381381Z", "scenario": "core-scene", "started_at": "2026-12-22T18:41:12.194829+00:00", "build": "8242b4178e0030520b2fa8c4927efe82b65521c8", "outcome": "pass"}
+{"run_id": "20261222T190436.072403Z", "scenario": "core-scene", "started_at": "2026-12-22T19:05:32.785709+00:00", "build": "0f1e8fc117eeb2b67db2f4cf5bcd204ca8df4c50", "outcome": "pass"}
+{"run_id": "20261222T200153.964176Z", "scenario": "core-scene", "started_at": "2026-12-22T20:02:51.170229+00:00", "build": "96487cfea9a76dbba182dbbf9378caed8e6bd3f6", "outcome": "pass"}
+{"run_id": "20261223T142424.640531Z", "scenario": "core-scene", "started_at": "2026-12-23T14:25:13.835717+00:00", "build": "1b960b46fa14a780202e0af290de0b7238ccb543", "outcome": "pass"}
