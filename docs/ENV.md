@@ -28,8 +28,10 @@ The deployment scripts set their own installation prefix.
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
+| `GH_TOKEN` | Live-probe visit-due job (the run's own read-only `github.token`) | yes | empty |
 | `GITHUB_OUTPUT` | Actions runner | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_REPOSITORY` | Actions runner | no | StephenSook/say-uncheese |
 | `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
 | `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |

@@ -100,3 +100,14 @@ def test_duplicate(tmp_path, art):
     _, manifest, row = art
     manifest.write_text(json.dumps([row, row]))
     check(tmp_path, error="duplicate")
+
+
+def test_web_art_needs_a_row(tmp_path, art):
+    file, manifest, row = art
+    manifest.write_text(json.dumps([row]))
+    web = tmp_path / "web/public/art"
+    web.mkdir(parents=True)
+    (web / "README.md").write_text("notes are not art")
+    assert "1 files checked in art/ and web/public/art/" in check(tmp_path)
+    (web / "helper.png").write_bytes(b"helper")
+    check(tmp_path, error="web/public/art/helper.png: no row")

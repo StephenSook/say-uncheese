@@ -9,6 +9,8 @@ from datetime import date
 from pathlib import Path
 
 MANIFEST = Path("art/MANIFEST.json")
+WEB_ART = Path("web/public/art")
+WEB_ART_TYPES = (".webp", ".png", ".svg")
 
 
 def validate(row, number):
@@ -53,6 +55,10 @@ def inventory(paths):
         for candidate in candidates:
             if candidate.is_file() and candidate != MANIFEST:
                 files.add(candidate)
+    if not paths:
+        # The web app also loads art from here (web/src/app/art.ts), so it needs rows too.
+        for suffix in WEB_ART_TYPES:
+            files.update(p for p in WEB_ART.glob(f"*{suffix}") if p.is_file())
     for name in expected:
         if not name.is_file():
             raise ValueError(f"{name}: no file")
@@ -79,7 +85,8 @@ def main():
     if not args.check:
         for name in sorted(files):
             print(name)
-    print(f"art manifest: {len(files)} files checked")
+    where = ", ".join(str(p) for p in args.paths) or f"{MANIFEST.parent}/ and {WEB_ART}/"
+    print(f"art manifest: {len(files)} files checked in {where}")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,13 @@ if git commit -q --allow-empty -m "bad" -m "Generated with a tool" 2>/dev/null; 
   echo "FAIL: hook accepted a Generated with line"; exit 1
 fi
 bash "$root/scripts/check_trailers.sh" HEAD >/dev/null || { echo "FAIL: clean history reported red"; exit 1; }
+# A git log that fails after the commit count succeeds must fail the check, not read as clean.
+mkdir "$tmp/shim"
+printf '#!/usr/bin/env bash\nif [ "$1" = log ]; then exit 128; fi\nexec %q "$@"\n' "$(command -v git)" > "$tmp/shim/git"
+chmod +x "$tmp/shim/git"
+if PATH="$tmp/shim:$PATH" bash "$root/scripts/check_trailers.sh" HEAD >/dev/null 2>&1; then
+  echo "FAIL: history check reported clean when git log failed"; exit 1
+fi
 git commit -q --allow-empty --no-verify -m "planted" -m "Co-Authored-By: Someone <x@example.invalid>"
 if bash "$root/scripts/check_trailers.sh" HEAD >/dev/null 2>&1; then
   echo "FAIL: history check missed a planted trailer"; exit 1

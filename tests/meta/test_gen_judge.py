@@ -79,8 +79,13 @@ def test_loads_are_placed_by_time_around_the_take_back():
 
 def test_missing_gate_and_stale_copy(tmp_path):
     output = tmp_path / "run.ts"
-    assert generate(tmp_path).returncode == 0
-    assert output.read_text().endswith("export const run = null;\n")
+    output.write_text("committed page")
+    # A missing gate fails both modes and leaves the committed page as it was.
+    for mode in ((), ("--check",)):
+        result = generate(tmp_path, *mode)
+        assert result.returncode == 1 and "missing gate file" in result.stderr
+        assert output.read_text() == "committed page"
+    sample(tmp_path)
     assert generate(tmp_path, "--check").returncode == 0
     output.write_text("hand edit")
     assert generate(tmp_path, "--check").returncode == 1

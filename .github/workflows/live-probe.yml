@@ -4,7 +4,6 @@ name: live-probe
 on:
   schedule:
     - cron: "7,37 * * * *"
-    - cron: "41 13 * * *"
   workflow_dispatch:
     inputs:
       wrong_url:
@@ -44,11 +43,33 @@ jobs:
         run: |
           python3 -I -c 'import json, sys; r = json.load(open(sys.argv[1]))["result"]; print("active=" + {"PASS": "true", "retired": "false"}[r])' "$RUNNER_TEMP/probe.json" >> "$GITHUB_OUTPUT"
 
+  visit-due:
+    name: visit-due (was a visit tried in the last 22 hours)
+    # GitHub dropped the visit's own daily cron, so every probe run asks the run history.
+    needs: probe
+    if: needs.probe.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read when the last visit was tried
+        id: due
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/visit_due.py --window-hours 22 --output "$GITHUB_OUTPUT"
+
   visit:
     name: live-visit (one whole visit, once a day)
-    # A retired watch makes no visit.
-    if: needs.probe.outputs.active == 'true' && (github.event.schedule == '41 13 * * *' || inputs.visit == 'yes')
-    needs: probe
+    # A retired watch makes no visit. A visit asked for by hand still runs when the history
+    # lookup fails; a scheduled one needs the lookup to say it is due.
+    if: ${{ !cancelled() && needs.probe.result == 'success' && needs.probe.outputs.active == 'true' && (needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes') }}
+    needs: [probe, visit-due]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -56,15 +77,20 @@ jobs:
         with:
           persist-credentials: false
       - name: Run one visit from picture to take-back
+        id: visit
         run: |
           set +e
           python3 -I scripts/live_canary.py --api https://api.34-139-149-224.sslip.io --timeout 900
           code=$?
           if [ "$code" -eq 3 ]; then
-            echo "::notice::A visitor was using the workshop, so the visit was skipped."
+            echo "busy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           exit "$code"
+      - name: Busy, so no visit was made
+        # visit_due.py does not count a job with this step as a try, so the next probe run visits.
+        if: steps.visit.outputs.busy == 'true'
+        run: echo "::notice::A visitor was using the workshop, so the visit was skipped."
 
   model-policy:
     name: model-policy (no-training model hosts)

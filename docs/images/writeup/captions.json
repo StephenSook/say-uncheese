@@ -1,0 +1,42 @@
+{
+  "moment.png": {
+    "caption": "Three helpers ask first, I hold one button, and the cards that had not gone out come back rebuilt without me.",
+    "kind": "board of real captures",
+    "source": "Crops of say-uncheese-web.vercel.app captured 2026-12-22 (request, progress and after-take-back screens). The face on the cards is a drawing.",
+    "width": 2400,
+    "height": 1938,
+    "bytes": 1145941
+  },
+  "loop.png": {
+    "caption": "One ask, one yes, one take-back: from a helper's request to a receipt you can check.",
+    "kind": "diagram",
+    "source": "Words from openclaw/skills, services/broker/grants.py, services/broker/takeback.py, sandbox/card-worker and services/card_intake.",
+    "width": 2400,
+    "height": 1430,
+    "bytes": 308006
+  },
+  "openshell.png": {
+    "caption": "OpenShell enforces each step. My code asks for the rule, approves it after Allow, sends the take-back and checks the result.",
+    "kind": "diagram",
+    "source": "The 'Who does each part' table in README.md, with names from policy/helper.base.yaml, services/broker, services/guard and services/evidence/collector.py.",
+    "width": 2400,
+    "height": 1910,
+    "bytes": 474469
+  },
+  "proof.png": {
+    "caption": "With the new policy, 48,905 of 996,302 bytes arrived before OpenShell closed the download. Held back, all of it arrived.",
+    "kind": "board of real captures",
+    "source": "Crops of say-uncheese-web.vercel.app/judge captured 2026-12-22, showing run 20261220T183704.521677Z.",
+    "width": 2400,
+    "height": 1484,
+    "bytes": 630316
+  },
+  "cover.png": {
+    "caption": "Say Uncheese: the rebuilt cards after a take-back.",
+    "kind": "board of real captures",
+    "source": "Crop of the live after-take-back screen, 2026-12-22.",
+    "width": 2000,
+    "height": 840,
+    "bytes": 336140
+  }
+}

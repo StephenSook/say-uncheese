@@ -2,11 +2,25 @@
 
 **I said cheese for the Christmas card, then took my photo back, and every card that had not gone out came back without me.**
 
+[Try it](https://say-uncheese-web.vercel.app/) · [See a saved run](https://say-uncheese-web.vercel.app/judge) · [Mirror](https://say-uncheese.netlify.app/) · [Check it yourself](#check-it-yourself) · No account and no key
+
+![Three real screens from the live site: three helpers ask for my picture, I hold one button, and the cards come back rebuilt](docs/images/writeup/moment.png)
+
+_The live site: three helpers ask first, I hold one button, and the cards that had not gone out are rebuilt without me._
+
 Three AI helpers make Christmas cards with your picture. You hold one button to take the picture back. A download that is still running stops. Every card that had not gone out is made again without you, from a blank page.
 
-**Try it:** [say-uncheese-web.vercel.app](https://say-uncheese-web.vercel.app/), or the same page at [say-uncheese.netlify.app](https://say-uncheese.netlify.app/). One visit runs at a time. To see a saved run without starting a visit, open [/judge](https://say-uncheese-web.vercel.app/judge).
-
 Built for the [OpenClaw Challenge: Round 2](https://dev.to/challenges/openclaw-2026-12-16) with [OpenClaw](https://github.com/openclaw/openclaw) and [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell).
+
+## Why I built it
+
+In July 2026, Instagram let anyone make AI images from a public account's photos unless the owner opted out. [WIRED reported](https://www.wired.com/story/meta-now-lets-anyone-use-your-instagram-photos-in-ai-images-unless-you-opt-out/) that opting out stopped new images, but "already existing AI images made with your content will not be deleted". Meta pulled the feature three days later. [European law](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng) says "It shall be as easy to withdraw as to give consent." I wanted that to work while an AI agent is still using the picture.
+
+## Try it (no login, no key)
+
+- Open [say-uncheese-web.vercel.app](https://say-uncheese-web.vercel.app/). Draw a face, allow the helpers, then press and hold **Hold to take it back**.
+- One visit runs at a time. If the page is busy, open [the saved run](https://say-uncheese-web.vercel.app/judge). It shows one real run with its raw files.
+- The same page runs at [say-uncheese.netlify.app](https://say-uncheese.netlify.app/).
 
 ## How it works
 
@@ -41,6 +55,10 @@ sequenceDiagram
 5. **The cards come back without you.** The host draws each unsent card again from a recipe that it saved before any helper had access. It compares the new card with a clean drawing of that recipe pixel by pixel.
 6. **You get a receipt.** It says what happened to each card, and which cards had already gone out.
 
+![The loop: a helper asks, I allow, it fetches, I take it back, OpenShell cuts the download, and the cards come back with a receipt](docs/images/writeup/loop.png)
+
+_From one helper's ask to a receipt you can check._
+
 ## Where OpenClaw does the work
 
 | What | Where |
@@ -63,9 +81,11 @@ OpenShell enforces. My code decides what to ask it for, and checks what it did.
 | Later policy writes are checked against the record of withdrawals | My guard decides. The OpenShell gateway calls it, and refuses the write if the guard says no or cannot answer | [`services/guard`](services/guard), [`manifest.toml`](services/guard/manifest.toml) |
 | The receipt uses OpenShell's own OCSF event records | OpenShell writes the records. My collector reads them, and also records refusals by my guard and broker | [`services/evidence/collector.py`](services/evidence/collector.py) |
 
+![Two columns: what NVIDIA OpenShell enforces at each step, and what my code asks for and checks](docs/images/writeup/openshell.png)
+
 ### Was it really OpenShell that stopped the download?
 
-On the live site, an OpenClaw helper was loading the picture when I took it back. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
+On the live site, an OpenClaw helper was loading the picture when my recording script sent the take-back, the same request the hold button sends. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
 
 | | New policy loaded | New policy held back |
 | --- | --- | --- |
@@ -79,7 +99,13 @@ OpenShell's own log gives the reason for the first one: `L7 tunnel closed before
 
 Both runs slow the picture down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. If the picture server ended one itself, the receipt would not count it as stopped.
 
-The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
+Then my script ran 30 more take-backs on the live server, on build 96487cf. 29 receipts say complete. In the other one, only 2 of 3 sandboxes logged the new policy, so its receipt says incomplete. When all 3 logged it, the last one came a median of 7,703 ms after the take-back, and 11,424 ms at most. The files are in [`evidence/takeback`](evidence/takeback) and [`evidence/e4/timing.json`](evidence/e4/timing.json), and `python3 -I -B eval/run_takeback.py --check` checks them again.
+
+The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. OpenClaw's own session log for one helper in that run, with each tool call the model made, is in [`evidence/openclaw-session`](evidence/openclaw-session/20261220T183704.521677Z/README.md). Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
+
+![The saved run on the live judge page: the download stopped at 48,905 bytes with the new policy and finished without it, and 6 of 6 cards came back clean](docs/images/writeup/proof.png)
+
+_The saved run, as the live [/judge](https://say-uncheese-web.vercel.app/judge) page shows it._
 
 ## Check it yourself
 
@@ -100,9 +126,19 @@ To check the saved run above you need Python 3.12 and nothing else:
 python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z
 ```
 
-It prints one `ok` line for each of its ten checks and exits with 0. If a file was changed, it prints `FAIL` with the reason and exits with 1.
+It prints one `ok` line for each of its ten checks and exits with 0. If a file it hashes was changed, it prints `FAIL` with the reason and exits with 1. `run.json` holds those hashes and is not hashed itself (see [docs/EVIDENCE.md](docs/EVIDENCE.md)), so an edit to its other fields, such as `finished_at`, does not fail the check.
+
+To see it fail, copy the folder, change one character inside a string in the copy's `receipt.json`, and run the same command on the copy. It prints `FAIL folder hash` and exits with 1. Someone who rewrites the whole folder can also recompute the hashes, so this check shows that the files match their manifest, not who wrote them.
+
+Where this was run: the `clean-seat` job in CI runs both blocks above from a shallow and a full clone on Ubuntu 24.04 with Python 3.12. I ran the saved-run check and the one-character change by hand on macOS 27 with Python 3.12.5 on December 23, 2026.
 
 `check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
+
+### What CI checks on every pull request and every push to main
+
+- **Allowed and denied actions on a real OpenShell.** The `e2e-openshell` workflow installs the pinned OpenShell and checks its SHA-256. `openshell-prover` confirms that each of my policies stays inside the no-photo boundary, and that a control policy that reaches the picture host does not. Then the job boots a real gateway and makes one allowed request and two blocked ones from inside a sandbox. It fails unless OpenShell's own log has the allow line and both deny lines ([scripts/e2e_smoke.sh](scripts/e2e_smoke.sh)).
+- **Every policy change.** The `openshell-egress` job in the same workflow runs OpenShell's own lint on the shipped policies, then boots gateways and compares what the same probes reach in a sandbox and in plain Docker ([tests/egress](tests/egress), [tests/live](tests/live)).
+- **No secrets in the history or the logs.** The `ci` workflow runs gitleaks over the full history with redacted output, and fails unless it scanned every commit that changes a file ([scripts/scan_secrets.sh](scripts/scan_secrets.sh)). The saved runs and their logs in [evidence/](evidence) are part of that history.
 
 ## Run a workshop
 
@@ -110,12 +146,12 @@ A workshop needs Docker, OpenShell, OpenClaw and a model. [versions.lock](versio
 
 A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). For a server, see [deploy/README.md](deploy/README.md).
 
-## What it does not do
+## Limits
 
 - A card that has already gone out stays out. The receipt counts it.
 - If a download finished before you took the picture back, those bytes did reach that sandbox. The card made from them is held and replaced.
 - A helper may still be working after its download is closed. The helpers share 45 seconds to finish, and then the host ends the turns that are left so that the receipt can finish. The sandboxes keep running.
-- If the app cannot prove a step, the receipt says `incomplete` and the evidence is kept.
+- If the app cannot prove a step, the receipt says `incomplete`. The server keeps a workshop's records after it closes only when the take-back completed.
 - The guard is tested on the paths listed in the tests. I do not claim more than those.
 
 ## Find your way around
