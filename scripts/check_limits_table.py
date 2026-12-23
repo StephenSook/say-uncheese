@@ -16,7 +16,15 @@ from pathlib import Path
 TABLE = Path(__file__).resolve().parent.parent / "docs" / "LIMITS.md"
 LAST_DAY = date(2027, 1, 7)
 COLUMNS = ("Service", "Used for", "Limit through Jan 7", "What stops", "Fix-by", "How I check")
-REQUIRED = ("Google Cloud", "Requesty", "Vercel", "Netlify", "sslip.io", "GitHub Actions")
+REQUIRED = (
+    "Google Cloud",
+    "Requesty",
+    "Vercel",
+    "Netlify",
+    "sslip.io",
+    "Let's Encrypt",
+    "GitHub Actions",
+)
 NONE_NEEDED = "None needed:"
 
 
@@ -62,16 +70,36 @@ def problems(text):
     return found
 
 
+def mutate(text, service, change):
+    """Change one parsed row of the table, so a planted fault does not depend on cell values."""
+    lines = text.splitlines()
+    rows = [i for i, line in enumerate(lines) if line.lstrip().startswith("|")][2:]
+    index = next(i for i in rows if service.lower() in cells(lines[i])[0].lower())
+    row = change(cells(lines[index]))
+    if row is None:
+        del lines[index]
+    else:
+        lines[index] = "| " + " | ".join(row) + " |"
+    return "\n".join(lines) + "\n"
+
+
+def with_cell(column, value):
+    def change(row):
+        row[COLUMNS.index(column)] = value
+        return row
+
+    return change
+
+
 def selftest():
     good = TABLE.read_text(encoding="utf-8")
-    first_row = next(line for line in good.splitlines() if line.startswith("| Google Cloud |"))
+    late = date.fromordinal(LAST_DAY.toordinal() + 2).isoformat()
     cases = {
-        "a missing service": good.replace(first_row + "\n", ""),
-        "an empty cell": good.replace("| 2026-12-31 |", "|  |"),
-        "a late fix-by date": good.replace("| 2027-01-06 |", "| 2027-01-09 |"),
-        "a reason left out": good.replace(
-            "| None needed: static files on a paid plan. |", "| None needed: |"
-        ),
+        "a missing service": mutate(good, REQUIRED[0], lambda row: None),
+        "a missing certificate row": mutate(good, "Let's Encrypt", lambda row: None),
+        "an empty cell": mutate(good, REQUIRED[0], with_cell("Used for", "")),
+        "a late fix-by date": mutate(good, REQUIRED[0], with_cell("Fix-by", late)),
+        "a reason left out": mutate(good, REQUIRED[0], with_cell("Fix-by", NONE_NEEDED)),
         "no table": "# Service limits\n",
     }
     failed = []
