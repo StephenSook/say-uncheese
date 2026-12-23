@@ -90,3 +90,15 @@ def test_difference_of_two_pointers(tmp_path, value, records, code):
     (tmp_path / "records.json").write_text(json.dumps(records))
     result = run(tmp_path, "--check")
     assert result.returncode == code, result.stderr
+
+
+def test_indented_row_is_checked(tmp_path):
+    indented = DIFF_FACTS.replace(b"| F01 | 6479", b"  | F01 | 6480")
+    (tmp_path / "FACTS.md").write_bytes(indented)
+    (tmp_path / "records.json").write_text(json.dumps([{"time_ms": 1000}, {"time_ms": 7479}]))
+    result = run(tmp_path, "--check")
+    assert result.returncode == 1
+    assert "F01" in result.stderr
+    assert run(tmp_path, "--write").returncode == 0
+    assert b"  | F01 | 6479 |" in (tmp_path / "FACTS.md").read_bytes()
+    assert not (tmp_path / "FACTS.md.tmp").exists()

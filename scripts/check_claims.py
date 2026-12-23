@@ -57,7 +57,8 @@ def indexed_table(text: str, heading: str) -> list[tuple[int, list[str]]]:
     for index, line in enumerate(lines[start + 1 :], start + 1):
         if line.startswith("## "):
             break
-        if line.startswith("|"):
+        if line.lstrip().startswith("|"):
+            # An indented row still renders as a row, so it is checked too.
             # Split on unescaped pipes; "\\|" inside a cell is a literal pipe.
             cells = CELL_SEPARATOR.split(line.strip().strip("|"))
             rows.append((index, [cell.strip().replace("\\|", "|") for cell in cells]))
