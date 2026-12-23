@@ -95,6 +95,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_PICTURE_TOKEN_ENV` | Workshop operator (name of the variable that holds the picture admin token) | no | PICTURE_ADMIN_TOKEN |
 | `SAY_UNCHEESE_READY_ROOM` | Workshop operator (0 disables warmup, 1 keeps one unused room ready) | no | 0 |
 | `SAY_UNCHEESE_READY_ROOM_SECONDS` | Workshop operator (maximum age of an unused room, 600 to 86400 whole seconds) | no | 21600 |
+| `SAY_UNCHEESE_REPO` | Release checker (owner/repo of the GitHub release to check) | no | StephenSook/say-uncheese |
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |
