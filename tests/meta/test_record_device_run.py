@@ -73,13 +73,15 @@ def ios_runner(reality="physical", missing=None):
     return run
 
 
-def android_runner(serial, qemu):
+def android_runner(serial, qemu, hardware="tokay", boot_qemu=""):
     def run(command):
         assert command[:4] == ["adb", "-s", serial, "shell"]
         return {
             "getprop ro.product.model": "Pixel 9\r\n",
             "getprop ro.build.version.release": "16\n",
             "getprop ro.kernel.qemu": qemu + "\n",
+            "getprop ro.boot.qemu": boot_qemu + "\n",
+            "getprop ro.hardware": hardware + "\n",
             "dumpsys package app.sayuncheese.android": (
                 "    versionCode=73 minSdk=26 targetSdk=36\n    versionName=2.1.0\n"
             ),
@@ -107,16 +109,27 @@ def test_ios_record(tmp_path, visit):
 
 
 @pytest.mark.parametrize(
-    "serial,qemu,physical",
-    [("phone", "0", True), ("virtual", "1", False), ("emulator-5554", "", False)],
+    "serial,qemu,hardware,boot_qemu,physical",
+    [
+        ("phone", "0", "tokay", "", True),
+        # Read from a Pixel 10 over adb on 2026-12-23: ro.kernel.qemu and ro.boot.qemu
+        # empty, ro.hardware frankel.
+        ("phone-serial", "", "frankel", "", True),
+        ("virtual", "1", "tokay", "", False),
+        ("emulator-5554", "", "ranchu", "", False),
+        ("localhost:5555", "", "ranchu", "", False),
+        ("localhost:6520", "", "cutf_cvm", "", False),
+        ("virtual", "", "tokay", "1", False),
+    ],
 )
-def test_android_record(tmp_path, visit, serial, qemu, physical):
+def test_android_record(tmp_path, visit, serial, qemu, hardware, boot_qemu, physical):
     out = tmp_path / "device/android.json"
     out.parent.mkdir()
     out.write_text("previous")
     previous = tmp_path / "previous"
     previous.hardlink_to(out)
-    assert record(tmp_path, visit, android_runner(serial, qemu), "android", serial) == 0
+    runner = android_runner(serial, qemu, hardware, boot_qemu)
+    assert record(tmp_path, visit, runner, "android", serial) == 0
     assert previous.read_text() == "previous"
     result = json.loads(out.read_bytes())
     assert checker.problems(result) == []
@@ -135,9 +148,10 @@ def test_missing_device_key(tmp_path, visit, capsys, key):
     assert not (tmp_path / "device/ios.json").exists()
 
 
-def test_unknown_android_device(tmp_path, visit, capsys):
-    assert record(tmp_path, visit, android_runner("test-id", ""), "android") == 1
-    assert "ro.kernel.qemu" in capsys.readouterr().err
+@pytest.mark.parametrize("qemu,hardware", [("", ""), ("2", "tokay")])
+def test_unknown_android_device(tmp_path, visit, capsys, qemu, hardware):
+    assert record(tmp_path, visit, android_runner("test-id", qemu, hardware), "android") == 1
+    assert "ro.hardware" in capsys.readouterr().err
     assert not (tmp_path / "device/android.json").exists()
 
 

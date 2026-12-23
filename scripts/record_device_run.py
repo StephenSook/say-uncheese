@@ -22,6 +22,8 @@ import check_device_run as checker  # noqa: E402
 from receipt_from_proof import last_receipt  # noqa: E402
 
 DEFAULT_DIR = checker.ROOT / "evidence/device"
+# ro.hardware on the Android Emulator (goldfish, ranchu) and on Cuttlefish (cutf_cvm).
+EMULATOR_HARDWARE = {"goldfish", "ranchu", "cutf_cvm"}
 
 
 def run(command):
@@ -36,13 +38,23 @@ def android(serial, runner):
     release = shell("getprop", "ro.build.version.release")
     if not model or not release:
         raise ValueError("adb did not return both ro.product.model and ro.build.version.release")
+    # A phone leaves ro.kernel.qemu unset (a Pixel 10 returned an empty value), so an
+    # empty value is not a sign of either. Any emulator marker means a virtual device.
     qemu = shell("getprop", "ro.kernel.qemu")
-    if serial.startswith("emulator-") or qemu == "1":
+    boot_qemu = shell("getprop", "ro.boot.qemu")
+    hardware = shell("getprop", "ro.hardware")
+    emulator = (
+        serial.startswith("emulator-") or "1" in (qemu, boot_qemu) or hardware in EMULATOR_HARDWARE
+    )
+    if emulator:
         physical = False
-    elif qemu == "0":
+    elif hardware and qemu in ("", "0") and boot_qemu in ("", "0"):
         physical = True
     else:
-        raise ValueError("Cannot determine physical device from ro.kernel.qemu or serial")
+        raise ValueError(
+            "Cannot determine physical device from serial, ro.kernel.qemu, ro.boot.qemu"
+            " and ro.hardware"
+        )
 
     app_id = checker.APP_IDS["android"]
     package = shell("dumpsys", "package", app_id)
