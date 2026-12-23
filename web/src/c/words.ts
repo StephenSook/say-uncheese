@@ -114,7 +114,7 @@ export const words = {
     limits: "Not covered",
     limitSent: "A card that has already gone out stays out. The receipt counts it.",
     limitLoaded: "A download done before the take-back reached its sandbox. That card is held and replaced.",
-    limitUnproven: "If the app cannot prove a step, the receipt says incomplete and keeps the evidence.",
+    limitUnproven: "If the app cannot prove a step, the receipt says incomplete.",
     limitTested: "The guard is tested on the paths in its tests, and no more.",
     check: "Check it",
     copy: "Copy commands",
