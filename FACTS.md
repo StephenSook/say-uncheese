@@ -42,3 +42,8 @@ Run `python3 -I scripts/facts.py --write` to update the MEASURED values.
 | F28 | 6 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/receipt.json` | `/K` | K counts the replacements that passed the release check and went out |
 | F29 | 0 | MEASURED | `evidence/core-scene/20261220T183704.521677Z/receipt.json` | `/F` | F counts the replacements the receipt marked as failed |
 | F30 | 15 | MEASURED | `evidence/e2/20261222T181012.279548Z/summary.json` | `/per_arm` | tries per path for each arm of the guard comparison |
+| F31 | 30 | MEASURED | `evidence/takeback/summary.json` | `/attempts` | take-back visits my script ran on build 96487cf (deploy/run_takeback.sh), not button presses |
+| F32 | 29 | MEASURED | `evidence/takeback/summary.json` | `/passed` | visits whose receipt says the take-back completed |
+| F33 | 2 | MEASURED | `evidence/e4/timing.json` | `/runs/8/helpers_loaded` | sandboxes, of 3, whose OpenShell log showed the new policy loading in the one incomplete visit (attempt 9) |
+| F34 | 7703 | MEASURED | `evidence/e4/timing.json` | `/every_helper_loaded/median_ms` | median ms from the take-back to the last sandbox's policy load, over the visits where all 3 loaded |
+| F35 | 11424 | MEASURED | `evidence/e4/timing.json` | `/every_helper_loaded/max_ms` | the slowest of those visits, in ms |
