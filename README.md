@@ -50,16 +50,18 @@ sequenceDiagram
 | A skill that asks for access when the sandbox says no | [`openclaw/skills/openshell-request-access`](openclaw/skills/openshell-request-access) |
 | OpenShell set as the sandbox backend for the helpers | [`openclaw/profile/config.json5.tmpl`](openclaw/profile/config.json5.tmpl) |
 
-## Where OpenShell does the work
+## Who does each part
 
-| What | Where |
-| --- | --- |
-| Nothing is allowed by default, and each rule is enforced | [`policy/helper.base.yaml`](policy/helper.base.yaml) |
-| The helper files one narrow rule through `policy.local` | [`ask_access.py`](openclaw/skills/openshell-request-access/ask_access.py) |
-| A person approves, after `openshell-prover` checks the result against a fixed limit | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
-| The take-back loads a new policy into a running sandbox and reads it back | [`services/broker/takeback.py`](services/broker/takeback.py) |
-| A gateway interceptor checks later writes against the record of withdrawals | [`services/guard`](services/guard) |
-| The receipt uses OpenShell's own OCSF event records | [`services/evidence/collector.py`](services/evidence/collector.py) |
+OpenShell enforces. My code decides what to ask it for, and checks what it did.
+
+| What | Who | Where |
+| --- | --- | --- |
+| A sandbox starts with one rule: the card worker may read its job and hand in a card. Nothing else gets out | OpenShell enforces the policy that my file sets | [`policy/helper.base.yaml`](policy/helper.base.yaml) |
+| The helper files one narrow rule through `policy.local` | The helper's skill asks. OpenShell holds it as a draft | [`ask_access.py`](openclaw/skills/openshell-request-access/ask_access.py) |
+| `openshell-prover` checks the result against a fixed limit, then a person approves | My broker runs the prover and sends the approval only after Allow. OpenShell applies it | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
+| The take-back loads a new policy into every running sandbox | My broker sends the policy and reads it back. OpenShell loads it and closes the open download | [`services/broker/takeback.py`](services/broker/takeback.py) |
+| Later policy writes are checked against the record of withdrawals | My guard decides. The OpenShell gateway calls it, and refuses the write if the guard says no or cannot answer | [`services/guard`](services/guard), [`manifest.toml`](services/guard/manifest.toml) |
+| The receipt uses OpenShell's own OCSF event records | OpenShell writes the records. My collector reads them, and also records refusals by my guard and broker | [`services/evidence/collector.py`](services/evidence/collector.py) |
 
 ### Was it really OpenShell that stopped the download?
 
