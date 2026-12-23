@@ -112,10 +112,12 @@ def check_claims(root: Path) -> tuple[list[str], dict]:
         proof = proof.strip().strip("`")
         if not proof:
             problems.append(f"{cid}: a WIRED claim needs a proof")
-        # A proof is a test file or a command. Every path it names must exist, not only the first.
+        # A proof is a test file or a command. Every path it names must exist, not only the first,
+        # including the value of an --option=path argument. URLs are not paths.
         for token in proof.split():
-            if "/" in token and "=" not in token and not (root / token).exists():
-                problems.append(f"{cid}: proof {token} does not exist")
+            value = token.split("=", 1)[1] if "=" in token else token
+            if "/" in value and "://" not in value and not (root / value).exists():
+                problems.append(f"{cid}: proof {value} does not exist")
     terms = {}
     for row in table(text, "Terms"):
         if len(row) != 2:
