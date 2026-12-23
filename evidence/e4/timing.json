@@ -1,0 +1,342 @@
+{
+ "attempts": 30,
+ "build": "96487cfea9a76dbba182dbbf9378caed8e6bd3f6",
+ "every_helper_loaded": {
+  "max_ms": 11424,
+  "median_ms": 7703,
+  "min_ms": 2125,
+  "runs": 29
+ },
+ "runs": [
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    4327,
+    4587,
+    4618
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T201034.773966Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    1653,
+    1709,
+    2159
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T201648.514659Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    2646,
+    2646,
+    2678
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T205117.439404Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    5722,
+    5726,
+    5756
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T212819.579456Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    8239,
+    8250,
+    8394
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T215944.453236Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    10315,
+    10316,
+    10364
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T223425.277200Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    5124,
+    6450,
+    7603
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T231057.863621Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    9067,
+    9119,
+    9119
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261222T234246.495038Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    4285,
+    4711
+   ],
+   "helpers_loaded": 2,
+   "outcome": "fail",
+   "run_id": "20261223T001719.730754Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    3979,
+    4042,
+    4053
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T005319.420406Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    9840,
+    9877,
+    9980
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T012511.669254Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    2045,
+    2124,
+    2125
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T020002.156269Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    3680,
+    3689,
+    3705
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T023554.338700Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    10858,
+    10872,
+    10922
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T030759.846071Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    6589,
+    6675,
+    7703
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T034230.365294Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    5163,
+    5185,
+    8329
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T041842.600835Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    2263,
+    3651,
+    10715
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T045030.449314Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    7607,
+    7786,
+    8279
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T052443.679707Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    4460,
+    4510,
+    4515
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T060049.450907Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    9445,
+    9823,
+    9885
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T063216.847513Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    8795,
+    8930,
+    8944
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T070658.685008Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    2381,
+    2445,
+    2478
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T074254.905087Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    10737,
+    10740,
+    11424
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T081443.104578Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    7706,
+    7901,
+    8379
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T084918.586935Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    4155,
+    4271,
+    4303
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T092518.035839Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    9364,
+    9410,
+    9429
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T095710.467676Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    6638,
+    6755,
+    7226
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T103144.668976Z"
+  },
+  {
+   "case": "downloading",
+   "commit_to_loaded_ms": [
+    5505,
+    5531,
+    5555
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T110748.221224Z"
+  },
+  {
+   "case": "one-out",
+   "commit_to_loaded_ms": [
+    9883,
+    9883,
+    10382
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T113936.978785Z"
+  },
+  {
+   "case": "all-made",
+   "commit_to_loaded_ms": [
+    5432,
+    5433,
+    6057
+   ],
+   "helpers_loaded": 3,
+   "outcome": "pass",
+   "run_id": "20261223T121411.399008Z"
+  }
+ ],
+ "schema": "say-uncheese/timing/v1"
+}
