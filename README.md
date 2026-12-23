@@ -85,7 +85,7 @@ OpenShell enforces. My code decides what to ask it for, and checks what it did.
 
 ### Was it really OpenShell that stopped the download?
 
-On the live site, an OpenClaw helper was loading the picture when I took it back. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
+On the live site, an OpenClaw helper was loading the picture when my recording script sent the take-back, the same request the hold button sends. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
 
 | | New policy loaded | New policy held back |
 | --- | --- | --- |
