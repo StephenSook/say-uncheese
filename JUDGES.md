@@ -2,17 +2,17 @@
 
 ## 1 minute
 
-- Watch the film. Link PENDING.
+- Watch [the film](https://www.youtube.com/watch?v=x0Yr8jOUaeA) (2:25).
 - Open [/judge](https://say-uncheese-web.vercel.app/judge) without starting a visit.
 - Jump to [The photo stopped](https://say-uncheese-web.vercel.app/judge#stopped), [It stays blocked](https://say-uncheese-web.vercel.app/judge#blocked) or [The cards came back](https://say-uncheese-web.vercel.app/judge#cards).
 
 ## 5 minutes
 
-- Open the [live workshop](https://say-uncheese-web.vercel.app/). If someone else is visiting, use [/judge](https://say-uncheese-web.vercel.app/judge). Time PENDING.
-- Draw a face and choose **Make cards**. Time PENDING.
-- Choose **Allow** for each helper. Time PENDING.
-- While a photo is still loading, press and hold **Hold to take it back**. Time PENDING.
-- Choose **Open receipt**. Compare **Rebuilt clean** with **Already sent (demo)**. Time PENDING.
+- Open the [live workshop](https://say-uncheese-web.vercel.app/). If someone else is visiting, use [/judge](https://say-uncheese-web.vercel.app/judge). In the film at 0:10.
+- Draw a face and choose **Make cards**. In the film at 0:13.
+- Choose **Allow** for each helper. In the film at 0:36.
+- While a photo is still loading, press and hold **Hold to take it back**. In the film at 0:45.
+- Choose **Open receipt**. Compare **Rebuilt clean** with **Already sent (demo)**. In the film at 1:18.
 
 ## 15 minutes
 
