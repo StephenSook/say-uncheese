@@ -3,6 +3,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
+from threading import Event
 
 import grpc
 import pytest
@@ -14,6 +15,7 @@ from services.guard import guard
 from services.guard.gen import gateway_interceptor_pb2_grpc as rpc
 from services.ledger import Ledger
 from tests.live.gateway_fixture import ASSET, BASE, PICTURE, evidence, gateway
+from tests.live.test_guard_matrix import pending
 
 pytestmark = pytest.mark.live
 
@@ -74,15 +76,18 @@ def check_agreement(rows, version):
     assert second[0] - first[0] >= 2.0
 
 
+def delayed_client(stack, tmp_path, record):
+    def delayed(**options):
+        gw = DelayedGateway(**options)
+        gw.stack = stack
+        return gw
+
+    return stack.enter_context(gateway(tmp_path, record, gateway_type=delayed))
+
+
 def test_late_commit(tmp_path):
     with evidence("test_late_commit") as record, ExitStack() as stack:
-
-        def delayed(**options):
-            gw = DelayedGateway(**options)
-            gw.stack = stack
-            return gw
-
-        client = stack.enter_context(gateway(tmp_path, record, gateway_type=delayed))
+        client = delayed_client(stack, tmp_path, record)
         gw = client.gw
         name = "su-late"
         client.ledger.grant(ASSET)
@@ -124,3 +129,77 @@ def test_late_commit(tmp_path):
         check_agreement(readings.rows, version)
         assert quarantine.final_check(name, [PICTURE], floor=version) is None
         client.refused(name)
+
+
+def check_blockers(events, rows, floor):
+    assert events == [
+        "quarantine.draft_rejected",
+        "quarantine.write_in_flight",
+        "quarantine.late_grant_found",
+        "quarantine.repushed",
+        "quarantine.settled",
+    ]
+    version = rows[-1][1]
+    assert version > rows[0][1] > floor
+    check_agreement(rows, version)
+    return version
+
+
+def test_quarantine_blockers(tmp_path):
+    """Start settlement while the gateway still waits for the validation reply."""
+    with evidence("test_quarantine_blockers") as record, ExitStack() as stack:
+        client = delayed_client(stack, tmp_path, record)
+        gw = client.gw
+        name = "su-held"
+        client.ledger.grant(ASSET)
+        client.create(name)
+        floor = client.read(name).version
+        draft = pending(client, name)
+        readings = Readbacks(client)
+        quarantine = settle.for_gateway(gw, readings, _grants, gw.state / "gateway.log")
+
+        def check_hold(reason):
+            problem = quarantine.final_check(name, [PICTURE], floor=floor)
+            record("final_check", reason=problem)
+            assert problem == reason
+
+        receipt = client.withdraw()
+        assert quarantine.drafts.pending(name) == [draft]
+        check_hold("a draft is pending")
+        client.ledger.restore(ASSET, receipt.revision)
+        validated, release = Event(), Event()
+        decisions = []
+        events = []
+
+        def hold(decision):
+            decisions.append(decision)
+            validated.set()
+            assert release.wait(10), "settlement did not see the held write"
+
+        def observe(event, **fields):
+            record(event, **fields)
+            events.append(event)
+            if event == "quarantine.draft_rejected":
+                assert fields["chunk_id"] == draft and not readings.rows
+            elif event == "quarantine.write_in_flight":
+                assert fields["decisions"] == decisions and not readings.rows
+                release.set()
+            elif event == "quarantine.late_grant_found":
+                check_hold("the grant came back")
+
+        gw.relay.before_reply = hold
+        with ThreadPoolExecutor(1) as pool:
+            write = pool.submit(client.write, name)
+            try:
+                assert validated.wait(10), "guard did not validate the write"
+                client.withdraw()
+                check_hold("a write is in flight")
+                result = quarantine.settle(name, BASE, [PICTURE], observe, floor=floor)
+            finally:
+                release.set()
+            assert write.result() == grpc.StatusCode.OK
+
+        assert result == settle.SETTLED
+        version = check_blockers(events, readings.rows, floor)
+        assert quarantine.drafts.pending(name) == [] and quarantine.in_flight(5) == []
+        assert quarantine.final_check(name, [PICTURE], floor=version) is None

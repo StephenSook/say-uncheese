@@ -53,6 +53,8 @@ jobs:
           from pathlib import Path
           cases = {
               "test_guard_matrix", "test_late_commit", "test_stock_vs_guard", "test_many_rebuilds",
+              "test_withdrawal_fetches", "test_advisor_approvals", "test_provider_routes",
+              "test_quarantine_blockers",
               "test_fresh_process_retry", "test_killed_helper", "test_guard_supervision",
               "test_deny_three_way",
           }
