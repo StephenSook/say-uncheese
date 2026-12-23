@@ -100,11 +100,13 @@ python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.52
 
 It prints one `ok` line for each of its ten checks and exits with 0. If a file was changed, it prints `FAIL` with the reason and exits with 1.
 
-The first check in the list compares every public claim with the code that does it, and every measured number with the file that holds it. [CLAIMS.md](CLAIMS.md) is the list.
+`check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
 
 ## Run a workshop
 
-A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). The pinned versions are in [versions.lock](versions.lock), and [deploy/README.md](deploy/README.md) covers a server.
+A workshop needs Docker, OpenShell, OpenClaw and a model. [versions.lock](versions.lock) pins OpenShell to 0.1.12. [deploy/provision.sh](deploy/provision.sh) sets `OPENCLAW_VERSION` to 2026.12.14.
+
+A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). For a server, see [deploy/README.md](deploy/README.md).
 
 ## What it does not do
 
@@ -125,14 +127,15 @@ A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A lo
 | [`services/ledger`](services/ledger) | The record of consent. SQLite |
 | [`services/guard`](services/guard) | The gateway interceptor |
 | [`services/evidence`](services/evidence) | Log reading and receipts |
-| [`sandbox/card-worker`](sandbox/card-worker) | The small Rust program that downloads the picture and draws the card |
+| [`sandbox/card-worker`](sandbox/card-worker) | The Rust worker downloads the picture and posts it to the host. |
+| [`services/card_intake`](services/card_intake) | The host checks the picture and draws the card. |
 | [`eval`](eval), [`evidence`](evidence) | Experiments and their raw results |
 | [`docs`](docs) | API, settings, evidence format, deployment |
 
 ## Disclosures
 
 - **Models.** The hosted site uses NVIDIA Nemotron 3 models through Requesty, a paid service. Requesty's public model list marks all four default models as running on hosts that keep no data and do not train on it. [`scripts/check_model_policy.py`](scripts/check_model_policy.py) checks those published fields on a schedule, and the worker refuses NVIDIA's own trial API. The model names are in [`services/workshop/hosted_models.py`](services/workshop/hosted_models.py). A local run can use Ollama.
-- **Other people's work.** [THIRD-PARTY.md](THIRD-PARTY.md) lists every package and service with its licence.
+- **Other people's work.** Vercel hosts the main site. Netlify hosts the mirror. [THIRD-PARTY.md](THIRD-PARTY.md) lists package licences and service credits.
 - **Pictures.** The test picture in this repo is a drawing. Card recipients are made up.
 - **AI tools.** Claude Code and Codex helped to write this code.
 - **Earlier work.** None. This project started after the challenge opened on 2026-12-16. The first commit is from 2026-12-18.
