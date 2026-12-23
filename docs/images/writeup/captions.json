@@ -20,8 +20,8 @@
     "kind": "diagram",
     "source": "The 'Who does each part' table in README.md, with names from policy/helper.base.yaml, services/broker, services/guard and services/evidence/collector.py.",
     "width": 2400,
-    "height": 1854,
-    "bytes": 458595
+    "height": 1910,
+    "bytes": 474469
   },
   "proof.png": {
     "caption": "With the new policy, 48,905 of 996,302 bytes arrived before OpenShell closed the download. Held back, all of it arrived.",
