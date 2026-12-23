@@ -4,8 +4,10 @@ A green verdict needs all of these:
 - a push-event run exists for the SHA (unless --allow-no-push);
 - every check-run GitHub holds for the SHA was read (no unread page);
 - at least one check-run for every job of every workflow that runs on push to main.
-  A workflow with a paths filter on push is required only when the commit changed a
-  file its filter matches. When the changed files cannot be read, it is required;
+  A workflow with a paths filter on push is required only when the push changed a
+  file its filter matches. GitHub applies that filter to the whole pushed range
+  (before...after), so the range comes from the push's own activity record. When the
+  range or its files cannot be read, the workflow is required;
 - every one of those check-runs completed with success, or skipped where the job's
   if: needs an event other than push (pull_request, workflow_dispatch).
 A job without a name: line is matched by its job id, which is how GitHub names its
@@ -29,6 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 EVENT_GATE = re.compile(r"github\.event_name\s*==\s*'([a-z_]+)'")
 # GitHub's compare API lists at most this many files; a full list may be cut short.
 FILE_LIMIT = 300
+# Activity types that move main forward without rewriting it. A force push is left out,
+# so its range is unknown and every filtered workflow stays required.
+PUSH_TYPES = ("push", "pr_merge", "merge_queue_merge")
 
 
 class Job(NamedTuple):
@@ -125,14 +130,27 @@ def gh_json(args):
 
 
 def changed(sha, repo):
-    """Files the commit changed against its first parent, or None when not fully known."""
-    commit = gh_json(["api", f"repos/{repo}/commits/{sha}"])
-    parents = commit.get("parents") or []
-    if not parents:
+    """Files the push that put this SHA on main changed, or None when not fully known.
+
+    GitHub filters push paths over the whole pushed range, before...after, so a range
+    that ends in a docs-only commit can still need a filtered job. The range comes from
+    the push's own entry in the last 100 activity records of main.
+    """
+    activity = gh_json(["api", f"repos/{repo}/activity?ref=refs/heads/main&per_page=100"])
+    hits = [entry for entry in activity if entry.get("after") == sha]
+    if len(hits) != 1 or hits[0].get("activity_type") not in PUSH_TYPES:
         return None
-    diff = gh_json(["api", f"repos/{repo}/compare/{parents[0]['sha']}...{sha}"])
-    files = [f["filename"] for f in diff.get("files", [])]
-    return None if len(files) >= FILE_LIMIT else files
+    before = hits[0].get("before") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
+        return None
+    diff = gh_json(["api", f"repos/{repo}/compare/{before}...{sha}"])
+    if diff.get("status") != "ahead":
+        return None
+    files = []
+    for item in diff.get("files", []):
+        # A renamed file changed both paths, so a filter on either one matches.
+        files.extend(p for p in (item.get("previous_filename"), item["filename"]) if p)
+    return None if len(diff.get("files", [])) >= FILE_LIMIT else files
 
 
 def load(sha, repo):

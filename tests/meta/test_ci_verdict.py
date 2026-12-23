@@ -190,3 +190,56 @@ def test_red_when_changed_files_are_unknown(tmp_path):
     result = run_cli(tmp_path, runs(), 1, None)
     assert result.returncode == 1
     assert "missing job: android" in result.stderr
+
+
+SHA = "a" * 40
+BEFORE = "b" * 40
+
+
+def fake_gh(activity, diff, calls):
+    def gh(args):
+        path = args[1]
+        calls.append(path)
+        if path.startswith("repos/o/r/activity"):
+            return activity
+        if path == f"repos/o/r/compare/{BEFORE}...{SHA}":
+            return diff
+        raise AssertionError(f"unexpected gh call: {path}")
+
+    return gh
+
+
+def test_changed_reads_the_whole_push_range(monkeypatch):
+    # The push changed android/ in an earlier commit and ended with a docs-only commit.
+    entry = {"activity_type": "pr_merge", "before": BEFORE, "after": SHA}
+    files = [
+        {"filename": "android/app/Main.kt"},
+        {"filename": "README.md"},
+        {"filename": "docs/new.md", "previous_filename": "phone/old.md"},
+    ]
+    calls = []
+    diff = {"status": "ahead", "files": files}
+    monkeypatch.setattr(ci_verdict, "gh_json", fake_gh([entry], diff, calls))
+    got = ci_verdict.changed(SHA, "o/r")
+    assert got == ["android/app/Main.kt", "README.md", "phone/old.md", "docs/new.md"]
+    # Only the push record and its whole range are read, never the last commit alone.
+    assert calls == ["repos/o/r/activity?ref=refs/heads/main&per_page=100", calls[1]]
+    assert calls[1] == f"repos/o/r/compare/{BEFORE}...{SHA}"
+
+
+def test_changed_is_unknown_without_one_clean_push(monkeypatch):
+    ok = {"activity_type": "push", "before": BEFORE, "after": SHA}
+    ahead = {"status": "ahead", "files": [{"filename": "README.md"}]}
+    cases = [
+        ([], ahead),  # not in the last 100 records
+        ([{**ok, "activity_type": "force_push"}], ahead),
+        ([{**ok, "before": "0" * 40}], ahead),  # the branch was created by this push
+        ([ok, ok], ahead),  # the same SHA was pushed twice
+        ([ok], {"status": "diverged", "files": []}),
+        ([ok], {"status": "ahead", "files": [{"filename": f"f{i}"} for i in range(300)]}),
+    ]
+    for activity, diff in cases:
+        monkeypatch.setattr(ci_verdict, "gh_json", fake_gh(activity, diff, []))
+        assert ci_verdict.changed(SHA, "o/r") is None, (activity, diff.get("status"))
+    monkeypatch.setattr(ci_verdict, "gh_json", fake_gh([ok], ahead, []))
+    assert ci_verdict.changed(SHA, "o/r") == ["README.md"]
