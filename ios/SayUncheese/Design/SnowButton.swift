@@ -82,10 +82,6 @@ private struct SnowLabel: View {
                 }
             }
             .contentShape(Rectangle())
-            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                guard size.width > 0 && size.height > 0 && enabled else { return }
-                origin = UnitPoint(x: drag.startLocation.x / size.width, y: drag.startLocation.y / size.height)
-            })
             .scaleEffect(motion.scale)
             .animation(reduced ? nil : motion.filled ? Tokens.TimingCurve.easeSnap(motion.press)
                        : Tokens.TimingCurve.easeOvershoot(motion.press), value: motion.scale)
