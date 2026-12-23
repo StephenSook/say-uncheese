@@ -3,17 +3,23 @@
 A green verdict needs all of these:
 - a push-event run exists for the SHA (unless --allow-no-push);
 - every check-run GitHub holds for the SHA was read (no unread page);
-- at least one check-run for every job of every workflow that runs on push to main.
-  A workflow with a paths filter on push is required only when the commit changed a
-  file its filter matches. When the changed files cannot be read, it is required;
-- every one of those check-runs completed with success, or skipped where the job's
-  if: needs an event other than push (pull_request, workflow_dispatch).
+- at least one check-run from a push-event run for every job of every workflow that
+  runs on push to main (with --allow-no-push, a pull-request run also counts; a manual
+  run never does). A workflow with a paths filter on push is required only when
+  the push changed a file its filter matches. GitHub applies that filter to the whole
+  pushed range (before...after), so the range comes from the push's own activity
+  record. When the range or its files cannot be read, the workflow is required;
+- every check-run for those jobs completed with success, or skipped where the job's
+  if: makes GitHub skip it for the event of that check-run's own workflow run (a job
+  gated to pull_request on a push run, or a job gated off workflow_dispatch on a
+  manual run of the same SHA).
 A job without a name: line is matched by its job id, which is how GitHub names its
 check-run.
 
 Usage: python3 -I scripts/ci_verdict.py <sha> [--repo OWNER/NAME]
 Offline test mode: set CI_VERDICT_FIXTURE to a JSON file holding
 {"check_runs": [...], "push_runs": N, "changed_files": [...] or null, "total_count": N}.
+A fixture check-run without an "event" key counts as a push-event check-run.
 """
 
 import argparse
@@ -26,15 +32,30 @@ from pathlib import Path
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
-EVENT_GATE = re.compile(r"github\.event_name\s*==\s*'([a-z_]+)'")
+EVENT_GATE = re.compile(r"github\.event_name\s*(==|!=)\s*'([a-z_]+)'")
 # GitHub's compare API lists at most this many files; a full list may be cut short.
 FILE_LIMIT = 300
+# Activity types that move main forward without rewriting it. A force push is left out,
+# so its range is unknown and every filtered workflow stays required.
+PUSH_TYPES = ("push", "pr_merge", "merge_queue_merge")
 
 
 class Job(NamedTuple):
     name: str
     paths: tuple | None  # the push paths filter of its workflow, or None if it always runs
-    may_skip: bool  # its if: needs another event, so GitHub skips it on push
+    only_on: frozenset | None  # events its if: limits it to (==), or None
+    never_on: frozenset  # events its if: rules out (!=)
+
+    def skipped_on(self, event):
+        """Whether the job's if: makes GitHub skip it in a run started by this event."""
+        if self.only_on is not None:
+            return event not in self.only_on
+        return event in self.never_on
+
+    @property
+    def may_skip(self):
+        """GitHub skips this job on push to main."""
+        return self.skipped_on("push")
 
 
 def push_paths(block, wf):
@@ -82,22 +103,29 @@ def push_jobs():
         heads = list(re.finditer(r"^  ([A-Za-z0-9_-]+):[ \t]*$", body, flags=re.M))
         if not heads:
             raise SystemExit(f"ci_verdict: found no jobs in {wf}")
-        for i, job in enumerate(heads):
-            block = body[job.end() : heads[i + 1].start() if i + 1 < len(heads) else len(body)]
+        for i, head_match in enumerate(heads):
+            end = heads[i + 1].start() if i + 1 < len(heads) else len(body)
+            block = body[head_match.end() : end]
             named = re.search(r"^    name: (.+)$", block, flags=re.M)
-            name = named.group(1).strip() if named else job.group(1)
+            name = named.group(1).strip() if named else head_match.group(1)
             gate = re.search(r"^    if: (.+)$", block, flags=re.M)
-            events = EVENT_GATE.findall(gate.group(1)) if gate else []
-            may_skip = bool(events) and "push" not in events
+            pairs = EVENT_GATE.findall(gate.group(1)) if gate else []
+            only_on = frozenset(event for op, event in pairs if op == "==")
+            never_on = frozenset(event for op, event in pairs if op == "!=")
+            if only_on and never_on:
+                raise SystemExit(
+                    f"ci_verdict: cannot read the if: of {head_match.group(1)} in {wf}"
+                )
             if "${{ matrix.shard }}" not in name:
-                jobs.append(Job(name, paths, may_skip))
+                jobs.append(Job(name, paths, only_on or None, never_on))
                 continue
             # The Python matrix uses an inline list of integers. Keep this CLI stdlib-only.
             shards = re.findall(r"^        shard: (\[.*\])$", block, flags=re.M)
             if len(shards) != 1 or not (indices := json.loads(shards[0])):
                 raise SystemExit(f"ci_verdict: cannot expand shard names in {wf}")
             jobs.extend(
-                Job(name.replace("${{ matrix.shard }}", str(n)), paths, may_skip) for n in indices
+                Job(name.replace("${{ matrix.shard }}", str(n)), paths, only_on or None, never_on)
+                for n in indices
             )
     if not any(job.paths is None for job in jobs):
         raise SystemExit("ci_verdict: found no always-run jobs in the push workflows")
@@ -124,28 +152,70 @@ def gh_json(args):
     return json.loads(out.stdout)
 
 
-def changed(sha, repo):
-    """Files the commit changed against its first parent, or None when not fully known."""
-    commit = gh_json(["api", f"repos/{repo}/commits/{sha}"])
-    parents = commit.get("parents") or []
-    if not parents:
+def range_files(diff):
+    """Every path a compare touched, or None when GitHub may have cut the list short."""
+    items = diff.get("files", [])
+    if len(items) >= FILE_LIMIT:
         return None
-    diff = gh_json(["api", f"repos/{repo}/compare/{parents[0]['sha']}...{sha}"])
-    files = [f["filename"] for f in diff.get("files", [])]
-    return None if len(files) >= FILE_LIMIT else files
+    files = []
+    for item in items:
+        # A renamed file changed both paths, so a filter on either one matches.
+        files.extend(p for p in (item.get("previous_filename"), item["filename"]) if p)
+    return files
 
 
-def load(sha, repo):
+def changed(sha, repo, pr_head=False):
+    """Files the push that put this SHA on main changed, or None when not fully known.
+
+    GitHub filters push paths over the whole pushed range, before...after, so a range
+    that ends in a docs-only commit can still need a filtered job. The range comes from
+    the push's own entry in the last 100 activity records of main.
+
+    For a pull request head (pr_head), GitHub filters pull_request paths on the head's
+    three-dot diff against main, so that is the range. The workflows keep their
+    pull_request paths equal to their push paths (a test holds them equal).
+    """
+    if pr_head:
+        diff = gh_json(["api", f"repos/{repo}/compare/main...{sha}"])
+        return range_files(diff) if diff.get("status") in ("ahead", "diverged") else None
+    activity = gh_json(["api", f"repos/{repo}/activity?ref=refs/heads/main&per_page=100"])
+    hits = [entry for entry in activity if entry.get("after") == sha]
+    if len(hits) != 1 or hits[0].get("activity_type") not in PUSH_TYPES:
+        return None
+    before = hits[0].get("before") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
+        return None
+    diff = gh_json(["api", f"repos/{repo}/compare/{before}...{sha}"])
+    return range_files(diff) if diff.get("status") == "ahead" else None
+
+
+def with_events(check_runs, workflow_runs):
+    """Tag each check-run with the event of the workflow run it belongs to."""
+    events = {run["check_suite_id"]: run["event"] for run in workflow_runs}
+    for check in check_runs:
+        if (check.get("app") or {}).get("slug") != "github-actions":
+            check["event"] = "external"
+            continue
+        suite = (check.get("check_suite") or {}).get("id")
+        if suite not in events:
+            raise SystemExit(f"ci_verdict: no workflow run found for check-run {check['name']}")
+        check["event"] = events[suite]
+    return check_runs
+
+
+def load(sha, repo, pr_head=False):
     fixture = os.environ.get("CI_VERDICT_FIXTURE")
     if fixture:
         data = json.loads(Path(fixture).read_text())
         runs = data["check_runs"]
         return runs, data.get("total_count", len(runs)), data["push_runs"], data["changed_files"]
     page = gh_json(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
-    pushes = gh_json(
-        ["run", "list", "--repo", repo, "--commit", sha, "--event", "push", "--json", "databaseId"]
-    )
-    return page["check_runs"], page["total_count"], len(pushes), changed(sha, repo)
+    flows = gh_json(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
+    if flows["total_count"] > len(flows["workflow_runs"]):
+        raise SystemExit(f"ci_verdict: read only {len(flows['workflow_runs'])} workflow runs")
+    checks = with_events(page["check_runs"], flows["workflow_runs"])
+    pushes = sum(run["event"] == "push" for run in flows["workflow_runs"])
+    return checks, page["total_count"], pushes, changed(sha, repo, pr_head)
 
 
 def verdict(check_runs, push_runs, jobs, changed_files=None, allow_no_push=False, total=None):
@@ -157,16 +227,18 @@ def verdict(check_runs, push_runs, jobs, changed_files=None, allow_no_push=False
     by_name = {}
     for run in check_runs:
         by_name.setdefault(run["name"], []).append(run)
+    # A manual run of the same SHA never stands in for its CI run. A pull-request run
+    # counts only when the caller judges a pull request head (--allow-no-push).
+    home = ("push", "pull_request") if allow_no_push else ("push",)
     for job in jobs:
         runs = by_name.get(job.name, [])
-        if not runs:
-            if needed(job, changed_files):
-                problems.append(f"missing job: {job.name}")
-            continue
+        pushed = any(run.get("event", "push") in home for run in runs)
+        if not pushed and needed(job, changed_files):
+            problems.append(f"missing job: {job.name}")
         for run in runs:
             if run.get("status") != "completed":
                 problems.append(f"not finished: {job.name} ({run.get('status')})")
-            elif run.get("conclusion") == "skipped" and job.may_skip:
+            elif run.get("conclusion") == "skipped" and job.skipped_on(run.get("event", "push")):
                 continue
             elif run.get("conclusion") != "success":
                 problems.append(f"not green: {job.name} ({run.get('conclusion')})")
@@ -180,7 +252,7 @@ def main(argv=None):
     parser.add_argument("--allow-no-push", action="store_true")
     args = parser.parse_args(argv)
     jobs = push_jobs()
-    check_runs, total, push_runs, changed_files = load(args.sha, args.repo)
+    check_runs, total, push_runs, changed_files = load(args.sha, args.repo, args.allow_no_push)
     problems = verdict(check_runs, push_runs, jobs, changed_files, args.allow_no_push, total)
     if problems:
         print(f"ci_verdict: RED for {args.sha[:12]}", file=sys.stderr)
