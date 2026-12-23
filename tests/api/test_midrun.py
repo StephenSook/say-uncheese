@@ -33,7 +33,7 @@ def begin(service):
 
 
 def check_success(app, base, auth, env):
-    _, result = call(app, "POST", base + "/takeback", 200, auth=auth)
+    _, result = call(app, "POST", base + "/takeback", 200, auth=auth, body=b"{}")
     [revision] = [args[-1] for args in env.calls if args[0] == "rebuild"]
     assert result == {"status": "complete", "revision": revision}
 

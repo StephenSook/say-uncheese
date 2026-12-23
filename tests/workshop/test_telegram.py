@@ -6,6 +6,7 @@ import secrets
 import subprocess
 import sys
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
@@ -332,7 +333,9 @@ def test_send_once(server, monkeypatch, payload, code, expected):
             "Here is your card.",
             "--json",
         ]
-        assert (profile / "media/outbound/first.png").read_bytes() == PNG
+        card = profile / "media/outbound/first.png"
+        assert card.read_bytes() == PNG
+        assert card.stat().st_mode & 0o777 == 0o600
         assert not (profile / "media/first.png").exists()
         if payload is None:
             raise subprocess.TimeoutExpired(args, 1, output=OWNER)
@@ -354,6 +357,13 @@ def test_send_once(server, monkeypatch, payload, code, expected):
 
 def test_first_picture_after_commit_only(service, env, monkeypatch):
     seen = []
+    make_card = env.make_card
+
+    def distinct_card(job, on_request):
+        outcome = make_card(job, on_request)
+        return replace(outcome, card_bytes=f"c{job.version}".encode())
+
+    monkeypatch.setattr(env, "make_card", distinct_card)
 
     def send(data):
         with closing(Ledger(env.path)) as ledger:
@@ -370,12 +380,17 @@ def test_first_picture_after_commit_only(service, env, monkeypatch):
     for request in test_service.drafts(service.events(wid)):
         service.approve(wid, request)
     service.wait_for_jobs(wid, 5)
-    assert len(seen) == 1 and seen[0][1] == env.picture
+    [(version, data)] = seen
     service.take_back(wid)
     channel.close.assert_called_once()
     assert service.receipt(wid)["telegram"] == ACCEPTED
-    assert json.loads(env.path.with_name("telegram.json").read_text()) == ACCEPTED
+    result = env.path.with_name("telegram.json")
+    assert result.stat().st_mode & 0o777 == 0o600
+    assert json.loads(result.read_text()) == ACCEPTED
     rows = [json.loads(line) for line in room.log.stream(0, 0)]
+    first = next(row["data"]["card"] for row in rows if row["name"] == "card.made")
+    assert first == f"c{version}"
+    assert data == first.encode()
     assert [r["data"] for r in rows if r["name"] == "owner.telegram"] == [ACCEPTED]
 
 
@@ -609,14 +624,22 @@ def test_malformed_send_output(tmp_path):
     assert telegram._result(result, tmp_path, OWNER) == UNEXPECTED
 
 
-def test_failed_gateway_is_not_allowed_to_send_direct(server, monkeypatch):
+@pytest.mark.parametrize("running", [False, True])
+def test_failed_gateway_is_not_allowed_to_send_direct(server, monkeypatch, running):
     rooms, _, _, start = server
     room = admit(rooms)
-    start.return_value.poll.return_value = 1
+    profile = room.env.gateway.state / "home/.openclaw-owner"
+    if not running:
+        start.return_value.poll.return_value = 1
+        (profile / "ready").write_text("ready")
+    else:
+        assert start.return_value.poll() is None
+        assert not (profile / "ready").exists()
     command = Mock()
     monkeypatch.setattr(subprocess, "run", command)
     assert room.env.telegram.send(PNG) == {"state": "send_failed", "error": "GatewayUnavailable"}
     command.assert_not_called()
+    assert not (profile / "media/outbound/first.png").exists()
 
 
 def test_lock_follows_gateway_exit_even_before_room_cleanup(server, profiles, tmp_path):
@@ -667,20 +690,23 @@ def test_manual_check_accepts_early_hook_cancellation(monkeypatch):
 
     def request(path, token, body=None, media=None, *, create=False):
         sent.append(path)
+        if path.endswith("/takeback"):
+            assert body == b"{}"
+            return {"status": "complete"}
         if create:
             return {"workshop_id": "a" * 16, "token": "test"}
         if "/events?" in path:
             return [
-                {"name": "access.requested", "seq": 1},
+                {"name": "access.requested", "data": {"request": "first"}, "seq": 1},
                 {"name": "owner.telegram", "data": fact, "seq": 2},
             ]
-        if path.endswith("/takeback"):
-            return {"status": "complete"}
         if path.endswith("/receipt"):
             return {"telegram": fact}
 
     monkeypatch.setattr(manual, "_request", request)
     manual._workshop("test", PNG, "image/png", early=True)
+    first = next(i for i, path in enumerate(sent) if "/events?" in path)
+    assert sent[first + 1].endswith("/takeback")
     assert not any(path.endswith("/approve") for path in sent)
     assert sum(path.endswith("/takeback") for path in sent) == 1
 

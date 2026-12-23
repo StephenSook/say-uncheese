@@ -165,7 +165,13 @@ def test_render_cli(tmp_path, picture):
         recipe = cards.grant(recipe, key)
         assets[key] = snowman()
     assert png.read_bytes() == cards.render(recipe, assets)
-    assert cards.read_json(png.with_suffix(".manifest.json")) == cards.manifest(
-        recipe, png.read_bytes()
-    )
-    assert subprocess.run(cmd, capture_output=True).returncode == 1
+    manifest = png.with_suffix(".manifest.json")
+    assert cards.read_json(manifest) == cards.manifest(recipe, png.read_bytes())
+    png.unlink()
+    manifest.unlink()
+    for existing, missing in ((png, manifest), (manifest, png)):
+        existing.write_bytes(b"keep")
+        assert subprocess.run(cmd, capture_output=True).returncode == 1
+        assert existing.read_bytes() == b"keep"
+        assert not missing.exists()
+        existing.unlink()

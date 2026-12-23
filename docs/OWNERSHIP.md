@@ -4,10 +4,14 @@ Opening a workshop gives the page a random workshop ID and a signed visitor toke
 The ID selects the workshop. The token gives its holder access to that workshop.
 There is no login.
 
-Keep both values in page memory. Send the token in the `Authorization` header as
-`Bearer <token>`. Never put it in a URL or a log. The page uses no cookie because
-a browser can block third-party cookies inside the DEV iframe.
-Reloading the page loses the in-memory token.
+The page saves the workshop ID and token in the tab's `sessionStorage` when
+the browser allows it. On reload, the page restores both from a valid visit
+saved for the same origin. If the browser blocks storage, the page keeps
+them in memory only and loses them on reload.
+
+Send the token in the `Authorization` header as `Bearer <token>`.
+Never put it in a URL or a log. The page uses no cookie because a browser
+can block third-party cookies inside the DEV iframe.
 
 ## Check each request
 

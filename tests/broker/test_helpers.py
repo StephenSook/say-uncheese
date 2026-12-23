@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
 
@@ -364,6 +365,9 @@ def test_picture_counts_come_from_this_attempts_worker(tmp_path, ledger, mirrore
     for filename in ("job.json", "summary.json"):
         saved = json.loads((Path(result.attempt) / filename).read_text())
         assert (saved["picture_bytes_received"], saved["picture_bytes_declared"]) == expected
+        if filename == "job.json":
+            assert saved["job_id"] == job().job_id
+            assert saved["asset_sha256"] == PICTURE_SHA
 
 
 def test_make_card_records_the_intake_card_in_the_ledger(tmp_path, ledger):
@@ -397,7 +401,9 @@ def test_make_card_records_the_intake_card_in_the_ledger(tmp_path, ledger):
         "summary.json",
     ):
         assert (folder / name).is_file(), name
-    assert json.loads((folder / "summary.json").read_text())["ledger_digest_matches"] is True
+    assert json.loads((folder / "intake-cards.json").read_text()) == result.cards
+    assert json.loads((folder / "origin-counters.json").read_text()) == result.origin
+    assert json.loads((folder / "summary.json").read_text()) == asdict(result)
 
 
 @pytest.mark.parametrize(
@@ -590,9 +596,12 @@ class LaggingGateway(FakeGateway):
 def test_make_card_waits_for_the_picture_allow_line(tmp_path, ledger):
     intake = FakeIntake(tmp_path)
 
+    output = reply("CARD_READY")
+    output.stderr = "worker diagnostic"
+
     def card_turn():
         intake.store()
-        return reply("CARD_READY")
+        return output
 
     allow = f"x HTTP:GET [INFO] ALLOWED GET https://{HOST}/p/drawing-1 [policy:p]"
     gw = LaggingGateway(allow, ready_after=2)
@@ -601,6 +610,8 @@ def test_make_card_waits_for_the_picture_allow_line(tmp_path, ledger):
     result = r.make_card(job(), stamp="S1")
     assert result.picture_allow_lines == 1 and gw.reads == 3
     assert allow in (Path(result.attempt) / "sandbox-logs.txt").read_text()
+    turn = json.loads((Path(result.attempt) / "turn-card.json").read_text())
+    assert (turn["stdout"], turn["stderr"]) == (output.stdout, output.stderr)
     settle = json.loads((Path(result.attempt) / "log-settle.json").read_text())
     assert settle["reads"] == 3 and settle["allow_lines"] == 1
 
@@ -693,6 +704,7 @@ def test_decision_rows_carry_the_digest_that_was_shown(tmp_path):
     w.poll_once()
     (row,) = lines(tmp_path / "a.jsonl")
     assert row["event"] == "approved" and row["shown_sha256"] == "ab" * 32
+    assert row["path"] == "/p/drawing-1"
 
 
 def test_concurrent_polls_never_approve_a_declined_draft(tmp_path):

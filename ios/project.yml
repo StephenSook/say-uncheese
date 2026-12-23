@@ -17,6 +17,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.sayuncheese.ios
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # iPhone only: the screens are laid out for a phone held upright.
+        TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
     info:
@@ -25,6 +27,8 @@ targets:
         CFBundleDisplayName: Say Uncheese
         API_BASE_URL: $(API_BASE_URL)
         UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
         UIAppFonts:
           - ProtestRiot-Regular.ttf
           - ShantellSans-Variable.ttf

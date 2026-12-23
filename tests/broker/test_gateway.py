@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import DEFAULT, MagicMock, Mock, call
@@ -22,8 +23,10 @@ from services.broker.gateway import (
     GatewayError,
     remove_sandbox_containers,
 )
+from services.broker.takeback import TakeBack
 from services.guard import guard as service
 from services.guard import ledger_adapter
+from services.ledger import Ledger
 from tests.broker.test_gateway_boot import assert_settings_removed
 
 
@@ -731,14 +734,22 @@ def test_guard_withdraw_and_restore_share_the_configured_ledger(
         cmd = subprocess.Popen.call_args_list[0].args[0]
         assert cmd[cmd.index("--ledger") + 1] == str(ledger)
         monkeypatch.chdir(tmp_path / "private")
+        cleanup = Mock()
+        monkeypatch.setattr(TakeBack, "run", cleanup)
         check_owner_changes(gw, ledger)
+        cleanup.assert_not_called()
 
 
 def check_owner_changes(gw, ledger):
+    picture = "ab" * 32
+    with closing(Ledger(ledger)) as workshop:
+        workshop.grant(picture)
     args = ("pictures.example", 443, "GET", "/p/sample")
     rule_id = gw.withdraw(*args, reason="take back")
     with ledger_adapter.locked(ledger) as snapshot:
         assert snapshot.rules == {rule_id: [ledger_adapter.Rule(*args)]}
+        asset, _ = snapshot.owners[rule_id]
+        assert asset == snapshot.history[-1]["asset_id"] and asset != picture
         assert snapshot.history[-1]["reason"] == "take back"
     assert gw.restore(rule_id, reason="allow again") == rule_id
     with ledger_adapter.locked(ledger) as snapshot:

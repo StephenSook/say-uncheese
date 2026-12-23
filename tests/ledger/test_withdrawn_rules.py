@@ -4,7 +4,7 @@ from contextlib import closing
 import pytest
 
 from services.ledger import Denied, Ledger
-from tests.ledger.helpers import A, B, ready
+from tests.ledger.helpers import A, B, ready, rows
 
 RULE = dict(host="photos.invalid", port=443, method="GET", path="/photo", binary="/bin/card")
 
@@ -61,7 +61,13 @@ def test_rule_failure_rolls_back_withdrawal(ledger):
     assert ledger.revision == before
     assert ledger.list_withdrawn() == []
     assert ledger.card_state(old) == "has_picture"
-    assert ledger.take_back(A).superseded == [old]
+    ledger.db.execute("DROP TRIGGER refuse_rule")
+    result = ledger.take_back(A, rule=RULE)
+    assert result.superseded == [old]
+    assert ledger.list_withdrawn() == [dict(RULE, asset_id=A, withdrawal_revision=result.revision)]
+    assert rows(ledger, "SELECT version, revision FROM events WHERE kind='supersede'") == [
+        (old, result.revision)
+    ]
 
 
 def test_restore_failure_keeps_withdrawal(ledger):

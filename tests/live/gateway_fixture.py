@@ -41,8 +41,8 @@ SCOPE = dm.WorkspaceSelector(workspace="default")
 
 
 @contextmanager
-def evidence(test, root=REPO / "evidence/openshell-live"):
-    """Checkpoint on each observation. Keep private logs and exception text out of CI."""
+def evidence(test, root=REPO / "evidence/openshell-live", *, failure=None):
+    """Checkpoint each observation. Only the keyless visit supplies failure details."""
     path = root / STAMP / f"{test}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {"test": test, "outcome": "running", "events": []}
@@ -65,6 +65,9 @@ def evidence(test, root=REPO / "evidence/openshell-live"):
         yield record
     except BaseException as exc:
         data.update(outcome="failed", error=type(exc).__name__)
+        if failure:
+            data["error"] = failure.get("error", data["error"])
+            data["logs"] = failure["logs"]
         raise
     else:
         data["outcome"] = "passed"

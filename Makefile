@@ -18,6 +18,7 @@ ci-local:
 	bash scripts/check_forbidden_files.sh
 	python3 -I scripts/check_api_version.py
 	python3 -I scripts/check_claims.py --all-surfaces
+	python3 -I scripts/facts.py --check
 	zizmor --min-severity medium .github/workflows/
 	python -B -I scripts/public_checklist.py --selftest
 	python -B -I scripts/public_checklist.py

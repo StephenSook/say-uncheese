@@ -11,6 +11,11 @@ on:
         type: string
         default: "30"
         required: true
+      openclaw_version:
+        description: OpenClaw override for agent-draft-request (leave blank for the worker pin)
+        type: string
+        default: ""
+        required: false
 
 permissions:
   contents: read
@@ -53,6 +58,8 @@ jobs:
           from pathlib import Path
           cases = {
               "test_guard_matrix", "test_late_commit", "test_stock_vs_guard", "test_many_rebuilds",
+              "test_withdrawal_fetches", "test_advisor_approvals", "test_provider_routes",
+              "test_quarantine_blockers",
               "test_fresh_process_retry", "test_killed_helper", "test_guard_supervision",
               "test_deny_three_way",
           }
@@ -114,16 +121,44 @@ jobs:
           .venv/bin/python -m pip install --disable-pip-version-check -r requirements-dev.txt
           PREFIX="$HOME/.local/opt/openshell" bash scripts/install_openshell.sh
           docker build --build-arg PICTURE_HOST=pictures.example.org -t say-uncheese-sandbox:live sandbox
-      - name: Install the worker's pinned OpenClaw and OpenShell plugin
+      - name: Install OpenClaw (worker pin or override) and the pinned OpenShell plugin
         if: matrix.path == 'agent-draft-request'
+        env:
+          OPENCLAW_OVERRIDE: ${{ inputs.openclaw_version }}
         run: |
           set -eu
           pin() { sed -n "s/^$1=\"\(.*\)\"$/\1/p" deploy/provision.sh; }
           host="$HOME/.local/opt/openclaw"
           version="$(pin OPENCLAW_VERSION)"
+          source="worker pin"
+          if [[ -n "$OPENCLAW_OVERRIDE" ]]; then
+            if [[ ! "$OPENCLAW_OVERRIDE" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$ ]]; then
+              echo "Use a numeric year.month.day for openclaw_version." >&2
+              exit 1
+            fi
+            version="$OPENCLAW_OVERRIDE"
+            source="manual override"
+          fi
           plugin="$(pin OPENSHELL_PLUGIN_VERSION)"
           test -n "$version" && test -n "$plugin" || exit 1
           npm install -g --prefix "$host" "openclaw@$version"
+          python3 -I - "$host/lib/node_modules/openclaw/package.json" "$version" "$source" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          package, requested, source = sys.argv[1:]
+          installed = json.loads(Path(package).read_text())["version"]
+          line = f"OpenClaw ({source}) requested {requested}, installed {installed}.\n"
+          record = Path(os.environ["RUNNER_TEMP"]) / "evidence/openshell-live/openclaw-version.txt"
+          record.parent.mkdir(parents=True, exist_ok=True)
+          record.write_text(line)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(line)
+          if installed != requested:
+              raise SystemExit("The installed OpenClaw version differs from the requested version.")
+          PY
           folder="$HOME/.openclaw-r2/extensions/openshell"
           mkdir -p "$folder"
           archive="$RUNNER_TEMP/openshell-plugin.tgz"
@@ -152,6 +187,14 @@ jobs:
         with:
           name: paired-e2-part-${{ matrix.path }}
           path: ${{ runner.temp }}/evidence/e2/
+          if-no-files-found: error
+
+      - name: Keep the OpenClaw version record
+        if: always() && matrix.path == 'agent-draft-request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openclaw-version
+          path: ${{ runner.temp }}/evidence/openshell-live/openclaw-version.txt
           if-no-files-found: error
 
   aggregate:
