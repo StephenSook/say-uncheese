@@ -5,10 +5,6 @@ import os
 import pytest
 
 
-def pytest_addoption(parser):
-    parser.addoption("--live", action="store_true", help="Run the OpenShell live tests")
-
-
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     # Leave CI to the repo-wide rule. The live jobs already set SAY_UNCHEESE_LIVE.
