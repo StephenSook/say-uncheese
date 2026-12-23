@@ -35,6 +35,18 @@ source = "github.com/features/actions"
 licence = "GitHub terms"
 credit = "Run checks on pushes and pull requests."
 
+[[service]]
+name = "Vercel"
+source = "vercel.com"
+licence = "Vercel terms"
+credit = "Host the main workshop site."
+
+[[service]]
+name = "Netlify"
+source = "netlify.com"
+licence = "Netlify terms"
+credit = "Host the mirror of the workshop site."
+
 # For mobile dependencies without licence metadata, add "name@version" entries here.
 # For art without a licence file, use the repo path as the key.
 [licences]

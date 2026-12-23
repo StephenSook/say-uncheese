@@ -1,4 +1,4 @@
-"""Keep the whole visit off the merge path and off hosted models."""
+"""Keep the whole visit off the merge path, off hosted models and off the schedule."""
 
 import re
 import shlex
@@ -10,10 +10,8 @@ import yaml
 def test_live_takeback_workflow():
     text = Path(".github/workflows/live-takeback.yml").read_text()
     workflow = yaml.load(text, Loader=yaml.BaseLoader)  # Keep "on" as a string.
-    assert set(workflow["on"]) == {"workflow_dispatch", "schedule"}
-    (nightly,) = workflow["on"]["schedule"]
-    minute, hour, *days = nightly["cron"].split()
-    assert 0 <= int(minute) < 60 and 0 <= int(hour) < 24 and days == ["*", "*", "*"]
+    # Manual only: a scheduled run on the 4-CPU hosted runner cannot finish (see the workflow).
+    assert set(workflow["on"]) == {"workflow_dispatch"}
     (job,) = workflow["jobs"].values()
     steps = job["steps"]
     assert "if" not in job and "strategy" not in job
@@ -24,6 +22,7 @@ def test_live_takeback_workflow():
     assert all(not step.get("env") for step in steps if step is not visit)
     assert visit["env"] == {
         "SAY_UNCHEESE_LIVE": "1",
+        "SAY_UNCHEESE_HELPER_COUNT": "1",
         "SAY_UNCHEESE_MODEL_ROUTE": "ollama",
         "SAY_UNCHEESE_LOCAL_MODEL": "granite4:micro",
         "SAY_UNCHEESE_PICTURE_HOST": "${{ steps.picture.outputs.host }}",

@@ -1,13 +1,17 @@
 # Claims
 
-Every sentence we say in public about what Say Uncheese does is a row here.
-A **WIRED** row names the files that do it, a short string that must appear in
-those files, and the test or command that proves it. A **PLANNED** row is not
-said anywhere in public until it is WIRED. `python3 -I scripts/check_claims.py`
-checks every WIRED row against the code, and `--all-surfaces` checks every
-public file against this list.
+A **WIRED** row lists files, evidence strings and a test or command to run.
+A **PLANNED** row records work we do not yet claim.
 
-Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
+`scripts/check_claims.py` checks that the files and evidence strings in each
+WIRED row exist. It requires a proof entry but does not run the proof.
+It checks tags and sources in [FACTS.md](FACTS.md) and compares measured
+values with the JSON entries they cite. It also scans deployment settings
+for switches that enable test substitutes.
+
+With `--all-surfaces`, the script scans the files that match
+[claims/surfaces.txt](claims/surfaces.txt). It flags terms below that lack
+a WIRED row and phrases that match the "Never claimed" patterns.
 
 ## Claims
 
@@ -20,14 +24,14 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C05 | WIRED | A person approves each rule, and a prover check of the effective policy gates it | `services/broker/grants.py` | `services/broker/grants.py::class Approver` | `tests/broker/test_grants.py` |
 | C06 | WIRED | OpenShell closed the open download when the rule was removed, while the sandbox kept running | `services/broker/takeback.py`, `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `eval/run_cut_pair.py::withhold`; `evidence/os04/20261218T195350Z/pair.json::"status": "cut"` | `tests/live/test_inflight_cut.py` |
 | C07 | WIRED | With the policy push withheld, the same download finished | `eval/run_cut_pair.py`, `evidence/os04/20261218T195350Z/pair.json` | `evidence/os04/20261218T195350Z/pair.json::"status": "not_cut"` | `tests/live/test_inflight_cut.py` |
-| C08 | WIRED | Each refusal is read from OpenShell's own OCSF log line | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf` | `tests/evidence/test_collector.py` |
+| C08 | WIRED | Each refusal by OpenShell is read from OpenShell's own OCSF log line. A refusal by my guard or broker is labelled as theirs | `services/evidence/collector.py` | `services/evidence/collector.py::gateway-ocsf`; `services/evidence/collector.py::row["refused_by"] = "guard"` | `tests/evidence/test_collector.py` |
 | C09 | WIRED | Unsent cards are rebuilt from a blank canvas and checked pixel by pixel | `services/broker/rebuild.py` | `services/broker/rebuild.py::def verified_replacement` | `tests/broker/test_rebuild.py` |
 | C10 | WIRED | The card worker inside each sandbox is a small static Rust binary | `sandbox/card-worker/Cargo.toml`, `sandbox/Dockerfile` | `sandbox/Dockerfile::COPY card-worker/src ./src` | `cargo test --manifest-path sandbox/card-worker/Cargo.toml` |
 | C11 | WIRED | After the take-back, a new request for the picture from the same sandbox was denied by OpenShell. The app makes this request, not the helper | `services/workshop/live_facts.py`, `eval/core_scene.py`, `evidence/core-scene/20261220T183704.521677Z/records.json` | `evidence/core-scene/20261220T183704.521677Z/records.json::Transparent TCP denied before relay` | `python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z` |
 | C12 | WIRED | The guard refused every re-grant path we tested live | `services/guard/guard.py`, `services/guard/matching.py`, `tests/live/test_guard_matrix.py` | `services/guard/guard.py::decision = "deny" if reason else "allow"` | `tests/live/test_guard_matrix.py` |
-| C13 | WIRED | The guard fails closed | `services/guard/manifest.toml`, `services/broker/gateway.py`, `tests/live/test_guard_supervision.py` | `services/guard/manifest.toml::failure_policy = "fail_closed"`; `services/broker/gateway.py::manifest.failure_policy == "fail_closed"` | `tests/live/test_guard_supervision.py` |
+| C13 | WIRED | If the guard cannot answer, the OpenShell gateway refuses the write (`fail_closed`) | `services/guard/manifest.toml`, `services/broker/gateway.py`, `tests/live/test_guard_supervision.py` | `services/guard/manifest.toml::failure_policy = "fail_closed"`; `services/broker/gateway.py::manifest.failure_policy == "fail_closed"` | `tests/live/test_guard_supervision.py` |
 | C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
-| C15 | WIRED | The model never receives the picture (checked on the outgoing request) | `services/model_proxy/proxy.py`, `tests/live/test_model_payload.py` | `services/model_proxy/proxy.py::"picture_digest": "Remove the picture digest."`; `evidence/model-payload/20261222T091937.963713Z/payload.json::"verdict": "picture_digest"` | `bash deploy/run_model_payload.sh su-worker` |
+| C15 | WIRED | Before forwarding a model request, the proxy checks its body for image fields, known picture hashes and long encoded byte sequences. It can miss other encodings or data split across requests. | `services/model_proxy/proxy.py`, `tests/live/test_model_payload.py` | `services/model_proxy/proxy.py::rule = _inspect(body, digests)`; `evidence/model-payload/20261222T091937.963713Z/payload.json::"verdict": "picture_digest"` | `bash deploy/run_model_payload.sh su-worker` |
 | C16 | WIRED | A visit's token opens only its own workshop, and closing one workshop leaves every other one untouched | `services/api/session.py` | `services/api/session.py::hmac.compare_digest(tag, self._tag(fields))`; `services/api/session.py::def close(self, workshop_id: str) -> None:` | `tests/api/test_ownership.py` |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
 | C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/hosted_models.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/hosted_models.py::nebius/nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |

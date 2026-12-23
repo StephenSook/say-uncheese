@@ -15,10 +15,8 @@ from services.evidence.collector import HTTP, NETWORK
 from services.workshop.live import LiveEnvironment
 from tests.api.test_app import call, workshop
 from tests.api.test_images import PNG
-from tests.live.gateway_fixture import evidence
+from tests.live.workshop_diagnostics import visit_evidence
 from tests.live.workshop_origin import workshop_origin
-
-pytestmark = pytest.mark.live
 
 
 def local_chats(log):
@@ -78,17 +76,23 @@ def check_rebuilds(receipt):
 def run_workshop(app, *, timeout=1500, record=None):
     base, auth = workshop(app)
     room = app.service._room(base.split("/")[-1])
+    try:
+        return _visit(app, base, auth, room, timeout, record)
+    except BaseException:
+        if record and os.environ.get("CI") == "true":
+            events = [json.loads(line) for line in room.log.stream(0, 0)]
+            record("workshop.failed", state=room.state, events=events)
+        if diag := os.environ.get("SAY_UNCHEESE_LIVE_DIAG"):
+            shutil.copytree(app.service.config.evidence_root, diag, dirs_exist_ok=True)
+        raise
 
+
+def _visit(app, base, auth, room, timeout, record):
     def get(step):
         return call(app, "GET", base + step, auth=auth)[1]
 
     def post(step, **fields):
         return call(app, "POST", base + step, auth=auth, body=json.dumps(fields).encode())[1]
-
-    def keep():
-        # Teardown deletes a failed run's evidence; keep a copy for diagnosis.
-        if diag := os.environ.get("SAY_UNCHEESE_LIVE_DIAG"):
-            shutil.copytree(app.service.config.evidence_root, diag, dirs_exist_ok=True)
 
     call(app, "POST", base + "/picture", auth=auth, body=PNG, CONTENT_TYPE="image/png")
     post("/grant")
@@ -116,7 +120,6 @@ def run_workshop(app, *, timeout=1500, record=None):
     events = [json.loads(line) for line in get("/events?wait=0")]
     made = Counter(row["data"]["helper"] for row in events if row["name"] == "card.made")
     if made != dict.fromkeys(helpers, 2):
-        keep()
         rows = [[e["seq"], e["name"], e["data"]] for e in events]
         pytest.fail(json.dumps({"made": made, "events": rows}))
     before = len(events)
@@ -128,7 +131,6 @@ def run_workshop(app, *, timeout=1500, record=None):
         record("takeback", status=result.get("status"), rows=receipt.get("rows"))
     if result.get("status") != "complete":
         tail = [json.loads(line) for line in get("/events?wait=0")][before:]
-        keep()
         pytest.fail(json.dumps({"takeback": result, "receipt": receipt, "events": tail}, indent=1))
     assert receipt["state"] == "done" and receipt["takeback"] == "complete"
     assert receipt["K"] + receipt["F"] + receipt["pending"] + receipt["unverified"] == receipt["N"]
@@ -168,10 +170,85 @@ def run_workshop(app, *, timeout=1500, record=None):
     return room.env
 
 
-def test_live_workshop(monkeypatch):
+def test_failed_warm_evidence(monkeypatch, tmp_path, caplog):
+    """Rehearse a failed worker thread and teardown without a gateway or model."""
+    from contextlib import closing
+    from types import SimpleNamespace
+
+    from services.api.app import ApiApp
+    from services.api.session import Sessions
+    from services.broker.gateway import Gateway
+    from services.broker.helpers import RunError
+    from services.broker.openclaw_profile import HelperProfile
+    from services.workshop.config import Config
+    from services.workshop.service import Workshops
+    from tests.api.test_app import ORIGIN
+    from tests.workshop.doubles import RecordingEnvironment
+
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("SAY_UNCHEESE_MODEL_ROUTE", "ollama")
+    monkeypatch.delenv("SAY_UNCHEESE_LIVE_DIAG", raising=False)
+    monkeypatch.setenv("PICTURE_ADMIN_TOKEN", "private-value")
+    profile = tmp_path / "profile"
+    (profile / "logs").mkdir(parents=True)
+    (profile / "logs/gateway.log").write_text("plugin loaded")
+    (profile / "tool-calls.jsonl").write_text('{"tool_name":"exec"}')
+    (profile / "session.json").write_text("never copy this")
+    (profile / "logs/other.log").symlink_to(profile / "session.json")
+    root = tmp_path / "room"
+    attempt = root / "attempts/run-helper-1"
+    attempt.mkdir(parents=True)
+    (attempt / "turn-warm.json").write_text('{"stderr":"private-value"}')
+    (root / "model-requests.jsonl").write_text('{"path":"/api/chat"}')
+    helper = SimpleNamespace(name="helper-1", dir=profile)
+    env = SimpleNamespace(root=root, profiles={"helper-1": helper})
+
+    def teardown(env):
+        env.profiles.clear()
+        (env.root / "gateway").mkdir()
+        (env.root / "gateway/gateway.log").write_text("sandbox stopped")
+
+    monkeypatch.setattr(LiveEnvironment, "teardown", teardown)
+    listing = SimpleNamespace(returncode=0, stdout='{"containers":[]}', stderr="")
+    node = SimpleNamespace(returncode=0, stdout="unexpected name", stderr="")
+    monkeypatch.setattr(HelperProfile, "run", lambda *args: listing)
+    monkeypatch.setattr(Gateway, "exec", lambda *args: node)
+    error = RunError("could not read the nodename of box")
+    error.boot_step = "warm helper-1"
+    error.__cause__ = ValueError("missing entry private-value")
+    fake = RecordingEnvironment(["helper-1"], b"", {}, [], boot_error=error)
+    config = Config(tmp_path / "origin", "picture.example.org", tmp_path / "evidence")
+    with pytest.raises(AssertionError):
+        with visit_evidence(monkeypatch, caplog, root=tmp_path) as record:
+            HelperProfile.run(helper, "sandbox", "list", "--json")
+            Gateway.exec(env, "box", "uname", "-n")
+            LiveEnvironment.teardown(env)
+            with closing(Workshops(config, fake.factory, helper_count=1)) as service:
+                app = ApiApp(service, Sessions(os.urandom(32)), ORIGIN)
+                run_workshop(app, timeout=10, record=record)
+    (path,) = tmp_path.glob("*/test_live_workshop.json")
+    text = path.read_text()
+    saved = json.loads(text)
+    assert saved["outcome"] == "failed"
+    assert str(error) in saved["error"] and "ValueError: missing entry" in saved["error"]
+    assert saved["events"][-1]["state"] == "failed"
+    logs = saved["logs"]
+    assert "RunError at warm helper-1" in logs["workshop.log"]
+    assert "plugin loaded" in logs["openclaw/helper-1/logs/gateway.log"]
+    assert "exec" in logs["openclaw/helper-1/tool-calls.jsonl"]
+    assert "containers" in logs["openclaw/helper-1/sandbox-list.log"]
+    assert "unexpected name" in logs["gateway/uname.log"]
+    assert "sandbox stopped" in logs["gateway/gateway.log"]
+    assert "stderr" in logs["attempts/run-helper-1/turn-warm.json"]
+    assert "/api/chat" in logs["model-requests.jsonl"]
+    assert "private-value" not in text and "never copy this" not in text
+
+
+@pytest.mark.live
+def test_live_workshop(monkeypatch, caplog):
     if os.environ.get("SAY_UNCHEESE_LIVE") != "1":
         pytest.skip("Set SAY_UNCHEESE_LIVE=1 on the configured workshop worker.")
-    with evidence("test_live_workshop") as record, workshop_origin(monkeypatch):
+    with visit_evidence(monkeypatch, caplog) as record, workshop_origin(monkeypatch):
         app = build_app()
         try:
             env = run_workshop(app, record=record)

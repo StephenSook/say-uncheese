@@ -50,16 +50,18 @@ sequenceDiagram
 | A skill that asks for access when the sandbox says no | [`openclaw/skills/openshell-request-access`](openclaw/skills/openshell-request-access) |
 | OpenShell set as the sandbox backend for the helpers | [`openclaw/profile/config.json5.tmpl`](openclaw/profile/config.json5.tmpl) |
 
-## Where OpenShell does the work
+## Who does each part
 
-| What | Where |
-| --- | --- |
-| Nothing is allowed by default, and each rule is enforced | [`policy/helper.base.yaml`](policy/helper.base.yaml) |
-| The helper files one narrow rule through `policy.local` | [`ask_access.py`](openclaw/skills/openshell-request-access/ask_access.py) |
-| A person approves, after `openshell-prover` checks the result against a fixed limit | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
-| The take-back loads a new policy into a running sandbox and reads it back | [`services/broker/takeback.py`](services/broker/takeback.py) |
-| A gateway interceptor checks later writes against the record of withdrawals | [`services/guard`](services/guard) |
-| The receipt uses OpenShell's own OCSF event records | [`services/evidence/collector.py`](services/evidence/collector.py) |
+OpenShell enforces. My code decides what to ask it for, and checks what it did.
+
+| What | Who | Where |
+| --- | --- | --- |
+| A sandbox starts with one rule: the card worker may read its job and hand in a card. Nothing else gets out | OpenShell enforces the policy that my file sets | [`policy/helper.base.yaml`](policy/helper.base.yaml) |
+| The helper files one narrow rule through `policy.local` | The helper's skill asks. OpenShell holds it as a draft | [`ask_access.py`](openclaw/skills/openshell-request-access/ask_access.py) |
+| `openshell-prover` checks the result against a fixed limit, then a person approves | My broker runs the prover and sends the approval only after Allow. OpenShell applies it | [`services/broker/grants.py`](services/broker/grants.py), [`policy/boundary`](policy/boundary) |
+| The take-back loads a new policy into every running sandbox | My broker sends the policy and reads it back. OpenShell loads it and closes the open download | [`services/broker/takeback.py`](services/broker/takeback.py) |
+| Later policy writes are checked against the record of withdrawals | My guard decides. The OpenShell gateway calls it, and refuses the write if the guard says no or cannot answer | [`services/guard`](services/guard), [`manifest.toml`](services/guard/manifest.toml) |
+| The receipt uses OpenShell's own OCSF event records | OpenShell writes the records. My collector reads them, and also records refusals by my guard and broker | [`services/evidence/collector.py`](services/evidence/collector.py) |
 
 ### Was it really OpenShell that stopped the download?
 
@@ -100,11 +102,13 @@ python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.52
 
 It prints one `ok` line for each of its ten checks and exits with 0. If a file was changed, it prints `FAIL` with the reason and exits with 1.
 
-The first check in the list compares every public claim with the code that does it, and every measured number with the file that holds it. [CLAIMS.md](CLAIMS.md) is the list.
+`check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
 
 ## Run a workshop
 
-A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). The pinned versions are in [versions.lock](versions.lock), and [deploy/README.md](deploy/README.md) covers a server.
+A workshop needs Docker, OpenShell, OpenClaw and a model. [versions.lock](versions.lock) pins OpenShell to 0.1.12. [deploy/provision.sh](deploy/provision.sh) sets `OPENCLAW_VERSION` to 2026.12.14.
+
+A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). For a server, see [deploy/README.md](deploy/README.md).
 
 ## What it does not do
 
@@ -125,14 +129,15 @@ A workshop needs Docker, OpenShell 0.1.12, OpenClaw 2026.12.14 and a model. A lo
 | [`services/ledger`](services/ledger) | The record of consent. SQLite |
 | [`services/guard`](services/guard) | The gateway interceptor |
 | [`services/evidence`](services/evidence) | Log reading and receipts |
-| [`sandbox/card-worker`](sandbox/card-worker) | The small Rust program that downloads the picture and draws the card |
+| [`sandbox/card-worker`](sandbox/card-worker) | The Rust worker downloads the picture and posts it to the host. |
+| [`services/card_intake`](services/card_intake) | The host checks the picture and draws the card. |
 | [`eval`](eval), [`evidence`](evidence) | Experiments and their raw results |
 | [`docs`](docs) | API, settings, evidence format, deployment |
 
 ## Disclosures
 
 - **Models.** The hosted site uses NVIDIA Nemotron 3 models through Requesty, a paid service. Requesty's public model list marks all four default models as running on hosts that keep no data and do not train on it. [`scripts/check_model_policy.py`](scripts/check_model_policy.py) checks those published fields on a schedule, and the worker refuses NVIDIA's own trial API. The model names are in [`services/workshop/hosted_models.py`](services/workshop/hosted_models.py). A local run can use Ollama.
-- **Other people's work.** [THIRD-PARTY.md](THIRD-PARTY.md) lists every package and service with its licence.
+- **Other people's work.** Vercel hosts the main site. Netlify hosts the mirror. [THIRD-PARTY.md](THIRD-PARTY.md) lists package licences and service credits.
 - **Pictures.** The test picture in this repo is a drawing. Card recipients are made up.
 - **AI tools.** Claude Code and Codex helped to write this code.
 - **Earlier work.** None. This project started after the challenge opened on 2026-12-16. The first commit is from 2026-12-18.

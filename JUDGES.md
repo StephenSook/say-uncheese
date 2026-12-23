@@ -26,7 +26,7 @@
   ```
 
 - When [/judge](https://say-uncheese-web.vercel.app/judge) shows a saved run, run the last command under **Check it**. It checks the [raw files](docs/EVIDENCE.md#core-scene) offline.
-- See where [OpenClaw](README.md#where-openclaw-does-the-work) and [OpenShell](README.md#where-openshell-does-the-work) do the work.
+- See where [OpenClaw](README.md#where-openclaw-does-the-work) and [OpenShell](README.md#who-does-each-part) do the work.
 
 | Judging line | Where to look |
 | --- | --- |
