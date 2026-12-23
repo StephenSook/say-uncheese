@@ -13,11 +13,17 @@ With `--all-surfaces`, the script scans the files that match
 [claims/surfaces.txt](claims/surfaces.txt). It flags terms below that lack
 a WIRED row and phrases that match the "Never claimed" patterns.
 
+A proof under `tests/live/` needs a running OpenShell gateway, so the
+`not live` CI job skips it. Some run in `e2e-openshell.yml`,
+`openshell-live.yml` or `live-takeback.yml`. The proofs for C01, C06, C07
+and C15 run in no workflow: run them by hand with `SAY_UNCHEESE_LIVE=1` on a
+gateway host. Each of those rows also cites a saved run under `evidence/`.
+
 ## Claims
 
 | id | status | claim | files | evidence | proof |
 |---|---|---|---|---|---|
-| C01 | WIRED | OpenClaw runs the helpers and the card job | `openclaw/skills/make-card/SKILL.md`, `services/broker/helpers.py` | `services/broker/helpers.py::class HelperRunner` | `tests/live/test_one_card.py` |
+| C01 | WIRED | OpenClaw runs the helpers and the card job | `openclaw/skills/make-card/SKILL.md`, `services/broker/helpers.py`, `evidence/core-scene/20261220T183704.521677Z/records.json` | `services/broker/helpers.py::class HelperRunner`; `evidence/core-scene/20261220T183704.521677Z/records.json::cd skills/make-card && python3 make_card.py --job card-1` | `tests/live/test_one_card.py` |
 | C02 | WIRED | NVIDIA OpenShell is OpenClaw's sandbox backend, one sandbox per helper | `openclaw/profile/config.json5.tmpl` | `openclaw/profile/config.json5.tmpl::"backend": "openshell"` | `tests/broker/test_openclaw_profile.py` |
 | C03 | WIRED | Deny by default, with one L7 REST rule in enforce mode | `policy/helper.base.yaml`, `services/broker/grants.py` | `policy/helper.base.yaml::enforcement: enforce` | `tests/broker/test_grants.py` |
 | C04 | WIRED | The helper asks OpenShell for one narrow rule itself | `openclaw/skills/openshell-request-access/SKILL.md`, `openclaw/skills/openshell-request-access/ask_access.py` | `openclaw/skills/openshell-request-access/ask_access.py::v1/proposals` | `tests/skills/test_ask_access.py` |
@@ -32,7 +38,7 @@ a WIRED row and phrases that match the "Never claimed" patterns.
 | C13 | WIRED | If the guard cannot answer, the OpenShell gateway refuses the write (`fail_closed`) | `services/guard/manifest.toml`, `services/broker/gateway.py`, `tests/live/test_guard_supervision.py` | `services/guard/manifest.toml::failure_policy = "fail_closed"`; `services/broker/gateway.py::manifest.failure_policy == "fail_closed"` | `tests/live/test_guard_supervision.py` |
 | C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
 | C15 | WIRED | Before forwarding a model request, the proxy checks its body for image fields, known picture hashes and long encoded byte sequences. It can miss other encodings or data split across requests. | `services/model_proxy/proxy.py`, `tests/live/test_model_payload.py` | `services/model_proxy/proxy.py::rule = _inspect(body, digests)`; `evidence/model-payload/20261222T091937.963713Z/payload.json::"verdict": "picture_digest"` | `bash deploy/run_model_payload.sh su-worker` |
-| C16 | WIRED | A visit's token opens only its own workshop, and closing one workshop leaves every other one untouched | `services/api/session.py` | `services/api/session.py::hmac.compare_digest(tag, self._tag(fields))`; `services/api/session.py::def close(self, workshop_id: str) -> None:` | `tests/api/test_ownership.py` |
+| C16 | WIRED | A visit's token opens only its own workshop. The session store can close one workshop and leave every other one open. The running service does not call that yet, so a token ends at its expiry | `services/api/session.py` | `services/api/session.py::hmac.compare_digest(tag, self._tag(fields))`; `services/api/session.py::def close(self, workshop_id: str) -> None:` | `tests/api/test_ownership.py` |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
 | C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/hosted_models.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/hosted_models.py::nebius/nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
 | C19 | WIRED | Third-party code and services are credited | `THIRD-PARTY.md`, `scripts/check_third_party.py` | `THIRD-PARTY.md::How we credit it` | `tests/meta/test_third_party.py` |
