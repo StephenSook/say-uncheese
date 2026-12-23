@@ -170,7 +170,15 @@ COMMAND = "`python3 -I -B -m pytest tests/test_run.py {second}`"
 
 @pytest.mark.parametrize(
     ("second", "code"),
-    [("tests/test_run.py", 0), ("tests/test_gone.py", 1)],
+    [
+        ("tests/test_run.py", 0),
+        ("tests/test_gone.py", 1),
+        # The equals form names a path too (Greptile on #193, scripts/check_claims.py:117).
+        ("--rootdir=tests/test_run.py", 0),
+        ("--rootdir=tests/test_gone.py", 1),
+        ("--source=https://example.com/a/b", 0),
+        ("PYTHONHASHSEED=0", 0),
+    ],
 )
 def test_every_path_in_a_proof_command_must_exist(tmp_path, second, code):
     claims = CLAIMS.replace("`tests/test_run.py` |", COMMAND.format(second=second) + " |")

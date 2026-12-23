@@ -16,6 +16,8 @@ const ended = "Your workshop session has ended.";
 const unavailable = "I could not reach the workshop.";
 const denied = "Only the workshop owner can take the picture back.";
 const closed = "No workshop is open.";
+const pending = "The workshop has not answered yet. Your take-back may still be running.";
+const busy = "The workshop is busy. Try again in a minute.";
 let dir, paths, session, command, owner, send;
 
 function register(config) {
@@ -81,7 +83,7 @@ it.each(["https://workshop.invalid", "http://127.0.0.1:8080", "http://[::1]"])(
 );
 
 it.each([[200, accepted], [409, conflict], [401, ended], [403, ended],
-  [503, unavailable], [500, unavailable], [307, unavailable]])(
+  [503, busy], [500, unavailable], [307, unavailable]])(
   "replies to status %i without following a redirect or reading the body", async (status, reply) => {
     const text = vi.fn(() => session.token + session.workshop_id);
     send.mockResolvedValue({ status, headers: { location: "https://other.invalid" }, text });
@@ -107,6 +109,17 @@ write_session(Path(sys.argv[1]), wid, token)
   const [[url, options]] = send.mock.calls;
   expect(String(url) === "http://127.0.0.1:8080/v1/workshops/" + session.workshop_id + "/takeback").toBe(true);
   expect(options.headers.Authorization === "Bearer " + session.token).toBe(true);
+});
+
+it("says a slow take-back may still be running instead of saying the workshop was unreachable", async () => {
+  // A real take-back answers after it settles, which took about 83 seconds live.
+  send.mockRejectedValue(new DOMException(session.workshop_id + session.token, "TimeoutError"));
+  await checkReply(owner, pending, 1);
+});
+
+it("lets the outgoing check pass every command reply", async () => {
+  const { commandReplies } = await import("../command.js");
+  for (const reply of [pending, busy, unavailable, accepted]) expect(commandReplies.has(reply)).toBe(true);
 });
 
 it("keeps transport errors private", async () => {
