@@ -113,10 +113,20 @@ to send. It checks one send and a second workshop with take-back before approval
 Upload the PNG once and post to `/grant`. The service starts the helpers.
 `workshop.ready` means they started. You can post to `/takeback` while the
 helpers are still making cards (`granting`) or after they finish (`ready` or
-`failed`). A take-back during `granting` stops them: each unfinished card is
-recorded as `card.failed`, and pending access requests are denied. If the
-helpers have not started yet, the call waits up to 2 seconds for them, then
-answers 503 `busy`; retry it.
+`failed`).
+
+If the service has not queued any cards, it withdraws the picture without
+waiting for helpers to start. It returns `no_helpers`.
+
+If the service has queued cards during `granting`, it waits up to 10 seconds
+in total for all helpers to receive their first card. The workshop deadline
+can shorten this wait. If the wait times out, the API returns 503 `busy`.
+Retry the request.
+
+When take-back interrupts `granting`, the service denies pending access
+requests. It records `card.failed` only for cards in flight. Cards still
+waiting in the queue get no such event.
+
 If take-back returns 500, retry it in the same workshop.
 The states are `new`, `picture`, `granting`, `ready`, `taking_back`, `done` and
 `failed`. Each pending request expires after the configured approval timeout.
@@ -133,11 +143,11 @@ helper as soon as the broker has saved them, while the call still runs. A second
 `policy.loaded` for a helper means that its earlier facts no longer count. The
 rebuilt cards and `receipt.ready` come at the end. `receipt.ready` gives the
 same status. Only `complete` and `already_taken_back`
-confirm completion. Show `incomplete` or `superseded` as reported. `no_helpers`
-means no card was queued yet, because the helpers were still starting or their start
-failed. No helper had the picture's address. The picture was withdrawn and its origin
-removed, so no helper fact applies. This answer never waits for the start. The room
-stays `failed` and `takebacks_completed` does not count it.
+confirm completion. Show `incomplete` or `superseded` as reported.
+
+With `no_helpers`, no helper had the picture's address. The service removes
+the picture from its origin and reports no helper facts. The room stays
+`failed` and `takebacks_completed` does not count it.
 
 `/status.json` reports `workshops_open`. `/numbers.json` also reports
 `cards_made` and `takebacks_completed` since process start. Only picture cards
