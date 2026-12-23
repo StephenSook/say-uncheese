@@ -4,6 +4,9 @@ import { readJson } from "./files.js";
 const denied = { text: "Only the workshop owner can take the picture back." };
 const closed = { text: "No workshop is open." };
 const unavailable = { text: "I could not reach the workshop." };
+// A take-back answers only after it settles, which can take well over the 30 second wait.
+const pending = { text: "The workshop has not answered yet. Your take-back may still be running." };
+const busy = { text: "The workshop is busy. Try again in a minute." };
 
 const usage = { text: "Use /takeback without arguments." };
 const accepted = { text: "The workshop accepted your take-back request." };
@@ -11,7 +14,7 @@ const conflict = { text: "Take-back is already running or unavailable at this st
 const ended = { text: "Your workshop session has ended." };
 
 export const commandReplies = new Set(
-  [denied, closed, unavailable, usage, accepted, conflict, ended].map(reply => reply.text),
+  [denied, closed, unavailable, pending, busy, usage, accepted, conflict, ended].map(reply => reply.text),
 );
 
 export function endpoint({ api, workshop_id, token }) {
@@ -71,8 +74,10 @@ async function takeBack(ctx, path) {
     if (response.status === 401 || response.status === 403) {
       return ended;
     }
-  } catch {
-    // Transport errors may contain the request URL.
+    if (response.status === 503) return busy;
+  } catch (error) {
+    // Transport errors may contain the request URL, so only the error name is read.
+    if (error?.name === "TimeoutError") return pending;
   }
   return unavailable;
 }

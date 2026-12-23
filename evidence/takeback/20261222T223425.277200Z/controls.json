@@ -1,0 +1,1 @@
+[{"name": "old-permission", "expected": true, "observed": true, "passed": true, "evidence": {"version": 1, "expected_denial": "Stale revision"}}, {"name": "delivery-verifier", "expected": true, "observed": true, "passed": true, "evidence": {"version": 2, "expected_denial": "withdrawn"}}]

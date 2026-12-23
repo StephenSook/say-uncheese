@@ -1,0 +1,25 @@
+{
+  "platform": "ios",
+  "app_id": "app.sayuncheese.ios",
+  "distribution": "TestFlight",
+  "api_origin": "https://api.34-139-149-224.sslip.io",
+  "workshop_id": "z2WPes9-YLfFJnoCKlC75g",
+  "ran_at": "2026-12-23T20:32:08Z",
+  "receipt": {
+    "status": "complete",
+    "N": 5,
+    "K": 5,
+    "F": 0,
+    "pending": 0,
+    "unverified": 0,
+    "S": 1,
+    "U": 2,
+    "D": 0
+  },
+  "source": "receipt.json SHA-256 a59576a5bfca94b727bb0a712ad350fd9a7e6858e4c674d668277ad86ee8c137, events.jsonl SHA-256 5f655e129366403cf9080289aaa5c2faca5c1f970cfe66ceb0b98cdb31c1a062",
+  "device": "iPhone 17 Pro",
+  "os": "iOS 27.2.1",
+  "physical": true,
+  "version": "1.0",
+  "build": "2"
+}

@@ -56,11 +56,13 @@ Service entries describe intended use.
 | GitHub Actions | service | github.com/features/actions | GitHub terms | Run checks on pushes and pull requests. |
 | Google Cloud Compute Engine | service | cloud.google.com/compute | Google Cloud terms | Host the worker and asset origins. |
 | Higgsfield | service | higgsfield.ai | Higgsfield terms | Create media for the demo. |
+| Netlify | service | netlify.com | Netlify terms | Host the mirror of the workshop site. |
 | OpenClaw | service | github.com/openclaw/openclaw | MIT | Run the helper with the OpenShell plugin. |
 | OpenShell | service | github.com/NVIDIA/OpenShell | Apache-2.0 | Run helpers in sandboxes and enforce network policy. |
 | ProtestRiot-Regular.ttf | asset | ios/SayUncheese/Fonts/ProtestRiot-Regular.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
 | Requesty | service | requesty.ai | Requesty terms | Route hosted model requests to NVIDIA Nemotron 3 models on Nebius, Fireworks AI and DeepInfra. |
 | ShantellSans-Variable.ttf | asset | ios/SayUncheese/Fonts/ShantellSans-Variable.ttf | ios/SayUncheese/Fonts/OFL.txt | Keep the licence and notices. |
+| Vercel | service | vercel.com | Vercel terms | Host the main workshop site. |
 | ab_glyph | 0.2.33 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | ab_glyph_rasterizer | 0.1.10 | crates/card-core/Cargo.lock (cargo metadata --offline) | Apache-2.0 | Keep the licence and notices. |
 | addr2line | 0.25.1 | crates/guard-oracle/Cargo.lock (cargo metadata --offline) | Apache-2.0 OR MIT | Keep the licence and notices. |

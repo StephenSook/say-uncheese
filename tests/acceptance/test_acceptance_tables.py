@@ -11,9 +11,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs/ACCEPTANCE.md"
 TABLES = {
-    "A": ("Approve and take-back paths", 26),
-    "P": ("Every exit of the picture", 57),
-    "S": ("Safety preconditions", 91),
+    "A": ("Approve and take-back paths", 35),
+    "P": ("Every exit of the picture", 65),
+    "S": ("Safety preconditions", 93),
 }
 HEADER = "| ID | What happens, in plain words | Guard (path::exact text) | Test (path::test name) |"
 POLICY = "policy/helper.base.yaml"

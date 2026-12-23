@@ -1,5 +1,7 @@
 """Check the SwiftUI screen composition that carries the web copy."""
 
+import re
+
 from scripts.check_words_parity import APP
 
 
@@ -36,6 +38,23 @@ def test_draw_and_intro_use_the_same_generated_scene():
     assert "SnowButton(fill: Ink.cardSnow)" in draw
     assert "SnowButton(fill: Ink.redHolly" in draw
     assert "Ink.blueFrost" in draw and "Ink.goldTinsel" in draw
+
+
+def test_button_styles_leave_the_tap_to_the_button():
+    """A zero-distance drag on a button label swallowed every tap on iOS 27.2.1.
+
+    Device run 2026-12-23 on TestFlight build 1: Use a doodle, Clear and Make cards did
+    nothing for element taps, coordinate taps and presses, while a drag on the canvas drew.
+    A build without SnowLabel's DragGesture(minimumDistance: 0) fired on the first tap.
+    """
+    styles = [
+        path
+        for path in sorted(APP.rglob("*.swift"))
+        if re.search(r":\s*(?:Primitive)?ButtonStyle\b", path.read_text())
+    ]
+    assert any(path.name == "SnowButton.swift" for path in styles), styles
+    for path in styles:
+        assert "DragGesture(minimumDistance: 0)" not in path.read_text(), path
 
 
 def test_receipt_opens_from_the_wall_and_uses_the_workshop_band():

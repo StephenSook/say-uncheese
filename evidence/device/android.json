@@ -1,0 +1,25 @@
+{
+  "platform": "android",
+  "app_id": "app.sayuncheese.android",
+  "distribution": "GitHub Release android-v0.1.0",
+  "api_origin": "https://api.34-139-149-224.sslip.io",
+  "workshop_id": "_H2-r3TImrUYw75rJ8Tpmw",
+  "ran_at": "2026-12-23T13:55:49Z",
+  "receipt": {
+    "status": "complete",
+    "N": 5,
+    "K": 5,
+    "F": 0,
+    "pending": 0,
+    "unverified": 0,
+    "S": 1,
+    "U": 2,
+    "D": 0
+  },
+  "source": "receipt.json SHA-256 a59576a5bfca94b727bb0a712ad350fd9a7e6858e4c674d668277ad86ee8c137, events.jsonl SHA-256 57dc5c2ba8fec8d2a0ba491f4c72ed34094f4536632d1e3fffaa45d20882626e",
+  "device": "Pixel 10",
+  "os": "Android 17",
+  "physical": true,
+  "version": "0.1.0",
+  "build": "1"
+}

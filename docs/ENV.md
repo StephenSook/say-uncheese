@@ -28,8 +28,10 @@ The deployment scripts set their own installation prefix.
 | `EVENT` | Core gate job (event name; empty runs locally against origin/main) | no | empty |
 | `FAIL_TRANSFER` | Deployment tests | no | empty |
 | `FAKE_VM` | Deployment tests | no | empty |
+| `GH_TOKEN` | Live-probe visit-due job (the run's own read-only `github.token`) | yes | empty |
 | `GITHUB_OUTPUT` | Actions runner | no | empty |
 | `GITHUB_PATH` | Actions runner | no | empty |
+| `GITHUB_REPOSITORY` | Actions runner | no | StephenSook/say-uncheese |
 | `GITHUB_RUN_ATTEMPT` | Actions runner | no | 1 |
 | `GITHUB_RUN_ID` | Actions runner | no | random UUID locally |
 | `GITHUB_WORKSPACE` | Actions runner | no | empty |
@@ -42,6 +44,7 @@ The deployment scripts set their own installation prefix.
 | `NO_PROXY` | Sandbox operator | no | empty |
 | `OFFLIMITS` | Developer (path outside the repo, one hex colour per line) | no | empty |
 | `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
+| `OPENCLAW_OVERRIDE` | Manual openshell-live run (an OpenClaw version to try instead of the pin) | no | empty |
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |
@@ -56,6 +59,7 @@ The deployment scripts set their own installation prefix.
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
 | `REQUESTY_API_KEY` | Workshop operator (required for the hosted route) | yes | empty |
+| `RUNNER_ENVIRONMENT` | Actions runner (github-hosted on hosted runners) | no | empty |
 | `RUNNER_TEMP` | Actions runner | no | empty |
 | `SAY_UNCHEESE_API_UID` | Provisioner (numeric API user ID) | no | empty |
 | `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |
@@ -93,6 +97,7 @@ The deployment scripts set their own installation prefix.
 | `SAY_UNCHEESE_PICTURE_TOKEN_ENV` | Workshop operator (name of the variable that holds the picture admin token) | no | PICTURE_ADMIN_TOKEN |
 | `SAY_UNCHEESE_READY_ROOM` | Workshop operator (0 disables warmup, 1 keeps one unused room ready) | no | 0 |
 | `SAY_UNCHEESE_READY_ROOM_SECONDS` | Workshop operator (maximum age of an unused room, 600 to 86400 whole seconds) | no | 21600 |
+| `SAY_UNCHEESE_REPO` | Release checker (owner/repo of the GitHub release to check) | no | StephenSook/say-uncheese |
 | `SAY_UNCHEESE_REQUIRE_CADDY` | Caddy job | no | empty |
 | `SAY_UNCHEESE_SANDBOX_IMAGE` | Workshop operator (helper sandbox image tag) | no | say-uncheese-sandbox:live |
 | `SAY_UNCHEESE_SESSION_KEY` | Service operator | yes | empty |

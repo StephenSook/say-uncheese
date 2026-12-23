@@ -29,7 +29,8 @@ PREVIEW = {
     "name": "say-uncheese",
     "displayName": "Say Uncheese",
     "family": "code-plugin",
-    "version": "0.1.0",
+    # The gate compares this to the plugin's package.json, so the fixture follows its version.
+    "version": json.loads((REPO / "openclaw/plugin/package.json").read_text())["version"],
     "commit": COMMIT,
     "files": 8,
     "totalBytes": 7479,

@@ -9,7 +9,18 @@ if [ "$count" -lt 1 ]; then
   echo "check_trailers: walked 0 commits in '$range' (want at least 1)" >&2
   exit 1
 fi
-bad="$(git log --format='%H%n%B' "$range" | grep -i -n -E '^co-authored-by:|generated with|🤖' || true)"
+# Read the history first, so a failed git log fails the check instead of reading as clean.
+if ! log="$(git log --format='%H%n%B' "$range")"; then
+  echo "check_trailers: git log failed for '$range'" >&2
+  exit 1
+fi
+# grep exits 1 when nothing matches and 2 on an error; only 0 and 1 are results.
+status=0
+bad="$(printf '%s\n' "$log" | grep -i -n -E '^co-authored-by:|generated with|🤖')" || status=$?
+if [ "$status" -gt 1 ]; then
+  echo "check_trailers: grep failed with exit $status" >&2
+  exit 1
+fi
 if [ -n "$bad" ]; then
   echo "check_trailers: forbidden trailer or attribution line found:" >&2
   echo "$bad" >&2

@@ -4,10 +4,14 @@ Opening a workshop gives the page a random workshop ID and a signed visitor toke
 The ID selects the workshop. The token gives its holder access to that workshop.
 There is no login.
 
-Keep both values in page memory. Send the token in the `Authorization` header as
-`Bearer <token>`. Never put it in a URL or a log. The page uses no cookie because
-a browser can block third-party cookies inside the DEV iframe.
-Reloading the page loses the in-memory token.
+The page saves the workshop ID and token in the tab's `sessionStorage` when
+the browser allows it. On reload, the page restores both from a valid visit
+saved for the same origin. If the browser blocks storage, the page keeps
+them in memory only and loses them on reload.
+
+Send the token in the `Authorization` header as `Bearer <token>`.
+Never put it in a URL or a log. The page uses no cookie because a browser
+can block third-party cookies inside the DEV iframe.
 
 ## Check each request
 
@@ -31,7 +35,8 @@ for its own workshop. A visitor token cannot enable owner mode.
 
 Each token expires 30 minutes after issue by default. Requests at the expiry
 time already fail. Calling `close(workshop_id)` ends access for both roles
-immediately. Other workshops stay open.
+immediately. Other workshops stay open. The running service does not call
+`close` yet, so in the live workshop a token ends at its expiry.
 
 Use the same `Sessions` instance for every check and close. It remembers closed
 IDs in memory. Another worker or a restart with the same key can accept an

@@ -186,11 +186,15 @@ def main():
     for row in rows:
         lines.append("| " + " | ".join(str(c).replace("|", "&#124;") for c in row) + " |")
     output = "\n".join(lines) + "\n"
+    missing = [row[0] for row in rows if row[3] == "UNKNOWN"]
     if args.write:
+        # Write the rows so they can be read, but never call a report with gaps a success.
         REPORT.write_text(output)
+        if missing:
+            raise SystemExit("Wrote THIRD-PARTY.md with UNKNOWN licence: " + ", ".join(missing))
     elif not REPORT.is_file() or REPORT.read_text() != output:
         raise SystemExit("THIRD-PARTY.md is stale. Run --write.")
-    elif missing := [row[0] for row in rows if row[3] == "UNKNOWN"]:
+    elif missing:
         raise SystemExit("UNKNOWN licence: " + ", ".join(missing))
     print(f"third-party credits: {len(rows)} rows")
 

@@ -1,9 +1,12 @@
 name: live-takeback
 
+# Manual only. On the hosted 4-CPU runner the local model runs one chat at a time, and its
+# helper warm-up did not finish in 4 scheduled or dispatched runs (3 helpers, then 1; see
+# runs 51185023368 and 51197547050). The live worker runs the same keyless OpenClaw and
+# OpenShell path on every visit, and live-probe checks it daily. Dispatch this by hand on a
+# bigger machine to reproduce the visit with no hosted model key.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "37 7 * * *"
 
 permissions:
   contents: read
@@ -66,12 +69,34 @@ jobs:
           docker build --build-arg "PICTURE_HOST=$host" -t say-uncheese-sandbox:live sandbox
           echo "host=$host" >> "$GITHUB_OUTPUT"
       - name: Approve the helpers and take back the picture through the API
+        # One helper. The hosted runner has 4 CPUs, and Ollama runs one chat at a time:
+        # three helpers' first chats queued at 4m01s, 7m44s, then hit the 600 s turn limit
+        # (run 51185023368). The live worker runs all three helpers on every visit.
         env:
           SAY_UNCHEESE_LIVE: "1"
+          SAY_UNCHEESE_HELPER_COUNT: "1"
           SAY_UNCHEESE_MODEL_ROUTE: ollama
           SAY_UNCHEESE_LOCAL_MODEL: granite4:micro
           SAY_UNCHEESE_PICTURE_HOST: ${{ steps.picture.outputs.host }}
         run: .venv/bin/python -B -m pytest -q -m live tests/live/test_live_workshop.py
+      - name: Add the Ollama log to the failed visit
+        if: failure()
+        run: |
+          status=0
+          docker logs e2-ollama > "$RUNNER_TEMP/ollama.log" 2>&1 || status=$?
+          .venv/bin/python -I - "$RUNNER_TEMP/ollama.log" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          (path,) = Path("evidence/openshell-live").glob("*/test_live_workshop.json")
+          visit = json.loads(path.read_text())
+          visit.setdefault("logs", {})["ollama.log"] = Path(sys.argv[1]).read_text(errors="replace")
+          temp = path.with_suffix(".tmp")
+          temp.write_text(json.dumps(visit, indent=2) + "\n")
+          temp.replace(path)
+          PY
+          exit "$status"
       - name: Stop the picture tunnel and local model
         if: always()
         run: docker rm -f picture-https e2-ollama
