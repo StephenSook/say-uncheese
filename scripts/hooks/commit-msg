@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
-# Refuse commit messages with AI co-author trailers or "Generated with" lines.
+# Refuse a subject over 100 characters and any AI attribution line (co-author, session link,
+# "Generated with", robot emoji). scripts/check_commit_shape.sh runs this same file, so the
+# hook and the checker share one rule. The installer copies this hook into git's hooks folder.
 set -euo pipefail
-if grep -i -q -E '^co-authored-by:|generated with|🤖' "$1"; then
-  echo "commit-msg: remove the co-author trailer or 'Generated with' line, then commit again" >&2
-  exit 1
+if (( $# > 1 )); then
+  echo "usage: check_commit_shape.sh [message-file]" >&2
+  exit 2
 fi
+if (( $# == 1 )); then
+  exec < "$1"
+fi
+
+exec python3 -I -B -c '
+import re
+import sys
+
+blocked = re.compile(r"co-authored-by|generated with|claude-session|🤖", re.I)
+for number, line in enumerate(sys.stdin, 1):
+    if number == 1 and len(line.rstrip("\r\n")) > 100:
+        sys.exit("commit-msg: subject exceeds 100 characters")
+    if match := blocked.search(line):
+        sys.exit(f"commit-msg: remove {match[0]} from line {number}")
+'
