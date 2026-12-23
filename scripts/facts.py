@@ -1,6 +1,7 @@
 """Check or refresh the MEASURED values in FACTS.md."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -38,7 +39,10 @@ def main() -> int:
             # Check the whole result before writing, including values that need escaping.
             problems, _ = check_claims.read_facts(args.root, revised)
             if not problems:
-                path.write_bytes(revised.encode("utf-8"))
+                # Replace the file in one step, so an interrupted write leaves the old table.
+                temp = path.with_name(path.name + ".tmp")
+                temp.write_bytes(revised.encode("utf-8"))
+                os.replace(temp, path)
     except (OSError, UnicodeError) as error:
         problems = [str(error)]
     for problem in problems:
