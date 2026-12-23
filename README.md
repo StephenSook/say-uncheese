@@ -101,7 +101,7 @@ Both runs slow the picture down. A sandbox checks for a new policy every 10 seco
 
 Then my script ran 30 more take-backs on the live server, on build 96487cf. 29 receipts say complete. In the other one, only 2 of 3 sandboxes logged the new policy, so its receipt says incomplete. When all 3 logged it, the last one came a median of 7,703 ms after the take-back, and 11,424 ms at most. The files are in [`evidence/takeback`](evidence/takeback) and [`evidence/e4/timing.json`](evidence/e4/timing.json), and `python3 -I -B eval/run_takeback.py --check` checks them again.
 
-The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
+The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. OpenClaw's own session log for one helper in that run, with each tool call the model made, is in [`evidence/openclaw-session`](evidence/openclaw-session/20261220T183704.521677Z/README.md). Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
 
 ![The saved run on the live judge page: the download stopped at 48,905 bytes with the new policy and finished without it, and 6 of 6 cards came back clean](docs/images/writeup/proof.png)
 

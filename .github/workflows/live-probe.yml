@@ -66,8 +66,9 @@ jobs:
 
   visit:
     name: live-visit (one whole visit, once a day)
-    # A retired watch makes no visit.
-    if: needs.probe.outputs.active == 'true' && (needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes')
+    # A retired watch makes no visit. A visit asked for by hand still runs when the history
+    # lookup fails; a scheduled one needs the lookup to say it is due.
+    if: ${{ !cancelled() && needs.probe.result == 'success' && needs.probe.outputs.active == 'true' && (needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes') }}
     needs: [probe, visit-due]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
