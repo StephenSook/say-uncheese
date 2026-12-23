@@ -25,6 +25,9 @@ targets:
       path: SayUncheese/Info.plist
       properties:
         CFBundleDisplayName: Say Uncheese
+        # Read the numbers from the build settings above, so a new build number reaches the app.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         API_BASE_URL: $(API_BASE_URL)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:

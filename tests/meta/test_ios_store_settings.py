@@ -21,3 +21,13 @@ def test_info_plist_lists_portrait_only():
     info = plistlib.loads((ROOT / "ios/SayUncheese/Info.plist").read_bytes())
     assert info["UISupportedInterfaceOrientations"] == ["UIInterfaceOrientationPortrait"]
     assert "UISupportedInterfaceOrientations~ipad" not in info
+
+
+def test_info_plist_reads_the_build_number_from_the_build_settings():
+    """A literal CFBundleVersion kept every archive at build 1 after the build number moved to 2.
+
+    App Store Connect refuses a second upload with a build number it already has.
+    """
+    info = plistlib.loads((ROOT / "ios/SayUncheese/Info.plist").read_bytes())
+    assert info["CFBundleVersion"] == "$(CURRENT_PROJECT_VERSION)"
+    assert info["CFBundleShortVersionString"] == "$(MARKETING_VERSION)"
