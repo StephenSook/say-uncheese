@@ -47,12 +47,12 @@ def policy_loads(rows, cut_load, takeback_ms):
 
 
 def saved_run(path):
+    # A saved run is committed now, so a missing gate is an error. It never writes an
+    # empty page over the committed one.
     try:
         gate = base.loads(path.read_bytes())
     except FileNotFoundError:
-        if path.is_symlink():
-            raise
-        return None
+        raise ValueError(f"missing gate file {path.name}") from None
     if not isinstance(gate, dict) or gate.get("status") != "PASS":
         raise ValueError("gate status must be PASS")
     name = gate["run"]
