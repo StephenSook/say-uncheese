@@ -46,13 +46,14 @@ def test_unlisted_package_and_media(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
         assert "stale" in run("--check", 1)
-        run("--write")
+        # The report is written for reading, but a write with gaps exits 1.
+        assert "UNKNOWN" in run("--write", 1)
         assert "UNKNOWN" in run("--check", 1)
     report = (tmp_path / "THIRD-PARTY.md").read_text()
     for name in ("org:view", "kit", "Text.woff2", "icon.svg", "absent-fixture", "planted"):
         assert name in report
     (tmp_path / "ios/OFL.txt").write_text("Fixture licence")
-    run("--write")
+    assert "UNKNOWN" in run("--write", 1)
     assert "ios/OFL.txt" in (tmp_path / "THIRD-PARTY.md").read_text()
 
 
@@ -91,7 +92,9 @@ def test_hashed_requirements(tmp_path, hashed_lock):
     )
 
     result = run()
-    assert result.returncode == 0, result.stderr
+    # The fixtures are not installed, so their licences are UNKNOWN: the rows are written
+    # and the write exits 1.
+    assert result.returncode == 1 and "UNKNOWN licence" in result.stderr, result.stderr
     report = (tmp_path / "THIRD-PARTY.md").read_text()
     assert "| hashed-fixture | 2.0 |" in report
     assert "| Other_Fixture | 3.1 |" in report
