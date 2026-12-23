@@ -42,6 +42,7 @@ The deployment scripts set their own installation prefix.
 | `NO_PROXY` | Sandbox operator | no | empty |
 | `OFFLIMITS` | Developer (path outside the repo, one hex colour per line) | no | empty |
 | `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
+| `OPENCLAW_OVERRIDE` | Manual openshell-live run (an OpenClaw version to try instead of the pin) | no | empty |
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |

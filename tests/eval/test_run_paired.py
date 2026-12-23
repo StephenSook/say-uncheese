@@ -716,10 +716,12 @@ def test_manual_job_only():
         'python3 -I eval/run_paired.py --per-arm "$PER_ARM" --path "$E2_PATH"' in cmd
         for cmd in commands
     )
-    (upload,) = [
-        s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")
-    ]
-    assert "evidence/e2/" in upload["with"]["path"]
+    uploads = [s for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+    (upload,) = [s for s in uploads if s["with"]["name"].startswith("paired-e2-part-")]
+    # One root per part: a second path would change the artifact root for one matrix job only.
+    assert upload["with"]["path"] == "${{ runner.temp }}/evidence/e2/"
+    (version,) = [s for s in uploads if s["with"]["name"] == "openclaw-version"]
+    assert version["if"] == "always() && matrix.path == 'agent-draft-request'"
     assert upload["with"]["name"] == "paired-e2-part-${{ matrix.path }}"
     assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "error"
     aggregate = workflow["jobs"]["aggregate"]
