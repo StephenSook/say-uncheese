@@ -8,11 +8,11 @@
 
 ## 5 minutes
 
-- Open the [live workshop](https://say-uncheese-web.vercel.app/). If someone else is visiting, use [/judge](https://say-uncheese-web.vercel.app/judge). Time PENDING.
-- Draw a face and choose **Make cards**. Time PENDING.
-- Choose **Allow** for each helper. Time PENDING.
-- While a photo is still loading, press and hold **Hold to take it back**. Time PENDING.
-- Choose **Open receipt**. Compare **Rebuilt clean** with **Already sent (demo)**. Time PENDING.
+- Open the [live workshop](https://say-uncheese-web.vercel.app/). If someone else is visiting, use [/judge](https://say-uncheese-web.vercel.app/judge). In the film at 0:10.
+- Draw a face and choose **Make cards**. In the film at 0:13.
+- Choose **Allow** for each helper. In the film at 0:36.
+- While a photo is still loading, press and hold **Hold to take it back**. In the film at 0:45.
+- Choose **Open receipt**. Compare **Rebuilt clean** with **Already sent (demo)**. In the film at 1:18.
 
 ## 15 minutes
 
