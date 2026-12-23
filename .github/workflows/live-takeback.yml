@@ -1,9 +1,12 @@
 name: live-takeback
 
+# Manual only. On the hosted 4-CPU runner the local model runs one chat at a time, and its
+# helper warm-up did not finish in 4 scheduled or dispatched runs (3 helpers, then 1; see
+# runs 51185023368 and 51197547050). The live worker runs the same keyless OpenClaw and
+# OpenShell path on every visit, and live-probe checks it daily. Dispatch this by hand on a
+# bigger machine to reproduce the visit with no hosted model key.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "37 7 * * *"
 
 permissions:
   contents: read
