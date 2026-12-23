@@ -188,9 +188,12 @@ def test_the_workflow_asks_before_each_visit():
     assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
     visit = workflow["jobs"]["visit"]
     assert visit["needs"] == ["probe", "visit-due"]
+    # A visit asked for by hand still runs when the history lookup fails. A scheduled visit
+    # needs the lookup to say it is due, so a failed lookup makes no visit.
     assert visit["if"] == (
+        "${{ !cancelled() && needs.probe.result == 'success' && "
         "needs.probe.outputs.active == 'true' && "
-        "(needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes')"
+        "(needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes') }}"
     )
     # A busy workshop is marked by its own step, which visit_due.py does not count as a try.
     (visit_step,) = [s for s in visit["steps"] if s.get("id") == "visit"]
