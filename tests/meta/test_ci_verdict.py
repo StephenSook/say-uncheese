@@ -29,9 +29,10 @@ def runs(overrides=None, drop=None):
     return result
 
 
-def run_cli(tmp_path, check_runs, push_runs):
+def run_cli(tmp_path, check_runs, push_runs, changed_files=()):
     fixture = tmp_path / "fixture.json"
-    fixture.write_text(json.dumps({"check_runs": check_runs, "push_runs": push_runs}))
+    data = {"check_runs": check_runs, "push_runs": push_runs, "changed_files": changed_files}
+    fixture.write_text(json.dumps(data))
     return subprocess.run(
         [sys.executable, "-I", str(SCRIPT), "deadbeefcafe"],
         env={"CI_VERDICT_FIXTURE": str(fixture), "PATH": "/usr/bin:/bin"},
@@ -151,18 +152,41 @@ def test_reads_every_push_job_by_its_check_run_name(tmp_path, monkeypatch):
     want = {"named job", "unnamed", "pr only", "shard 1", "shard 2", "always", "dispatched"}
     assert set(jobs) == want | {"phone build"}
     assert {n for n, j in jobs.items() if j.may_skip} == {"pr only", "dispatched"}
-    assert {n for n, j in jobs.items() if j.optional} == {"phone build"}
+    assert {n: j.paths for n, j in jobs.items() if j.paths} == {"phone build": ("phone/**",)}
 
 
-def test_path_filtered_job_counts_only_when_it_ran(tmp_path, monkeypatch):
+def test_path_filtered_job_is_required_when_its_paths_changed(tmp_path, monkeypatch):
     jobs = list(fixture_jobs(tmp_path, monkeypatch).values())
     green = []
     for job in jobs:
-        if not job.optional:
+        if job.paths is None:
             conclusion = "skipped" if job.may_skip else "success"
             green.append({"name": job.name, "status": "completed", "conclusion": conclusion})
-    assert ci_verdict.verdict(green, 1, jobs) == []
+    missing = ["missing job: phone build"]
+    assert ci_verdict.verdict(green, 1, jobs, ["README.md"]) == []
+    assert ci_verdict.verdict(green, 1, jobs, ["phone/app/Main.kt"]) == missing
+    # Unknown changed files fail closed: the filtered workflow is then required.
+    assert ci_verdict.verdict(green, 1, jobs, None) == missing
     failed = green + [{"name": "phone build", "status": "completed", "conclusion": "failure"}]
-    assert ci_verdict.verdict(failed, 1, jobs) == ["not green: phone build (failure)"]
+    red = ["not green: phone build (failure)"]
+    assert ci_verdict.verdict(failed, 1, jobs, ["README.md"]) == red
     no_unnamed = [r for r in green if r["name"] != "unnamed"]
-    assert ci_verdict.verdict(no_unnamed, 1, jobs) == ["missing job: unnamed"]
+    assert ci_verdict.verdict(no_unnamed, 1, jobs, []) == ["missing job: unnamed"]
+    assert ci_verdict.verdict(green, 1, jobs, [], total=len(green) + 1) == [
+        f"read only {len(green)} of {len(green) + 1} check-runs"
+    ]
+
+
+def test_filter_globs_follow_github_rules():
+    deep, flat = ci_verdict.glob_regex("android/**"), ci_verdict.glob_regex("scripts/*.py")
+    assert deep.fullmatch("android/app/src/Main.kt")
+    assert flat.fullmatch("scripts/gen_tokens.py")
+    assert not flat.fullmatch("scripts/sub/gen.py")
+    assert not ci_verdict.glob_regex("scripts/gen_tokens.py").fullmatch("scripts/gen_tokensXpy")
+
+
+def test_red_when_changed_files_are_unknown(tmp_path):
+    # With the changed files unknown, the path-filtered phone jobs must have run too.
+    result = run_cli(tmp_path, runs(), 1, None)
+    assert result.returncode == 1
+    assert "missing job: android" in result.stderr
