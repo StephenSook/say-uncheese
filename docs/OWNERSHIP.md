@@ -35,7 +35,8 @@ for its own workshop. A visitor token cannot enable owner mode.
 
 Each token expires 30 minutes after issue by default. Requests at the expiry
 time already fail. Calling `close(workshop_id)` ends access for both roles
-immediately. Other workshops stay open.
+immediately. Other workshops stay open. The running service does not call
+`close` yet, so in the live workshop a token ends at its expiry.
 
 Use the same `Sessions` instance for every check and close. It remembers closed
 IDs in memory. Another worker or a restart with the same key can accept an
