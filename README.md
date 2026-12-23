@@ -128,6 +128,12 @@ It prints one `ok` line for each of its ten checks and exits with 0. If a file w
 
 `check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
 
+### What CI checks on every push and pull request
+
+- **Allowed and denied actions on a real OpenShell.** The `e2e-openshell` workflow installs the pinned OpenShell and checks its SHA-256. `openshell-prover` confirms that each of my policies stays inside the no-photo boundary, and that a control policy that reaches the picture host does not. Then the job boots a real gateway and makes one allowed request and two blocked ones from inside a sandbox. It fails unless OpenShell's own log has the allow line and both deny lines ([scripts/e2e_smoke.sh](scripts/e2e_smoke.sh)).
+- **Every policy change.** The `openshell-egress` job in the same workflow runs OpenShell's own lint on the shipped policies, then boots gateways and compares what the same probes reach in a sandbox and in plain Docker ([tests/egress](tests/egress), [tests/live](tests/live)).
+- **No secrets in the history or the logs.** The `ci` workflow runs gitleaks over the full history with redacted output, and fails unless it scanned every commit that changes a file ([scripts/scan_secrets.sh](scripts/scan_secrets.sh)). The saved runs and their logs in [evidence/](evidence) are part of that history.
+
 ## Run a workshop
 
 A workshop needs Docker, OpenShell, OpenClaw and a model. [versions.lock](versions.lock) pins OpenShell to 0.1.12. [deploy/provision.sh](deploy/provision.sh) sets `OPENCLAW_VERSION` to 2026.12.14.
