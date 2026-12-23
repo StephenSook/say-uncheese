@@ -19,6 +19,9 @@ WORKFLOW = "live-probe.yml"
 VISIT_JOB = "live-visit"
 # A job that never started has no start time and was not a try.
 NOT_TRIED = {"skipped"}
+# The visit job runs this step only when the canary found the workshop in use and made
+# no visit. That job was not a try, so the next probe run visits again.
+BUSY_STEP = "Busy, so no visit was made"
 
 
 def read(url, token, timeout=20):
@@ -55,6 +58,11 @@ def visit_tries(runs, jobs_of, this_run):
             if not isinstance(name, str):
                 raise ValueError("unreadable job list")
             if not name.startswith(VISIT_JOB) or job.get("conclusion") in NOT_TRIED:
+                continue
+            steps = job.get("steps") or []
+            if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+                raise ValueError("unreadable job list")
+            if any(s.get("name") == BUSY_STEP and s.get("conclusion") == "success" for s in steps):
                 continue
             started = job.get("started_at")
             if not started:

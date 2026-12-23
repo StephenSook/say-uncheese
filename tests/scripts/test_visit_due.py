@@ -44,6 +44,41 @@ def test_a_recent_try_of_any_outcome_is_not_due(conclusion):
     assert due(runs, jobs) == (False, "a visit was tried 5.0 h ago")
 
 
+def busy_job(busy_step_conclusion, hours_ago):
+    body = job(VISIT, "success", hours_ago)
+    body["steps"] = [
+        {"name": "Run one visit from picture to take-back", "conclusion": "success"},
+        {"name": visit_due.BUSY_STEP, "conclusion": busy_step_conclusion},
+    ]
+    return body
+
+
+def test_a_busy_skip_is_not_a_try():
+    # The canary found the workshop in use and made no visit, so the next probe run visits.
+    runs = [run(1, 2)]
+    jobs = {1: [job(PROBE, "success", 2), busy_job("success", 2)]}
+    assert due(runs, jobs) == (True, "no visit tried in the last 22 h")
+
+
+def test_a_visit_whose_busy_step_was_skipped_is_a_try():
+    runs = [run(1, 2)]
+    jobs = {1: [busy_job("skipped", 2)]}
+    assert due(runs, jobs) == (False, "a visit was tried 2.0 h ago")
+
+
+def test_a_busy_skip_does_not_hide_an_earlier_try():
+    runs = [run(1, 2), run(2, 6)]
+    jobs = {1: [busy_job("success", 2)], 2: [job(VISIT, "failure", 6)]}
+    assert due(runs, jobs) == (False, "a visit was tried 6.0 h ago")
+
+
+def test_unreadable_steps_fail():
+    body = job(VISIT, "success", 2)
+    body["steps"] = ["not a step"]
+    with pytest.raises(ValueError):
+        due([run(1, 2)], {1: [body]})
+
+
 def test_a_try_older_than_the_window_is_due():
     runs = [run(1, 23)]
     jobs = {1: [job(VISIT, "success", 23)]}
@@ -157,6 +192,11 @@ def test_the_workflow_asks_before_each_visit():
         "needs.probe.outputs.active == 'true' && "
         "(needs.visit-due.outputs.due == 'true' || inputs.visit == 'yes')"
     )
+    # A busy workshop is marked by its own step, which visit_due.py does not count as a try.
+    (visit_step,) = [s for s in visit["steps"] if s.get("id") == "visit"]
+    assert 'echo "busy=true" >> "$GITHUB_OUTPUT"' in visit_step["run"]
+    (busy,) = [s for s in visit["steps"] if s.get("name") == visit_due.BUSY_STEP]
+    assert busy["if"] == "steps.visit.outputs.busy == 'true'"
     # Only the job that reads the run history gets more than read access to the code.
     assert workflow["permissions"] == {"contents": "read"}
     others = [name for name, body in workflow["jobs"].items() if "permissions" in body]
