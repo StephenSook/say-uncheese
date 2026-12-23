@@ -11,7 +11,7 @@ This page covers the website (say-uncheese-web.vercel.app and its mirror say-unc
 - You send your drawing and your choices. The app also sends a temporary workshop ID and access token.
 - Your access to a workshop ends after 30 minutes at most. A completed take back deletes your drawing. Otherwise the server deletes it when it cleans up the workshop.
 - The AI models work with text. They get task instructions, job IDs and the random path to your drawing. A separate program on our server handles the picture itself.
-- After a take back, the server keeps records that show it worked. We delete them by 2027-01-31.
+- After a take back, the server keeps records that show it worked. We delete them from the server by hand by 2027-01-31.
 
 ## What you send
 
@@ -21,6 +21,7 @@ This page covers the website (say-uncheese-web.vercel.app and its mirror say-unc
 | Your choices (allow, take back) | When you tap them | Our workshop server |
 | A temporary workshop ID and access token | With each workshop request | Our workshop server |
 | Connection information (your IP address, browser or app information) | When you visit or use the workshop | The website host you visit and our workshop server. See "IP addresses". |
+| A sender name, only if a client sends one (40 characters at most). Our website and apps do not send one. | When a workshop opens | Our workshop server. It stays in the server's memory for that workshop and comes back on the receipt. It is not sent to the AI models and not written to the kept records. |
 
 The apps do not ask for your camera, contacts, location or photo library. Outside owner mode (below), the apps let you draw or use the sample doodle. They do not offer a photo picker.
 
@@ -64,7 +65,7 @@ When a take back completes, the server keeps a folder of proof that it worked. T
 
 The original drawing is stored apart from this folder, and the completed take back deletes it. Temporary card files that show your drawing can stay in the workshop folder until cleanup deletes them. The picture service can keep a note that the picture was deleted.
 
-We keep the folder to show that the take back worked. We will delete these folders by 2027-01-31.
+We keep the folder to show that the take back worked. We will delete these folders from the server by hand by 2027-01-31. A daily reminder starts on 2027-01-15 so that this step is not missed.
 
 If you leave without a take back, the server deletes the workshop folder when cleanup finishes.
 
