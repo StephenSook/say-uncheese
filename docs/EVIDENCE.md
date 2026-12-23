@@ -188,6 +188,12 @@ observation fails the run. The scripted helper runs the withheld control
 on the same release. Check the copied folder with
 `python3 -I -B eval/core_scene.py --verify evidence/core-scene/<stamp>`.
 
+Cleanup deletes each helper's OpenClaw session after a visit. One copy is kept:
+helper-1's session from the saved run, in
+[`evidence/openclaw-session`](../evidence/openclaw-session/20261220T183704.521677Z/README.md).
+It shows the model's tool calls, from the first `NO_ACCESS` to the `CUT`.
+`tests/evidence/test_openclaw_session.py` checks it against the run's `records.json`.
+
 ## Sandbox policy checks
 
 CI uploads `evidence/egress/` as `openshell-egress-evidence`. Keep these files
