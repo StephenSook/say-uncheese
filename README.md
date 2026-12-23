@@ -151,7 +151,7 @@ A local model through Ollama works, so you do not need a paid key. Follow [docs/
 - A card that has already gone out stays out. The receipt counts it.
 - If a download finished before you took the picture back, those bytes did reach that sandbox. The card made from them is held and replaced.
 - A helper may still be working after its download is closed. The helpers share 45 seconds to finish, and then the host ends the turns that are left so that the receipt can finish. The sandboxes keep running.
-- If the app cannot prove a step, the receipt says `incomplete` and the evidence is kept.
+- If the app cannot prove a step, the receipt says `incomplete`. The server keeps a workshop's records after it closes only when the take-back completed.
 - The guard is tested on the paths listed in the tests. I do not claim more than those.
 
 ## Find your way around
