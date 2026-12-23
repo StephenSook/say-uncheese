@@ -124,11 +124,11 @@ To check the saved run above you need Python 3.12 and nothing else:
 python3 -I -B eval/core_scene.py --verify evidence/core-scene/20261220T183704.521677Z
 ```
 
-It prints one `ok` line for each of its ten checks and exits with 0. If a file was changed, it prints `FAIL` with the reason and exits with 1.
+It prints one `ok` line for each of its ten checks and exits with 0. If a file it hashes was changed, it prints `FAIL` with the reason and exits with 1. `run.json` holds those hashes and is not hashed itself (see [docs/EVIDENCE.md](docs/EVIDENCE.md)), so an edit to its other fields, such as `finished_at`, does not fail the check.
 
 `check_claims.py` looks for the files and evidence strings listed for WIRED rows in [CLAIMS.md](CLAIMS.md). It checks rows in [FACTS.md](FACTS.md) and compares measured values with the JSON entries they cite. With `--all-surfaces`, it also scans files in [claims/surfaces.txt](claims/surfaces.txt) for listed terms and banned phrases.
 
-### What CI checks on every push and pull request
+### What CI checks on every pull request and every push to main
 
 - **Allowed and denied actions on a real OpenShell.** The `e2e-openshell` workflow installs the pinned OpenShell and checks its SHA-256. `openshell-prover` confirms that each of my policies stays inside the no-photo boundary, and that a control policy that reaches the picture host does not. Then the job boots a real gateway and makes one allowed request and two blocked ones from inside a sandbox. It fails unless OpenShell's own log has the allow line and both deny lines ([scripts/e2e_smoke.sh](scripts/e2e_smoke.sh)).
 - **Every policy change.** The `openshell-egress` job in the same workflow runs OpenShell's own lint on the shipped policies, then boots gateways and compares what the same probes reach in a sandbox and in plain Docker ([tests/egress](tests/egress), [tests/live](tests/live)).
