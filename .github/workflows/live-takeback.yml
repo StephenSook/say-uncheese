@@ -79,6 +79,24 @@ jobs:
           SAY_UNCHEESE_LOCAL_MODEL: granite4:micro
           SAY_UNCHEESE_PICTURE_HOST: ${{ steps.picture.outputs.host }}
         run: .venv/bin/python -B -m pytest -q -m live tests/live/test_live_workshop.py
+      - name: Add the Ollama log to the failed visit
+        if: failure()
+        run: |
+          status=0
+          docker logs e2-ollama > "$RUNNER_TEMP/ollama.log" 2>&1 || status=$?
+          .venv/bin/python -I - "$RUNNER_TEMP/ollama.log" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          (path,) = Path("evidence/openshell-live").glob("*/test_live_workshop.json")
+          visit = json.loads(path.read_text())
+          visit.setdefault("logs", {})["ollama.log"] = Path(sys.argv[1]).read_text(errors="replace")
+          temp = path.with_suffix(".tmp")
+          temp.write_text(json.dumps(visit, indent=2) + "\n")
+          temp.replace(path)
+          PY
+          exit "$status"
       - name: Stop the picture tunnel and local model
         if: always()
         run: docker rm -f picture-https e2-ollama
