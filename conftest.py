@@ -12,6 +12,11 @@ from pathlib import Path
 import pytest
 
 
+def pytest_addoption(parser):
+    # Registered here so `pytest --live` works whatever paths are selected.
+    parser.addoption("--live", action="store_true", help="Run the OpenShell live tests")
+
+
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config, items):
     # Count after -m and -k. Nested pytest processes must run their own full suite.
