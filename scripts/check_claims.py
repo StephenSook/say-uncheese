@@ -26,6 +26,7 @@ from pathlib import Path
 
 STATUSES = {"WIRED", "PLANNED"}
 TAGS = {"SOURCED", "MEASURED", "ESTIMATE", "NOT VERIFIED"}
+CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
 DEPLOY_SKIP = ("deploy/tests/",)
 MOCK_SWITCHES = [
     (
@@ -45,24 +46,28 @@ MOCK_SWITCHES = [
 ]
 
 
-def table(text: str, heading: str) -> list[list[str]]:
-    """Rows of the first pipe table under `## heading`, header and rule removed."""
+def indexed_table(text: str, heading: str) -> list[tuple[int, list[str]]]:
+    """Keep each row's line index so the facts writer can edit the original text."""
     lines = text.splitlines()
     try:
         start = next(i for i, line in enumerate(lines) if line.strip() == f"## {heading}")
     except StopIteration:
         raise SystemExit(f"check_claims: missing section '## {heading}'") from None
     rows = []
-    for line in lines[start + 1 :]:
+    for index, line in enumerate(lines[start + 1 :], start + 1):
         if line.startswith("## "):
             break
         if line.startswith("|"):
             # Split on unescaped pipes; "\\|" inside a cell is a literal pipe.
-            cells = re.split(r"(?<!\\)\|", line.strip().strip("|"))
-            rows.append([cell.strip().replace("\\|", "|") for cell in cells])
+            cells = CELL_SEPARATOR.split(line.strip().strip("|"))
+            rows.append((index, [cell.strip().replace("\\|", "|") for cell in cells]))
     if len(rows) < 2:
         raise SystemExit(f"check_claims: section '## {heading}' has no table")
     return rows[2:]
+
+
+def table(text: str, heading: str) -> list[list[str]]:
+    return [row for _, row in indexed_table(text, heading)]
 
 
 def unticked(cell: str) -> list[str]:
@@ -136,11 +141,31 @@ def pointer(data, path: str):
     return data
 
 
+def measured_value(data, at: str):
+    """One JSON pointer, or `A - B` for the difference of two integer values."""
+    if " - " not in at:
+        return pointer(data, at)
+    left, right = (part.strip() for part in at.split(" - ", 1))
+    a, b = pointer(data, left), pointer(data, right)
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (a, b)):
+        raise TypeError(f"{at}: both sides must be integers")
+    return a - b
+
+
 def check_facts(root: Path) -> list[str]:
+    problems, _ = read_facts(root, (root / "FACTS.md").read_text(encoding="utf-8"))
+    return problems
+
+
+def read_facts(
+    root: Path, text: str, updates: dict[int, str] | None = None
+) -> tuple[list[str], int]:
+    """Count values read from evidence. Collect corrections by line when writing."""
     problems = []
-    rows = table((root / "FACTS.md").read_text(encoding="utf-8"), "Facts")
+    measured = 0
+    rows = indexed_table(text, "Facts")
     seen = set()
-    for row in rows:
+    for index, row in rows:
         if len(row) != 6:
             problems.append(f"FACTS.md row has {len(row)} cells, want 6: {row[:1]}")
             continue
@@ -160,15 +185,20 @@ def check_facts(root: Path) -> list[str]:
                 problems.append(f"{fid}: missing JSON pointer in at for {source}")
             elif at.strip("`"):
                 try:
-                    stored = pointer(json.loads(path.read_text(encoding="utf-8")), at.strip("`"))
-                except (ValueError, KeyError, IndexError, TypeError) as error:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    stored = measured_value(data, at.strip("`"))
+                except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
                     problems.append(f"{fid}: cannot read {at} in {source}: {error}")
                     continue
+                measured += 1
                 if str(stored) != value.strip("`"):
-                    problems.append(f"{fid}: says {value} but {source} {at} holds {stored}")
+                    if updates is None:
+                        problems.append(f"{fid}: says {value} but {source} {at} holds {stored}")
+                    else:
+                        updates[index] = str(stored)
     if not rows:
         problems.append("FACTS.md has no facts")
-    return problems
+    return problems, measured
 
 
 def check_deploy(root: Path) -> list[str]:
