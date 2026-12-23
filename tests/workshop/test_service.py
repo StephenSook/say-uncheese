@@ -21,7 +21,7 @@ from services.ledger import Ledger
 from services.picture.server import PictureApp
 from services.renderer_py.render import CARDS, TEMPLATES
 from services.workshop.config import Config
-from services.workshop.environment import AccessRequest, PartialBoot
+from services.workshop.environment import AccessRequest, CardOutcome, PartialBoot
 from services.workshop.service import Workshops
 from tests.api.test_app import ORIGIN, call, workshop
 from tests.api.test_images import PNG
@@ -104,6 +104,12 @@ def test_full_workshop(service, env, tmp_path):
     assert post("/approve", 404, request="unknown1")["error"] == "request"
     for request in requests:
         assert post("/approve", request=request) == {"approved": True}
+        if request == requests[0]:
+            events = service.events(wid).stream(0, service.config.approval_timeout / 2)
+            assert any(
+                row["name"] == "grant.loaded" and row["data"]["request"] == request
+                for row in map(json.loads, events)
+            )
         assert post("/approve", request=request) == {"approved": True}
     service.wait_for_jobs(wid, 3)
     assert env.decisions == dict.fromkeys(HELPERS, Decision(True, "person:visitor:" + wid))
@@ -458,6 +464,17 @@ def ready(service, wid="one"):
     return requests
 
 
+def test_expired_ready_room_refuses_take_back(service):
+    ready(service)
+    room = service._room("one")
+    assert room.state == "ready"
+    room.remaining = lambda: 0
+    with pytest.raises(WrongState):
+        room.take_back()
+    with pytest.raises(WrongState):
+        service.take_back("one")
+
+
 @pytest.mark.parametrize("step", ["take_back", "rebuild"])
 def test_retry_withdrawal(service, env, step):
     ready(service)
@@ -497,6 +514,32 @@ def test_withdraw_after_worker_failure(service, env):
     assert service.take_back("one")["status"] == "complete"
     [call] = [call for call in env.calls if call[0] == "take_back"]
     assert call[3] == HELPERS
+
+
+@pytest.mark.parametrize("missing", ["bytes", "fetch", "approval"])
+def test_error_free_card_still_needs_bytes_fetch_and_approval(service, env, missing):
+    make = env.make_card
+
+    def incomplete(job, decide):
+        if missing == "approval":
+            return CardOutcome(env.picture, True, None, job.helper)
+        outcome = make(job, decide)
+        if missing == "bytes":
+            return replace(outcome, card_bytes=None)
+        return replace(outcome, fetched=False)
+
+    env.make_card = incomplete
+    if missing == "approval":
+        start(service, "one")
+        service.wait_for_jobs("one", 3)
+    else:
+        ready(service)
+    room = service._room("one")
+    assert room.approved == (set() if missing == "approval" else set(HELPERS))
+    rows = [json.loads(line) for line in room.log.stream(0, 0)]
+    assert {r["data"]["helper"] for r in rows if r["name"] == "card.failed"} == set(HELPERS)
+    assert not any(r["name"] == "card.made" for r in rows)
+    assert service.numbers()["cards_made"] == 0
 
 
 def test_failed_card_is_visible_and_its_helper_continues(service, env):
@@ -689,11 +732,20 @@ def test_negative_facts(service, env, name):
     assert [e["data"] for e in events if e["name"] == name] == [{"helper": HELPERS[1]}]
 
 
-@pytest.mark.parametrize("status", ["incomplete", "superseded", "already_taken_back"])
-def test_receipt_status(service, env, status):
+@pytest.mark.parametrize(
+    "status,state",
+    [
+        ("complete", "done"),
+        ("already_taken_back", "done"),
+        ("incomplete", "ready"),
+        ("superseded", "ready"),
+    ],
+)
+def test_receipt_status(service, env, status, state):
     env.status = status
     ready(service)
     service.take_back("one")
+    assert service.receipt("one")["state"] == state
     events = [json.loads(line) for line in service.events("one").stream(0, 0)]
     assert [e["data"] for e in events if e["name"] == "receipt.ready"] == [{"status": status}]
 
@@ -1193,6 +1245,7 @@ def test_no_helpers_withdrawal(service, env, step):
         service.wait_for_jobs("one", 3)
     assert service.receipt("one")["state"] == "failed"
     result = service.take_back("one")
+    assert service.receipt("one")["state"] == "failed"
     assert result["status"] == service.receipt("one")["takeback"] == "no_helpers"
     assert not path.exists() and path.with_suffix(".gone").exists()
     with closing(Ledger(env.path)) as ledger:
@@ -1600,6 +1653,36 @@ def test_receipt_requires_verified_replacements(service, env, status):
             assert cards[card] == dict(card=card, state="not_rebuilt", reason=status)
             with pytest.raises(UnknownCard):
                 service.card("one", card)
+
+
+def test_passed_replacement_with_picture_dependency_is_unavailable(service, env, monkeypatch):
+    ready(service)
+    rebuild = env.rebuild
+    blocked = []
+
+    def retain_picture(asset, revision):
+        outcomes = rebuild(asset, revision)
+        item = outcomes[0]
+        assert item.card_bytes and not item.reason
+        with closing(Ledger(env.path)) as ledger:
+            assert ledger.version_digest(item.version) == sha256(item.card_bytes).hexdigest()
+        blocked.append(item.version)
+        manifest = Ledger.manifest
+        monkeypatch.setattr(
+            Ledger, "manifest", lambda db, v: (asset,) if v == item.version else manifest(db, v)
+        )
+        return outcomes
+
+    env.rebuild = retain_picture
+    service.take_back("one")
+    (version,) = blocked
+    receipt = service.receipt("one")
+    [row] = [r for r in receipt["rows"] if r["replacement_version_id"] == version]
+    assert row["status"] == "passed"
+    card = f"c{version}"
+    assert dict(card=card, state="not_rebuilt", reason="unverified") in receipt["cards"]
+    with pytest.raises(UnknownCard):
+        service.card("one", card)
 
 
 def test_matching_bytes_without_a_passed_release_check_are_not_rebuilt(service, env):

@@ -44,6 +44,7 @@ The deployment scripts set their own installation prefix.
 | `NO_PROXY` | Sandbox operator | no | empty |
 | `OFFLIMITS` | Developer (path outside the repo, one hex colour per line) | no | empty |
 | `OPENCLAW_BIN` | Helper operator | no | $HOME/.local/opt/openclaw/bin/openclaw |
+| `OPENCLAW_OVERRIDE` | Manual openshell-live run (an OpenClaw version to try instead of the pin) | no | empty |
 | `OPENSHELL_LOCAL_TLS_DIR` | Smoke script in its temporary home | no | $HOME/.local/state/openshell/tls |
 | `OPENSHELL_PREFIX` | Gateway operator | no | $HOME/.local/opt/openshell |
 | `PATH` | Login shell | no | $PATH |
@@ -58,6 +59,7 @@ The deployment scripts set their own installation prefix.
 | `PROJECT` | Deployment operator | no | say-uncheese-2026 |
 | `PYTHON` | Policy lint caller (falls back to python3) | no | .venv/bin/python |
 | `REQUESTY_API_KEY` | Workshop operator (required for the hosted route) | yes | empty |
+| `RUNNER_ENVIRONMENT` | Actions runner (github-hosted on hosted runners) | no | empty |
 | `RUNNER_TEMP` | Actions runner | no | empty |
 | `SAY_UNCHEESE_API_UID` | Provisioner (numeric API user ID) | no | empty |
 | `SAY_UNCHEESE_APPROVAL_TIMEOUT` | Workshop operator (seconds) | no | 120.0 |

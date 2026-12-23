@@ -461,6 +461,7 @@ def test_cli(clean, photo, tmp_path):
     result = subprocess.run(cmd, capture_output=True, check=True)
     output = json.loads(result.stdout)
     assert output["ok"] and not result.stderr
+    assert output["png_sha256"] == cards.digest(clean[1])
     assert output["release_sha256"] == cards.digest(clean[1])
     assert "release_png" not in output
     dirty = png.read_bytes() + photo
@@ -468,7 +469,9 @@ def test_cli(clean, photo, tmp_path):
     record.write_text(json.dumps(cards.manifest(clean[0], dirty)))
     result = subprocess.run(cmd, capture_output=True)
     assert result.returncode == 1 and b"container:trailing" in result.stderr
-    assert json.loads(result.stdout)["release_sha256"] is None
+    output = json.loads(result.stdout)
+    assert output["png_sha256"] == cards.digest(dirty)
+    assert output["release_sha256"] is None
     record.write_text('{"recipe": {}, "recipe": {}}')
     result = subprocess.run(cmd, capture_output=True)
     assert result.returncode == 1 and not json.loads(result.stdout)["ok"]

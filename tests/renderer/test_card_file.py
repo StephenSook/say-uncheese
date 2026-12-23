@@ -5,6 +5,7 @@ import json
 import subprocess
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from PIL import Image
@@ -44,6 +45,29 @@ def browser_check(recipe: dict, png: bytes) -> int:
         timeout=30,
     )
     return int(result.stdout)
+
+
+@pytest.mark.parametrize("change", [{"greeting": "!"}, {"assets": {"photo": "a" * 64}}])
+def test_refuse_recipe_before_node(change):
+    recipe = json.loads((RECIPES / "foil.json").read_text())
+    with patch.object(subprocess, "run") as run:
+        with pytest.raises(ValueError, match="approved clean recipe"):
+            render_core(recipe | change)
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize("defect", ["format", "mode", "size"])
+def test_refuse_invalid_node_output(defect):
+    recipe = json.loads((RECIPES / "foil.json").read_text())
+    size = SIZES[recipe["template"]]
+    out = BytesIO()
+    image = Image.new("RGBA" if defect == "mode" else "RGB", (1, 1) if defect == "size" else size)
+    image.save(out, "JPEG" if defect == "format" else "PNG")
+    with patch.object(subprocess, "run") as run:
+        run.return_value.stdout = out.getvalue()
+        with pytest.raises(ValueError, match="Unexpected clean card"):
+            render_core(recipe)
+        assert json.loads(run.call_args.kwargs["input"]) == recipe
 
 
 @pytest.mark.parametrize("name", ["globe", "foil", "post"])

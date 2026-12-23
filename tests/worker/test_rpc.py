@@ -6,6 +6,7 @@ import socket
 import struct
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Event
 from unittest.mock import Mock
 
@@ -22,7 +23,12 @@ from services.api.service import (
     UnknownRequest,
     WrongState,
 )
+from services.ledger import Ledger
 from services.renderer_py.verify import MAX_FILE
+from tests.workshop import test_service
+
+env = test_service.env
+service = test_service.service
 
 
 def connect(server):
@@ -248,6 +254,22 @@ def test_large_card(rpc, size):
     assert len(card) == size
     service.card.return_value = card
     assert remote.card("room", "id") == card
+
+
+def test_only_released_cards_cross_socket(rpc, service, env):
+    remote, _, server = rpc
+    server.service = service
+    test_service.start(service, "room")
+    for request in test_service.drafts(service.events("room")):
+        service.approve("room", request)
+    service.wait_for_jobs("room", 3)
+    with closing(Ledger(env.path)) as ledger:
+        [released] = ledger.sent_versions(test_service.DIGEST)
+        pending = ledger.pending()
+    assert remote.card("room", f"c{released}") == env.picture
+    assert pending
+    with pytest.raises(UnknownCard):
+        remote.card("room", f"c{pending[0].version}")
 
 
 def test_worker_refuses_oversized_card(rpc):

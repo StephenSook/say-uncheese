@@ -343,12 +343,16 @@ def test_warm_room_becomes_owner_only_at_admission(tmp_path, credential):
         room.env.owner_ready.assert_called_once()
 
 
-def test_record_cannot_borrow_a_different_file(api):
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_record_cannot_borrow_a_different_file(api, link):
     app, session, room = api
     path = room.env.proxy.record
     other = path.with_name("other.jsonl")
     other.write_text(json.dumps(PASS))
-    path.symlink_to(other)
+    if link == "symlink":
+        path.symlink_to(other)
+    else:
+        path.hardlink_to(other)
     upload(app, session, status=409)
 
 

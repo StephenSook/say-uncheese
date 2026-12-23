@@ -14,6 +14,8 @@ from unittest.mock import patch
 import pytest
 
 from tests.api.test_images import PNG
+from tests.api.test_owner import jpeg
+from tests.live import test_owner_delivery as manual
 
 CREDENTIALS = "/etc/say-uncheese/credentials"
 
@@ -44,6 +46,87 @@ def test_owner_token_rotation(tmp_path, capsys):
                 pytest.fail("Token rotation or digest failed.")
             previous = token
     assert chown.call_count == 4 and all(c.args[1:] == (0, 0) for c in chown.call_args_list)
+
+
+@pytest.mark.parametrize("oversize", [False, True])
+def test_owner_scripts_reject_before_http(tmp_path, oversize):
+    source = tmp_path / "photo"
+    source.write_bytes(PNG.ljust(8 * 1024 * 1024 + 1, b"x") if oversize else b"bad header")
+    (tmp_path / "owner-token").write_text("owner")
+    script = program("run_owner.sh", tmp_path)
+    with (
+        patch("http.client.HTTPConnection") as connect,
+        patch.object(sys, "argv", ["-", str(source)]),
+    ):
+        with pytest.raises(SystemExit) as exc:
+            exec(script, {"__name__": "__main__"})
+        assert exc.value.code == 1
+        connect.assert_not_called()
+    with patch.object(manual, "_request") as request:
+        with pytest.raises(ValueError):
+            manual.exercise("owner", source)
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("media", ["image/png", "image/jpeg"])
+def test_delivery_uploads_both_rooms_and_approves_in_order(tmp_path, media):
+    photo = PNG if media == "image/png" else jpeg()
+    source = tmp_path / "photo"
+    source.write_bytes(photo)
+    rooms = [{"workshop_id": key * 16, "token": key} for key in ("a", "b")]
+    requests = [
+        {"name": "access.requested", "seq": i, "data": {"request": key}}
+        for i, key in enumerate(("one", "two", "three"), 1)
+    ]
+    fact = {"state": "transport_accepted", "delivery_unconfirmed": True}
+    sent = [{"name": "card.released"}, {"name": "owner.telegram", "data": fact}]
+    batches = iter([requests[:2], requests[2:], sent])
+    received, approved, uploads = [], [], []
+    opened = iter(rooms)
+
+    def request(path, token, body=None, content_type=None, *, create=False):
+        if create:
+            return next(opened)
+        early = token == rooms[1]["token"]
+        if path.endswith("/photo"):
+            uploads.append((path, token, body, content_type))
+        elif path.endswith("/approve"):
+            assert not early
+            approved.append(json.loads(body)["request"])
+        elif path.endswith("/events?wait=0"):
+            return requests[:1] if early else requests + sent
+        elif "/events?" in path:
+            if early:
+                return requests[:1]
+            assert approved == received
+            batch = next(batches)
+            received.extend(r["data"]["request"] for r in batch if r["name"] == "access.requested")
+            return batch
+        elif path.endswith("/takeback"):
+            return {"status": "complete"}
+        elif path.endswith("/receipt"):
+            return {} if early else {"telegram": fact}
+
+    with patch.object(manual, "_request", request):
+        manual.exercise("owner", source)
+    assert uploads == [
+        (f"/v1/workshops/{room['workshop_id']}/photo", room["token"], photo, media)
+        for room in rooms
+    ]
+    assert approved == received == [row["data"]["request"] for row in requests]
+
+
+def test_delivery_takes_back_on_event_error():
+    room = {"workshop_id": "a" * 16, "token": "session"}
+    replies = [room, {}, {}, OSError("events"), {"status": "complete"}]
+    with patch.object(manual, "_request", side_effect=replies) as request:
+        with pytest.raises(OSError, match="events"):
+            manual._workshop("owner", PNG, "image/png", early=False)
+    calls = [call.args for call in request.call_args_list]
+    assert "/events?" in calls[3][0]
+    assert [args for args in calls if args[0].endswith("/takeback")] == [
+        (f"/v1/workshops/{room['workshop_id']}/takeback", "session", b"{}")
+    ]
 
 
 @pytest.mark.parametrize("status", [200, 409, 404])

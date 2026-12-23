@@ -45,8 +45,12 @@ def test_pillow_pixels(name, card, tmp_path, monkeypatch):
     out = tmp_path / "image.png"
     digest = run(card, "render", "--recipe", path, "--out", out)
     actual = Image.open(out)
+    assert actual.format == "PNG"
     assert actual.mode == "RGB" and not actual.info
     assert digest == hashlib.sha256(actual.tobytes()).hexdigest()
+    out.write_bytes(b"keep")
+    run(card, "render", "--recipe", path, "--out", out, code=2)
+    assert out.read_bytes() == b"keep"
     boxes = []
     original = ImageDraw.ImageDraw.text
 
@@ -96,6 +100,9 @@ def test_cli(card, tmp_path):
     image.putpixel((0, 0), (1, 2, 3))
     image.save(out)
     assert run(card, *args, code=1) == "pixels"
+    with out.open("ab") as candidate:
+        candidate.truncate(16 * 1024 * 1024 + 1)  # png::MAX_FILE + 1
+    assert run(card, *args, code=1) == "container:signature-or-size"
     run(card, "verify", code=2)
     bad = tmp_path / "bad.json"
     bad.write_text("{}", encoding="utf-8")
