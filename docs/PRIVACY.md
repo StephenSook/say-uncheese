@@ -2,7 +2,7 @@
 
 Say Uncheese is a holiday card workshop. You draw a picture, and AI helpers make cards with it. You can take the picture back. Cards that were not released yet stop, and the workshop tries to remake them without your picture. The receipt shows which ones it remade.
 
-This page covers the website (say-uncheese-web.vercel.app and its mirror say-uncheese.netlify.app), the iPhone app and the Android app. Last changed: 2026-12-22.
+This page covers the website (say-uncheese-web.vercel.app and its mirror say-uncheese.netlify.app), the iPhone app and the Android app. Last changed: 2026-12-23.
 
 ## The short version
 
@@ -34,7 +34,7 @@ While a workshop runs, the app asks the server for news by itself. Our server co
 | Vercel or Netlify (the website host you visit) | Connection information for the website pages | They serve the website. The apps do not use them. |
 | OpenClaw helpers, running on our server inside NVIDIA OpenShell sandboxes | The random path to your drawing | They plan the cards. After you allow access, a separate card program on our server fetches the drawing and makes the cards. |
 | Requesty (a model router), then NVIDIA Nemotron models hosted by Fireworks AI, Nebius or DeepInfra | Task instructions, card designs, job IDs and the random path to your drawing | The helpers use these models to plan the cards and write greetings. If one provider fails, the request can go to the next one. |
-| Telegram (owner mode only) | The first finished photo card | See "Owner mode" |
+| Telegram (owner mode only) | The first finished card from the owner workshop, and messages you send the bot | See "Owner mode" |
 
 We designed the workshop so that the card program handles your drawing and the models work only with text. A check on our server also reads every model request before it leaves. It blocks recognized image fields, long runs of encoded data and your drawing's SHA-256 fingerprint.
 
@@ -48,8 +48,8 @@ We do not sell your information. We send it only to the services in this table.
 | Your drawing (the original) | Until a completed take back, or until the server cleans up the workshop. Cleanup can take longer if a step fails and runs again. |
 | Cards not yet released | They stop when a take back starts. Temporary card files are deleted when the workshop is cleaned up. |
 | Cards already released | They stay reachable in your workshop until cleanup. See "Cards that already went out". |
-| Workshop state in your browser | In the tab's session storage, until you close the tab |
-| Workshop state in the apps | In memory, until the session expires or the app closes. A saved owner key stays on the device until you remove it. |
+| Workshop state in your browser | In the tab's session storage, until you close the tab. The site clears it sooner when the server says the session ended. |
+| Workshop state in the apps | In memory. The apps clear it when they learn the session ended, and some of it can stay in memory until the app closes. A saved owner key stays on the device until you remove it. |
 | Proof of a completed take back (see below) | Until 2027-01-31 |
 
 ### What stays after a take back
@@ -81,10 +81,10 @@ Our workshop server does not write your IP address to its normal request logs. T
 Owner mode is for the person whose photo is on the card. Only choose a photo you have the right to use. Owner mode needs an owner key that we issue, and it is not open on the public server.
 
 - You choose one photo with your phone's photo picker. The app does not get access to your whole photo library.
-- On iPhone, the app makes a smaller JPEG without the original metadata. On Android, the app sends the JPEG or PNG file you chose, which can include its metadata. The server removes the metadata and makes a new picture. The server accepts owner photos up to 8 MiB.
+- On iPhone, the app makes a new JPEG, at most 1,024 pixels on its longest side, without copying the original metadata. On Android, the app sends the JPEG or PNG file you chose, which can include its metadata. The server removes the metadata and makes a new picture. The server accepts owner photos up to 8 MiB.
 - The photo then goes through the same workshop, take back and cleanup steps as a drawing.
 - The owner key stays on the device until you remove it: in the iPhone Keychain, or encrypted on Android.
-- We try to send the first finished photo card to the Telegram chat set up for the owner. Delivery is not guaranteed. The owner can also send /takeback to the bot. When Telegram gets a card or a message, Telegram's privacy policy applies to it.
+- We try to send the first finished card from the owner workshop to the Telegram chat set up for the owner. That is usually your photo card. If the photo check fails and you draw instead in the same workshop, that card can show your drawing. Delivery is not guaranteed. The owner can also send /takeback to the bot. When Telegram gets a card or a message, Telegram's privacy policy applies to it.
 
 ## Children
 
