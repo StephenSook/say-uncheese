@@ -2,11 +2,25 @@
 
 **I said cheese for the Christmas card, then took my photo back, and every card that had not gone out came back without me.**
 
+[Try it](https://say-uncheese-web.vercel.app/) · [See a saved run](https://say-uncheese-web.vercel.app/judge) · [Mirror](https://say-uncheese.netlify.app/) · [Check it yourself](#check-it-yourself) · No account and no key
+
+![Three real screens from the live site: three helpers ask for my picture, I hold one button, and the cards come back rebuilt](docs/images/writeup/moment.png)
+
+_The live site: three helpers ask first, I hold one button, and the cards that had not gone out are rebuilt without me._
+
 Three AI helpers make Christmas cards with your picture. You hold one button to take the picture back. A download that is still running stops. Every card that had not gone out is made again without you, from a blank page.
 
-**Try it:** [say-uncheese-web.vercel.app](https://say-uncheese-web.vercel.app/), or the same page at [say-uncheese.netlify.app](https://say-uncheese.netlify.app/). One visit runs at a time. To see a saved run without starting a visit, open [/judge](https://say-uncheese-web.vercel.app/judge).
-
 Built for the [OpenClaw Challenge: Round 2](https://dev.to/challenges/openclaw-2026-12-16) with [OpenClaw](https://github.com/openclaw/openclaw) and [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell).
+
+## Why I built it
+
+In July 2026, Instagram let anyone make AI images from a public account's photos unless the owner opted out. [WIRED reported](https://www.wired.com/story/meta-now-lets-anyone-use-your-instagram-photos-in-ai-images-unless-you-opt-out/) that opting out stopped new images, but "already existing AI images made with your content will not be deleted". Meta pulled the feature three days later. [European law](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng) says "It shall be as easy to withdraw as to give consent." I wanted that to work while an AI agent is still using the picture.
+
+## Try it (no login, no key)
+
+- Open [say-uncheese-web.vercel.app](https://say-uncheese-web.vercel.app/). Draw a face, allow the helpers, then press and hold **Hold to take it back**.
+- One visit runs at a time. If the page is busy, open [the saved run](https://say-uncheese-web.vercel.app/judge). It shows one real run with its raw files.
+- The same page runs at [say-uncheese.netlify.app](https://say-uncheese.netlify.app/).
 
 ## How it works
 
@@ -41,6 +55,10 @@ sequenceDiagram
 5. **The cards come back without you.** The host draws each unsent card again from a recipe that it saved before any helper had access. It compares the new card with a clean drawing of that recipe pixel by pixel.
 6. **You get a receipt.** It says what happened to each card, and which cards had already gone out.
 
+![The loop: a helper asks, I allow, it fetches, I take it back, OpenShell cuts the download, and the cards come back with a receipt](docs/images/writeup/loop.png)
+
+_From one helper's ask to a receipt you can check._
+
 ## Where OpenClaw does the work
 
 | What | Where |
@@ -63,6 +81,8 @@ OpenShell enforces. My code decides what to ask it for, and checks what it did.
 | Later policy writes are checked against the record of withdrawals | My guard decides. The OpenShell gateway calls it, and refuses the write if the guard says no or cannot answer | [`services/guard`](services/guard), [`manifest.toml`](services/guard/manifest.toml) |
 | The receipt uses OpenShell's own OCSF event records | OpenShell writes the records. My collector reads them, and also records refusals by my guard and broker | [`services/evidence/collector.py`](services/evidence/collector.py) |
 
+![Two columns: what NVIDIA OpenShell enforces at each step, and what my code asks for and checks](docs/images/writeup/openshell.png)
+
 ### Was it really OpenShell that stopped the download?
 
 On the live site, an OpenClaw helper was loading the picture when I took it back. Then I ran the same download program in a sandbox again, and this time I held the new policy back.
@@ -80,6 +100,10 @@ OpenShell's own log gives the reason for the first one: `L7 tunnel closed before
 Both runs slow the picture down. A sandbox checks for a new policy every 10 seconds, so a fast download could finish first. After a take-back the picture server sends each open download one byte every half second, for up to 15 seconds. If the picture server ended one itself, the receipt would not count it as stopped.
 
 The saved files are in [`evidence/core-scene/20261220T183704.521677Z`](evidence/core-scene/20261220T183704.521677Z), and [the table of every run](evidence/core-scene/README.md) shows the failed ones too. Two older pairs in [`evidence/os04`](evidence/os04) had the same result before I added the slowdown. [FACTS.md](FACTS.md) lists every number shown here with its source.
+
+![The saved run on the live judge page: the download stopped at 48,905 bytes with the new policy and finished without it, and 6 of 6 cards came back clean](docs/images/writeup/proof.png)
+
+_The saved run, as the live [/judge](https://say-uncheese-web.vercel.app/judge) page shows it._
 
 ## Check it yourself
 
@@ -110,7 +134,7 @@ A workshop needs Docker, OpenShell, OpenClaw and a model. [versions.lock](versio
 
 A local model through Ollama works, so you do not need a paid key. Follow [docs/LIVE-WORKSHOP.md](docs/LIVE-WORKSHOP.md). For a server, see [deploy/README.md](deploy/README.md).
 
-## What it does not do
+## Limits
 
 - A card that has already gone out stays out. The receipt counts it.
 - If a download finished before you took the picture back, those bytes did reach that sandbox. The card made from them is held and replaced.
