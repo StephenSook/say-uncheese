@@ -1,13 +1,17 @@
 # Claims
 
-Every sentence we say in public about what Say Uncheese does is a row here.
-A **WIRED** row names the files that do it, a short string that must appear in
-those files, and the test or command that proves it. A **PLANNED** row is not
-said anywhere in public until it is WIRED. `python3 -I scripts/check_claims.py`
-checks every WIRED row against the code, and `--all-surfaces` checks every
-public file against this list.
+A **WIRED** row lists files, evidence strings and a test or command to run.
+A **PLANNED** row records work we do not yet claim.
 
-Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
+`scripts/check_claims.py` checks that the files and evidence strings in each
+WIRED row exist. It requires a proof entry but does not run the proof.
+It checks tags and sources in [FACTS.md](FACTS.md) and compares measured
+values with the JSON entries they cite. It also scans deployment settings
+for switches that enable test substitutes.
+
+With `--all-surfaces`, the script scans the files that match
+[claims/surfaces.txt](claims/surfaces.txt). It flags terms below that lack
+a WIRED row and phrases that match the "Never claimed" patterns.
 
 ## Claims
 
@@ -27,7 +31,7 @@ Numbers never live here. Every public number comes from [FACTS.md](FACTS.md).
 | C12 | WIRED | The guard refused every re-grant path we tested live | `services/guard/guard.py`, `services/guard/matching.py`, `tests/live/test_guard_matrix.py` | `services/guard/guard.py::decision = "deny" if reason else "allow"` | `tests/live/test_guard_matrix.py` |
 | C13 | WIRED | The guard fails closed | `services/guard/manifest.toml`, `services/broker/gateway.py`, `tests/live/test_guard_supervision.py` | `services/guard/manifest.toml::failure_policy = "fail_closed"`; `services/broker/gateway.py::manifest.failure_policy == "fail_closed"` | `tests/live/test_guard_supervision.py` |
 | C14 | PLANNED | The headline numbers N, K, F, U, D and "released by our app" | `eval/run_takeback.py` | | |
-| C15 | WIRED | The model never receives the picture (checked on the outgoing request) | `services/model_proxy/proxy.py`, `tests/live/test_model_payload.py` | `services/model_proxy/proxy.py::"picture_digest": "Remove the picture digest."`; `evidence/model-payload/20261222T091937.963713Z/payload.json::"verdict": "picture_digest"` | `bash deploy/run_model_payload.sh su-worker` |
+| C15 | WIRED | Before forwarding a model request, the proxy checks its body for image fields, known picture hashes and long encoded byte sequences. It can miss other encodings or data split across requests. | `services/model_proxy/proxy.py`, `tests/live/test_model_payload.py` | `services/model_proxy/proxy.py::rule = _inspect(body, digests)`; `evidence/model-payload/20261222T091937.963713Z/payload.json::"verdict": "picture_digest"` | `bash deploy/run_model_payload.sh su-worker` |
 | C16 | WIRED | A visit's token opens only its own workshop, and closing one workshop leaves every other one untouched | `services/api/session.py` | `services/api/session.py::hmac.compare_digest(tag, self._tag(fields))`; `services/api/session.py::def close(self, workshop_id: str) -> None:` | `tests/api/test_ownership.py` |
 | C17 | PLANNED | A live link with no login and a live agent | `web/`, `services/broker/model_route.py` | | |
 | C18 | WIRED | Requesty routes the hosted model requests, and the model names are in the code | `services/broker/openclaw_profile.py`, `services/workshop/hosted_models.py` | `services/broker/openclaw_profile.py::router.requesty.ai`; `services/workshop/hosted_models.py::nebius/nvidia/nemotron-3-ultra-550b-a55b` | `tests/broker/test_requesty.py` |
