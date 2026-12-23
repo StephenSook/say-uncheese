@@ -66,7 +66,11 @@ _From one helper's ask to a receipt you can check._
 | Three helpers, each one an OpenClaw agent with its own profile | [`services/broker/helpers.py`](services/broker/helpers.py), [`openclaw/profile`](openclaw/profile) |
 | A skill that makes the card and reports one status word | [`openclaw/skills/make-card`](openclaw/skills/make-card) |
 | A skill that asks for access when the sandbox says no | [`openclaw/skills/openshell-request-access`](openclaw/skills/openshell-request-access) |
-| OpenShell set as the sandbox backend for the helpers | [`openclaw/profile/config.json5.tmpl`](openclaw/profile/config.json5.tmpl) |
+| OpenShell set as the sandbox backend for the helpers, with web, messaging and memory tools off | [`openclaw/profile/config.json5.tmpl`](openclaw/profile/config.json5.tmpl) |
+| A plugin hook that blocks any helper tool call naming a picture I took back | [`openclaw/plugin/hooks.js`](openclaw/plugin/hooks.js), [`services/workshop/live.py`](services/workshop/live.py) |
+| One helper's own OpenClaw session log from the saved run: `NO_ACCESS`, the ask, `APPROVED_AND_RELOADED`, then `CUT` | [`evidence/openclaw-session`](evidence/openclaw-session/20261220T183704.521677Z) |
+
+The model writes each tool call itself. The job text and [`AGENTS.md`](openclaw/profile/AGENTS.md) name the commands it may run.
 
 ## Who does each part
 
